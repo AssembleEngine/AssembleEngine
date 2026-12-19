@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! ae-relay --players N [--spectators M] [--ticks T] [--bind ADDR] [--hz 30] [--record FILE.aerep]
-//!          [--resume FILE.aesnap] [--latency MS] [--jitter MS] [--loss PCT] [--seed S]
+//!          [--resume FILE.aesnap] [--rejoins N] [--image-tries N]
+//!          [--latency MS] [--jitter MS] [--loss PCT] [--seed S]
 //! ```
 //! Prints an invite for each of N players (`ae-client` or `ae-headless` with
 //! `--connect ADDR --invite INVITE`) and waits for them. An invite names this run's
@@ -13,7 +14,7 @@
 //! Then it closes one bundle per tick at `--hz`: every input a player sent
 //! for this tick or earlier and not yet taken, by player, then intended
 //! tick, then the player's order. Clients run bundle `t` as tick `t`; they
-//! report digests, which must agree. A bundle goes out on each client's
+//! report digests, which the relay compares. A bundle goes out on each client's
 //! stream the moment it closes, and the bundles a client says it lacks
 //! (every 10 ms) are repeated, up to three times each, so a loss is made up
 //! without a round trip (see `ae_net::repeat`).
@@ -45,10 +46,10 @@
 //! later is told to begin again. If no player comes, the relay ends.
 //!
 //! After tick T it tells everyone the game ended, waits for every final
-//! digest, and exits 0 if no digest ever disagreed and every player reported
-//! every one (but those before the tick of an image it was handed to join
-//! with). Without `--ticks` the
-//! game goes on until every player has left, or until digests disagree. `--record` writes the
+//! digest, and exits 0 if the game was never a desync (a world sent away
+//! is not one) and every player reported every digest (but those before
+//! the tick of an image it was handed to join with). Without `--ticks` the
+//! game goes on until every player has left, or until a desync. `--record` writes the
 //! game as a replay (bundles, and the clients' digests as checkpoints, with
 //! their parts) that `ae-headless --replay --verify` can check alone, on any
 //! machine; a rematch goes beside it, as `FILE-2.aerep` and so on.
@@ -61,7 +62,22 @@
 //! with a new world to a game under way gets a player's image of the world
 //! besides the bundles: the relay asks the first player who opted in and is
 //! at the game's present, checks the image's tick and digest against the
-//! checkpoint agreed on, and hands it on (`ae_net::snapshot`).
+//! checkpoint agreed on, and hands it on (`ae_net::snapshot`). A world that
+//! began from an image has no say against one that ran every bundle.
+//!
+//! **A world that differs.** Whatever made it differ, a client whose world
+//! is not the game's is sent away ([`ae_net::DIFFERS`]) and the game goes
+//! on; its client tells its player and comes again with a new world. Which
+//! world is the game's ([`Digests::compare`]): of the players who reported
+//! a round, those with the best claim say (a world that ran every bundle,
+//! then one begun from an image, then one a player came back with), and
+//! among them the world that more than half have. Where no such world is
+//! (two players, one world each), nobody can say who is wrong: that is a
+//! `DESYNC`, the game's end. How a seat sent away enters again is the
+//! relay's choice ([`entry`]): by a player's image, unless its world from
+//! an image differed `--image-tries` times before (default 1), then by the
+//! bundles from tick 0; and not at all once it was sent away more than
+//! `--rejoins` times (default 3).
 //!
 //! `--resume FILE.aesnap` begins the game at the save's tick instead of 0:
 //! everyone gets the save from the relay and must have opted in, the game
@@ -71,7 +87,9 @@
 
 use ae_net::quic::{Event, Id, Link, secret};
 use ae_net::repeat::{Inbox, Outbox, encoded};
-use ae_net::{DESYNC, Emulator, IN_SYNC, Invite, LEFT, Packet, REFUSED, REMATCH, REPLACED, Seat, State, Status};
+use ae_net::{
+    DESYNC, DIFFERS, Emulator, IN_SYNC, Invite, LEFT, Packet, REFUSED, REMATCH, REPLACED, Seat, State, Status,
+};
 use ae_replay::{Checkpoint, Header, Recorder};
 use ae_sim::input::{Command, TickBundle};
 use anyhow::{Context, Result, bail, ensure};
@@ -89,6 +107,7 @@ struct Opts {
     record: Option<String>,
     /// A save the first game begins from.
     resume: Option<String>,
+    policy: Policy,
     latency: u64,
     jitter: u64,
     loss: f64,
@@ -104,6 +123,10 @@ fn parse() -> Result<Opts> {
         hz: 30.0,
         record: None,
         resume: None,
+        policy: Policy {
+            rejoins: 3,
+            image_tries: 1,
+        },
         latency: 0,
         jitter: 0,
         loss: 0.0,
@@ -120,6 +143,8 @@ fn parse() -> Result<Opts> {
             "--hz" => o.hz = value()?.parse()?,
             "--record" => o.record = Some(value()?),
             "--resume" => o.resume = Some(value()?),
+            "--rejoins" => o.policy.rejoins = value()?.parse()?,
+            "--image-tries" => o.policy.image_tries = value()?.parse()?,
             "--latency" => o.latency = value()?.parse()?,
             "--jitter" => o.jitter = value()?.parse()?,
             "--loss" => o.loss = value()?.parse::<f64>()? / 100.0,
@@ -133,6 +158,40 @@ fn parse() -> Result<Opts> {
         "--record with --resume: a game that begins from a save has no bundles before it to record"
     );
     Ok(o)
+}
+
+/// What a seat whose world differed may do, in one game.
+#[derive(Clone, Copy, Debug)]
+struct Policy {
+    /// `--rejoins`: how often it may come again after being sent away.
+    rejoins: u32,
+    /// `--image-tries`: how often its world from a player's image may
+    /// differ before it gets the bundles alone.
+    image_tries: u32,
+}
+
+/// How a seat with a new world enters a game under way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Entry {
+    /// A player's image of the world, then the bundles since.
+    Image,
+    /// Every bundle from tick 0.
+    Bundles,
+    Refused,
+}
+
+/// The relay's choice for a seat that was sent away `away` times in this
+/// game, `image_faults` of them with a world that began from an image.
+/// `trusts`: its client takes images. Whether a player can give one now is
+/// asked later; without one the bundles come.
+fn entry(away: u32, image_faults: u32, trusts: bool, policy: Policy) -> Entry {
+    if away > policy.rejoins {
+        Entry::Refused
+    } else if trusts && image_faults < policy.image_tries {
+        Entry::Image
+    } else {
+        Entry::Bundles
+    }
 }
 
 /// A connection that has not joined after this long is closed.
@@ -173,8 +232,9 @@ struct Peer {
     /// It was handed an image of this tick: the rounds before it are not
     /// its to report (a world that took the bundles instead reports them).
     excused: u64,
-    /// This connection's world began from a player's image: its own replay
-    /// of the bundles may not have replaced it yet.
+    /// Its world began from a player's image, and did not run every
+    /// bundle itself: where it differs from one that did, it is the one
+    /// wrong ([`Digests::compare`]).
     imaged: bool,
     seat: Seat,
     /// The world it joined with.
@@ -190,6 +250,10 @@ struct Peer {
     lost: Option<Instant>,
     /// It was sent away for its world, and is not back.
     differs: bool,
+    /// How often it was sent away in this game, and how often of those its
+    /// world had begun from a player's image ([`entry`]).
+    away: u32,
+    image_faults: u32,
     /// The next bundle to send it.
     next_bundle: u64,
     /// The game's end is on its stream.
@@ -223,6 +287,8 @@ impl Peer {
             ready: false,
             lost: None,
             differs: false,
+            away: 0,
+            image_faults: 0,
             waiting: false,
             transfer: None,
             donates: false,
@@ -263,7 +329,8 @@ impl Peer {
         self.rematch = false;
         self.waiting = false;
         self.transfer = None;
-        self.imaged = false;
+        // A world at tick 0 is a new one; a later one is the one it had.
+        self.imaged &= tick > 0;
         self.next_bundle = tick;
         self.told_end = false;
         self.behind = back.is_some();
@@ -392,8 +459,15 @@ impl Digests {
     }
 
     /// Compare the first round that a player reported and that waits for
-    /// none. Players who came back and are not proven yet have no say if
-    /// others reported; spectators never have one.
+    /// none. Of the players who reported, those say what is right whose
+    /// worlds have the best claim: first the ones that ran every bundle
+    /// themselves, then those begun from a player's image, and last a
+    /// player who came back and is not proven yet. Spectators never have a
+    /// say. Among those who say, the world that more than half of them
+    /// have is the game's, and everyone with another is wrong: sent away,
+    /// to come again, while the game goes on. With no such world (two
+    /// players who differ, or two against two) nobody can say who is
+    /// wrong, and the round differs: the game's end.
     fn compare(&mut self, peers: &[Peer]) -> Option<Round> {
         let round = self.open.first_entry()?;
         let waits = |(p, peer): (usize, &Peer)| {
@@ -403,16 +477,19 @@ impl Digests {
             return None;
         }
         let (tick, by) = round.remove_entry();
-        let proven = |p: &usize| peers[*p].plays() && peers[*p].unproven.is_none();
-        let some_proven = by.keys().any(proven);
-        let mut say = (by
-            .iter()
-            .filter(|(p, _)| peers[**p].plays() && (!some_proven || proven(p))))
-        .map(|(_, d)| d);
-        let first = say.next()?.clone();
-        if say.any(|d| d.total != first.total) {
+        let claim = |p: &usize| {
+            let peer = &peers[*p];
+            peer.plays().then_some((peer.unproven.is_some(), peer.imaged))
+        };
+        let best = by.keys().filter_map(claim).min()?;
+        let say: Vec<_> = (by.iter())
+            .filter(|(p, _)| claim(p) == Some(best))
+            .map(|(_, d)| d)
+            .collect();
+        let most = |d: &&&Checkpoint| say.iter().filter(|o| o.total == d.total).count() * 2 > say.len();
+        let Some(first) = say.iter().find(most).map(|d| (*d).clone()) else {
             return Some(Round::Differs(tick, by));
-        }
+        };
         let (same, wrong): (BTreeMap<_, _>, _) = by.into_iter().partition(|(_, d)| d.total == first.total);
         self.agreed.insert(tick, (first.clone(), same.into_keys().collect()));
         Some(Round::Agreed {
@@ -433,8 +510,7 @@ impl Digests {
 
 /// The player to ask for an image of the world: one who gives them and is
 /// at the game's present. First one whose world ran every tick itself; one
-/// that began from a player's image only if there is no other (its client
-/// says no while its own replay has not replaced the image).
+/// that began from a player's image only if there is no other.
 fn giver(players: &[Peer]) -> Option<Id> {
     let gives =
         |p: &&Peer| p.conn.is_some() && p.donates && p.report.live && !p.behind && !p.waiting && p.transfer.is_none();
@@ -487,16 +563,20 @@ fn named(parts: &[String]) -> String {
     }
 }
 
-/// Close the connection of a peer who came back, or watches, with a world
-/// that is not the one `agreed` on. It may come again with the right one.
+/// Close the connection of a peer whose world is not the one `agreed` on,
+/// whatever made it differ. It may come again with a new one ([`entry`]):
+/// the game goes on ([`DIFFERS`], not the [`DESYNC`] the game ends with
+/// when nobody can say whose world is wrong).
 fn send_away(link: &mut Link, peer: &mut Peer, theirs: &Checkpoint, agreed: &Checkpoint) {
     let tick = theirs.tick;
     let (parts, lines) = differences(&[(peer.seat.to_string(), theirs), ("the game".into(), agreed)]);
     eprint!("{} came with a world that differs at tick {tick}:\n{lines}", peer.seat);
     if let Some(id) = peer.conn.take() {
+        peer.away += 1;
+        peer.image_faults += u32::from(peer.imaged);
         link.close(
             id,
-            DESYNC,
+            DIFFERS,
             &format!("this world differs at tick {tick}{}", named(&parts)),
         );
         peer.lost = Some(Instant::now());
@@ -667,6 +747,11 @@ fn play(
                 ) if strangers.remove(&id).is_some() => {
                     let joined = lobby.join(token, &header).and_then(|p| {
                         ensure!(tick <= closed, "a world at tick {tick} of a game at {closed}");
+                        let (away, faults) = (peers[p].away, peers[p].image_faults);
+                        ensure!(
+                            entry(away, faults, snapshot, o.policy) != Entry::Refused,
+                            "this seat's world differed from the game's {away} times"
+                        );
                         if let Some((image, saved)) = resume.as_ref().filter(|_| tick < first) {
                             ensure!(
                                 snapshot,
@@ -717,7 +802,19 @@ fn play(
                                 peer.report.behind = closed - tick;
                                 peer.transfer = Some(ae_net::snapshot::Outgoing::new(0, image.clone()));
                             }
-                            peer.waiting = load.is_none() && snapshot && tick == 0 && closed > first && closed < last;
+                            let by_image = entry(peer.away, peer.image_faults, snapshot, o.policy) == Entry::Image;
+                            peer.waiting = load.is_none() && by_image && tick == 0 && closed > first && closed < last;
+                            if peer.away > 0 {
+                                eprintln!(
+                                    "{seat} comes again after its world differed ({} times): {}",
+                                    peer.away,
+                                    if peer.waiting {
+                                        "by a player's image"
+                                    } else {
+                                        "by the bundles"
+                                    }
+                                );
+                            }
                             link.send(
                                 id,
                                 &Packet::Joined {
@@ -749,8 +846,8 @@ fn play(
                         }
                     }
                 }
-                // Request zero is reserved for the recipient opting out
-                // after it has caught up from bundles on this connection.
+                // Request zero is the recipient's: it gave up an image that
+                // did not come, and runs the bundles.
                 (Event::Packet(Packet::SnapshotCancel(0)), Some(p)) => {
                     peers[p].waiting = false;
                     peers[p].transfer = None;
@@ -1066,8 +1163,8 @@ fn play(
         // just closed, or what it missed.
         for peer in &mut peers {
             let Some(id) = peer.conn else { continue };
-            // Deliver the log while the donor works. The joiner can replay
-            // it independently, or immediately fall back after rejection.
+            // The log goes first, while the donor works: a joiner whose
+            // image does not come or is refused runs it from tick 0.
             if let Some(tx) = &mut peer.transfer
                 && peer.next_bundle >= tx.image.tick
             {
@@ -1332,8 +1429,11 @@ mod tests {
         assert_eq!(giver(&peers), Some(Id { 0: 2 }));
         peers[2].conn = None;
         assert_eq!(giver(&peers), Some(Id { 0: 1 }), "the only one left");
-        // A new connection's world is its own again.
-        peers[1].connect(Id { 0: 7 }, 0, Some(90));
+        // The same world on a new connection is still an image's; a new
+        // world is its own again.
+        peers[1].connect(Id { 0: 7 }, 60, Some(90));
+        assert!(peers[1].imaged);
+        peers[1].connect(Id { 0: 8 }, 0, Some(90));
         assert!(!peers[1].imaged);
     }
 
@@ -1366,7 +1466,8 @@ mod tests {
             for p in order {
                 assert!(d.report(p, &world(90, if p == 2 { 9 } else { 5 })));
             }
-            assert!(matches!(d.compare(&players(None)), Some(Round::Differs(90, _))));
+            // Proven, it is one of three: the two others say what is right.
+            assert!(matches!(d.compare(&players(None)), Some(Round::Agreed { wrong, .. }) if wrong[0].0 == 2));
         }
         // It may have reported the rest of its game before the first round
         // was compared: nothing of that counts.
@@ -1389,5 +1490,100 @@ mod tests {
         assert_eq!(back.unproven, Some(40), "it may have brought that one from before");
         back.agreed(60);
         assert_eq!(back.unproven, None);
+    }
+
+    /// A world that began from a player's image has no say against one that
+    /// ran every bundle: it is sent away, however long it agreed before.
+    /// Worlds from images alone say what is right like any others.
+    #[test]
+    fn a_world_from_an_image_is_the_one_wrong() {
+        let players = |imaged: [bool; 3]| {
+            imaged.map(|imaged| Peer {
+                imaged,
+                ..Peer::new(Seat::Player(0))
+            })
+        };
+        let report = |d: &mut Digests, tick| {
+            for p in [2, 0, 1] {
+                assert!(d.report(p, &world(tick, if p == 2 { 9 } else { 5 })));
+            }
+        };
+        let mut d = Digests::default();
+        report(&mut d, 60);
+        match d.compare(&players([false, false, true])) {
+            Some(Round::Agreed { digest, wrong }) => assert_eq!((digest.total, wrong), (5, vec![(2, world(60, 9))])),
+            _ => panic!("no round"),
+        }
+        // One world that ran the game is enough to say so.
+        report(&mut d, 90);
+        match d.compare(&players([true, false, true])) {
+            Some(Round::Differs(90, _)) => panic!("the image's worlds had a say"),
+            Some(Round::Agreed { digest, wrong }) => assert_eq!((digest.total, wrong.len()), (5, 1)),
+            _ => panic!("no round"),
+        }
+        report(&mut d, 120);
+        assert!(matches!(
+            d.compare(&players([true, true, true])),
+            Some(Round::Agreed { digest, wrong }) if digest.total == 5 && wrong.len() == 1
+        ));
+        // Two of them against the one that ran the game: it is right.
+        report(&mut d, 150);
+        match d.compare(&players([true, true, false])) {
+            Some(Round::Agreed { digest, wrong }) => assert_eq!((digest.total, wrong.len()), (9, 2)),
+            _ => panic!("the image's worlds had a say"),
+        }
+    }
+
+    /// Whatever made a world differ, the one that most players do not have
+    /// is wrong, and with no such world the game is a desync.
+    #[test]
+    fn the_odd_world_out_is_the_one_wrong() {
+        let players = |n: u32| -> Vec<Peer> { (0..n).map(|p| Peer::new(Seat::Player(p))).collect() };
+        let round = |tick, worlds: &[u128]| {
+            let mut d = Digests::default();
+            for (p, total) in worlds.iter().enumerate() {
+                assert!(d.report(p, &world(tick, *total)));
+            }
+            d.compare(&players(worlds.len() as u32))
+        };
+        match round(60, &[5, 9, 5]) {
+            Some(Round::Agreed { digest, wrong }) => assert_eq!((digest.total, wrong), (5, vec![(1, world(60, 9))])),
+            _ => panic!("two of three did not say"),
+        }
+        match round(60, &[9, 5, 5, 5, 7]) {
+            Some(Round::Agreed { digest, wrong }) => assert_eq!((digest.total, wrong.len()), (5, 2)),
+            _ => panic!("three of five did not say"),
+        }
+        assert!(matches!(round(60, &[5, 9]), Some(Round::Differs(60, _))));
+        assert!(matches!(round(60, &[5, 9, 5, 9]), Some(Round::Differs(60, _))));
+        assert!(matches!(round(60, &[5, 9, 7]), Some(Round::Differs(60, _))));
+        assert!(
+            matches!(round(60, &[5, 5, 9, 7]), Some(Round::Differs(60, _))),
+            "half is not most"
+        );
+    }
+
+    /// How a seat that was sent away comes again is the relay's choice.
+    #[test]
+    fn how_a_seat_enters_again() {
+        let policy = Policy {
+            rejoins: 3,
+            image_tries: 1,
+        };
+        // A new client, or one whose own run of the game differed.
+        assert_eq!(entry(0, 0, true, policy), Entry::Image);
+        assert_eq!(entry(1, 0, true, policy), Entry::Image);
+        assert_eq!(entry(1, 0, false, policy), Entry::Bundles, "its client takes no image");
+        // Its world from an image differed: the bundles.
+        assert_eq!(entry(1, 1, true, policy), Entry::Bundles);
+        assert_eq!(entry(3, 1, true, policy), Entry::Bundles);
+        assert_eq!(entry(4, 1, true, policy), Entry::Refused);
+        let lenient = Policy {
+            rejoins: 0,
+            image_tries: 2,
+        };
+        assert_eq!(entry(0, 0, true, lenient), Entry::Image);
+        assert_eq!(entry(1, 1, true, lenient), Entry::Refused);
+        assert_eq!(entry(0, 1, true, lenient), Entry::Image, "one more image");
     }
 }

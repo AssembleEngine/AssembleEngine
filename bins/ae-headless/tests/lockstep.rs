@@ -10,15 +10,18 @@
 //! * The relay's traffic follows the game and what it hears, not its loop.
 //! * A connection with a wrong token is refused, and the lobby goes on.
 //! * A client whose network is cut comes back by itself, and one that is
-//!   killed comes back when it is started again (not with a world that
-//!   differs, which is sent away alone): the game ends in sync with
-//!   every digest of every player compared, and no order of the first is
-//!   lost or taken twice.
+//!   killed comes back when it is started again. With a world that differs
+//!   it is sent away alone, and joins again by itself with a new one. The
+//!   game ends in sync with every digest of every player compared, and no
+//!   order of the first is lost or taken twice.
 //! * A spectator who comes late sees that game through to the same end, has
 //!   no orders in it, and is told how the players do.
-//! * A fault injected in one client is caught: the relay reports a desync
-//!   at the first checkpoint after it, in which components and whose world
-//!   it is that differs, and exits 1. A world brought back is told the same.
+//! * A fault injected in one client of three is caught at the first
+//!   checkpoint after it: the relay says in which components that world
+//!   differs and sends that client away alone; it joins again with a new
+//!   world and the game ends in sync. With a fault in two of the three no
+//!   two worlds are alike, nobody can say who is wrong, and the relay
+//!   reports a desync and exits 1.
 
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
@@ -48,7 +51,7 @@ fn param_hi() -> String {
     (2048u64 >> 8 | 200 << 8).to_string()
 }
 
-fn game(ticks: u64, record: Option<&str>, fault: Option<(u32, &str)>, trouble: bool) -> (Output, Vec<Output>) {
+fn game(ticks: u64, record: Option<&str>, faults: &[(u32, &str)], trouble: bool) -> (Output, Vec<Output>) {
     let mut relay = Command::new(relay_exe());
     relay
         .args(["--players", "3", "--ticks", &ticks.to_string(), "--bind", "127.0.0.1:0"])
@@ -113,9 +116,7 @@ fn game(ticks: u64, record: Option<&str>, fault: Option<(u32, &str)>, trouble: b
             &p.to_string(),
         ])
         .args(NET);
-        if let Some((who, inject)) = fault
-            && who == p
-        {
+        if let Some((_, inject)) = faults.iter().find(|(who, _)| *who == p) {
             c.args(["--inject", inject]);
         }
         c.args(more);
@@ -147,25 +148,19 @@ fn game(ticks: u64, record: Option<&str>, fault: Option<(u32, &str)>, trouble: b
         std::thread::sleep(Duration::from_secs(3));
         clients[1].kill().unwrap();
         clients[1].wait().unwrap();
-        // First with a world that goes another way, which is no way back.
-        let other = client(&invites[1], 1, &["--inject", "40:Position.x:5"]);
-        let other = other.wait_with_output().unwrap();
-        assert!(
-            !other.status.success() && text(&other).contains("this world differs at tick 60 in "),
-            "{}",
-            text(&other)
-        );
+        // With a world that goes another way: the relay sends it away, and
+        // the client joins again by itself, with a new one.
+        clients[1] = client(&invites[1], 1, &["--inject", "40:Position.x:5"]);
         let started = Instant::now();
         let part = loop {
             let log = said.lock().unwrap().clone();
             if let Some(part) = log.lines().find(|l| l.starts_with("  Position: ")) {
                 break part.to_string();
             }
-            assert!(started.elapsed() < Duration::from_secs(10), "what differs:\n{log}");
+            assert!(started.elapsed() < Duration::from_secs(30), "what differs:\n{log}");
             std::thread::sleep(Duration::from_millis(20));
         };
         assert!(part.contains("player 1 ") && part.contains("; the game "), "{part}");
-        clients[1] = client(&invites[1], 1, &[]);
         clients.push(client(&invites[3], 3, &[]));
     }
     let clients: Vec<Output> = clients.into_iter().map(|c| c.wait_with_output().unwrap()).collect();
@@ -202,7 +197,7 @@ fn clients_stay_in_sync_and_a_desync_is_caught() {
     let file = dir.join("game.aerep");
     let file = file.to_str().unwrap();
 
-    let (relay, clients) = game(120, Some(file), None, false);
+    let (relay, clients) = game(120, Some(file), &[], false);
     let r = text(&relay);
     assert!(
         relay.status.success()
@@ -259,8 +254,41 @@ fn clients_stay_in_sync_and_a_desync_is_caught() {
         text(&replay)
     );
 
-    // Player 1 flips a bit after tick 40: caught at the checkpoint after it.
-    let (relay, clients) = game(90, None, Some((1, "40:Position.x:5")), false);
+    // Player 1 flips a bit after tick 40: caught at the checkpoint after
+    // it. The two others say what is right, so player 1 alone is sent away,
+    // joins again with a new world, and the game ends in sync.
+    let (relay, clients) = game(150, None, &[(1, "40:Position.x:5")], false);
+    let r = text(&relay);
+    let said = all(&relay, &clients);
+    assert!(
+        relay.status.success()
+            && r.contains("player 1 came with a world that differs at tick 60")
+            && r.contains("player 1 comes again after its world differed (1 times): by the bundles")
+            && !r.contains("DESYNC")
+            && r.contains("final digests agree"),
+        "{said}"
+    );
+    let part = r.lines().find(|l| l.starts_with("  Position: ")).expect("what differs");
+    assert!(part.contains("player 1 ") && part.contains("; the game "), "{part}");
+    assert!(
+        clients
+            .iter()
+            .all(|c| c.status.success() && text(c).contains("150 ticks")),
+        "{said}"
+    );
+    let one = text(&clients[1]);
+    assert!(
+        one.contains("out of sync: sent away at tick ") && one.contains("this world differs at tick 60 in "),
+        "{said}"
+    );
+    assert!(
+        !text(&clients[0]).contains("out of sync") && !text(&clients[2]).contains("out of sync"),
+        "{said}"
+    );
+
+    // Players 1 and 2 each flip another bit: three worlds, no two alike.
+    // Nobody can say who is wrong: a desync, the game's end for everyone.
+    let (relay, clients) = game(90, None, &[(1, "40:Position.x:5"), (2, "40:Position.x:7")], false);
     let r = text(&relay);
     assert!(
         !relay.status.success() && r.contains("DESYNC at tick 60"),
@@ -268,8 +296,12 @@ fn clients_stay_in_sync_and_a_desync_is_caught() {
         all(&relay, &clients)
     );
     let part = r.lines().find(|l| l.starts_with("  Position: ")).expect("what differs");
-    let alike = |who: &str| part.contains(&format!("{who} "));
-    assert!(alike("player 0, player 2") && alike("; player 1"), "{part}");
+    assert!(
+        ["player 0 ", "; player 1 ", "; player 2 "]
+            .iter()
+            .all(|who| part.contains(who)),
+        "{part}"
+    );
     assert!(
         clients.iter().all(|c| text(c).contains("DESYNC at tick 60 in ")),
         "{}",
@@ -278,7 +310,7 @@ fn clients_stay_in_sync_and_a_desync_is_caught() {
 
     // Player 0's network is cut for five seconds; player 1 is killed, and
     // started again.
-    let (relay, clients) = game(240, Some(file), None, true);
+    let (relay, clients) = game(240, Some(file), &[], true);
     let r = text(&relay);
     let said = all(&relay, &clients);
     assert!(
@@ -294,6 +326,10 @@ fn clients_stay_in_sync_and_a_desync_is_caught() {
         "its world was there: {said}"
     );
     assert!(clients.iter().all(|c| c.status.success()), "{said}");
+    assert!(
+        text(&clients[1]).contains("this world differs at tick 60 in ") && r.contains("player 1 comes again"),
+        "{said}"
+    );
     // Told of player 2 as it joins; that player 1 has caught up may be the
     // game's last word, which the relay's close can overtake.
     let watched = text(&clients[3]);

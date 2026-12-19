@@ -23,7 +23,7 @@
 use ae_ground::out::GroundOut;
 use ae_nav::math::TICK_SECONDS;
 use ae_net::client::{CHECKPOINT_EVERY, Session};
-use ae_net::{DESYNC, Emulator, IN_SYNC, Invite, REMATCH, REPLACED, Seat, State, Status};
+use ae_net::{DESYNC, DIFFERS, Emulator, IN_SYNC, Invite, REMATCH, REPLACED, Seat, State, Status};
 use ae_render::terrain::info::VisionGrid;
 use ae_render::terrain::view::{VisionFeed, VisionFrame};
 use ae_render::units::{RenderLink, UnitClass};
@@ -939,6 +939,9 @@ struct Show<'a> {
     tick_sum: f64,
     capture_sum: f64,
     since: Instant,
+    /// What the player is to know of the world before this one, said
+    /// before every state until this world is at the game's present.
+    note: Option<String>,
 }
 
 impl Show<'_> {
@@ -1001,6 +1004,10 @@ impl Show<'_> {
     }
 
     fn online(&self, state: String) {
+        let state = match &self.note {
+            Some(note) => format!("{note}; {state}"),
+            None => state,
+        };
         self.stats.lock().unwrap_or_else(|p| p.into_inner()).online = Some(state);
     }
 }
@@ -1012,6 +1019,9 @@ enum Next {
     Over,
     /// Another, from the start.
     Rematch,
+    /// The same network game again with a new world: the relay sent this
+    /// one away, as it differed from the game's.
+    Again,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1032,6 +1042,8 @@ fn run(
     // The map's ground before any match changed it.
     let start = o.terrain.as_ref().map(|t| Arc::clone(&t.ground));
     let mut again = false;
+    // The world before this one was sent away: said until this one is live.
+    let mut note = None;
     loop {
         let started = Instant::now();
         let mut sim = Sim::new(&o, Some(ground.clone()))?;
@@ -1056,6 +1068,7 @@ fn run(
             tick_sum: 0.0,
             capture_sum: 0.0,
             since: Instant::now(),
+            note: note.take(),
         };
         let next = match &online {
             Some((n, header)) => {
@@ -1070,7 +1083,7 @@ fn run(
                     session.cut(after, length);
                 }
                 let played = play_online(&mut sim, session, o.own_bot, &ui, &n.players, &mut show, stop);
-                if !matches!(played, Ok(Next::Rematch)) {
+                if !matches!(played, Ok(Next::Rematch | Next::Again)) {
                     // No game: nobody in it.
                     *n.players.lock().unwrap_or_else(|p| p.into_inner()) = Arc::default();
                 }
@@ -1089,7 +1102,16 @@ fn run(
         if next == Next::Over {
             return Ok(());
         }
-        eprintln!("rematch: the match ended at tick {}", sim.world.tick);
+        match next {
+            Next::Again => {
+                note = Some(format!("was out of sync at tick {}, joined again", sim.world.tick));
+                eprintln!(
+                    "network game: joining again with a new world (the last was at tick {})",
+                    sim.world.tick
+                )
+            }
+            _ => eprintln!("rematch: the match ended at tick {}", sim.world.tick),
+        }
         // Nothing of the last match stays: its world, its effects, what the
         // client module and the HUD kept, and its craters.
         drop(sim);
@@ -1260,7 +1282,33 @@ fn play_online(
                 show.online("rematch: waiting for the others".into());
                 return Ok(Next::Rematch);
             }
+            if joined.is_none() && show.note.take().is_some() {
+                // This world's seat was sent away, and the relay takes it
+                // no more: the game goes on without this client.
+                let how = format!("out of the game: {}", closed.reason);
+                eprintln!("network game: {how}");
+                show.online(how);
+                return Ok(Next::Over);
+            }
             anyhow::ensure!(joined.is_some(), "no game with the relay: {}", closed.reason);
+            if closed.code == Some(DIFFERS) {
+                // Whatever made this world differ: the game goes on, and
+                // how this client comes back to it is the relay's choice.
+                eprintln!(
+                    "network game: out of sync, sent away at tick {} ({})",
+                    sim.world.tick, closed.reason
+                );
+                show.online(format!("out of sync at tick {}: joining again", sim.world.tick));
+                // The HUD's players panel says so of this player too, until
+                // the relay's next word on everyone.
+                let mut feed = players.lock().unwrap_or_else(|p| p.into_inner());
+                let marked = feed.iter().map(|p| Player {
+                    connection: if p.you { Connection::Differs } else { p.connection },
+                    ..*p
+                });
+                *feed = marked.collect();
+                return Ok(Next::Again);
+            }
             let how = match closed.code {
                 Some(IN_SYNC) => "game over".to_string(),
                 Some(DESYNC) => format!("game over: the worlds differ ({})", closed.reason),
@@ -1314,9 +1362,8 @@ fn play_online(
         if due && let Some((bundle, period)) = session.take() {
             let t0 = Instant::now();
             sim.run(&bundle)?;
-            // The game's present, on a world this client computed or checked:
-            // not one behind, nor a joiner's image its replay still checks.
-            if session.live() && !session.unchecked() {
+            // The game's present: not a world behind it.
+            if session.live() {
                 autosave.tick(sim);
             }
             if session.live() {
@@ -1329,6 +1376,9 @@ fn play_online(
                 if session.connected() {
                     show.online(format!("catching up, {} ticks behind", session.behind()));
                 }
+            }
+            if session.live() && show.note.take().is_some() {
+                eprintln!("network game: at the game's present again, tick {}", sim.world.tick);
             }
             if let Some(seat) = joined.filter(|_| session.live() && sim.world.tick.is_multiple_of(15)) {
                 show.online(format!("{seat}, {}", network(&session, late)));

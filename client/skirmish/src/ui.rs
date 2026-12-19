@@ -206,6 +206,7 @@ fn player_light(p: &Player) -> (&'static str, Vec<String>) {
         Connection::Lost => ("red", format!("Connection lost {quiet} s ago")),
         Connection::Waiting => ("red", "Not here yet".into()),
         Connection::Left => ("red", "Left the game".into()),
+        Connection::Differs if p.you => ("red", "Out of sync with the game: joining again".into()),
         Connection::Differs => ("red", "Error: its game differs from the others'".into()),
     };
     let mut lines = vec![what];

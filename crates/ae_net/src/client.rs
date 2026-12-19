@@ -14,7 +14,7 @@
 use crate::playout::Playout;
 use crate::quic::{Event, Id, Link};
 use crate::repeat::{Inbox, Outbox, REPEAT_EVERY, encoded};
-use crate::snapshot::{Audit, Donor, Image, Incoming};
+use crate::snapshot::{Donor, Image, Incoming};
 use crate::{Emulator, Input, Invite, LEFT, Packet, Seat, State, Status};
 use ae_replay::{Checkpoint, Header};
 use ae_sim::input::{Command, TickBundle};
@@ -45,23 +45,15 @@ const DIGESTS_KEPT: u64 = 1800;
 /// Time between two reports of how this client does.
 const REPORT_EVERY: Duration = Duration::from_secs(1);
 
-/// A world whose next bundle has been due for this long runs late: a join's
-/// replay waits until it does not.
-const LATE: Duration = Duration::from_millis(50);
-
-/// An image's chunks come many a second: this long after the last one the
-/// transfer has stalled, and the command log runs again.
-const CHUNK_STALL: Duration = Duration::from_secs(1);
-
-/// After the game's last tick a join's replay gets this long to catch up:
-/// one a few ticks short still replaces the image's world. Past it the game
-/// ends on the image's world, as every checkpoint since the join was
-/// reported; everyone's end waits for this client's last digest, so the
-/// time is short.
-const REPLAY_GRACE: Duration = Duration::from_secs(1);
+/// A client that was promised an image runs no tick until it has it, or is
+/// told that none comes: the relay answers every promise. Should it not,
+/// the client gives the image up this long after the promise with no chunk,
+/// or this long after the last chunk, and runs the command log.
+const IMAGE_FIRST: Duration = Duration::from_secs(120);
+const IMAGE_NEXT: Duration = Duration::from_secs(45);
 
 /// How a game ended for this client: the code it was closed with
-/// ([`crate::IN_SYNC`], [`crate::DESYNC`], [`crate::REFUSED`],
+/// ([`crate::IN_SYNC`], [`crate::DESYNC`], [`crate::DIFFERS`], [`crate::REFUSED`],
 /// [`crate::REPLACED`], [`crate::REMATCH`]; none if the connection was lost), and why.
 #[derive(Clone, Debug)]
 pub struct Closed {
@@ -76,13 +68,10 @@ pub struct Session {
     /// The game begins at this tick, from the relay's image: no bundle
     /// before it exists.
     resumed: Option<u64>,
-    audit: Option<Audit>,
-    /// Ticks a second the join's replay runs at most (tests).
-    replay_hz: Option<f64>,
-    /// Since when the game is over and the replay still runs.
-    over: Option<Instant>,
-    /// The game ended on a player's image: the replay was dropped.
-    unreplaced: bool,
+    /// The world began from a player's image, and whether it has reached
+    /// the game's present since.
+    imaged: bool,
+    image_live: bool,
     /// When this client connected, when the image's first chunk came, and
     /// how long the whole image took: from being promised, and from its
     /// first chunk.
@@ -149,10 +138,8 @@ impl Session {
             donor: Donor::default(),
             pending: None,
             resumed: None,
-            audit: None,
-            replay_hz: None,
-            over: None,
-            unreplaced: false,
+            imaged: false,
+            image_live: false,
             began: Instant::now(),
             first_chunk: None,
             last_chunk: None,
@@ -234,13 +221,7 @@ impl Session {
                 Event::Packet(Packet::SnapshotRequest(request))
                     if self.snapshots && matches!(self.seat, Some(Seat::Player(_))) =>
                 {
-                    // A world that is itself a player's image, not yet
-                    // replaced by this client's replay, is not handed on.
-                    let reply = match self.audit {
-                        Some(_) => Some(Packet::SnapshotUnavailable(request)),
-                        None => self.donor.request(request),
-                    };
-                    if let Some(reply) = reply {
+                    if let Some(reply) = self.donor.request(request) {
                         self.link.send(self.id, &reply)?;
                     }
                 }
@@ -454,17 +435,12 @@ impl Session {
         self.closed.as_ref()
     }
 
-    /// Whether the next tick's bundle is here.
+    /// Whether the next tick's bundle is here, and the world is to run it.
+    /// A world that was promised an image runs no tick while it waits: it
+    /// begins from the image or from the command log, never from both, so
+    /// the world an image replaces is one at tick 0, with nothing in it.
     pub fn ready(&self) -> bool {
-        // A slow donor must not block catch-up. After a short head start
-        // race the local command log against the outstanding transfer, but
-        // not while the image arrives: a tick of a large world keeps the
-        // caller from the connection for long enough to stall the stream
-        // (30 s for 16 MB, measured, against 1.5 s with the ticks held).
-        let racing = |since: Instant| {
-            since.elapsed() >= Duration::from_secs(2) && self.last_chunk.is_none_or(|t| t.elapsed() >= CHUNK_STALL)
-        };
-        self.pending.is_none_or(racing) && self.seat.is_some() && self.bundles.contains_key(&self.tick)
+        self.pending.is_none() && self.seat.is_some() && self.bundles.contains_key(&self.tick)
     }
 
     /// Whether it is here and its time to be shown has come (a client that
@@ -487,18 +463,15 @@ impl Session {
             return None;
         }
         let bundle = self.bundles.remove(&self.tick)?;
-        if let Some(audit) = &self.audit {
-            audit.push(bundle.clone());
-        }
         self.running = Some(Instant::now());
         self.tick += 1;
         let playout = self.playout.as_mut().filter(|_| bundle.tick >= self.live_from);
         let period = playout.map_or(Duration::ZERO, Playout::ran);
         if !self.caught_up && self.joined && self.tick >= self.live_from && self.behind() <= CAUGHT_UP {
             self.caught_up = true;
-            if self.audit.is_some() {
+            if self.imaged && !std::mem::replace(&mut self.image_live, true) {
                 eprintln!(
-                    "snapshot reached live play at tick {} during command replay, {:.1} s after connecting",
+                    "snapshot reached live play at tick {}, {:.1} s after connecting",
                     self.tick,
                     self.began.elapsed().as_secs_f64()
                 );
@@ -539,8 +512,7 @@ impl Session {
     /// not reported yet. The last tick is one; the end may be known only
     /// after it.
     pub fn wants_digest(&self) -> bool {
-        !(self.end == Some(self.tick) && self.audit.is_some())
-            && self.tick > self.reported
+        self.tick > self.reported
             && (self.tick.is_multiple_of(self.header.checkpoint_every.max(1)) || self.end == Some(self.tick))
     }
 
@@ -640,17 +612,10 @@ impl Session {
         self.snapshots = true;
     }
 
-    /// Whether the world is a player's image that this client's own replay
-    /// of the bundles has not replaced: the replay still runs, or the game
-    /// ended before it caught up.
-    pub fn unchecked(&self) -> bool {
-        self.audit.is_some() || self.unreplaced
-    }
-
-    /// Hold a join's replay to `hz` ticks a second (tests: a replay that
-    /// cannot catch up before the game ends).
-    pub fn limit_replay(&mut self, hz: f64) {
-        self.replay_hz = Some(hz);
+    /// Whether the world began from a player's image and not from this
+    /// client's own run of every bundle.
+    pub fn from_image(&self) -> bool {
+        self.imaged
     }
 
     /// Called after polling, before taking a bundle. Return true when the
@@ -660,45 +625,21 @@ impl Session {
         rt: &mut ae_sim::runtime::Runtime,
         w: &mut ae_sim::runtime::World,
     ) -> Result<bool> {
-        if let Some(audit) = self.audit.take_if(|a| a.ready(self.tick)) {
-            let (t0, held) = (Instant::now(), audit.held());
-            rt.adopt_replay(w, audit.finish()?)?;
-            eprintln!(
-                "adopted local command replay at tick {} (the swap took {:.1} ms on the sim thread, {:.1} s after connecting; the replay waited {held:.1} s for the game's world)",
-                w.tick,
-                t0.elapsed().as_secs_f64() * 1e3,
-                self.began.elapsed().as_secs_f64()
-            );
-            return Ok(true);
-        }
-        // The game's world comes first: the replay runs on what it leaves.
-        if let Some(audit) = &self.audit {
-            let late = (self.bundles.contains_key(&self.tick))
-                .then(|| self.playout.as_ref().and_then(|p| p.due(self.tick)))
-                .flatten()
-                .is_some_and(|due| due.elapsed() > LATE);
-            audit.hold(!self.caught_up || late);
-        }
-        // The game is over and the replay is not: it has a while, then the
-        // game ends as it was played, on the image's world.
-        if self.end == Some(self.tick)
-            && self.over.get_or_insert_with(Instant::now).elapsed() >= REPLAY_GRACE
-            && let Some(audit) = self.audit.take()
+        if let Some(promised) = self
+            .pending
+            .filter(|_| self.offered.is_none() && self.resumed.is_none())
         {
-            eprintln!(
-                "the game ended at tick {} on the snapshot's world: the local command replay was at tick {} and had waited {:.1} s for the game's world",
-                self.tick,
-                audit.progress(),
-                audit.held()
-            );
-            audit.cancel();
-            self.unreplaced = true;
-        }
-        if self.pending.is_some() && self.live() {
-            self.pending = None;
-            self.offered = None;
-            self.incoming = Incoming::default();
-            self.link.send(self.id, &Packet::SnapshotCancel(0))?;
+            let quiet = match self.last_chunk {
+                Some(chunk) => chunk.elapsed() >= IMAGE_NEXT,
+                None => promised.elapsed() >= IMAGE_FIRST,
+            };
+            if quiet {
+                eprintln!("the image promised did not come: running the command log");
+                self.pending = None;
+                self.last_chunk = None;
+                self.incoming = Incoming::default();
+                self.link.send(self.id, &Packet::SnapshotCancel(0))?;
+            }
         }
         let Some(image) = self.offered.take() else {
             return Ok(false);
@@ -718,8 +659,7 @@ impl Session {
         };
         let t0 = Instant::now();
         if let Some(at) = self.resumed.take() {
-            // The game's first world: there is no log to fall back to, and
-            // none to check the image with.
+            // The game's first world: there is no log to fall back to.
             if image.tick != at || self.tick >= at {
                 bail!("the relay's save is of tick {}, not {at}", image.tick);
             }
@@ -742,14 +682,12 @@ impl Session {
         if image.tick <= self.tick || self.bundles.range(..image.tick).count() as u64 != image.tick - self.tick {
             return Ok(false);
         }
-        match rt.stage_join(w, &image.bytes) {
-            Ok(original) => {
-                let audit = Audit::start(original, image.tick, image.digest, self.replay_hz)?;
-                let future = self.bundles.split_off(&image.tick);
-                for (_, bundle) in std::mem::replace(&mut self.bundles, future) {
-                    audit.push(bundle);
-                }
-                self.audit = Some(audit);
+        // All or nothing: a rejected image leaves the world at tick 0, to
+        // run the bundles from there. They are all here.
+        match rt.join_snapshot(w, &image.bytes) {
+            Ok(()) => {
+                self.bundles = self.bundles.split_off(&image.tick);
+                self.imaged = true;
                 self.tick = w.tick;
                 self.live_from = self.live_from.max(w.tick);
                 self.inbox = Inbox::default();
@@ -783,13 +721,5 @@ impl Session {
             self.link.send(self.id, &packet)?;
         }
         Ok(())
-    }
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        if let Some(audit) = self.audit.take() {
-            audit.cancel();
-        }
     }
 }

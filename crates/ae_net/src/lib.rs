@@ -91,6 +91,11 @@ pub const LEFT: u32 = 4;
 /// Why the relay closes one: the players began another game, to join with a
 /// new world.
 pub const REMATCH: u32 = 5;
+/// Why the relay closes one: this client's world differs from the game's,
+/// which goes on, whatever made it differ. The client tells its player and
+/// comes again with a new world; how it enters (a player's image, the
+/// bundles from tick 0, or not at all) is the relay's choice.
+pub const DIFFERS: u32 = 6;
 
 /// One player's way into a game: printed by the relay, given to the client.
 /// Whoever has it plays as that player.

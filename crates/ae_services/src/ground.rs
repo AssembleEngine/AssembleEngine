@@ -227,7 +227,6 @@ pub struct Ground {
     cells: (i32, i32),
     out: Option<Arc<GroundOut>>,
     handoff: Handoff,
-    replaying: bool,
 }
 
 impl Ground {
@@ -248,7 +247,6 @@ impl Ground {
             cells,
             out,
             handoff,
-            replaying: false,
         }
     }
 }
@@ -270,9 +268,6 @@ impl HostSystem for Ground {
         *self.store.lock().unwrap() = GroundStore::new(Arc::new(version));
         shared.insert(std::any::TypeId::of::<WorldGround>(), self.shared.clone());
         Ok(())
-    }
-    fn replaying(&mut self, active: bool) {
-        self.replaying = active;
     }
     fn restored(&self) {
         if let Some(out) = &self.out {
@@ -314,7 +309,7 @@ impl HostSystem for Ground {
         *handoff = Some((patch, Arc::clone(&commit.version)));
         // A cost-only patch leaves the ground's version as it was: nothing
         // to publish.
-        if let Some(out) = self.out.as_ref().filter(|_| changed && !self.replaying) {
+        if let Some(out) = self.out.as_ref().filter(|_| changed) {
             out.publish(commit);
         }
         Ok(())

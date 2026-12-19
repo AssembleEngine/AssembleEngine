@@ -15,6 +15,9 @@
 //!   at once.
 //! * The HUD's list of players says how both do: their round trips and
 //!   loads, the window's own outage, and a bot that is gone without a word.
+//! * A window whose world differs from the players' is sent away alone: it
+//!   says so, begins again with a new world, which the relay lets start
+//!   from a player's image, and sees the game through.
 
 use crate::sim::{Online, PlayersFeed, SPECTATOR, SimOptions, SimSpeed, SimThread, UiInput, UiQueue, UiViewFeed};
 use ae_render::terrain::view::VisionFeed;
@@ -79,7 +82,13 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
 
 /// The relay's child, its address, its invites and the rest of what it says.
 fn relay(ticks: Option<&str>) -> (Child, String, Vec<String>, std::thread::JoinHandle<String>) {
+    relay_with(ticks, &[])
+}
+
+/// [`relay`] with more options.
+fn relay_with(ticks: Option<&str>, more: &[&str]) -> (Child, String, Vec<String>, std::thread::JoinHandle<String>) {
     let mut relay = built("ae-relay");
+    relay.args(more);
     relay.args([
         "--players",
         "2",
@@ -155,9 +164,20 @@ impl Window {
 }
 
 fn window(addr: &str, invite: &str, units: u32, outage: Option<(Duration, Duration)>) -> Window {
+    window_with(addr, invite, units, outage, false)
+}
+
+/// [`window`], taking a player's image of the world if `trust_images`.
+fn window_with(
+    addr: &str,
+    invite: &str,
+    units: u32,
+    outage: Option<(Duration, Duration)>,
+    trust_images: bool,
+) -> Window {
     let players = PlayersFeed::default();
     let online = Online {
-        trust_images: false,
+        trust_images,
         relay: addr.parse().unwrap(),
         invite: invite.parse().unwrap(),
         packages: Vec::new(),
@@ -401,4 +421,81 @@ fn a_rematch_is_a_new_game_for_everyone() {
     until("its first ticks", || (1..60).contains(&tick(&w)) || failed(&w));
     assert_eq!(left(&w).outbox_len(), 0, "nothing of the last match");
     w.thread.stop().expect("the sim thread");
+}
+
+/// Both players' worlds get the same fault, so the window's (a spectator's,
+/// which has no say) is the one that differs: the relay sends it away, and
+/// the game goes on. The window says so, builds a new world and joins
+/// again.
+/// * A world that ran every tick itself comes again from a player's image,
+///   and is in step from there to the end.
+/// * A world that began from an image comes again by the bundles; here that
+///   one differs too, and the relay, which lets no seat in again in this
+///   game (`--rejoins 0`), refuses it: the window says that, and its sim
+///   thread ends without an error.
+#[test]
+fn a_window_out_of_sync_joins_again() {
+    let _one = crate::ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    let tick = |w: &Window| w.view.lock().unwrap().map_or(0, |v| v.tick);
+    let failed = |w: &Window| w.thread.stats().failed;
+    let says = |w: &Window, what: &str| w.thread.stats().online.is_some_and(|s| s.contains(what));
+    let marked = |w: &Window| {
+        let me = w.players.lock().unwrap().iter().find(|p| p.you).cloned();
+        me.map(|p| p.connection) == Some(Connection::Differs)
+    };
+    let fault = ["--trust-images", "--inject", "70:Position.x:5"];
+
+    let (mut child, addr, invites, log) = relay(Some("300"));
+    // There from the first tick: its world runs every bundle itself.
+    let w = window_with(&addr, &invites[2], FEW, None, true);
+    until("the window's seat", || says(&w, "waiting for the others") || failed(&w));
+    let mut others = [0, 1].map(|seat| bot(&addr, &invites[seat], FEW, &fault));
+    until("being sent away", || says(&w, "out of sync at tick") || failed(&w));
+    assert!(marked(&w), "the HUD marks this player");
+    until("a new world", || w.link.take_restart() || failed(&w));
+    attach(&w.link);
+    until("the note of it", || says(&w, "was out of sync at tick") || failed(&w));
+    until("the game's present", || tick(&w) >= 240 || failed(&w));
+    let over = || w.thread.stats().online.is_some_and(|s| s.starts_with("game over"));
+    until("the end", || over() || failed(&w));
+    let stats = w.thread.stop().expect("the sim thread");
+    assert_eq!(
+        stats.online.as_deref(),
+        Some("game over"),
+        "the note went with the catching up"
+    );
+    let ok = child.wait().unwrap().success();
+    let others_ok = others.each_mut().map(|o| o.wait().unwrap().success());
+    let said = log.join().unwrap();
+    assert!(ok && others_ok == [true; 2], "{others_ok:?} {said}");
+    assert!(
+        said.contains("spectator 0 came with a world that differs at tick 90")
+            && said.contains("spectator 0 comes again after its world differed (1 times): by a player's image")
+            && said.contains("handed the image of tick ")
+            && said.matches("came with a world that differs").count() == 1
+            && !said.contains("DESYNC"),
+        "{said}"
+    );
+
+    let (mut child, addr, invites, log) = relay_with(Some("300"), &["--rejoins", "0"]);
+    let mut others = [0, 1].map(|seat| bot(&addr, &invites[seat], FEW, &fault));
+    // Late: its world begins from a player's image, of before the fault.
+    let w = window_with(&addr, &invites[2], FEW, None, true);
+    until("being sent away", || says(&w, "out of sync at tick") || failed(&w));
+    until("the relay's refusal", || says(&w, "out of the game: ") || failed(&w));
+    let stats = w.thread.stop().expect("the sim thread ends without an error");
+    assert!(
+        stats
+            .online
+            .is_some_and(|s| s.contains("world differed from the game's 1 times")),
+        "what the relay said"
+    );
+    let ok = child.wait().unwrap().success();
+    let others_ok = others.each_mut().map(|o| o.wait().unwrap().success());
+    let said = log.join().unwrap();
+    assert!(ok && others_ok == [true; 2], "{others_ok:?} {said}");
+    assert!(
+        said.contains("handed the image of tick ") && said.contains("refused a connection: this seat's world differed"),
+        "{said}"
+    );
 }

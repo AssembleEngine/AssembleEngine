@@ -12,10 +12,14 @@
 //! network on what this client sends, and `--outage` cuts it off both ways for
 //! a while. A lost connection is made again, and a client started again with
 //! the same invite catches up from tick 0 (`ae_net::client`), or with
-//! `--trust-images` from a player's image of the world while its own replay
-//! of the bundles checks it. `--save FILE` writes the world as the game
-//! ended. `--inject TICK:Component.field:ROW`
-//! makes this client diverge (the relay must notice). With `--script bot`
+//! `--trust-images` begins from a player's image of the world. If the relay
+//! sends it away because its world differs from the game's, whatever made
+//! it differ, it says so and joins again with a new world: by a player's
+//! image or by the bundles from tick 0, as the relay chooses, until the
+//! relay refuses it. `--save FILE` writes
+//! the world as the game ended. `--inject TICK:Component.field:ROW`
+//! makes this client diverge (the relay must notice; the world it joins
+//! again with gets no fault). With `--script bot`
 //! (the skirmish game) player P is allyteam P's bot of
 //! `ae_bot::SkirmishBot::pair` instead, sending what it decides the same way.
 //!
@@ -26,7 +30,7 @@ use super::replay::orders;
 use super::setup::Setup;
 use super::{Opts, Script};
 use ae_net::client::Session;
-use ae_net::{DESYNC, Emulator, IN_SYNC, Invite, REMATCH, Seat, State};
+use ae_net::{DESYNC, DIFFERS, Emulator, IN_SYNC, Invite, REMATCH, Seat, State};
 use ae_sim::input::Command;
 use anyhow::{Context, Result, bail};
 use std::net::SocketAddr;
@@ -42,15 +46,30 @@ pub fn run(o: &Opts, relay: &str, invite: &str) -> Result<bool> {
     let params = o.params();
     let h = setup.header(params, o.checkpoint_every.max(1))?;
     let mut outage = o.outage;
+    let mut again = false;
     loop {
-        if let Some(in_sync) = play(o, &setup, relay, invite, h.clone(), outage.take())? {
-            return Ok(in_sync);
+        match play(o, &setup, relay, invite, h.clone(), outage.take(), again)? {
+            Played::Over(in_sync) => return Ok(in_sync),
+            Played::Rematch => again = false,
+            Played::Again => again = true,
         }
     }
 }
 
-/// One game, with a world of its own: whether it ended in sync, or `None` if
-/// the players began another.
+/// How a world's part in a game ended.
+enum Played {
+    /// The game is over: whether it ended in sync.
+    Over(bool),
+    /// The players began another.
+    Rematch,
+    /// The relay sent this client away, its world differing from the
+    /// game's: the same game again, with a new world.
+    Again,
+}
+
+/// One game, with a world of its own. `again`: the relay sent the world
+/// before this one away. How this one comes to the game's present, by a
+/// player's image or by every bundle, is the relay's choice.
 fn play(
     o: &Opts,
     setup: &Setup,
@@ -58,7 +77,8 @@ fn play(
     invite: Invite,
     h: ae_replay::Header,
     outage: Option<(Duration, Duration)>,
-) -> Result<Option<bool>> {
+    again: bool,
+) -> Result<Played> {
     let params = o.params();
     let workers = o.workers[0];
     let mut rt = setup.runtime(workers, o.range_rows)?;
@@ -68,9 +88,6 @@ fn play(
     let mut session = Session::connect(relay, invite, h, net)?;
     if o.trust_images {
         session.trust_images();
-    }
-    if let Some(hz) = o.join_replay_hz {
-        session.limit_replay(hz);
     }
     if let Some((after, length)) = outage {
         session.cut(after, length);
@@ -139,7 +156,8 @@ fn play(
             };
             sent_orders += mine.len();
             session.order(mine)?;
-            if let Some(fault) = &o.inject
+            // The fault stands for what went wrong with the first world.
+            if let Some(fault) = o.inject.as_ref().filter(|_| !again)
                 && let Some(e) = fault.apply(&rt, &mut world)?
             {
                 eprintln!(
@@ -164,18 +182,26 @@ fn play(
     };
     if closed.code == Some(REMATCH) {
         println!("rematch: the game ended at tick {}", world.tick);
-        return Ok(None);
+        return Ok(Played::Rematch);
+    }
+    if closed.code == Some(DIFFERS) && session.seat().is_some() {
+        eprintln!(
+            "out of sync: sent away at tick {} ({}{}); joining again with a new world",
+            world.tick,
+            closed.reason,
+            if session.from_image() {
+                ", in a world that began from a player's image"
+            } else {
+                ""
+            }
+        );
+        return Ok(Played::Again);
     }
     let (Some(seat), Some(IN_SYNC | DESYNC)) = (session.seat(), closed.code) else {
         bail!("no game with the relay at {relay}: {}", closed.reason);
     };
-    match &o.save {
-        // As the client's autosave: only a world this client computed.
-        Some(path) if session.unchecked() => {
-            eprintln!("{path} not written: the world is a player's image that this client's replay never replaced")
-        }
-        Some(path) => ae_sim::runtime::snapshot::write_file(path, &rt.snapshot(&world)?)?,
-        None => {}
+    if let Some(path) = &o.save {
+        ae_sim::runtime::snapshot::write_file(path, &rt.snapshot(&world)?)?;
     }
     let digest = rt.digest(&world)?;
     println!(
@@ -192,5 +218,5 @@ fn play(
             (_, n) => format!("; reconnected {n} times"),
         }
     );
-    Ok(Some(closed.code == Some(IN_SYNC)))
+    Ok(Played::Over(closed.code == Some(IN_SYNC)))
 }

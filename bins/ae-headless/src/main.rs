@@ -116,8 +116,6 @@ struct Opts {
     /// `--trust-images`: take a world image from the relay, and give this
     /// player's to those who join.
     trust_images: bool,
-    /// `--join-replay-hz N`: hold a join's replay to N ticks a second (tests).
-    join_replay_hz: Option<f64>,
     record: Option<String>,
     replay: Option<String>,
     verify: bool,
@@ -167,7 +165,6 @@ fn parse() -> Result<Opts> {
         save: None,
         load: None,
         trust_images: false,
-        join_replay_hz: None,
         record: None,
         replay: None,
         verify: false,
@@ -230,7 +227,6 @@ fn parse() -> Result<Opts> {
             "--verify" => o.verify = true,
             "--bisect" => o.bisect = true,
             "--trust-images" => o.trust_images = true,
-            "--join-replay-hz" => o.join_replay_hz = Some(value()?.parse()?),
             "--connect" => o.connect = Some(value()?),
             "--content" => o.content.push(value()?),
             "--package" => o.packages.push(value()?),

@@ -178,49 +178,6 @@ impl Body {
         out[8..PREFIX].copy_from_slice(&checksum.to_le_bytes());
         Ok(out)
     }
-
-    /// A replay delta stores the full front and the XOR of occupied memory
-    /// against one independent keyframe. Keep the full frame if smaller.
-    fn relative(mut self, base: &Anchor) -> Result<Vec<u8>> {
-        use std::io::{Read, Write};
-        let full = self.encode()?;
-        let mut check = xxhash_rust::xxh3::Xxh3::new();
-        check.update(&self.front);
-        check.update(&self.memory);
-        let (base_memory_at, bytes) = base.image.get().context("base frame still being encoded")?;
-        let (_, compressed) = postcard::take_from_bytes::<Header>(payload(bytes)?)?;
-        let mut source = zstd::stream::Decoder::with_buffer(compressed)?;
-        std::io::copy(&mut source.by_ref().take(*base_memory_at as u64), &mut std::io::sink())?;
-        let mut scratch = [0; 64 << 10];
-        let mut memory = &mut self.memory[..];
-        while !memory.is_empty() {
-            let n = source.read(&mut scratch)?;
-            if n == 0 {
-                break;
-            }
-            xor_memory(memory, &scratch[..n]);
-            let consumed = n.min(memory.len());
-            memory = &mut memory[consumed..];
-        }
-        let mut delta = DIFF.to_vec();
-        delta.resize(PREFIX, 0);
-        delta.extend(postcard::to_allocvec(&(
-            &self.header,
-            base.tick,
-            self.front.len(),
-            check.digest128(),
-        ))?);
-        let mut encoder = zstd::stream::Encoder::new(delta, 1)?;
-        encoder.write_all(&self.front)?;
-        encoder.write_all(&self.memory)?;
-        let mut delta = encoder.finish()?;
-        if delta.len() >= full.len() {
-            return Ok(full);
-        }
-        let checksum = xxh3_128(&delta[PREFIX..]);
-        delta[8..PREFIX].copy_from_slice(&checksum.to_le_bytes());
-        Ok(delta)
-    }
 }
 
 impl Capture {
@@ -264,112 +221,6 @@ impl Capture {
                 .spawn(move || self.encode_timed())?,
         ))
     }
-}
-
-const DIFF: &[u8; 8] = b"AEDIFF\0\x02";
-
-fn xor_memory(bytes: &mut [u8], base: &[u8]) {
-    for (x, y) in bytes.iter_mut().zip(base) {
-        *x ^= *y;
-    }
-}
-
-struct Anchor {
-    tick: u64,
-    /// Where the memory starts in the image's body, and the image: known
-    /// once its thread has encoded the host systems' states.
-    image: std::sync::OnceLock<(usize, Vec<u8>)>,
-}
-
-/// At most seven deltas reference one full frame. Seeking never walks a chain.
-#[derive(Default)]
-pub struct Keyframes {
-    base: Option<Arc<Anchor>>,
-    remaining: u8,
-}
-impl Keyframes {
-    pub fn encode(&mut self, capture: Capture) -> Result<Pending> {
-        let builder = std::thread::Builder::new().name("keyframe".into());
-        if self.remaining > 0
-            && let Some(base) = self.base.clone()
-        {
-            self.remaining -= 1;
-            return Ok(Pending(builder.spawn(move || {
-                let (body, work) = capture.body()?;
-                Ok((body.relative(&base)?, work))
-            })?));
-        }
-        let base = Arc::new(Anchor {
-            tick: capture.header.tick,
-            image: Default::default(),
-        });
-        let job = builder.spawn({
-            let base = Arc::clone(&base);
-            move || {
-                let (body, work) = capture.body()?;
-                let bytes = body.encode()?;
-                base.image.get_or_init(|| (body.front.len(), bytes.clone()));
-                Ok((bytes, work))
-            }
-        })?;
-        self.base = Some(base);
-        self.remaining = 7;
-        Ok(Pending(job))
-    }
-}
-
-type DeltaHeader = (Header, u64, usize, u128);
-fn diff_parts(bytes: &[u8]) -> Result<(DeltaHeader, &[u8])> {
-    ensure!(
-        (PREFIX..=MAX_BYTES).contains(&bytes.len()) && bytes.starts_with(DIFF),
-        "invalid delta"
-    );
-    ensure!(
-        xxh3_128(&bytes[PREFIX..]).to_le_bytes() == bytes[8..PREFIX],
-        "damaged delta"
-    );
-    Ok(postcard::take_from_bytes(&bytes[PREFIX..])?)
-}
-
-/// A hint for indexing a replay file without reading entire frames.
-/// Always check frame_header on the complete record before use.
-pub fn frame_hint(prefix: &[u8]) -> Option<Header> {
-    if !prefix.starts_with(MAGIC) && !prefix.starts_with(DIFF) {
-        return None;
-    }
-    Some(postcard::take_from_bytes(prefix.get(PREFIX..)?).ok()?.0)
-}
-
-/// Read the frame and its optional base tick without decompressing either.
-pub fn frame_header(bytes: &[u8]) -> Result<(Header, Option<u64>)> {
-    if !bytes.starts_with(DIFF) {
-        return Ok((Header::read(bytes)?, None));
-    }
-    let ((h, t, _, _), _) = diff_parts(bytes)?;
-    ensure!(t < h.tick, "invalid base tick");
-    Ok((h, Some(t)))
-}
-
-/// Reconstruct a standalone image from a replay delta and its full base.
-pub fn expand_frame(delta: &[u8], base: &[u8]) -> Result<Vec<u8>> {
-    let ((h, t, at, check), rest) = diff_parts(delta)?;
-    let (anchor, compressed) = postcard::take_from_bytes::<Header>(payload(base)?)?;
-    ensure!(
-        anchor.tick == t && t < h.tick && anchor.module_hash == h.module_hash && anchor.schema_hash == h.schema_hash,
-        "wrong base frame"
-    );
-    let body = decode_body(compressed)?;
-    let (_, _, memory) = split(&body)?;
-    let mut front = decode_body(rest)?;
-    xor_memory(front.get_mut(at..).context("bad delta offset")?, memory);
-    ensure!(xxh3_128(&front) == check, "delta reconstruction failed");
-    let memory = front.split_off(at);
-    Body {
-        header: h,
-        front,
-        memory,
-    }
-    .encode()
 }
 
 pub struct Pending(std::thread::JoinHandle<Result<(Vec<u8>, Work)>>);
@@ -464,6 +315,29 @@ impl Runtime {
             "unsupported worker layout"
         );
         Ok(())
+    }
+
+    /// A copy of the whole guest memory, for tests that compare worlds byte
+    /// for byte. Between ticks only.
+    pub fn guest_memory(&self) -> Result<Vec<u8>> {
+        guest::read_guest(&self.shared, 0, self.shared.data_size())
+    }
+
+    /// Bytes of pages given back to the pool since the runtime was made
+    /// (each is zeroed then), and the pool's used part with the free runs
+    /// below its top.
+    pub fn pool_freed(&self) -> (usize, usize) {
+        (self.pool.freed_bytes(), self.pool.stats().top)
+    }
+
+    /// Fill guest memory `from..to` with zeros (nothing if `to <= from`).
+    /// Only for bytes the memory has, between ticks.
+    fn zero_guest(&self, from: usize, to: usize) {
+        if to > from {
+            assert!(to <= self.shared.data_size(), "zeroing past the memory's end");
+            // SAFETY: the range is inside the memory, and no guest runs.
+            unsafe { GuestMemory::of(&self.shared).ptr(from as u32).write_bytes(0, to - from) };
+        }
     }
 
     fn script_layout(&self) -> Option<(u32, u32, u32)> {
@@ -627,7 +501,8 @@ impl Runtime {
     /// Host systems are staged together to preserve their shared objects.
     /// Only load trusted images. If a late error (such as a checkpoint mismatch)
     /// occurs after applying the image, restore a known good image or discard
-    /// the runtime. Use join_snapshot for an atomic join from tick zero.
+    /// the runtime. Use join_snapshot for a join that changes nothing if
+    /// the image is rejected.
     pub fn restore(&mut self, w: &mut World, bytes: &[u8]) -> Result<()> {
         self.check_world(w)?;
         let (h, rest) = postcard::take_from_bytes::<Header>(payload(bytes)?)?;
@@ -697,12 +572,22 @@ impl Runtime {
         }
         // The old world must return its pages to the OLD allocator first.
         self.at_boundary = false;
+        // The pool's highest use here: the old world's, and the pages the
+        // empty one above took.
+        let dirty = base + self.pool.stats().top;
         *w = next;
         let mut data = raw;
+        // What the image does not cover reads as zeros, as on a machine that
+        // ran every tick (the pool zeroes the pages it gets back): the pages
+        // this runtime used that the image's world does not.
+        let mut clean = 0;
         for (at, len) in ranges {
+            self.zero_guest(clean, at.min(dirty));
             guest::write_guest(&self.shared, at as u32, &data[..len])?;
             data = &data[len..];
+            clean = at + len;
         }
+        self.zero_guest(clean, dirty);
         // SAFETY: all offsets, alignments, lengths, entity locations and
         // ownership were checked above. Only this empty world uses the pool.
         unsafe {
@@ -741,47 +626,16 @@ impl Runtime {
     }
 }
 
-/// Local state retained while viewing a speculative join. The world must
-/// drop before its backing runtime. Keep the pair together across threads.
-pub struct LocalReplay {
-    world: World,
-    runtime: Runtime,
-}
-
-impl LocalReplay {
-    pub fn advance(&mut self, bundle: &crate::input::TickBundle) -> Result<u64> {
-        ensure!(
-            self.world.tick == bundle.tick,
-            "missing command history at tick {}",
-            self.world.tick
-        );
-        // A pool admits only one tick leader and is shared by worker
-        // count. Using the foreground width here lets a tight replay loop
-        // repeatedly reacquire that lock and starve the network client.
-        // Use half the local width during replay. One worker runs inline.
-        let workers = self.runtime.max_workers().div_ceil(2);
-        self.runtime.tick_with(&mut self.world, workers, bundle)?;
-        Ok(self.world.tick)
-    }
-
-    pub fn digest(&self) -> Result<Digest> {
-        self.runtime.digest(&self.world)
-    }
-}
-
 impl Runtime {
-    /// Join atomically. A rejected remote image must leave a pristine world
-    /// for catch-up from the command log, including after a digest failure.
+    /// Replace the world with an image's, or change nothing. The image is
+    /// restored into a new runtime, which takes this one's place only once
+    /// every check has passed, the digest's included: a rejected image
+    /// leaves the world as it was, to go on from the command log. The world
+    /// may have run ticks already, but none past the image's.
     pub fn join_snapshot(&mut self, w: &mut World, bytes: &[u8]) -> Result<()> {
-        ensure!(w.tick == 0, "join requires a fresh world");
-        self.stage_join(w, bytes).map(drop)
-    }
-
-    /// Retain the original local state for independent command replay.
-    pub fn stage_join(&mut self, w: &mut World, bytes: &[u8]) -> Result<LocalReplay> {
         self.check_world(w)?;
         let header = Header::read(bytes)?;
-        ensure!(header.tick >= w.tick, "snapshot older than local replay");
+        ensure!(header.tick >= w.tick, "snapshot older than the local world");
         ensure!((1..=64).contains(&header.cfg.max_workers), "bad donor capacity");
         let cfg = RuntimeConfig {
             max_workers: self.cfg.max_workers.max(header.cfg.max_workers),
@@ -792,35 +646,9 @@ impl Runtime {
         rt.restore(&mut staged, bytes)?;
         rt.set_channels(self.channels.clone());
         rt.channels.clear();
-        self.set_channels(Default::default());
-        for host in &mut w.hosts {
-            host.replaying(true);
-        }
-        let old = std::mem::replace(w, staged);
-        Ok(LocalReplay {
-            world: old,
-            runtime: std::mem::replace(self, rt),
-        })
-    }
-
-    /// Replace speculative guest state, including bytes outside the digest.
-    pub fn adopt_replay(&mut self, w: &mut World, mut replay: LocalReplay) -> Result<()> {
-        self.check_world(w)?;
-        let LocalReplay { runtime: local, world } = &mut replay;
-        local.check_world(world)?;
-        ensure!(
-            world.tick == w.tick && self.module_hash == local.module_hash && self.digest(w)? == local.digest(world)?,
-            "snapshot diverged from command replay at tick {}",
-            w.tick
-        );
-        local.set_channels(self.channels.clone());
-        local.channels.clear();
-        for host in &mut world.hosts {
-            host.replaying(false);
-            host.restored();
-        }
-        *w = replay.world;
-        *self = replay.runtime;
+        // The old world goes before the runtime whose memory holds it.
+        drop(std::mem::replace(w, staged));
+        *self = rt;
         Ok(())
     }
 }
@@ -886,33 +714,6 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_delta_requires_matching_base() -> Result<()> {
-        let wasm = crate::build::game("sandbox")?;
-        let mut rt = Runtime::new(
-            &wasm,
-            RuntimeConfig {
-                max_workers: 1,
-                memory_pages: 256,
-                ..Default::default()
-            },
-        )?;
-        let mut world = rt.world(128)?;
-        rt.tick(&mut world, 1)?;
-        let mut frames = Keyframes::default();
-        let base = frames.encode(rt.capture(&world)?)?.finish()?;
-        rt.tick(&mut world, 1)?;
-        let digest = rt.digest(&world)?;
-        let delta = frames.encode(rt.capture(&world)?)?.finish()?;
-        assert_eq!(frame_header(&delta)?.1, Some(1));
-        let wrong = rt.snapshot(&world)?;
-        assert!(expand_frame(&delta, &wrong).is_err());
-        rt.tick(&mut world, 1)?;
-        rt.restore(&mut world, &expand_frame(&delta, &base)?)?;
-        assert_eq!(rt.digest(&world)?, digest);
-        Ok(())
-    }
-
-    #[test]
     fn snapshot_one_worker_linear_memory() -> Result<()> {
         let wasm = crate::build::game("alloc")?;
         let cfg = RuntimeConfig {
@@ -948,35 +749,14 @@ mod tests {
         Ok(())
     }
 
+    /// What a join trusts: an image whose producer swapped in another
+    /// world's guest heap passes every check of the join, the digest's too
+    /// (the heap is outside it). It shows when the guest first acts on the
+    /// hidden value: from then on the digests differ from a true world's,
+    /// which is where a network game sends the client away to come again by
+    /// the command log.
     #[test]
-    fn snapshot_replay_advances_while_foreground_leads() -> Result<()> {
-        let runtime = Runtime::new(
-            &crate::build::game("sandbox")?,
-            RuntimeConfig {
-                max_workers: 4,
-                memory_pages: 256,
-                ..Default::default()
-            },
-        )?;
-        let world = runtime.world(32)?;
-        let mut replay = LocalReplay { world, runtime };
-        // Hold the live team's leadership until the replay tick completes.
-        // Return the timeout before joining so a regression cannot deadlock.
-        let (send, recv) = std::sync::mpsc::channel();
-        let (worker, advanced) = ae_threads::shared(4).lead(move |_| {
-            let worker = std::thread::spawn(move || {
-                let result = replay.advance(&crate::input::TickBundle::new(0));
-                let _ = send.send(result);
-            });
-            (worker, recv.recv_timeout(std::time::Duration::from_secs(10)))
-        });
-        worker.join().expect("replay thread");
-        assert_eq!(advanced.context("replay waited for foreground leadership")??, 1);
-        Ok(())
-    }
-
-    #[test]
-    fn snapshot_replay_replaces_hidden_state() -> Result<()> {
+    fn snapshot_forged_hidden_state_shows_in_the_digest() -> Result<()> {
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshot_guest/Cargo.toml");
         let wasm = crate::build::build_guest(&manifest, "ae_sim_tests_snapshot_guest")?;
         let cfg = RuntimeConfig {
@@ -993,16 +773,56 @@ mod tests {
         image.header.params[1] = 123;
         let mut rt = Runtime::new(&wasm, cfg)?;
         let mut world = rt.world_with([0, 123], 1)?;
-        let mut original = rt.stage_join(&mut world, &image.encode()?)?;
-        original.advance(&crate::input::TickBundle::new(0))?;
-        assert_eq!(rt.digest(&world)?, original.digest()?);
-        rt.adopt_replay(&mut world, original)?;
+        rt.join_snapshot(&mut world, &image.encode()?)?;
+        let mut truth = Runtime::new(&wasm, cfg)?;
+        let mut right = truth.world_with([0, 123], 1)?;
+        truth.tick(&mut right, 1)?;
         while world.tick < 13 {
+            assert_eq!(rt.digest(&world)?, truth.digest(&right)?, "tick {}", world.tick);
             rt.tick(&mut world, 1)?;
-            donor.tick(&mut wrong, 1)?;
+            truth.tick(&mut right, 1)?;
         }
-        assert_eq!(rt.rows(&world, "Revealed")?[0].1, (123u64 ^ 0xfeed).to_le_bytes());
-        assert_ne!(rt.digest(&world)?, donor.digest(&wrong)?);
+        assert_eq!(rt.rows(&world, "Revealed")?[0].1, (456u64 ^ 0xfeed).to_le_bytes());
+        assert_ne!(rt.digest(&world)?, truth.digest(&right)?);
+        Ok(())
+    }
+
+    /// A join changes nothing when the image is rejected, also in a world
+    /// that ran ticks before it came, and takes one from a later tick.
+    #[test]
+    fn snapshot_join_is_all_or_nothing() -> Result<()> {
+        let wasm = crate::build::game("sandbox")?;
+        let cfg = RuntimeConfig {
+            max_workers: 2,
+            memory_pages: 256,
+            ..Default::default()
+        };
+        let mut donor = Runtime::new(&wasm, cfg)?;
+        let mut theirs = donor.world(32)?;
+        let mut rt = Runtime::new(&wasm, cfg)?;
+        let mut world = rt.world(32)?;
+        for tick in 0..9 {
+            donor.tick(&mut theirs, 2)?;
+            if tick < 3 {
+                rt.tick(&mut world, 2)?;
+            }
+        }
+        let image = donor.snapshot(&theirs)?;
+        let before = rt.digest(&world)?;
+        let mut cut = image.clone();
+        let last = cut.len() - 1;
+        cut[last] ^= 1;
+        assert!(rt.join_snapshot(&mut world, &cut).is_err());
+        assert_eq!((world.tick, rt.digest(&world)?), (3, before));
+        rt.join_snapshot(&mut world, &image)?;
+        assert_eq!((world.tick, rt.digest(&world)?), (9, donor.digest(&theirs)?));
+        rt.tick(&mut world, 2)?;
+        donor.tick(&mut theirs, 2)?;
+        assert_eq!(rt.digest(&world)?, donor.digest(&theirs)?);
+        // An image of the world's past is refused.
+        let old = image;
+        assert!(rt.join_snapshot(&mut world, &old).is_err());
+        assert_eq!(world.tick, 10);
         Ok(())
     }
 

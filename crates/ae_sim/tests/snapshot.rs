@@ -91,6 +91,78 @@ fn snapshot_expand_rewind_and_reuse() -> Result<()> {
     Ok(())
 }
 
+/// The first byte at which two guest memories differ, the shorter one read
+/// as zeros past its end.
+fn first_difference(a: &[u8], b: &[u8]) -> Option<usize> {
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    (short.iter().zip(long).position(|(x, y)| x != y)).or_else(|| {
+        long[short.len()..]
+            .iter()
+            .position(|x| *x != 0)
+            .map(|at| short.len() + at)
+    })
+}
+
+/// A restored world's memory is the original's, byte for byte, pages nobody
+/// owns included, and stays so: on a new runtime and on one that ran
+/// further before. One worker a side, so that the layout follows from the
+/// ticks alone.
+#[test]
+fn snapshot_memory_equals_the_original() -> Result<()> {
+    for (game, params) in [
+        ("alloc", [128, 0]),
+        ("coro", [256 | (1 << 34), 0]),
+        ("sandbox", [256 | (60000 << 32), 0]),
+        // Frees four megabytes every eight ticks, and reads them afterwards.
+        ("snapshot", [0, 7]),
+    ] {
+        let wasm = if game == "snapshot" {
+            guest(game)?
+        } else {
+            build::game(game)?
+        };
+        let (mut rt, mut w) = pair(&wasm, params, 1)?;
+        let (mut new, mut n) = pair(&wasm, params, 1)?;
+        let (mut used, mut u) = pair(&wasm, params, 1)?;
+        // Tick 27: between the guest's free at tick 26 and its read at 28.
+        for tick in 0..50 {
+            if tick < 27 {
+                rt.tick(&mut w, 1)?;
+            }
+            used.tick(&mut u, 1)?;
+        }
+        let image = rt.snapshot(&w)?;
+        new.restore(&mut n, &image)?;
+        used.restore(&mut u, &image)?;
+        for tick in 27..=60 {
+            let original = rt.guest_memory()?;
+            for (name, other) in [("new", &new), ("used", &used)] {
+                let at = first_difference(&original, &other.guest_memory()?);
+                assert_eq!(at, None, "{game}: the {name} runtime's memory differs at tick {tick}");
+            }
+            rt.tick(&mut w, 1)?;
+            new.tick(&mut n, 1)?;
+            used.tick(&mut u, 1)?;
+        }
+        if game == "snapshot" {
+            assert!(
+                rt.pool_freed().0 >= 8 << 20,
+                "the guest's blocks came back to the pool: {:?}",
+                rt.pool_freed()
+            );
+            for (name, (other, world)) in [("original", (&rt, &w)), ("new", (&new, &n)), ("used", (&used, &u))] {
+                let rows = other.rows(world, "Stale")?;
+                assert_eq!(rows.len(), 8, "{name}");
+                assert!(
+                    rows.iter().all(|(_, word)| word == &[0; 8]),
+                    "{name}: a freed page read as zeros"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn snapshot_one_worker_exact_and_chain() -> Result<()> {
     let wasm = build::game("alloc")?;

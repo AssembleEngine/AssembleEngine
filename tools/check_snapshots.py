@@ -33,19 +33,8 @@ def check_files(root):
     replay = root / "game.aerep"
     run("--ticks", "4", "--save", save)
     assert digest(run("--load", save, "--ticks", "8")) == digest(run("--ticks", "12"))
-    run("--ticks", "33", "--checkpoint-every", "3", "--snapshot-every", "12", "--record", replay)
+    run("--ticks", "33", "--checkpoint-every", "3", "--record", replay)
     assert "11 checkpoints match" in run("--replay", replay, "--verify")
-    assert "3 checkpoints match" in run("--replay", replay, "--seek", "24", "--verify")
-    data = bytearray(replay.read_bytes())
-    assert b"AEDIFF" in data
-    broken = data.copy()
-    broken[broken.index(b"AEDIFF") + 32] ^= 8
-    replay.write_bytes(broken)
-    assert "3 checkpoints match" in run("--replay", replay, "--seek", "24", "--verify")
-    data[data.index(b"AESNAP") + 32] ^= 8
-    replay.write_bytes(data)
-    assert "6 checkpoints match" in run("--replay", replay, "--seek", "15", "--verify")
-    assert "3 checkpoints match" in run("--replay", replay, "--seek", "24", "--verify")
 
 
 def wait_for_checkpoint(path, tick, processes):
@@ -154,8 +143,8 @@ class Game:
 
 
 def check_rejoin(root):
-    """Player zero's client dies and a new one takes its seat: player one
-    gives the image, and the new client's own replay replaces it."""
+    """Player zero's client dies and a new one takes its seat, from player
+    one's image of the world."""
     end = 400
     game = Game(root, "rejoin", "--players", "2", "--ticks", str(end))
     try:
@@ -173,33 +162,109 @@ def check_rejoin(root):
         game.stop()
     relay, again = game.log("relay"), game.log("again")
     assert re.search(r"received join snapshot at tick \d+ \(\d+ bytes\) from player 1", relay), relay[-1500:]
-    assert "joined from snapshot" in again and "adopted local command replay" in again, again[-1500:]
+    assert "joined from snapshot" in again and "sent away" not in again, again[-1500:]
     assert f"{end} ticks," in again and game.final("again") == game.final("one")
     assert "in sync" in relay and "final digests agree" in relay and "INCOMPLETE" not in relay, relay[-1500:]
 
 
-def check_unfinished(root):
-    """A player joins again and its replay, held to five ticks a second,
-    cannot catch up: the game ends on the image's world, and says so."""
-    end = 300
-    game = Game(root, "unfinished", "--players", "2", "--ticks", str(end))
+def check_image_gone_wrong(root):
+    """A player joins again from an image, and its world goes wrong later (a
+    fault injected at tick 200): the relay sends that client away, the other
+    player's world having run the whole game. The client joins again with a
+    new world, and the relay gives it the bundles this time, not an image.
+    The game goes on and ends in sync."""
+    end = 400
+    game = Game(root, "wrong", "--players", "2", "--ticks", str(end))
     try:
-        game.bot("zero", 0)
-        game.bot("one", 1)
+        game.client("zero", 0, "--trust-images")
+        game.client("one", 1, "--trust-images")
         game.wait_for("relay", "players joined; game")
         time.sleep(2)
         game.kill("one")
-        save = root / "unchecked.aesnap"
-        game.bot("again", 1, "--join-replay-hz", "5", "--save", save)
+        save = root / "again.aesnap"
+        game.client("again", 1, "--trust-images", "--inject", "200:Position.x:5", "--save", save)
         game.finish()
     finally:
         game.stop()
     relay, again = game.log("relay"), game.log("again")
-    assert "joined from snapshot" in again and "adopted local command replay" not in again, again[-1500:]
-    assert f"the game ended at tick {end} on the snapshot's world" in again, again[-1500:]
-    assert "not written" in again and not save.exists(), again[-1500:]
+    assert "joined from snapshot" in again and "injected a fault" in again, again[-1500:]
+    assert "out of sync: sent away at tick" in again and "began from a player's image" in again, again[-1500:]
+    assert again.count("joined from snapshot") == 1 and again.count("injected a fault") == 1, again[-1500:]
+    assert "player 1 came with a world that differs at tick 210" in relay, relay[-1500:]
+    assert "player 1 comes again after its world differed (1 times): by the bundles" in relay, relay[-1500:]
+    assert "DESYNC at tick" not in relay, relay[-1500:]
+    assert save.exists(), "a world joined again saves like any other"
     assert f"{end} ticks," in again and game.final("again") == game.final("zero")
     assert "in sync" in relay and "final digests agree" in relay and "INCOMPLETE" not in relay, relay[-1500:]
+
+
+def check_player_out_of_sync(root):
+    """One of three players goes wrong, each having run the whole game (a
+    fault injected at tick 200). The two others say what is right: the relay
+    sends that one away alone, and its client joins again with a new world,
+    which the relay lets begin from a player's image. The game goes on and
+    ends in sync."""
+    end = 400
+    game = Game(root, "odd", "--players", "3", "--ticks", str(end))
+    try:
+        game.client("zero", 0, "--trust-images")
+        game.client("one", 1, "--trust-images")
+        game.client("two", 2, "--trust-images", "--inject", "200:Position.x:5")
+        game.finish()
+    finally:
+        game.stop()
+    relay, two = game.log("relay"), game.log("two")
+    assert "player 2 came with a world that differs at tick 210" in relay, relay[-1500:]
+    assert "player 2 comes again after its world differed (1 times): by a player's image" in relay, relay[-1500:]
+    assert "DESYNC at tick" not in relay, relay[-1500:]
+    assert "out of sync: sent away at tick" in two and "began from a player's image" not in two, two[-1500:]
+    assert two.count("joined from snapshot") == 1 and two.count("injected a fault") == 1, two[-1500:]
+    for name in ("zero", "one"):
+        assert "out of sync" not in game.log(name), game.log(name)[-1500:]
+        assert f"{end} ticks," in game.log(name) and game.final(name) == game.final("two")
+    assert f"{end} ticks," in two
+    assert "in sync" in relay and "final digests agree" in relay and "INCOMPLETE" not in relay, relay[-1500:]
+
+
+def check_no_image_to_give(root):
+    """A spectator that takes images joins a game whose only player gives
+    none. The relay says at once that no image comes, and the spectator runs
+    the bundles from tick 0: it must not wait for an image."""
+    end = 300
+    game = Game(root, "none", "--players", "1", "--spectators", "1", "--ticks", str(end))
+    try:
+        game.client("zero", 0)
+        game.wait_for("relay", "players joined; game")
+        time.sleep(2)
+        game.client("watch", 1, "--trust-images")
+        game.finish(seconds=30)
+    finally:
+        game.stop()
+    relay, watch = game.log("relay"), game.log("watch")
+    assert "received join snapshot" not in relay and "joined from snapshot" not in watch, watch[-1500:]
+    assert "did not come" not in watch, "the relay said so, the client did not have to give up"
+    assert f"{end} ticks," in watch and game.final("watch") == game.final("zero")
+    assert "in sync" in relay and "final digests agree" in relay, relay[-1500:]
+
+
+def check_image_in_a_desync(root):
+    """Two players' worlds differ, each having run the whole game (a fault
+    in one): the game is a desync for everyone. A spectator that began from
+    an image is told so like the rest, and does not come again."""
+    game = Game(root, "desync", "--players", "2", "--spectators", "1", "--ticks", "300")
+    try:
+        game.client("zero", 0, "--trust-images")
+        game.client("one", 1, "--trust-images", "--inject", "200:Position.x:5")
+        game.wait_for("relay", "players joined; game")
+        time.sleep(2)
+        game.client("watch", 2, "--trust-images")
+        for name in ("relay", "zero", "one", "watch"):
+            game.fails(name)
+    finally:
+        game.stop()
+    watch = game.log("watch")
+    assert watch.count("joined from snapshot") == 1 and "sent away" not in watch, watch[-1500:]
+    assert "300 ticks," in watch and "DESYNC at tick 210" in watch, watch[-1500:]
 
 
 def check_resume(root):
@@ -269,8 +334,9 @@ def check_join(root, window=False, large=False, slow=False, long_match=False):
         invites = re.findall(r"--invite (\S+)", log("relay"))
 
         if slow:
-            # The next checkpoint comes after the log has caught up. The
-            # recipient should cancel before player zero captures anything.
+            # The next checkpoint is far (tick 150). The recipient was
+            # promised an image: it runs no tick while it waits, and begins
+            # from the image when player zero has captured it.
             common = ["--game", "sandbox", "--units", "48", "--checkpoint-every", "150",
                       "--connect", addr, "--trust-images"]
             start("donor", HEADLESS, *common, "--invite", invites[0])
@@ -280,9 +346,11 @@ def check_join(root, window=False, large=False, slow=False, long_match=False):
             for name, process in processes.items():
                 if process.wait(timeout=30):
                     raise RuntimeError(f"{name} failed")
-            assert "received join snapshot" not in log("relay")
-            assert "joined from snapshot" not in log("recipient")
+            assert "received join snapshot at tick 150" in log("relay")
+            assert "joined from snapshot at tick 150" in log("recipient")
             assert "in sync" in log("relay")
+            assert re.findall(r"digest ([a-f0-9]{16})", log("donor"))[-1] == re.findall(
+                r"digest ([a-f0-9]{16})", log("recipient"))[-1]
             return
 
         if large:
@@ -305,15 +373,13 @@ def check_join(root, window=False, large=False, slow=False, long_match=False):
             assert offer, "no complete snapshot"
             tick, size = map(int, offer.groups())
             assert f"joined from snapshot at tick {tick}" in log("recipient")
-            adopted = re.search(r"adopted local command replay at tick (\d+)", log("recipient"))
-            assert adopted, "local replay never caught up"
-            switched = int(adopted[1])
-            print(f"Joined at tick {tick} with {size:,} bytes, adopted local replay at tick {switched}", flush=True)
+            assert "sent away" not in log("recipient")
+            print(f"Joined at tick {tick} with {size:,} bytes", flush=True)
             if long_match:
-                live = re.search(r"snapshot reached live play at tick ([0-9]+) during command replay", log("recipient"))
-                assert live, "the foreground never reached live play during replay"
-                assert 3600 <= tick < int(live[1]) < switched < end - 30, "no live handoff before the last checkpoint"
-                print(f"Foreground reached live play at tick {live[1]}")
+                live = re.search(r"snapshot reached live play at tick ([0-9]+)", log("recipient"))
+                assert live, "the joined world never reached live play"
+                assert 3600 <= tick < int(live[1]) < end - 30, "not live before the last checkpoint"
+                print(f"Reached live play at tick {live[1]}")
             for name in ("donor", "recipient"):
                 assert f"{end} ticks," in log(name)
             assert "in sync" in log("relay")
@@ -340,7 +406,6 @@ def check_join(root, window=False, large=False, slow=False, long_match=False):
                 if process.wait(timeout=90):
                     raise RuntimeError(f"{name} failed")
             assert "joined from snapshot" in log("window")
-            assert "adopted local command replay" in log("window")
             assert "client module: 0 errors" in log("window")
             assert "validation: 0 errors, 0 warnings" in log("window")
             assert "in sync" in log("relay")
@@ -366,7 +431,6 @@ def check_join(root, window=False, large=False, slow=False, long_match=False):
             if process.wait(timeout=30):
                 raise RuntimeError(f"{name} failed")
         assert "joined from snapshot" in log("recipient")
-        assert "adopted local command replay" in log("recipient")
         assert log("relay").count("received join snapshot") == 1
         assert "snapshot rejected" in log("fallback")
         assert "joined from snapshot" not in log("log_only")
@@ -401,10 +465,13 @@ if __name__ == "__main__":
         check_join(Path(directory))
         check_join(Path(directory), slow=True)
         check_rejoin(Path(directory))
-        check_unfinished(Path(directory))
+        check_image_gone_wrong(Path(directory))
+        check_player_out_of_sync(Path(directory))
+        check_no_image_to_give(Path(directory))
+        check_image_in_a_desync(Path(directory))
         check_resume(Path(directory))
         if options.large:
             check_join(Path(directory), large=True)
         if options.window:
             check_join(Path(directory), window=True)
-    print("Save, load, replay seek, late join, rejoin, resume and command log fallback passed")
+    print("Save, load, replay, late join, rejoin, an image gone wrong, a player out of sync, resume and command log fallback passed")
