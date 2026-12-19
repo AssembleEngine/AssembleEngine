@@ -271,7 +271,7 @@ damage, unit AI/state machines, build/factory logic, animation drivers, command 
 ### Copy / filter layer (`ae_view`, replaced 2026-12-02)
 
 Replaced by the render world: a game's stream systems decide what reaches each player
-(`games/skirmish/src/view.rs`, coverage from `host(sensors)`; `docs/AE_ECS.md`). The original
+(`games/skirmish/src/view.rs`, by the sim's `Visibility`; `docs/AE_ECS.md`). The original
 design, kept as a record:
 
 Generalises ecs_sim's capture → filter → validate → publish (`presentation.rs`, `publish.rs`, `stage.rs`):
@@ -2039,7 +2039,8 @@ add 0.84 ms, so the full copy-layer step for two observers is 2.4 ms.
   ids are fresh); ghosts are only exercised on synthetic worlds (the crossing game has no static
   units); the optional trusted WASM view-rule kernels and the `ViewSlot` latest/previous publish of
   the architecture do not exist (the client's sim thread publishes a stream and a vision frame);
-  explored cells are remembered by the client's sim thread, not by the copy layer; there is no key
+  explored cells are remembered by the client's sim thread, not by the copy layer (since 2026-12-19
+  the sim keeps them, § Visibility in the sim); there is no key
   to switch observers while running; radar shows no coverage on the terrain; jammers, sonar and
   seismic sensors are not modelled; the sensors run on the view side, not as a sim service (the
   plan lists them under native services); decals do not exist yet. (The units' own shadows, M7,
@@ -15175,6 +15176,38 @@ digest on both. What does not work there:
 - TODO: a scanned set with grass and soil; scattered rocks and shrubs as objects (flat ground stays plain without
   them); ripples that follow the land; the scanned ground's cost at 4K.
 
+## Visibility in the sim (2026-12-19)
+
+What each side sees and has seen is state of the sim now. Until this, `host(sensors)` ran outside
+the tick, when a frame was first streamed; only stream systems could ask it (`sensors:cover`), and
+the explored cells were the client's own, for the one side it showed: they were lost when the
+observer changed, and no rule could use them.
+
+- **The data.** Skirmish's singleton `Visibility` (`ae_sdk::vision`): per allyteam a bitmap per
+  flag, one bit per 32 m cell: `IN_LOS`, `IN_RADAR`, `IN_SONAR` of the tick, and `PREV_LOS`,
+  `PREV_RADAR`, `PREV_SONAR`, each cell that ever had the flag. Separate bitmaps, not a byte per
+  cell: stamping and or-ing go 64 cells at a time, and the renderer takes each as it is. Player `n`
+  is allyteam `n`, so a side's is its player's; allied players would share one.
+- **A singleton, not rows.** Entities per side or per block of the map would have taken entity ids,
+  and other ids change a match. A singleton is of a fixed size: 640 × 640 cells a side (20,480 m),
+  614,416 bytes for two sides. A bigger map is refused when the world is made.
+- **`host(sensors)` is a host system of the tick**, in the last layer (`HostDecl::after_listed`), so
+  the bits are of the world as the tick leaves it, as they were when the stream stamped them. Host
+  systems can write singletons for it (`HostDecl::singles`, `HostCtx::single_mut`, `set_single`).
+  Stream host systems, `HostCtx::answer_streams`, `sensors:cover` and `ae_sdk::nav::cover` are gone:
+  nothing else used them, and the module reads the bits in its own memory.
+- **The client** copies the observer's bitmaps after each tick; its own explored cells are gone. A
+  side's history is there when the observer switches to it.
+- **Checks.** `skirmish_stream`: after each tick both sides' bitmaps equal a coverage stamped from
+  the tick's rows, and the union of all before, also through 2,000 ticks of deaths and removals.
+  The golden bot match has the same winner at the same tick, and every digest part it had is
+  unchanged; `Visibility` is a new part, so the total is another (the total is a sum: less that
+  part it is the old one, here and in the match from archives). `ae-headless` at 1 and 4 workers:
+  equal digests.
+- **Not measured:** the stamping is in every tick of every peer now, headless runs included (a
+  client did it once per streamed tick before), and a digest hashes the whole singleton.
+- **Not built yet:** sonar; a rule that reads the bits.
+
 ## TODO (open, not a priority now)
 
 - **The schema hash depends on link order.** Two builds of the same game (another machine, LTO) can
@@ -15211,8 +15244,8 @@ digest on both. What does not work there:
 
 - **Weapons** (§ Weapons design):
   - Aircraft and altitude, anti-air; until then no weapon fires from the air.
-  - Targeting limited by what an allyteam sees: `host(sensors)` runs outside the tick, so it needs
-    coverage in the tick first.
+  - Targeting limited by what an allyteam sees: the bits are in the tick (`Visibility`,
+    § Visibility in the sim); no rule reads them yet.
   - Shields.
   - A `trace` for the Amphibious's gun; a look per beam weapon that stays on (all have `steady`'s: a
     `BeamLine` does not say whose it is).

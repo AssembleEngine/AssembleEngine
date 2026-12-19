@@ -283,7 +283,8 @@ back of each camera region, under their own indirect commands), so neither draw 
 other's vertices.
 Submerged effects use sonar and surface effects use line of sight. Switching allyteams with
 Y clears pending impacts and particle bursts, retires live particles and starts fresh
-explored and ghost history for the new observer.
+ghost history for the new observer; what its side has explored is the sim's (`Visibility`)
+and stays.
 
 ```sh
 cargo run -p ae-client -- --package target/coast --units 200 \

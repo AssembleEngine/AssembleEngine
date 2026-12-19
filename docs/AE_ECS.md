@@ -273,7 +273,7 @@ Considered, not taken:
     scene test module sums a component over R.
 
   - *Skirmish on it* (2026-12-02): its stream system (`view_rows` since the view-class copy) decides what each allyteam sees
-    (`games/skirmish/src/view.rs`; coverage from `host(sensors)`, a stream host system); the
+    (`games/skirmish/src/view.rs`; from the `Visibility` singleton `host(sensors)` keeps); the
     client module reads R for its units and its HUD (`client/skirmish/src/feed.rs`), with
     `Layers` and the custom bone rows (`BoneId`, `BoneAnim`, each linked to its unit) for the
     poses (docs/animation.md); `ae-client` hands the module load's writer to the

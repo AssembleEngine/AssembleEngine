@@ -39,7 +39,7 @@ describes structure.
                                     │ the game's stream systems
 ┌───────────────────────────────────▾──────────────────────────────────────┐
 │ STREAM         Runtime::stream — per observer, the game decides          │
-│ (per tick)     host(sensors) coverage → rows into the render world (W)   │
+│ (per tick)     the sim's Visibility → rows into the render world (W)     │
 └───────────────────────────────────┬──────────────────────────────────────┘
                                     │ R in the client module's memory, camera
 ┌───────────────────────────────────▾──────────────────────────────────────┐
@@ -156,13 +156,13 @@ schedule!(host(map_starts), start, produce, host(catalog_spawn), host(ground),
           view_fx, view_fx_lasting, view_singles)
 ```
 
-`ae-headless` prints the 19 layers it packs into:
+`ae-headless` prints the 20 layers it packs into:
 
 ```
 map_starts ground bones expire | start | produce | catalog_spawn | nav mount census
   | ground_units engage | ground_fixed | spatial scan | incoming face | sort_seen | guide orders
   | shots acquire judge | scripts impacts | animate | fire fit_volumes | beam_aims | beams
-  | shoot_down on_hit craters | blasts
+  | shoot_down on_hit craters | blasts | sensors
 ```
 
 `start` reads the `MapStart` events `map_starts` emits, so it waits a layer; `bones` (it reads only `BoneAnim`, and despawns the released
@@ -198,8 +198,8 @@ target point, and `beams` (over the beams) turns it, casts its ray and emits its
 `blasts` read the `Explosion` stream `impacts`, `fire` and `beams` emit, so they take the layer after it, and their input is still ordered by the merge key; `blasts` (row-less,
 once a tick) shows each blast's effect and emits its crater, which `host(ground)` takes the next
 tick, as it takes `craters`'. `host(nav)` and `host(spatial)` sit in the list like any
-other system; only their body is Rust instead of WASM. The stream systems (`host(sensors)`,
-`view_rows`, `view_bones`, `view_shots`, `view_beams`, `view_fx`, `view_fx_lasting`, `view_singles`) run outside the tick, so they are in no
+other system; only their body is Rust instead of WASM. `host(sensors)` asks to run
+after everything listed before it, so it has the last layer and sees the world as the tick leaves it. The stream systems (`view_rows`, `view_bones`, `view_shots`, `view_beams`, `view_fx`, `view_fx_lasting`, `view_singles`) run outside the tick, so they are in no
 layer.
 
 **What makes it deterministic.** Fixed row ranges independent of worker count; no clock, random or
@@ -530,17 +530,26 @@ version `host(ground)` committed this tick; ties go by `(toi, kind, entity)`.
 
 **Sensors and what each player sees (`ae_sensors`, `host(sensors)`, stream systems)**
 
+Each side's visibility is the sim's: the game's singleton `Visibility` (`ae_sdk::vision`) has, for
+every allyteam, one bitmap of the map's 32 m cells per flag, in the digest like any other value.
+`IN_LOS`, `IN_RADAR` and `IN_SONAR` are the tick's; `PREV_LOS`, `PREV_RADAR` and `PREV_SONAR` are
+every cell that ever had the flag (explored ground is `PREV_LOS`). Sonar is not stamped yet, so its
+two stay empty. A system of the tick reads the last tick's with `single(Visibility)` and
+`Visibility::at(ally, x, y)`. The type is of a fixed size, 640 × 640 cells (20,480 m) a side of
+the match, about 600 KB for two; a smaller map uses the front of each bitmap, a bigger one is
+refused when the world is made.
+
 ```
- sim columns (end of tick)
-        │ Runtime::stream(world, observer, workers, frame), outside the tick
-        ▼
+ tick, last layer
  ┌──────────────────┐  Position · Team.ally · Sensor.los/radar
- │ host(sensors)    │──────────────────▸ ae_sensors::Coverage
- │ (stream host,    │                    per-allyteam LOS / radar grids,
- │  once a tick)    │                    stamped on the tick's first stream
- └──────┬───────────┘
-        │ sensors:cover (ae_sdk::nav::cover), stream systems only
-        ▼
+ │ host(sensors)    │──────────────────▸ ae_sensors::Coverage (this tick's, a scratch)
+ │ (host system)    │                         │ now: copied over; ever: or-ed in
+ └──────────────────┘                         ▼
+                        Visibility { grid, sides: [bitmaps per flag; ALLIES] }
+        ┌─────────────────────────────────────┤
+        │ after the tick:                     └─▸ ae-client's sim thread copies the observer's
+        │ Runtime::stream(world, observer, ..)     bitmaps to the renderer (VisionFrame: the fog
+        ▼                                          of war and radar's ground)
  ┌──────────────────────────────────────────────────────────────────┐
  │ the game's stream systems (Skirmish: games/skirmish/src/view.rs) │
  │   their ranges on the crew's workers; `serial` ones after them   │
@@ -744,7 +753,8 @@ Three rules keep this from tangling:
    host(nav)                    ae_nav::NavService consumes MoveOrder as a group command
                                 cohorts → stage → flow field → steer → ORCA → physics
    Position, Body.vx/vy, NavMode   written in place, in the guest's columns
-   after the tick               host(sensors) coverage; Skirmish's view_rows gives each row a
+   host(sensors)                each side's Visibility, from where the units ended
+   after the tick               Skirmish's view_rows gives each row, by the Visibility, a
                                 level, ae-sdk picks what the view classes show (and .prev),
                                 the engine copies it into W; blips' positions wobbled
    client module                reads R: instance rows, poses
