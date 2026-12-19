@@ -319,10 +319,10 @@ impl Donor {
             else {
                 unreachable!()
             };
-            match job.finish() {
-                Ok(bytes) if bytes.len() <= LIMIT => {
+            match job.finish_timed() {
+                Ok((bytes, work)) if bytes.len() <= LIMIT => {
                     eprintln!(
-                        "join snapshot: encoded tick {tick} to {} bytes in {:.1} ms",
+                        "join snapshot: encoded tick {tick} to {} bytes in {:.1} ms off the sim thread ({work})",
                         bytes.len(),
                         since.elapsed().as_secs_f64() * 1e3
                     );
@@ -335,7 +335,17 @@ impl Donor {
                         },
                     ));
                 }
-                _ => return Some(Packet::SnapshotUnavailable(request)),
+                Ok((bytes, _)) => {
+                    eprintln!(
+                        "join snapshot of {} bytes is over the {LIMIT} a join may send",
+                        bytes.len()
+                    );
+                    return Some(Packet::SnapshotUnavailable(request));
+                }
+                Err(e) => {
+                    eprintln!("join snapshot failed ({e:#})");
+                    return Some(Packet::SnapshotUnavailable(request));
+                }
             }
         }
         let Self::Sending(tx) = self else { return None };

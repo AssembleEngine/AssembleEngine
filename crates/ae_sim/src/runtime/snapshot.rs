@@ -5,7 +5,7 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use xxhash_rust::xxh3::xxh3_128;
 
-const MAGIC: &[u8; 8] = b"AESNAP\0\x02";
+const MAGIC: &[u8; 8] = b"AESNAP\0\x03";
 const PREFIX: usize = 24;
 pub const MAX_BYTES: usize = 512 << 20;
 
@@ -37,7 +37,29 @@ struct Metadata {
     heap: guest::HeapImage,
     store: backend::StoreImage,
     events: EventStore,
-    hosts: Vec<(String, Vec<u8>)>,
+    /// The host systems' names in schedule order. Their states follow the
+    /// metadata ([`split`]).
+    hosts: Vec<String>,
+}
+
+/// A body's metadata, host states and memory.
+type Parts<'a> = (Metadata, Vec<&'a [u8]>, &'a [u8]);
+
+/// An image's body: the metadata, each host system's state as a length
+/// (u64, little endian) and that many bytes, then the memory. The states
+/// are not inside the metadata's encoding: that writes a byte string one
+/// byte at a time, and nav's alone is tens of MB.
+fn split(body: &[u8]) -> Result<Parts<'_>> {
+    let (m, mut rest) = postcard::take_from_bytes::<Metadata>(body)?;
+    let mut hosts = Vec::new();
+    for _ in &m.hosts {
+        let (len, tail) = rest.split_first_chunk::<8>().context("truncated host state")?;
+        let len = usize::try_from(u64::from_le_bytes(*len)).ok();
+        let len = len.filter(|&n| n <= tail.len()).context("truncated host state")?;
+        hosts.push(&tail[..len]);
+        rest = &tail[len..];
+    }
+    Ok((m, hosts, rest))
 }
 
 fn payload(bytes: &[u8]) -> Result<&[u8]> {
@@ -51,53 +73,105 @@ fn payload(bytes: &[u8]) -> Result<&[u8]> {
 }
 
 /// A frozen tick. No pointers into the live runtime cross the thread boundary.
+/// It holds what only the sim thread could take: the memory's copy, the
+/// layout and the first step of each host system's save. The rest of the
+/// work ([`Self::encode`]) can run on any thread.
 pub struct Capture {
     header: Header,
-    body: Vec<u8>,
-    memory_at: usize,
+    meta: Metadata,
+    hosts: Vec<crate::host::Frozen>,
+    memory: Vec<u8>,
     /// What taking it cost on the caller's thread.
     pub cost: Cost,
 }
 
-/// Where a capture's time went, on the thread that took it (the sim's), and
-/// the bytes of each part before compression.
+type Time = std::time::Duration;
+
+fn ms(d: &Time) -> f64 {
+    d.as_secs_f64() * 1e3
+}
+
+/// Where a capture's time went on the thread that took it (the sim's).
 #[derive(Clone, Debug, Default)]
 pub struct Cost {
-    /// Each host system's `save`: its name, the time and its bytes.
-    pub hosts: Vec<(String, std::time::Duration, usize)>,
-    /// The ECS store's layout, the events, the check of the memory ranges
-    /// and the metadata's encoding.
-    pub meta: std::time::Duration,
+    /// The first step of each host system's save ([`HostSystem::freeze`]).
+    pub hosts: Vec<(String, Time)>,
+    /// The ECS store's layout, the heap's and a copy of the events.
+    pub layout: Time,
+    /// The proof that each occupied byte has one owner.
+    pub check: Time,
     /// The copy of the occupied memory, and its bytes.
-    pub memory: std::time::Duration,
+    pub memory: Time,
     pub memory_bytes: usize,
 }
 
 impl std::fmt::Display for Cost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let ms = |d: &std::time::Duration| d.as_secs_f64() * 1e3;
         write!(
             f,
-            "memory {:.1} ms for {:.1} MB, metadata {:.1} ms, hosts",
+            "memory {:.1} ms for {:.1} MB, layout {:.1} ms, range check {:.1} ms, hosts",
             ms(&self.memory),
             self.memory_bytes as f64 / 1e6,
-            ms(&self.meta)
+            ms(&self.layout),
+            ms(&self.check)
         )?;
-        for (name, time, bytes) in self.hosts.iter().filter(|h| h.2 > 0) {
+        for (name, time) in self.hosts.iter().filter(|h| h.1.as_micros() >= 50) {
+            write!(f, " {name} {:.1} ms", ms(time))?;
+        }
+        Ok(())
+    }
+}
+
+/// What turning a capture into an image cost, on the thread that did it,
+/// and the bytes of each part before compression.
+#[derive(Clone, Debug, Default)]
+pub struct Work {
+    /// The second step of each host system's save: its name, the time and
+    /// its bytes.
+    pub hosts: Vec<(String, Time, usize)>,
+    /// The metadata's encoding, and its bytes.
+    pub meta: Time,
+    pub meta_bytes: usize,
+    pub compression: Time,
+}
+
+impl std::fmt::Display for Work {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "compression {:.1} ms, metadata {:.1} ms for {:.1} MB, hosts",
+            ms(&self.compression),
+            ms(&self.meta),
+            self.meta_bytes as f64 / 1e6
+        )?;
+        for (name, time, bytes) in self.hosts.iter().filter(|h| h.2 >= 50_000) {
             write!(f, " {name} {:.1} ms for {:.1} MB", ms(time), *bytes as f64 / 1e6)?;
         }
         Ok(())
     }
 }
 
-impl Capture {
-    pub fn encode(&self) -> Result<Vec<u8>> {
+/// A capture with its host systems' states encoded: an image before
+/// compression. `front` is the metadata and the states ([`split`]).
+struct Body {
+    header: Header,
+    front: Vec<u8>,
+    memory: Vec<u8>,
+}
+
+impl Body {
+    fn encode(&self) -> Result<Vec<u8>> {
         use std::io::Write;
         let mut out = MAGIC.to_vec();
         out.resize(PREFIX, 0);
         out.extend(postcard::to_allocvec(&self.header)?);
+        ensure!(
+            out.len() + self.front.len() + self.memory.len() <= MAX_BYTES,
+            "snapshot exceeds size limit"
+        );
         let mut encoder = zstd::stream::Encoder::new(out, 1)?;
-        encoder.write_all(&self.body)?;
+        encoder.write_all(&self.front)?;
+        encoder.write_all(&self.memory)?;
         let mut out = encoder.finish()?;
         ensure!(out.len() <= MAX_BYTES, "compressed image exceeds size limit");
         let checksum = xxh3_128(&out[PREFIX..]);
@@ -105,18 +179,20 @@ impl Capture {
         Ok(out)
     }
 
-    /// A replay delta stores full metadata and the XOR of occupied memory
+    /// A replay delta stores the full front and the XOR of occupied memory
     /// against one independent keyframe. Keep the full frame if smaller.
     fn relative(mut self, base: &Anchor) -> Result<Vec<u8>> {
+        use std::io::{Read, Write};
         let full = self.encode()?;
-        let check = xxh3_128(&self.body);
-        use std::io::Read;
-        let bytes = base.image.get().context("base frame still being encoded")?;
+        let mut check = xxhash_rust::xxh3::Xxh3::new();
+        check.update(&self.front);
+        check.update(&self.memory);
+        let (base_memory_at, bytes) = base.image.get().context("base frame still being encoded")?;
         let (_, compressed) = postcard::take_from_bytes::<Header>(payload(bytes)?)?;
         let mut source = zstd::stream::Decoder::with_buffer(compressed)?;
-        std::io::copy(&mut source.by_ref().take(base.memory_at as u64), &mut std::io::sink())?;
+        std::io::copy(&mut source.by_ref().take(*base_memory_at as u64), &mut std::io::sink())?;
         let mut scratch = [0; 64 << 10];
-        let mut memory = &mut self.body[self.memory_at..];
+        let mut memory = &mut self.memory[..];
         while !memory.is_empty() {
             let n = source.read(&mut scratch)?;
             if n == 0 {
@@ -131,10 +207,13 @@ impl Capture {
         delta.extend(postcard::to_allocvec(&(
             &self.header,
             base.tick,
-            self.memory_at,
-            check,
+            self.front.len(),
+            check.digest128(),
         ))?);
-        zstd::stream::copy_encode(&self.body[..], &mut delta, 1)?;
+        let mut encoder = zstd::stream::Encoder::new(delta, 1)?;
+        encoder.write_all(&self.front)?;
+        encoder.write_all(&self.memory)?;
+        let mut delta = encoder.finish()?;
         if delta.len() >= full.len() {
             return Ok(full);
         }
@@ -142,17 +221,52 @@ impl Capture {
         delta[8..PREFIX].copy_from_slice(&checksum.to_le_bytes());
         Ok(delta)
     }
+}
+
+impl Capture {
+    /// The second step of every host system's save, and the metadata.
+    fn body(self) -> Result<(Body, Work)> {
+        let mut work = Work::default();
+        let t0 = std::time::Instant::now();
+        let mut front = postcard::to_allocvec(&self.meta)?;
+        (work.meta, work.meta_bytes) = (t0.elapsed(), front.len());
+        for (name, host) in self.meta.hosts.iter().zip(self.hosts) {
+            let t0 = std::time::Instant::now();
+            let state = host().with_context(|| format!("save {name}"))?;
+            front.extend_from_slice(&(state.len() as u64).to_le_bytes());
+            front.extend_from_slice(&state);
+            work.hosts.push((name.clone(), t0.elapsed(), state.len()));
+        }
+        let body = Body {
+            header: self.header,
+            front,
+            memory: self.memory,
+        };
+        Ok((body, work))
+    }
+
+    fn encode_timed(self) -> Result<(Vec<u8>, Work)> {
+        let (body, mut work) = self.body()?;
+        let t0 = std::time::Instant::now();
+        let bytes = body.encode()?;
+        work.compression = t0.elapsed();
+        Ok((bytes, work))
+    }
+
+    pub fn encode(self) -> Result<Vec<u8>> {
+        Ok(self.encode_timed()?.0)
+    }
 
     pub fn background(self) -> Result<Pending> {
         Ok(Pending(
             std::thread::Builder::new()
                 .name("snapshot".into())
-                .spawn(move || self.encode())?,
+                .spawn(move || self.encode_timed())?,
         ))
     }
 }
 
-const DIFF: &[u8; 8] = b"AEDIFF\0\x01";
+const DIFF: &[u8; 8] = b"AEDIFF\0\x02";
 
 fn xor_memory(bytes: &mut [u8], base: &[u8]) {
     for (x, y) in bytes.iter_mut().zip(base) {
@@ -162,8 +276,9 @@ fn xor_memory(bytes: &mut [u8], base: &[u8]) {
 
 struct Anchor {
     tick: u64,
-    memory_at: usize,
-    image: std::sync::OnceLock<Vec<u8>>,
+    /// Where the memory starts in the image's body, and the image: known
+    /// once its thread has encoded the host systems' states.
+    image: std::sync::OnceLock<(usize, Vec<u8>)>,
 }
 
 /// At most seven deltas reference one full frame. Seeking never walks a chain.
@@ -179,19 +294,22 @@ impl Keyframes {
             && let Some(base) = self.base.clone()
         {
             self.remaining -= 1;
-            return Ok(Pending(builder.spawn(move || capture.relative(&base))?));
+            return Ok(Pending(builder.spawn(move || {
+                let (body, work) = capture.body()?;
+                Ok((body.relative(&base)?, work))
+            })?));
         }
         let base = Arc::new(Anchor {
             tick: capture.header.tick,
-            memory_at: capture.memory_at,
             image: Default::default(),
         });
         let job = builder.spawn({
             let base = Arc::clone(&base);
             move || {
-                let bytes = capture.encode()?;
-                base.image.get_or_init(|| bytes.clone());
-                Ok(bytes)
+                let (body, work) = capture.body()?;
+                let bytes = body.encode()?;
+                base.image.get_or_init(|| (body.front.len(), bytes.clone()));
+                Ok((bytes, work))
             }
         })?;
         self.base = Some(base);
@@ -241,25 +359,29 @@ pub fn expand_frame(delta: &[u8], base: &[u8]) -> Result<Vec<u8>> {
         "wrong base frame"
     );
     let body = decode_body(compressed)?;
-    let (_, memory) = postcard::take_from_bytes::<Metadata>(&body)?;
-    let mut decoded = decode_body(rest)?;
-    xor_memory(decoded.get_mut(at..).context("bad delta offset")?, memory);
-    ensure!(xxh3_128(&decoded) == check, "delta reconstruction failed");
-    Capture {
+    let (_, _, memory) = split(&body)?;
+    let mut front = decode_body(rest)?;
+    xor_memory(front.get_mut(at..).context("bad delta offset")?, memory);
+    ensure!(xxh3_128(&front) == check, "delta reconstruction failed");
+    let memory = front.split_off(at);
+    Body {
         header: h,
-        body: decoded,
-        memory_at: at,
-        cost: Cost::default(),
+        front,
+        memory,
     }
     .encode()
 }
 
-pub struct Pending(std::thread::JoinHandle<Result<Vec<u8>>>);
+pub struct Pending(std::thread::JoinHandle<Result<(Vec<u8>, Work)>>);
 impl Pending {
     pub fn ready(&self) -> bool {
         self.0.is_finished()
     }
     pub fn finish(self) -> Result<Vec<u8>> {
+        Ok(self.finish_timed()?.0)
+    }
+    /// The image, and what encoding it cost on its thread.
+    pub fn finish_timed(self) -> Result<(Vec<u8>, Work)> {
         self.0
             .join()
             .map_err(|_| anyhow::anyhow!("snapshot encoder panicked"))?
@@ -456,52 +578,46 @@ impl Runtime {
             });
             Ok(())
         })?;
+        // What the game waits for. Only what needs the world as it stands
+        // is done here: every encoding is left to `Capture::encode`.
         let mut cost = Cost::default();
-        let hosts = self
-            .hosts
-            .iter()
-            .zip(&w.hosts)
-            .map(|(s, system)| {
-                let t0 = std::time::Instant::now();
-                let bytes = system.save().with_context(|| format!("save {}", s.decl.name))?;
-                cost.hosts.push((s.decl.name.clone(), t0.elapsed(), bytes.len()));
-                Ok((s.decl.name.clone(), bytes))
-            })
-            .collect::<Result<_>>()?;
+        let (mut names, mut hosts) = (Vec::new(), Vec::new());
+        for (s, system) in self.hosts.iter().zip(&w.hosts) {
+            let t0 = std::time::Instant::now();
+            hosts.push(system.freeze().with_context(|| format!("save {}", s.decl.name))?);
+            cost.hosts.push((s.decl.name.clone(), t0.elapsed()));
+            names.push(s.decl.name.clone());
+        }
         let t0 = std::time::Instant::now();
         let meta = Metadata {
             workers,
             heap: self.pages.image(&self.heap),
             store: w.world.store_image(&self.pool)?,
             events: w.events.clone(),
-            hosts,
+            hosts: names,
         };
-        let ranges = self.ranges_for(w, &h, &meta)?;
-        let mut out = postcard::to_allocvec(&meta)?;
-        let memory_at = out.len();
-        let len = ranges.iter().map(|r| r.1).sum::<usize>();
-        ensure!(
-            memory_at + len + PREFIX + postcard::to_allocvec(&h)?.len() <= MAX_BYTES,
-            "snapshot exceeds size limit"
-        );
-        out.try_reserve_exact(len)?;
-        cost.meta = t0.elapsed();
-        cost.memory_bytes = len;
+        cost.layout = t0.elapsed();
         let t0 = std::time::Instant::now();
+        let ranges = self.ranges_for(w, &h, &meta)?;
+        cost.check = t0.elapsed();
+        let len = ranges.iter().map(|r| r.1).sum::<usize>();
+        // The whole image's size is known, and checked, once the host
+        // systems' states are encoded (`Body::encode`).
+        ensure!(len <= MAX_BYTES, "snapshot exceeds size limit");
+        let t0 = std::time::Instant::now();
+        let mut memory = Vec::new();
+        memory.try_reserve_exact(len)?;
         for (at, len) in ranges {
-            ensure!(
-                len <= MAX_BYTES.saturating_sub(out.len()),
-                "snapshot exceeds size limit"
-            );
             // SAFETY: validated against the current memory extent above.
             // No worker can enter the guest while this runtime is borrowed.
-            out.extend_from_slice(unsafe { std::slice::from_raw_parts(self.memory.ptr(at as u32), len) });
+            memory.extend_from_slice(unsafe { std::slice::from_raw_parts(self.memory.ptr(at as u32), len) });
         }
-        cost.memory = t0.elapsed();
+        (cost.memory, cost.memory_bytes) = (t0.elapsed(), len);
         Ok(Capture {
             header: h,
-            body: out,
-            memory_at,
+            meta,
+            hosts,
+            memory,
             cost,
         })
     }
@@ -532,7 +648,7 @@ impl Runtime {
             "snapshot configuration mismatch"
         );
         let body = decode_body(rest)?;
-        let (m, raw) = postcard::take_from_bytes::<Metadata>(&body)?;
+        let (m, states, raw) = split(&body)?;
         let ranges = self.ranges_for(w, &h, &m)?;
         ensure!(
             ranges.iter().map(|r| r.1).sum::<usize>() == raw.len(),
@@ -549,7 +665,7 @@ impl Runtime {
         }
         m.events.validate(&next.events)?;
         ensure!(next.hosts.len() == m.hosts.len(), "host count mismatch");
-        for ((slot, host), (name, state)) in self.hosts.iter().zip(&mut next.hosts).zip(&m.hosts) {
+        for (((slot, host), name), state) in self.hosts.iter().zip(&mut next.hosts).zip(&m.hosts).zip(states) {
             ensure!(slot.decl.name == *name, "host mismatch");
             host.load(state, &mut next.shared)
                 .with_context(|| format!("load {name}"))?;

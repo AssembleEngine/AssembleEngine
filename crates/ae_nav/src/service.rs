@@ -5540,8 +5540,13 @@ pub struct Frozen {
 impl Frozen {
     /// The save: the shared values, then the state.
     pub fn encode(self) -> anyhow::Result<Vec<u8>> {
-        let mut out =
-            postcard::to_allocvec::<(&[Arc<FlowField>], &[Arc<DestContext>])>(&(&self.fields, &self.contexts))?;
+        self.encode_after(Vec::new())
+    }
+
+    /// The save, after what `out` already holds.
+    pub fn encode_after(self, out: Vec<u8>) -> anyhow::Result<Vec<u8>> {
+        let shared: (&[Arc<FlowField>], &[Arc<DestContext>]) = (&self.fields, &self.contexts);
+        let mut out = postcard::to_extend(&shared, out)?;
         out.extend_from_slice(&self.state);
         Ok(out)
     }

@@ -152,10 +152,25 @@ pub trait HostPlugin: Send + Sync {
     }
 }
 
+/// The second step of a host system's save ([`HostSystem::freeze`]): it
+/// returns the state's bytes, on any thread.
+pub type Frozen = Box<dyn FnOnce() -> Result<Vec<u8>> + Send>;
+
 pub trait HostSystem: Send {
     /// A host must explicitly opt in, including systems with no persistent state.
     fn save(&self) -> Result<Vec<u8>> {
         anyhow::bail!("host snapshot unsupported")
+    }
+    /// A save in two steps, which is how a snapshot takes it. This call
+    /// runs on the sim thread, between two ticks, and the game waits for
+    /// it; what it returns runs later on another thread while the sim
+    /// ticks on, and must give the bytes [`Self::save`] would have given
+    /// here. A system with a large state keeps this step short: it encodes
+    /// what the next tick may change and only takes hold of what nothing
+    /// writes again (`host(nav)`). The default encodes everything now.
+    fn freeze(&self) -> Result<Frozen> {
+        let bytes = self.save()?;
+        Ok(Box::new(move || Ok(bytes)))
     }
     /// Decode into a newly instantiated group of systems, recreating shared values.
     fn load(&mut self, _bytes: &[u8], _shared: &mut Shared) -> Result<()> {

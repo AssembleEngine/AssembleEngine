@@ -642,16 +642,23 @@ impl Nav {
 
 impl HostSystem for Nav {
     fn save(&self) -> Result<Vec<u8>> {
-        Ok(postcard::to_allocvec(&(&self.used_groups, self.service.save_state()?))?)
+        self.freeze()?()
+    }
+    /// The groups and the service's state that changes, now; its fields
+    /// and contexts in the second step (`NavService::freeze`).
+    fn freeze(&self) -> Result<ae_sim::host::Frozen> {
+        let groups = postcard::to_allocvec(&self.used_groups)?;
+        let state = self.service.freeze()?;
+        Ok(Box::new(move || state.encode_after(groups)))
     }
     fn load(&mut self, bytes: &[u8], shared: &mut ae_sim::host::Shared) -> Result<()> {
-        let (groups, state): (BTreeSet<u64>, Vec<u8>) = postcard::from_bytes(bytes)?;
+        let (groups, state) = postcard::take_from_bytes::<BTreeSet<u64>>(bytes)?;
         let ground = shared
             .get(&std::any::TypeId::of::<crate::ground::WorldGround>())
             .and_then(|v| v.downcast_ref::<crate::ground::WorldGround>())
             .map(|g| g.current())
             .transpose()?;
-        self.service.load_with_ground(&state, ground)?;
+        self.service.load_with_ground(state, ground)?;
         self.used_groups = groups;
         for (i, unit) in self.service.units.iter().enumerate() {
             let index = entity_index(unit.entity);
