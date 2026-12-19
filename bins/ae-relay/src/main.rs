@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! ae-relay --players N [--spectators M] [--ticks T] [--bind ADDR] [--hz 30] [--record FILE.aerep]
-//!          [--resume FILE.aesnap] [--rejoins N] [--image-tries N]
+//!          [--resume FILE.aesnap] [--rejoins N] [--image-tries N] [--image-age SECONDS]
 //!          [--latency MS] [--jitter MS] [--loss PCT] [--seed S]
 //! ```
 //! Prints an invite for each of N players (`ae-client` or `ae-headless` with
@@ -62,8 +62,13 @@
 //! with a new world to a game under way gets a player's image of the world
 //! besides the bundles: the relay asks the first player who opted in and is
 //! at the game's present, checks the image's tick and digest against the
-//! checkpoint agreed on, and hands it on (`ae_net::snapshot`). A world that
-//! began from an image has no say against one that ran every bundle.
+//! checkpoint agreed on, and hands it on (`ae_net::snapshot`). The relay
+//! keeps the last image it was given, for the game: one who joins later
+//! gets it at once, with the bundles since, unless it is more than
+//! `--image-age` seconds of the game old (default 30); then a player is
+//! asked for another ([`supply`]). The image kept is dropped when a world
+//! is sent away. A world that began from an image has no say against one
+//! that ran every bundle.
 //!
 //! **A world that differs.** Whatever made it differ, a client whose world
 //! is not the game's is sent away ([`ae_net::DIFFERS`]) and the game goes
@@ -108,6 +113,9 @@ struct Opts {
     /// A save the first game begins from.
     resume: Option<String>,
     policy: Policy,
+    /// `--image-age`: the seconds of the game an image kept may be behind
+    /// the present and still be the one a joiner gets.
+    image_age: u64,
     latency: u64,
     jitter: u64,
     loss: f64,
@@ -127,6 +135,7 @@ fn parse() -> Result<Opts> {
             rejoins: 3,
             image_tries: 1,
         },
+        image_age: 30,
         latency: 0,
         jitter: 0,
         loss: 0.0,
@@ -145,6 +154,7 @@ fn parse() -> Result<Opts> {
             "--resume" => o.resume = Some(value()?),
             "--rejoins" => o.policy.rejoins = value()?.parse()?,
             "--image-tries" => o.policy.image_tries = value()?.parse()?,
+            "--image-age" => o.image_age = value()?.parse()?,
             "--latency" => o.latency = value()?.parse()?,
             "--jitter" => o.jitter = value()?.parse()?,
             "--loss" => o.loss = value()?.parse::<f64>()? / 100.0,
@@ -193,6 +203,44 @@ fn entry(away: u32, image_faults: u32, trusts: bool, policy: Policy) -> Entry {
         Entry::Bundles
     }
 }
+
+/// What the relay does for those who wait for a player's image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Supply {
+    /// Hand out the image it keeps.
+    Kept,
+    /// Ask a player for a new one.
+    Ask,
+    /// One was asked for: wait for it.
+    Wait,
+    /// There is none to give: the bundles from tick 0.
+    None,
+}
+
+/// The relay's choice for those who wait for an image.
+/// - `age`: how many ticks the image kept is behind the game's present, if
+///   one is kept; `max` (`--image-age`) is how many it may be.
+/// - `asked`: a player was asked for one, and whether that still goes well.
+/// - `giver`: a player can be asked now.
+/// - `retry`: the last request that brought nothing is long enough ago.
+///
+/// An image too old is still handed out when no new one can be had: it is
+/// one the players agreed on, and its joiner runs fewer bundles than from
+/// tick 0.
+fn supply(age: Option<u64>, max: u64, asked: Option<bool>, giver: bool, retry: bool) -> Supply {
+    match (age, asked) {
+        (Some(age), _) if age <= max => Supply::Kept,
+        (_, Some(true)) => Supply::Wait,
+        (_, None) if giver && retry => Supply::Ask,
+        (Some(_), _) => Supply::Kept,
+        (None, _) => Supply::None,
+    }
+}
+
+/// How long after a request that brought no image a player is asked again.
+const ASK_AGAIN: Duration = Duration::from_secs(30);
+/// How long a request may go without a chunk of its image.
+const IMAGE_QUIET: Duration = Duration::from_secs(30);
 
 /// A connection that has not joined after this long is closed.
 const JOIN_LIMIT: Duration = Duration::from_secs(10);
@@ -709,8 +757,13 @@ fn play(
     let mut donor: Option<Id> = None;
     let mut requested: Option<Instant> = None;
     let mut generation = 0u64;
-    let mut last_request: Option<Instant> = None;
-    let mut cached: Option<ae_net::snapshot::Image> = None;
+    // When the player was asked, and when a request last brought nothing.
+    let mut asked_at: Option<Instant> = None;
+    let mut missed: Option<Instant> = None;
+    // The last image a player gave, with its request: for those who join
+    // while it is not too old.
+    let mut kept: Option<(u64, ae_net::snapshot::Image)> = None;
+    let max_age = (o.image_age as f64 * o.hz) as u64;
     let mut failed = false;
     let (mut desync, mut commands, mut late, mut rejoined) = (0u64, 0u64, 0u64, 0u64);
     // The parts that differ at the tick of the desync.
@@ -871,7 +924,7 @@ fn play(
                                     image.tick,
                                     image.bytes.len(),
                                     peers[p].seat,
-                                    last_request.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1e3)
+                                    asked_at.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1e3)
                                 );
                                 latest = Some(image);
                             }
@@ -885,6 +938,14 @@ fn play(
                     let peer = &mut peers[p];
                     let tick = digest.tick;
                     if !digests.report(p, &digest) {
+                        // An image of this game may carry what made a world
+                        // differ: the one kept goes, and this one's own.
+                        if donor.is_some() && donor == peer.conn {
+                            (latest, failed) = (None, true);
+                        }
+                        if kept.take().is_some() {
+                            eprintln!("drops the image kept: a world differed");
+                        }
                         send_away(link, peer, &digest, &digests.agreed[&tick].0);
                         digests.forget(p, peer);
                         continue;
@@ -1036,6 +1097,12 @@ fn play(
                     let tick = digest.tick;
                     for (p, peer) in peers.iter_mut().enumerate() {
                         if let Some((_, theirs)) = wrong.iter().find(|w| w.0 == p) {
+                            if donor.is_some() && donor == peer.conn {
+                                (latest, failed) = (None, true);
+                            }
+                            if kept.take().is_some() {
+                                eprintln!("drops the image kept: a world differed");
+                            }
                             send_away(link, peer, theirs, &digest);
                             digests.forget(p, peer);
                         } else if digests.agreed[&tick].1.contains(&p) {
@@ -1097,67 +1164,99 @@ fn play(
                 ended_at = Some(now);
             }
         }
-        // Coalesce concurrent joins and cap donor freezes to one per
-        // cooldown, including cancelled or failed attempts.
-        let cooldown = Duration::from_secs(30);
-        if last_request.is_some_and(|t| t.elapsed() >= cooldown) {
-            cached = None;
-        }
+        // Those who join together wait for one image, and the relay keeps
+        // it for those who join later: a player is asked for another only
+        // when it is too old ([`supply`]), and not again for a while after
+        // a request that brought nothing, whoever cancelled it.
+        let mut arrived = false;
         if let Some(image) = &latest
             && let Some((checkpoint, _)) = digests.agreed.get(&image.tick)
         {
             if checkpoint.total == image.digest {
-                cached = latest.take();
-                requested = None;
+                eprintln!("keeps the image of tick {}", image.tick);
+                kept = latest.take().map(|image| (generation, image));
+                (requested, donor, arrived) = (None, None, true);
             } else {
                 failed = true;
             }
         }
         let waiting = peers.iter().any(|p| p.waiting && p.conn.is_some());
-        // The player asked for the image in flight, while its connection is
-        // there; else the one to ask.
-        let source = match requested {
-            Some(_) => donor.filter(|id| peers[..players].iter().any(|p| p.conn == Some(*id))),
-            None => giver(&peers[..players]),
-        };
-        if waiting
-            && cached.is_none()
-            && !failed
-            && closed < last
-            && let Some(id) = source
-        {
-            if let Some(progress) = requested {
-                failed = progress.elapsed() >= Duration::from_secs(30);
-            } else if last_request.is_none_or(|t| t.elapsed() >= cooldown) {
-                generation += 1;
-                link.send(id, &Packet::SnapshotRequest(generation))?;
-                donor = Some(id);
-                requested = Some(Instant::now());
-                last_request = requested;
+        let age = kept.as_ref().map(|(_, image)| closed.saturating_sub(image.tick));
+        // The player asked, while its connection is there.
+        let source = donor.filter(|id| peers[..players].iter().any(|p| p.conn == Some(*id)));
+        let asked = requested.map(|since| !failed && source.is_some() && since.elapsed() < IMAGE_QUIET);
+        let from = giver(&peers[..players]);
+        let step = if arrived || closed == last {
+            // The image that just came is its waiters', whatever its age.
+            kept.as_ref().map_or(Supply::None, |_| Supply::Kept)
+        } else if !waiting {
+            // Nobody to give one to. An image that has come whole and
+            // waits for its tick's digests is still worth keeping.
+            if latest.is_some() && asked == Some(true) {
+                Supply::Wait
             } else {
-                failed = true;
+                Supply::None
             }
-        }
-        if !waiting || failed || closed == last || source.is_none() || cached.is_some() {
-            if requested.take().is_some()
-                && let Some(id) = source
-            {
-                link.send(id, &Packet::SnapshotCancel(generation))?;
-            }
-            donor = None;
-            for peer in peers.iter_mut().filter(|p| p.waiting) {
-                peer.waiting = false;
-                if let Some(id) = peer.conn {
-                    if let Some(image) = &cached {
-                        peer.transfer = Some(ae_net::snapshot::Outgoing::new(generation, image.clone()));
-                    } else {
-                        link.send(id, &Packet::SnapshotUnavailable(generation))?;
-                    }
+        } else {
+            let retry = missed.is_none_or(|t| t.elapsed() >= ASK_AGAIN);
+            supply(age, max_age, asked, from.is_some(), retry)
+        };
+        match step {
+            Supply::Wait => (),
+            Supply::Ask => {
+                if let Some(id) = from
+                    && let Some(giver) = peers.iter().find(|p| p.conn == Some(id))
+                {
+                    generation += 1;
+                    link.send(id, &Packet::SnapshotRequest(generation))?;
+                    eprintln!(
+                        "asks {} for an image of the world: {}",
+                        giver.seat,
+                        match age {
+                            Some(age) => format!("the one kept is {:.0} s of the game old", age as f64 / o.hz),
+                            None => "none is kept".into(),
+                        }
+                    );
+                    donor = Some(id);
+                    requested = Some(Instant::now());
+                    asked_at = requested;
                 }
             }
-            incoming = Default::default();
-            latest = None;
-            failed = false;
+            Supply::Kept | Supply::None => {
+                // A request still open ends here, with no image.
+                if requested.take().is_some() {
+                    missed = Some(Instant::now());
+                    if let Some(id) = source {
+                        link.send(id, &Packet::SnapshotCancel(generation))?;
+                    }
+                }
+                donor = None;
+                for peer in peers.iter_mut().filter(|p| p.waiting) {
+                    peer.waiting = false;
+                    let Some(id) = peer.conn else { continue };
+                    match kept.as_ref().filter(|_| step == Supply::Kept) {
+                        Some((request, image)) => {
+                            let age = closed.saturating_sub(image.tick);
+                            eprintln!(
+                                "{} gets the image kept, of tick {} ({:.1} s of the game old{})",
+                                peer.seat,
+                                image.tick,
+                                age as f64 / o.hz,
+                                if age > max_age && !arrived {
+                                    ", more than --image-age: no new one came"
+                                } else {
+                                    ""
+                                }
+                            );
+                            peer.transfer = Some(ae_net::snapshot::Outgoing::new(*request, image.clone()));
+                        }
+                        None => link.send(id, &Packet::SnapshotUnavailable(generation))?,
+                    }
+                }
+                incoming = Default::default();
+                latest = None;
+                failed = false;
+            }
         }
         // Everyone gets the bundles after the last it got: the one that
         // just closed, or what it missed.
@@ -1585,5 +1684,38 @@ mod tests {
         assert_eq!(entry(0, 0, true, lenient), Entry::Image);
         assert_eq!(entry(1, 1, true, lenient), Entry::Refused);
         assert_eq!(entry(0, 1, true, lenient), Entry::Image, "one more image");
+    }
+
+    /// The relay keeps the image a player gave and hands it to those who
+    /// join while it is young enough; past that a player is asked for
+    /// another, and the old one is still better than none.
+    #[test]
+    fn which_image_a_joiner_gets() {
+        let max = 900;
+        // None kept: ask, wait for it, and without it the bundles.
+        assert_eq!(supply(None, max, None, true, true), Supply::Ask);
+        assert_eq!(supply(None, max, Some(true), true, true), Supply::Wait);
+        assert_eq!(
+            supply(None, max, Some(false), true, true),
+            Supply::None,
+            "the request failed"
+        );
+        assert_eq!(supply(None, max, None, false, true), Supply::None, "nobody gives one");
+        assert_eq!(
+            supply(None, max, None, true, false),
+            Supply::None,
+            "one failed just now"
+        );
+        // One kept, young enough: it, and no player is asked.
+        assert_eq!(supply(Some(0), max, None, true, true), Supply::Kept);
+        assert_eq!(supply(Some(900), max, None, true, true), Supply::Kept);
+        // Too old: another, and the old one where none comes.
+        assert_eq!(supply(Some(901), max, None, true, true), Supply::Ask);
+        assert_eq!(supply(Some(950), max, Some(true), true, true), Supply::Wait);
+        assert_eq!(supply(Some(950), max, Some(false), true, true), Supply::Kept);
+        assert_eq!(supply(Some(901), max, None, false, true), Supply::Kept);
+        assert_eq!(supply(Some(901), max, None, true, false), Supply::Kept);
+        // `--image-age 0`: every joiner's image is a new one.
+        assert_eq!(supply(Some(1), 0, None, true, true), Supply::Ask);
     }
 }

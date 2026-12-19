@@ -247,6 +247,97 @@ def check_no_image_to_give(root):
     assert "in sync" in relay and "final digests agree" in relay, relay[-1500:]
 
 
+def check_image_kept(root):
+    """The relay keeps the image a player gave. A second spectator who
+    joins while it is young enough gets the same one, and the player is not
+    asked again; with `--image-age 2` and three seconds between the two, the
+    second gets a new one. A player's client that dies and is started again
+    takes the image kept too, of a tick its old client had run past. A world
+    sent away drops the image kept: the seat that comes again gets a new one
+    although the old was young enough."""
+    def kept(relay):
+        return [int(tick) for tick in re.findall(r"gets the image kept, of tick (\d+)", relay)]
+
+    def joins(name, gap, *relay):
+        game = Game(root, name, "--players", "1", "--spectators", "2", "--ticks", "300", *relay)
+        try:
+            game.client("zero", 0, "--trust-images")
+            game.wait_for("relay", "players joined; game")
+            time.sleep(1)
+            game.client("first", 1, "--trust-images")
+            game.wait_for("relay", "keeps the image of tick")
+            time.sleep(gap)
+            game.client("second", 2, "--trust-images")
+            game.finish()
+        finally:
+            game.stop()
+        relay = game.log("relay")
+        ticks = kept(relay)
+        assert len(ticks) == 2, relay[-1500:]
+        for name, tick in zip(("first", "second"), ticks):
+            assert f"joined from snapshot at tick {tick}" in game.log(name), game.log(name)[-1500:]
+            assert "300 ticks," in game.log(name) and game.final(name) == game.final("zero")
+        assert "in sync" in relay and "final digests agree" in relay and "INCOMPLETE" not in relay, relay[-1500:]
+        return relay, ticks
+
+    relay, ticks = joins("kept", 2)
+    assert ticks[0] == ticks[1], ticks
+    assert relay.count("asks player 0 for an image") == 1 and relay.count("received join snapshot") == 1, relay[-1500:]
+
+    relay, ticks = joins("aged", 3, "--image-age", "2")
+    assert ticks[0] < ticks[1], ticks
+    assert relay.count("asks player 0 for an image") == 2 and relay.count("received join snapshot") == 2, relay[-1500:]
+    assert "asks player 0 for an image of the world: the one kept is" in relay, relay[-1500:]
+
+    end = 400
+    game = Game(root, "back", "--players", "2", "--spectators", "1", "--ticks", str(end))
+    try:
+        game.client("zero", 0, "--trust-images")
+        game.client("one", 1, "--trust-images")
+        game.wait_for("relay", "players joined; game")
+        time.sleep(1)
+        game.client("watch", 2, "--trust-images")
+        game.wait_for("relay", "keeps the image of tick")
+        time.sleep(1.5)
+        game.kill("one")
+        time.sleep(1.5)
+        game.client("again", 1, "--trust-images")
+        game.finish()
+    finally:
+        game.stop()
+    relay, again = game.log("relay"), game.log("again")
+    ticks = kept(relay)
+    assert len(ticks) == 2 and ticks[0] == ticks[1], (ticks, relay[-1500:])
+    assert f"player 1 gets the image kept, of tick {ticks[1]}" in relay, relay[-1500:]
+    assert relay.count("for an image of the world") == 1, relay[-1500:]
+    assert f"joined from snapshot at tick {ticks[1]}" in again and "sent away" not in again, again[-1500:]
+    for name in ("again", "watch"):
+        assert f"{end} ticks," in game.log(name) and game.final(name) == game.final("zero"), name
+    assert "in sync" in relay and "final digests agree" in relay and "INCOMPLETE" not in relay, relay[-1500:]
+
+    game = Game(root, "dropped", "--players", "3", "--spectators", "1", "--ticks", str(end))
+    try:
+        game.client("zero", 0, "--trust-images")
+        game.client("one", 1, "--trust-images")
+        game.client("two", 2, "--trust-images", "--inject", "200:Position.x:5")
+        game.wait_for("relay", "players joined; game")
+        time.sleep(1)
+        game.client("watch", 3, "--trust-images")
+        game.finish()
+    finally:
+        game.stop()
+    relay, two = game.log("relay"), game.log("two")
+    ticks = kept(relay)
+    assert len(ticks) == 2 and ticks[0] < 210 <= ticks[1], (ticks, relay[-1500:])
+    assert "player 2 came with a world that differs at tick 210" in relay, relay[-1500:]
+    assert "drops the image kept: a world differed" in relay, relay[-1500:]
+    assert relay.count("for an image of the world: none is kept") == 2, relay[-1500:]
+    assert f"joined from snapshot at tick {ticks[1]}" in two, two[-1500:]
+    for name in ("one", "two", "watch"):
+        assert f"{end} ticks," in game.log(name) and game.final(name) == game.final("zero"), name
+    assert "in sync" in relay and "final digests agree" in relay and "INCOMPLETE" not in relay, relay[-1500:]
+
+
 def check_image_in_a_desync(root):
     """Two players' worlds differ, each having run the whole game (a fault
     in one): the game is a desync for everyone. A spectator that began from
@@ -468,10 +559,11 @@ if __name__ == "__main__":
         check_image_gone_wrong(Path(directory))
         check_player_out_of_sync(Path(directory))
         check_no_image_to_give(Path(directory))
+        check_image_kept(Path(directory))
         check_image_in_a_desync(Path(directory))
         check_resume(Path(directory))
         if options.large:
             check_join(Path(directory), large=True)
         if options.window:
             check_join(Path(directory), window=True)
-    print("Save, load, replay, late join, rejoin, an image gone wrong, a player out of sync, resume and command log fallback passed")
+    print("Save, load, replay, late join, rejoin, an image gone wrong, a player out of sync, an image kept, resume and command log fallback passed")
