@@ -2335,7 +2335,9 @@ until 2026-12-16):
   one without a promise, or whose image did not come or was refused, runs the log from tick 0,
   which the relay sends ahead of the image all the same. Until 2026-12-19 the client raced the
   two after a two-second head start; removed, so a slow donor is now waited for. The relay
-  reuses one image for requests in the same 30-second interval.
+  keeps the last image a player gave and hands it to later joiners while it is at most
+  `--image-age` seconds of the game old (default 30); past that it asks a donor for another, and
+  hands the old one out if none comes. A world sent away drops the image kept.
 - `ae-relay --resume FILE.aesnap` begins a network game at a save's tick: every client takes the
   save from the relay (`--trust-images` required, no log exists to fall back to), and the game
   starts once every player has loaded it. A network client writes such a save with `--save FILE`
@@ -2350,7 +2352,8 @@ until 2026-12-16):
     `DIFFERS`). Whose world is right (`Digests::compare` in the relay): those with the best claim
     say (ran the game, then from an image, then came back and not proven), and among them the
     world more than half have. With no such world (two players who differ) nobody can say who
-    is wrong: `DESYNC`, the game's end, as before.
+    is wrong: `DESYNC`, the game's end, as before (decided on 2026-12-19: two players who
+    differ both end).
   - The client tells its player and joins again with a new world (`ae-headless`; `ae-client`
     by the window's title and the HUD's players panel: its sim thread is tested without a
     window, `a_window_out_of_sync_joins_again`; not looked at on a real window, and a notice in
@@ -2383,7 +2386,9 @@ until 2026-12-16):
   player one's image; an image gone wrong (a fault injected at tick 200 into a world that began
   from an image: sent away at tick 210, back by the bundles, no desync, equal final digests,
   every round complete); a player out of sync (one of three whose own run got the fault: sent
-  away alone, back by a player's image, equal final digests); a desync between two players beside a spectator from an image, which
+  away alone, back by a player's image, equal final digests); an image kept (two late
+  spectators get one image and the player is asked once; with `--image-age 2` the second gets a
+  newer one; a player's seat taken again from the image kept; a send-away drops it); a desync between two players beside a spectator from an image, which
   is told of it like them and does not join again; a network game saved at tick 60 and another resumed from it, ending on
   the digest of one uninterrupted run. Not run since the replay check was removed and the
   capture changed: `--large`, `--long` and `--window`, the two-machine matches, and the windowed
