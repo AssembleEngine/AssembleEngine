@@ -623,7 +623,7 @@ hash, so "missing" cannot differ between machines.
 
 ```
  .aerep replay
- ├─ Header      engine version · module hash · schema hash · param · host config
+ ├─ Header      engine build · module hash · schema hash · param · host config
  ├─ bundles     only ticks that had commands (the same type the net carries)
  ├─ checkpoints digest every N ticks, with per-component and per-service parts
  └─ end tick
@@ -683,6 +683,7 @@ rows below.
    ae_services          nav_spawn · nav · spatial · catalog_spawn · sensors
    ae_bot               SkirmishBot, commands through the normal input path
    ae_net  ae_replay    relay-paced lockstep; the command log and checkpoints
+   ae_version           the engine's build: version and source commit
 
  CONTENT
    ae_vfs               layered mounts, manifests, dependency order, content hash

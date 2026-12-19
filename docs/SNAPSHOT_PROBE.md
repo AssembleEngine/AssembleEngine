@@ -1,6 +1,6 @@
 # Simulation snapshot prototype
 
-Use saves only from a trusted producer with the same WASM binary, compatible engine and identical host content. An image contains guest memory, including private simulation state, stacks and unused bytes inside occupied pages. Only share it with participants allowed to read the entire world.
+Use saves only from a trusted producer. A save loads only into the world it is of: the same WASM binary, engine build, content and map ("What a save is checked against" below). An image contains guest memory, including private simulation state, stacks and unused bytes inside occupied pages. Only share it with participants allowed to read the entire world.
 
 ## Local play and replays
 
@@ -23,6 +23,26 @@ The loaded run advances eight additional ticks. A replay file is the command log
 The client accepts `AE_AUTOSAVE=/path/to/game.aesnap` to replace one local save periodically, offline and in a network game. In a network game it saves only at the game's present. The network path of the windowed client's autosave has not been run; `ae-headless --connect --save` is the one the checks run. The offline client accepts `AE_LOAD_SNAPSHOT=/path/to/game.aesnap` to resume at startup. Rematches start fresh. Set `AE_SNAPSHOT_EVERY` to change the default 1800 ticks; zero disables the autosave. The timer stands in for a save the game asks for itself, which is not built. There is no save or load control in the HUD.
 
 Capture freezes the simulation on its thread for what only that thread can take: the copy of the occupied guest memory, the ECS store's and the heap's layout, a copy of the events, the check that each occupied byte has one owner, and the first step of each host system's save (`HostSystem::freeze`). A host system's first step returns its second, which gives the bytes on any thread; the default does all the encoding in the first step, and `host(nav)` encodes only its changing state there and leaves its flow fields and destination contexts, which nothing writes once built, to the second. Autosaves and network joins run the second steps, the metadata's encoding, compression and checksumming on a worker. The offline client also writes the file on that worker and skips an interval if the previous save is still running. The synchronous runtime API remains available.
+
+### What a save is checked against
+
+An image's header says what its world was made of, and a load, a resume and a join refuse it, before anything changes, unless the world here is made of the same. The message names the first difference.
+
+| Compared | What it is |
+|---|---|
+| Engine build | The version and the source's commit, `0.1.0+47e96aff1234` (`ae_version::ENGINE`). With uncommitted changes a hash of the changed files follows: `0.1.0+47e96aff1234.dirty.0123456789abcdef` |
+| Module, schema | xxh3-128 of the WASM and of its schema section |
+| Game parameters | Both |
+| Content | `Vfs::content_hash`: xxh3-128 over the path and bytes of every file in the mounted directories and packages, a map package included, without `ui/`, `client/`, `audio/` and `decals/` |
+| Map | Its kind and cells a side, and the allyteams |
+| `starts`, `own_models` | Only in a game the window plays alone: `--battle`'s start points and `--model`'s files |
+
+A network game's hello and a replay's header compare the same (`ae_replay::Header`), but a network game does not take `starts` and `own_models`, and those two also compare the packages' names and versions. A save does not: the same files mounted by their directory or as a package are the same content. A game package holds its `module.wasm` too, which the hash covers, so a save made with one does not load with the bare content directory.
+
+- **What counts as the engine's source:** `bins`, `crates`, `sdk`, `ae_ecs`, `.cargo`, the root `Cargo.toml` and `Cargo.lock`, and `rust-toolchain.toml`. An uncommitted change to a game, a document or an integration test does not mark a build. A commit of any file does give it another name, so after a commit to the documents alone a save of the build before is refused.
+- **Two machines:** the name is of the source and not of the binary, so an x86-64 and an arm64 build of one commit match. Sources copied without their repository need `AE_ENGINE_COMMIT=NAME` at the build; without it the build is `unknown`, and two unknown builds match whatever they were built from.
+- **Replays of another build:** refused unless `ae-headless --replay FILE --other-engine` asks for it. The checkpoints then say whether the sim changed. A save has no such option: it holds the state of the engine's own systems.
+- **Limits.** The hashes find mistakes. They do not find a client that lies about them, and a save from someone untrusted can say anything. Files of the client alone (the HUD, the client module, sounds, decals) may differ between players, and nobody is told; logging a hash of them is not built.
 
 ## Late joins and rejoins
 
@@ -60,7 +80,7 @@ The relay's count of digest rounds that every player reported leaves out, for a 
 
 `ae-relay --resume FILE.aesnap` begins a game at the save's tick instead of 0. `--ticks` still names the game's last tick.
 
-- Every client must pass `--trust-images`: it runs the relay operator's file, and there is no command log before the save to fall back to. One without the flag is refused, as is one whose module, schema or game parameters differ from the save's.
+- Every client must pass `--trust-images`: it runs the relay operator's file, and there is no command log before the save to fall back to. One without the flag is refused, as is one whose engine build, module, schema, game parameters, content or map differ from the save's.
 - The relay sends each client the save before the game starts, and starts once every player has loaded it. A restore checks the world's digest against the save's header, and at a checkpoint tick each client reports it, so the first round compares the restored worlds.
 - A client that comes later with a new world loads the save, then runs the bundles since. It gets no player's image (not built).
 - The relay does not record such a game (`--record` with `--resume` is refused): a replay file has no place for a first world yet. A rematch begins at tick 0.
@@ -69,7 +89,7 @@ The relay's count of digest rounds that every player reported leaves out, for a 
 
 `Runtime::snapshot(&world)` and `Runtime::restore(&mut world, &bytes)` require one live world belonging to that runtime and unmetered execution. Snapshot at a successful tick boundary. In-tree game builds and the first snapshot operation on any runtime enforce the same rules as `ae-tool check-snapshot`. The check requires a shared imported memory and just two mutable globals, exported as `__stack_pointer` and `__tls_base`. It rejects memory growth, table mutation and data drops outside startup.
 
-The AESNAP v3 prefix contains a version and a 128-bit XXH3 checksum. The header is readable without decompressing the Zstandard body. Earlier formats are unsupported. Postcard encodes the header and metadata. The header includes module and schema hashes, tick, digest, game parameters, runtime config and arena layout. The body is the metadata, then each host system's state as a length and its raw bytes, then the memory; a restore hands each host system a slice of the body. Memory follows in address order, covering the module region and occupied pool runs. Free pages are omitted: they are zeros on every machine, and a restore zeroes what the image does not cover (next paragraph).
+The AESNAP v4 prefix contains a version and a 128-bit XXH3 checksum. The header is readable without decompressing the Zstandard body. Earlier formats are unsupported. Postcard encodes the header and metadata. The header includes the engine build and the content's and map's configuration (`snapshot::Origin`, which the program sets with `Runtime::set_origin`), module and schema hashes, tick, digest, game parameters, runtime config and arena layout. The body is the metadata, then each host system's state as a length and its raw bytes, then the memory; a restore hands each host system a slice of the body. Memory follows in address order, covering the module region and occupied pool runs. Free pages are omitted: they are zeros on every machine, and a restore zeroes what the image does not cover (next paragraph).
 
 Pages nobody owns read as zeros everywhere. The pool fills pages with zeros as they come back to it (`PagePool::zero_freed` in `ae_ecs`, set for the runtime's pool; the guest heap's pages come back through the same pool), memory never used is zeros, and a restore zeroes every pool byte the image does not cover, up to where the receiving runtime had used the pool. So a freed page, or one handed out and not yet written, reads the same on a machine that ran every tick as on one restored from an image, and a guest that reads one, against Rust's rules, still computes the same there. `snapshot_memory_equals_the_original` compares the whole guest memory of an original, of a new runtime restored from its image and of a used runtime restored from it, at each of 30 further ticks, for three test games and for a guest that frees four megabytes every eight ticks and reads a word of them two ticks later (it reads zero in all three worlds). With the zeroing switched off the same test fails: the memories differ.
 

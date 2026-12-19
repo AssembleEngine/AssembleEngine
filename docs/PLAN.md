@@ -2073,11 +2073,16 @@ Player commands (`ae_sim::input`):
   ("A player orders only their own units", below).
 
 Replays (`ae_replay`, `ae-headless --record / --replay --verify`):
-- A replay is a header (engine version, xxh3-128 of the game module and of its schema section, the
+- A replay is a header (engine build, below, xxh3-128 of the game module and of its schema section, the
   game parameter, the host configuration `map`, `map_cells`, `teams`, the checkpoint interval), the
   tick bundles that have commands, checkpoints (digest total and its parts per component and host
   service), and an end record. `Header::check` names the first difference; a file without its end
   record is refused.
+- The engine build is the version and the source's commit (`ae_version::ENGINE`, since 2026-12-20;
+  the version alone before), with a hash of the changed files if some were not committed. A
+  network game's hello and a save's header have it too. So each commit refuses the recordings of
+  the builds before it, and `--other-engine` plays one all the same: the checkpoints say whether
+  the sim changed.
 - `--record FILE` runs one worker count, with `--script orders` (every 40 ticks each
   player orders about 1 of their units in 8, chosen by a hash of entity and tick, to a point up to 800 m
   away; built from the world alone) and a checkpoint every `--checkpoint-every` ticks (default 30; a digest costs
@@ -2395,11 +2400,18 @@ until 2026-12-16):
   client's autosave in a network game.
 - Not built: free pages that fault; save and load controls in the HUD (saves are
   `--save`, `AE_AUTOSAVE` and `AE_LOAD_SNAPSHOT`); recording a resumed game (a replay file has
-  no first world), and a join by a player's image in one; the save's content and map checked on
-  a resume or a load (module, schema and parameters are); a save the game asks for itself (the
+  no first world), and a join by a player's image in one; a hash of the client-only files (`ui/`,
+  `client/`, `audio/`, `decals/`) in the log, so that players who differ there can be told; a save the game asks for itself (the
   autosave is the client's timer, `AE_SNAPSHOT_EVERY`); a recording on the client (the relay
   sends a joiner every bundle from tick 0 ahead of the image, and the joiner drops those before
   the image's tick).
+- A save is checked against the world it is loaded into (2026-12-20, AESNAP 4): engine build,
+  module, schema, parameters, content hash and map, the first difference named. Before, a save
+  loaded with a changed unit definition, with a model missing or on another map of the same size
+  without a word, since the header had the module, its schema and the parameters only. The runtime
+  carries the description (`Runtime::set_origin`), so `--load`, `AE_LOAD_SNAPSHOT`, a join and
+  `ae-relay --resume` check the same thing. `tools/check_snapshots.py` has a changed content file,
+  another map size, no content, and a replay of another build.
 - **Rewind and replay seeks: removed on 2026-12-19, and how to build them later.** The prototype
   wrote periodic images of the world (keyframes) into a recording and could begin a playback at
   one. Nothing in the window ever rewound a game, so what a rewind feels like was never tried,
@@ -2470,7 +2482,7 @@ until 2026-12-16):
     allocation; the same recorded battle's nav save went from about 78.7 MB to 21.7 MB.
   - `HostSystem::freeze` splits a save in two steps: the sim thread encodes what changes and
     takes hold of what does not, and the image's thread encodes the rest. A capture leaves the
-    metadata's encoding there too, and host states are raw bytes after the metadata (AESNAP 3).
+    metadata's encoding there too, and host states are raw bytes after the metadata (AESNAP 3 then).
   - After, three loopback matches of each build in alternation: capture 40 ms (was 294 to
     359 ms; copy 25 to 26 ms, nav 9 ms), image 8.3 to 8.9 MB (was 19.7 to 19.9 MB), restore 190
     to 208 ms (was 625 to 663 ms), joiner playing 1.4 to 1.5 s after connecting (was 3.0 to

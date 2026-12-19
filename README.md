@@ -120,7 +120,8 @@ Player input reaches the sim only as per-tick command bundles. A relay (`ae-rela
 it closes one bundle per tick and compares the checksums the clients report. In a test of 4 clients
 with 40 ms latency, jitter and 5% packet loss, the clients stayed in sync at 29.4 Hz. Replays record
 the bundles with checksums, and `ae-headless --replay --verify` checks them. `--bisect` finds the first tick
-where the checksums differ, and the entity and field that differ.
+where the checksums differ, and the entity and field that differ. A replay recorded by another build of
+the engine plays with `--other-engine`.
 
 The connections are QUIC: encrypted, and each player joins with an invite the relay prints, which
 names the relay's certificate and holds the player's secret:
@@ -132,10 +133,10 @@ ae-relay --players 2 --bind 0.0.0.0:7600        # prints an invite for each play
 ae-client --package skirmish.aegame --package mesas.aemap --units 500 --connect RELAY:7600 --invite INVITE     # each player
 ```
 
-Every player needs the same game file, map and parameters, or the relay refuses the join. A module
-built on another machine differs in bytes, so share the package. `ae-headless --connect` joins too
-(`bins/ae-headless/src/client.rs`). Each client delays what it shows by what its own connection needs
-to look even, and times its orders by its own round trip.
+Every player needs the same game file, map and parameters, and an engine built from the same commit, or
+the relay refuses the join. A module built on another machine differs in bytes, so share the package.
+`ae-headless --connect` joins too (`bins/ae-headless/src/client.rs`). Each client delays what it shows
+by what its own connection needs to look even, and times its orders by its own round trip.
 
 A player whose connection is lost comes back by itself; after a crash, start the client again with the
 same invite, and it plays the game through to the present at full speed. The others play on meanwhile.
@@ -254,6 +255,7 @@ enters the sim; orders carry the unit ids. See [Writing a game's UI](#writing-a-
 | `sdk/ae-sdk`, `sdk/ae-sdk-macros` | Guest SDK: `#[derive(Component)]`, `#[system(...)]`, `schedule!` (with `host(..)` entries), typed columns, commands, events, spatial queries; engine components and `movement_classes!` in `ae_sdk::nav` (feature `nav`) | new |
 | `games/sandbox`, `games/alloc`, `games/coro` | The sim's test guests: the M1 exit workload, the guest heap, unit coroutines (built for wasm32 by the tools; not workspace members) | new |
 | `crates/ae_vfs` | Content file system: layered directory and zip mounts, package manifests and dependency resolution (`Library`), the content hash (without the client's `ui/`, `client/`, `audio/` and `decals/`), the check that a packed game was made for this engine version | new |
+| `crates/ae_version` | Which build of the engine this is: the version and the source's commit, stamped by its build script; compared by network joins, replays and saves | new |
 | `crates/ae_map` | Map packages (`.aemap`): `map.json` (size, seed, water, terrain-type table, starts) plus `height.png` (16-bit, a pixel per corner) and `types.png`, to and from nav terrain | new |
 | `crates/ae_catalog` | Defs as data: JSON catalogue files resolved against the game's schema to component bytes (`extends`, `abstract`, canonical writer) | new |
 | `games/skirmish` | The M6 workload: two allyteams with factories, weapons, armour and command queues (move, attack-move, attack a unit, stop), units and buildings defined by `content/defs/*.json`; the units are four kinds of scripted mech (Quaternius' CC0 Animated Mech Pack: sizes and movement classes) on allyteam 0 and four monsters with the same stats (Quaternius, CC0) on allyteam 1, that aim their gun arm or head before they fire, play their Shoot clip over their run, and die by their Death clip; a match can start with 10,000 of them a side (the client's default) | new |
