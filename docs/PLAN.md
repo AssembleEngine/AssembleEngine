@@ -2094,7 +2094,7 @@ Replays (`ae_replay`, `ae-headless --record / --replay --verify`):
 
 Desync localisation (`--replay FILE --bisect --inject TICK:Component.field:ROW`):
 - `Runtime::poke` overwrites a 4-byte field of one entity (fault injection only). The bisect runs
-  three times from tick 0, ignoring keyframes. The faulty run records every tick's
+  three times from tick 0, since a replay holds no world image. The faulty run records every tick's
   digest. The clean run dumps every component row at the first differing tick. The faulty run
   repeats up to that tick, dumping and diffing rows by entity and field (values
   shown by field kind). A divergence that shows only in a host service's part is reported as inside
@@ -2244,9 +2244,12 @@ until 2026-12-16):
 - Test `bins/ae-headless/tests/lockstep.rs` (builds `ae-relay`): 3 clients, 30 ms + 0..20 ms jitter +
   5% loss, 120 ticks: a client with a wrong token is refused, then in sync, 4 digest rounds, every
   order sent accounted for, the recording verifies; then a bit flipped in one client after tick 40 is
-  reported as a desync at tick 60 (the next checkpoint), with `Position` named and whose differs, and the relay exits 1. In a third game of 240
-  ticks one client's network is cut for 5 s (`--outage`) and another is killed, started again with a
-  world that differs (sent away), then as it was: 8 of 8 rounds with all three, and no order of the
+  caught at tick 60 (the next checkpoint), with `Position` named and whose differs: that client is
+  sent away alone, joins again with a new world, and the game ends in sync (since 2026-12-19; before,
+  a desync for all three); a bit flipped in two of the three is a desync, and the relay exits 1. In a
+  further game of 240
+  ticks one client's network is cut for 5 s (`--outage`) and another is killed and started again with a
+  world that differs (sent away, and back by itself with a new one): 8 of 8 rounds with all three, and no order of the
   cut one lost or taken twice; a spectator who comes late ends at the same digest. `ae_net`'s own tests
   cover the connection under 10% loss, a wrong certificate and the repeats.
 - Test `bins/ae-client/src/online_test.rs`: the window's sim thread, streaming, as player 1 against an
@@ -2314,80 +2317,146 @@ until 2026-12-16):
   command a unit, not one with a list of them; how far a client's own catch-up is and why a game ended are in
   the title bar, not in the HUD; a desync report names components, not the entity or the tick.
 
-#### M9 prototype — saves, replay seeks and state joins
+#### M9 prototype — saves and state joins
 
 - `Runtime::snapshot` captures a tick boundary. `Runtime::restore` reuses the runtime. The
   compressed image identifies the WASM, schema, parameters and runtime configuration. It includes
   occupied guest memory, the ECS store layout, script slots, held events, reader positions and host
   state. Navigation resubmits unfinished work with its original IDs and publication ticks.
-- The headless recorder retains the command log and writes optional keyframes. File playback
-  indexes the frames and reads the selected image and its base on demand. The client supports
-  periodic saves (offline and in a network game) and, offline, startup resume. See
-  [snapshot guide](SNAPSHOT_PROBE.md).
+- A replay file stays the command log and its checkpoints, with no image of the world (the
+  recorder's keyframes and `--seek` were removed on 2026-12-19: "Rewind and replay seeks"
+  below). The client supports an autosave on a timer (offline and in a network game) and,
+  offline, startup resume. See [snapshot guide](SNAPSHOT_PROBE.md).
 - Network games default to command playback. With `--trust-images` a player gives its world's
   image at an agreed checkpoint and a client that comes with a new world takes one. The relay asks
   the first player who opted in and is at the game's present, so any player's client can rejoin by
-  state, player zero's included. The relay streams the log concurrently. A joiner starts running
-  the log after two seconds if still waiting. It cancels the transfer if it catches up first. The
-  relay reuses one image for requests in the same 30-second interval.
+  state, player zero's included. A world begins one of two ways, as the relay says: a client
+  promised an image runs no tick while it waits (the world replaced is the one at tick 0), and
+  one without a promise, or whose image did not come or was refused, runs the log from tick 0,
+  which the relay sends ahead of the image all the same. Until 2026-12-19 the client raced the
+  two after a two-second head start; removed, so a slow donor is now waited for. The relay
+  reuses one image for requests in the same 30-second interval.
 - `ae-relay --resume FILE.aesnap` begins a network game at a save's tick: every client takes the
-  save from the relay (`--trust-images` required, no log exists to check it with), and the game
+  save from the relay (`--trust-images` required, no log exists to fall back to), and the game
   starts once every player has loaded it. A network client writes such a save with `--save FILE`
   (the world as the game ended) or `AE_AUTOSAVE`.
-- The donor image is speculative. An independent local replay checks the donor checkpoint and
-  catches up to the foreground simulation. At an equal tick the client compares world digests and
-  switches to the local world even if they match. This replaces hidden heap and static data that
-  the digest omits. Output and orders already sent cannot be recalled. Use only in trusted lobbies.
-  If the game ends before the replay catches up, the replay gets one more second, then the client
-  drops it, says so, and reports the image world's last digest. The relay does not ask a player it
-  handed an image for the digest rounds before the image's tick. A world that is still a player's
-  image is neither handed on to another joiner nor saved.
-- Memory outside the saved ranges (free pool pages) is not in an image. Snapshots therefore need a
-  guest to read only memory it owns and has written, which safe Rust keeps and the engine does not
-  enforce (guide, § Runtime contract).
+- A join by image is final: no second world replays the log behind it (one did until
+  2026-12-19; removed for its cost, a second world's memory and the CPU to run the match from
+  tick 0 beside the game, and for what it added: a client that could neither save nor give an
+  image until the replay had caught up, which on the Spark it never did). In its place:
+  - `Runtime::join_snapshot` restores into a new runtime and swaps it in only when every check
+    passed, so a rejected image leaves the world at tick 0, to run the bundles.
+  - A world that differs is sent away, whatever made it differ, and the game goes on (close code
+    `DIFFERS`). Whose world is right (`Digests::compare` in the relay): those with the best claim
+    say (ran the game, then from an image, then came back and not proven), and among them the
+    world more than half have. With no such world (two players who differ) nobody can say who
+    is wrong: `DESYNC`, the game's end, as before.
+  - The client tells its player and joins again with a new world (`ae-headless`; `ae-client`
+    by the window's title and the HUD's players panel: its sim thread is tested without a
+    window, `a_window_out_of_sync_joins_again`; not looked at on a real window, and a notice in
+    the middle of the screen is not built). How the seat enters
+    is the relay's choice (`entry`): a player's image, unless its world from an image differed
+    `--image-tries` times before (default 1), then the bundles from tick 0; refused after more
+    than `--rejoins` send-aways (default 3).
+  - A wrong image shows only once it reaches something the digest covers, and the orders given
+    from it stay in the game. Use only in trusted lobbies.
+  The relay does not ask a player it handed an image for the digest rounds before the image's
+  tick. A world from an image saves and gives images like any other.
+- Pages nobody owns read as zeros on every machine: the pool zeroes pages as they come back
+  (`PagePool::zero_freed`), and a restore zeroes what the image does not cover. A restored
+  world's whole memory equals the original's byte for byte, and stays so over 30 ticks, also for
+  a guest that reads a block it freed (`snapshot_memory_equals_the_original`; it fails with the
+  zeroing off). Counted in the 10,000-a-side bot battle (offline, 10,800 ticks): the pool got
+  pages back once, 2 MiB, and its used part stayed at 78.6 MB, so zeroing costs this game
+  nothing to measure; peak resident memory 326 MB with and 329 MB without in a 1,840-tick
+  replay. What stays a rule: a guest does not write memory it does not own.
 - At 10,000 units per side, an x86 release host saved tick 900 with eight workers. An ARM dev host
   restored it with 12 workers and matched the next 900 tick digests.
 - A join late into a long match (`python3 tools/check_snapshots.py --long`, release binaries, not
   part of CI): 10,000 units per side, 10,800 ticks, the recipient connects after the checkpoint at
-  tick 3,600. One run on 2026-12-19 (x86, 24 CPUs, loopback, donor four workers, recipient eight,
-  other work on the machine, so not a benchmark): image at tick 3,630, 14,293,819 bytes compressed;
-  the image's world live at tick 3,710; the replay adopted at tick 7,185, about two minutes after
-  the join; both clients ended on the same digest. The replay covered 7,185 ticks while the match
-  played 3,555, about twice real time, so the handoff came near twice the join tick: at that rate
-  a join after the middle of a match is never adopted (the match ends on the image's world, the
-  replay is cancelled and the client skips its final digest report).
-- The replay ticks with half the runtime's workers. The first long run showed why: at the
-  foreground's width both worlds lead the same pool (`ae_threads::shared`, one pool per width, one
-  tick leader at a time), and the replay, running flat out, kept the lock: the image's world
-  advanced 14 ticks while the replay ran 3,644. Half the width is another pool. This holds while
-  the foreground ticks at the runtime's full width, which both clients do.
+  tick 3,600. One run on 2026-12-19, with the replay check still in (x86, 24 CPUs, loopback,
+  donor four workers, recipient eight, other work on the machine, so not a benchmark): image at
+  tick 3,630, 14,293,819 bytes compressed; the image's world live at tick 3,710; both clients
+  ended on the same digest.
 - Checked by `python3 tools/check_snapshots.py` (debug binaries, loopback): a two-player Skirmish
   bot match of 200 units a side where player zero's client is killed and a new one rejoins from
-  player one's image and adopts its replay; the same with the replay held to five ticks a second
-  (`--join-replay-hz`), which ends on the image's world; a network game saved at tick 60 and
-  another resumed from it, ending on the digest of one uninterrupted run. Not run since these
-  changes: `--large`, `--long` and `--window` (the loopback numbers above are from before
-  them), and the windowed client's autosave in a network game.
-- Not built: saving the free runs too, or free pages that fault, for a guest that breaks that
-  rule; save, load and rewind controls in the HUD (saves are `--save`, `AE_AUTOSAVE` and
-  `AE_LOAD_SNAPSHOT`); recording a resumed game (a replay file has no first world), and a join by
-  a player's image in one (the replay would need the bundles from tick 0); a fair turn between two
-  worlds on one pool, or a pool of the replay's own, kept off the foreground's CPUs (its host
-  systems still use the foreground's pool for their parallel sections, and only the pool of the
-  sim's width gets cores of its own); adopting the replayed world when the digests differ at the
-  handoff (the session ends today).
+  player one's image; an image gone wrong (a fault injected at tick 200 into a world that began
+  from an image: sent away at tick 210, back by the bundles, no desync, equal final digests,
+  every round complete); a player out of sync (one of three whose own run got the fault: sent
+  away alone, back by a player's image, equal final digests); a desync between two players beside a spectator from an image, which
+  is told of it like them and does not join again; a network game saved at tick 60 and another resumed from it, ending on
+  the digest of one uninterrupted run. Not run since the replay check was removed and the
+  capture changed: `--large`, `--long` and `--window`, the two-machine matches, and the windowed
+  client's autosave in a network game.
+- Not built: free pages that fault; save and load controls in the HUD (saves are
+  `--save`, `AE_AUTOSAVE` and `AE_LOAD_SNAPSHOT`); recording a resumed game (a replay file has
+  no first world), and a join by a player's image in one; the save's content and map checked on
+  a resume or a load (module, schema and parameters are); a save the game asks for itself (the
+  autosave is the client's timer, `AE_SNAPSHOT_EVERY`); a recording on the client (the relay
+  sends a joiner every bundle from tick 0 ahead of the image, and the joiner drops those before
+  the image's tick).
+- **Rewind and replay seeks: removed on 2026-12-19, and how to build them later.** The prototype
+  wrote periodic images of the world (keyframes) into a recording and could begin a playback at
+  one. Nothing in the window ever rewound a game, so what a rewind feels like was never tried,
+  and a keyframe a minute is paid by every recording whether anyone seeks or not. The code went
+  out with the plan; images of the world are now made only when someone asks for one (a save, a
+  join).
+  - What was there (the last commit that has it is `933e965f` on branch `snapshot-probe`; it
+    came in with "sim, nav, net: snapshots of a running world, with saves, replay keyframes and
+    joins by state" and "sim, nav, net, relay: compressed snapshots, replay deltas and state
+    joins checked by a local replay"):
+    - `ae-headless --record --snapshot-every N` (default 1,800 ticks) captured the world every N
+      ticks and encoded it on a worker thread (`Keyframes` in `ae_sim::runtime::snapshot`).
+    - Frames went in groups of up to eight. The first was a whole image. Each later one was the
+      XOR of its occupied memory with the first's, compressed (`AEDIFF`), kept only where
+      smaller than the whole image. A delta named its one base, so a seek never walked a chain
+      (`Body::relative`, `expand_frame`).
+    - The recording held them as records of kind 5 beside the bundles. The reader indexed their
+      offsets from each record's first 512 bytes and read a frame, and at most one base, when
+      asked (`Replay::keyframe` in `ae_replay`).
+    - `ae-headless --replay FILE --seek TICK` restored the nearest frame at or before the tick,
+      compared its digest with the recording's checkpoint, and ran the bundles from there. A
+      damaged or refused frame fell back to an earlier one or to tick 0: the command log stayed
+      whole.
+    - `tools/check_snapshots.py` checked a seek, a damaged delta and a damaged base.
+  - What an image costs, from the join's measurements (10,000 units a side with both bots,
+    2026-12-19, the guide's "after" tables; single readings): the capture stops the sim for 33 to
+    46 ms, about one tick; encoding takes 81 to 122 ms on a worker; an image is 8.3 to 12.1 MB;
+    a restore takes 160 to 208 ms. A delta's size in a battle was never recorded. The only
+    reading of how fast a world runs bundles behind the game is the removed replay check's: 95 to
+    110 ticks a second on half the workers of an otherwise idle machine. With that, the longest
+    seek at that interval (to the tick before the next keyframe) would be a restore, about
+    0.2 s, and then some 17 s of bundles; this is an estimate from those two readings, not a
+    measurement.
+  - How to build it later:
+    1. **A viewer first, not a player.** A player in a lockstep game cannot move the game back.
+       Someone watching can move their own copy: a replay viewer, or a spectator who goes back
+       and then catches up with the bundles kept since. The spectator needs the bundles on the
+       client, which is not built (above).
+    2. **Keyframes in memory, made while watching.** The viewer keeps a ring of images it took
+       itself as the playback passed (a capture is one tick's stop) and goes back to the nearest
+       one: `Runtime::join_snapshot` into a second runtime, then the bundles to the wanted tick.
+       Nothing goes into the recording, and a recording nobody rewinds pays nothing.
+    3. **Keyframes in the file only for a jump into a part not yet watched.** That is the removed
+       format; restore it from the commit above if a jump from tick 0 proves too slow, and
+       measure a delta's size in a battle before choosing the interval.
+    4. **The window's side.** A jump is the join's path: the client resets the render view after
+       `accept_snapshot`, and the client module's own state (effects, sounds, interpolation)
+       starts again from the new world. Playing backwards smoothly would need the frames
+       between two keyframes simulated ahead and held, which nothing here does.
+    5. **Measure before building.** How much a capture shows in the window can be seen today:
+       `AE_AUTOSAVE` with `AE_SNAPSHOT_EVERY` of a few seconds in a battle. How a rewind feels
+       needs a key for it in the offline client, which is the smallest thing to build first.
 - Measured on 2026-12-19 between an x86 machine and the DGX Spark (arm64), relay on the Spark,
   Wi-Fi between them, 10,000 units a side with both bots, 10,800 ticks a match, single readings
   (the guide has the table). Five matches with joins and rejoins by image in both directions and
   one match resumed from a save: every digest round compared, in sync, equal final digests. An
   image was 19 to 34 MB; the capture stopped the donor's sim for 0.24 to 0.67 s; a restore took
-  0.43 to 0.88 s; the joiner played at the game's present 4.9 to 9.5 s after connecting; the swap
-  to the replayed world took 13 to 34 ms. Alone on a machine the replay ran at 95 to 110 ticks a
-  second (a join in the first 70% of a match is checked before it ends); the loopback run above
-  had two clients on the same cores.
-- Two faults the matches showed, fixed: the joiner's catch-up ticks starved the image's download
-  (30 s for 16 MB; it now holds its ticks while chunks arrive), and nothing made the replay give
-  way to the game's world (it now waits while that world is late).
+  0.43 to 0.88 s; the joiner played at the game's present 4.9 to 9.5 s after connecting. These
+  matches ran with the replay check, since removed: alone on a machine it replayed 95 to 110
+  ticks a second, on the Spark's default placement 23, below real time.
+- A fault the matches showed, fixed: the joiner's catch-up ticks starved the image's download
+  (30 s for 16 MB; it now holds its ticks while chunks arrive).
 - The donor's stall, taken apart and cut (2026-12-19; the guide's "What the capture costs" has the
   tables and their conditions; another build ran on the PC during part of the runs). Of a 304 ms capture
   the memory copy was 17 ms; `host(nav)`'s save was 188 ms for 77 MB and the metadata step 93 ms.
@@ -2396,8 +2465,7 @@ until 2026-12-16):
     allocation; the same recorded battle's nav save went from about 78.7 MB to 21.7 MB.
   - `HostSystem::freeze` splits a save in two steps: the sim thread encodes what changes and
     takes hold of what does not, and the image's thread encodes the rest. A capture leaves the
-    metadata's encoding there too, and host states are raw bytes after the metadata (AESNAP 3,
-    AEDIFF 2).
+    metadata's encoding there too, and host states are raw bytes after the metadata (AESNAP 3).
   - After, three loopback matches of each build in alternation: capture 40 ms (was 294 to
     359 ms; copy 25 to 26 ms, nav 9 ms), image 8.3 to 8.9 MB (was 19.7 to 19.9 MB), restore 190
     to 208 ms (was 625 to 663 ms), joiner playing 1.4 to 1.5 s after connecting (was 3.0 to
@@ -2406,9 +2474,6 @@ until 2026-12-16):
     digest round compared, in sync. The two-machine numbers above are from before this.
   - Not built: a copy that does not stop the sim (copy-on-write pages, or only what changed since
     the last image); ground versions and hierarchies written once (under 3 MB in that battle).
-- Not built: a place for the replay's pool on a machine with fast and efficient cores. On the
-  Spark every sim pool goes to the ten fast cores, so the replay ran at 23 ticks a second and no
-  join was checked; with `AE_PLACE=off` it ran at 110.
 - Not measured: the receiver's memory with two worlds; the foreground's tick time while the
   replay runs; the donor's stall as a player sees it in the windowed client.
 
