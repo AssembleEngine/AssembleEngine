@@ -9217,8 +9217,24 @@ pool leaves three cores or more for the render thread and nav's two or more job 
 8 cores leave one, and there nothing is placed.
 
 Left: `cores` with other programs busy on the same cores, and with fewer than four cores left (neither
-measured); two processes get the same cores, and need `AE_PLACE=off`; the client on the Spark; placement on
-Windows.
+measured); two processes get the same cores, and need `AE_PLACE=off`; the client on the Spark; the default
+on Windows (below).
+
+**Windows** (2026-12-19, `ae_threads::windows`). `GetSystemCpuSetInformation` gives each logical CPU's core,
+last-level cache and `EfficiencyClass`; the highest class is `Fast`, every other `Efficient`, since Windows
+ranks the kinds of core and does not say by how much they differ. `SetThreadSelectedCpuSets` places a
+thread: a preference, which the system leaves while those CPUs are parked. CPUs outside the process's
+affinity mask or reserved for another process are left out.
+
+- Off by default, as no Windows machine has measured it. `AE_PLACE=auto` gives the default Linux has, and
+  also sizes the pools by cores as there (a 5900X: 8 sim threads and 3 for nav's jobs, where the default on
+  Windows takes 8 and 4; 8 cores of two threads: 7 sim threads for 8).
+- To compare placement alone, give both runs the same `--workers` and `AE_JOB_THREADS`.
+- Checked by clippy for `x86_64-pc-windows-gnu` from Linux. The tests that call Windows
+  (`ae_threads::windows::tests`) have not run yet; `docs/WINDOWS_PLACEMENT_TEST.md` says how to run them
+  and what to measure.
+- A machine with few cores in its highest class gets a small sim pool under `auto` (4 fast cores: 3 sim
+  threads), as on Linux. Not measured on either.
 
 ## Parallel sections and thread pools measured (2026-12-07)
 

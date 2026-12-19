@@ -94,7 +94,9 @@ ground thread, the audio loader and `wasm-epoch` to the efficient ones. The main
 audio callback are not placed. Where all cores are alike, each sim pool thread gets a core of its
 own, and the render threads and nav's jobs share the rest, if the pool leaves three cores or more;
 with fewer left nothing is placed. `AE_PLACE` (`class`, `cores`, `off`) overrides this. Two
-processes get the same cores, so sims run side by side need `AE_PLACE=off`.
+processes get the same cores, so sims run side by side need `AE_PLACE=off`. On Windows the default is
+`off`, with the pools sized by the CPU count; `AE_PLACE=auto` (or `class`, `cores`) turns the same rules
+on, through CPU sets, which a thread prefers but is not held to. On macOS nothing is placed.
 
 Nothing in the render path can stall a tick: the renderer reads the last published capture and
 interpolates unit positions and rotations between the two ticks. Position uses linear
