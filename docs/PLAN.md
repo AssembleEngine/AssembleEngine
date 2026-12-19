@@ -2094,9 +2094,9 @@ Replays (`ae_replay`, `ae-headless --record / --replay --verify`):
 
 Desync localisation (`--replay FILE --bisect --inject TICK:Component.field:ROW`):
 - `Runtime::poke` overwrites a 4-byte field of one entity (fault injection only). The bisect runs
-  three times from tick 0, since there are no snapshots: the faulty run recording every tick's
-  digest; the clean run up to the first tick whose digest differs, dumping every component row
-  there; the faulty run again to that tick, dumping and diffing rows by entity and field (values
+  three times from tick 0, ignoring keyframes. The faulty run records every tick's
+  digest. The clean run dumps every component row at the first differing tick. The faulty run
+  repeats up to that tick, dumping and diffing rows by entity and field (values
   shown by field kind). A divergence that shows only in a host service's part is reported as inside
   that service.
 - Water map, 4,000 units, a bit of `Body.x` flipped on one unit after tick 200: "first divergence
@@ -2313,21 +2313,47 @@ until 2026-12-16):
   world in memory, so a modified one could show what its player should not see; an order carries one
   command a unit, not one with a list of them; how far a client's own catch-up is and why a game ended are in
   the title bar, not in the HUD; a desync report names components, not the entity or the tick.
-- Not built: **joining with the world's state** instead of the command log (a save has the same parts).
-  Read from the code on 2026-12-16, nothing tried. A fresh world from the same header is overwritten with
-  a client's state at tick X, sent in pieces through the relay, and runs the bundles from X. What it needs:
-  - `ae_ecs`: rows in their order (row ranges, so command keys and spawn order, follow it), archetypes in
-    creation order, generations, the free list, sibling order; a store that took ids from outside cannot
-    spawn today (`claim_fresh_ids`).
-  - `ae_sim`: held events with their cursors and retired readers, and the script slots as they are (futures
-    hold guest addresses, so the same module and slot layout).
-  - `ae_nav`, most of the work: units with their private progress, cohorts, commands, crowd and traffic, and
-    what is cached or in flight (which fields are cached decides when a unit gets one, so it changes
-    results). A tick without a repair in flight is easier.
-  - The digest cannot prove it right: it is order-independent, and nav's leaves out waypoints, progress,
-    crowd and caches. The test is to run on from X at other worker counts and match every later checkpoint.
-  - Size, estimated from the structs: 2 to 3 KB a unit, 25 to 30 MB for 10,000 before compression, plus the
-    ground pages that changed.
+
+#### M9 prototype — saves, replay seeks and state joins
+
+- `Runtime::snapshot` captures a tick boundary. `Runtime::restore` reuses the runtime. The
+  compressed image identifies the WASM, schema, parameters and runtime configuration. It includes
+  occupied guest memory, the ECS store layout, script slots, held events, reader positions and host
+  state. Navigation resubmits unfinished work with its original IDs and publication ticks.
+- The headless recorder retains the command log and writes optional keyframes. File playback
+  indexes the frames and reads the selected image and its base on demand. The offline client
+  supports periodic saves and startup resume. See [snapshot guide](SNAPSHOT_PROBE.md).
+- Network games default to command playback. With `--trust-player-zero` on both ends, player zero
+  can supply a compressed image at an agreed checkpoint. The relay streams the log concurrently.
+  A joiner starts running the log after two seconds if still waiting. It cancels the transfer if
+  it catches up first. The relay reuses one image for requests in the same 30-second interval.
+- The donor image is speculative. An independent local replay checks the donor checkpoint and
+  catches up to the foreground simulation. At an equal tick the client compares world digests and
+  switches to the local world even if they match. This replaces hidden heap and static data that
+  the digest omits. Output and orders already sent cannot be recalled. Use only in trusted lobbies.
+- At 10,000 units per side, an x86 release host saved tick 900 with eight workers. An ARM dev host
+  restored it with 12 workers and matched the next 900 tick digests.
+- A join late into a long match (`python3 tools/check_snapshots.py --long`, release binaries, not
+  part of CI): 10,000 units per side, 10,800 ticks, the recipient connects after the checkpoint at
+  tick 3,600. One run on 2026-12-19 (x86, 24 CPUs, loopback, donor four workers, recipient eight,
+  other work on the machine, so not a benchmark): image at tick 3,630, 14,293,819 bytes compressed;
+  the image's world live at tick 3,710; the replay adopted at tick 7,185, about two minutes after
+  the join; both clients ended on the same digest. The replay covered 7,185 ticks while the match
+  played 3,555, about twice real time, so the handoff came near twice the join tick: at that rate
+  a join after the middle of a match is never adopted (the match ends on the image's world, the
+  replay is cancelled and the client skips its final digest report).
+- The replay ticks with half the runtime's workers. The first long run showed why: at the
+  foreground's width both worlds lead the same pool (`ae_threads::shared`, one pool per width, one
+  tick leader at a time), and the replay, running flat out, kept the lock: the image's world
+  advanced 14 ticks while the replay ran 3,644. Half the width is another pool. This holds while
+  the foreground ticks at the runtime's full width, which both clients do.
+- Not built: rewind controls; a fair turn between two worlds on one pool, or a pool of the
+  replay's own, kept off the foreground's CPUs (its host systems still use the foreground's pool
+  for their parallel sections, and only the pool of the sim's width gets cores of its own);
+  adopting the replayed world when the digests differ at the handoff (the session ends today).
+- Not measured: the capture's stall of the donor's sim thread (it copies memory and serialises
+  host state there); the receiver's memory with two worlds; the foreground's tick time while the
+  replay runs; the handoff (two digests and the drop of a runtime on the sim thread).
 
 ### M6 progress
 

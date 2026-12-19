@@ -36,7 +36,7 @@ One upload serves concurrent joins. The relay requests at most one capture per 3
 
 On acceptance, the local world continues replaying the original bundles on a background thread. It checks the agreed digest at the donor tick. When it catches up, the client compares both worlds at the same tick and switches to the locally computed world, including its hidden guest memory. The client resets the render view on both switches. A mismatch stops the session. A matching digest cannot prove the donor's heap was identical. Switching removes remaining donor state from the simulation, but cannot undo speculative output or orders already sent. A client leaving early can end before the audit completes.
 
-The audit requires a second live world and enough CPU to catch up. It can lag until the match ends. The donor still copies occupied memory and serializes hosts on its sim thread. The rate limit bounds how often a request can cause that work. No cost measurements have been made.
+The audit requires a second live world and enough CPU to catch up. It can lag until the match ends. The replay ticks with half the runtime's workers, rounded up. A thread pool is shared by every user of one width and admits one tick leader at a time, so at the foreground's width a replay running flat out kept the lock and the image's world stood still (14 ticks while the replay ran 3,644 in the first long check). This relies on the foreground ticking at the runtime's full width, as `ae-headless` and `ae-client` do. The replay's host systems still run their parallel sections on the foreground's pool. The donor still copies occupied memory and serializes hosts on its sim thread. The rate limit bounds how often a request can cause that work. No cost measurements have been made.
 
 ## Runtime contract
 
@@ -54,11 +54,17 @@ The separate ae_ecs repository’s optional `snapshot` feature provides store im
 
 ## Large correctness check
 
-Linux x64 CI also runs the following long test. It starts two armies of 10,000, runs bots for 1,800 ticks, restores tick 900 in place, then compares each subsequent digest while replaying orders with four active workers instead of eight.
+The following long test is `#[ignore]`d and not part of CI. It starts two armies of 10,000, runs bots for 1,800 ticks, restores tick 900 in place, then compares each subsequent digest while replaying orders with four active workers instead of eight.
 
 The `AE_LARGE_WRITE` environment variable selects an exchange file containing the tick-900 snapshot, subsequent commands and reference digests. Run the same test on another host with `AE_LARGE_READ` pointing at that file and `AE_SNAPSHOT_WASM` pointing at the donor WASM. The reader expands to 12 workers and checks each of 900 ticks.
 
 For a separate loopback join check with 10,000 units per side, run `python3 tools/check_snapshots.py --large` with debug binaries. The donor uses four workers and the recipient uses eight. The default checks also cover a donor reconnect, cached image rejection and a delayed checkpoint where the log wins.
+
+For a join late into a long match, build `ae-headless` and `ae-relay` in release and run `python3 tools/check_snapshots.py --long`. It runs only this check: a 10,800-tick match of 10,000 units per side, with a recipient that connects after the agreed checkpoint at tick 3,600. It requires that the image's world reaches live play while the replay still runs, that the replay is adopted before the last checkpoint, and that both clients end on the same digest.
+
+One run on 2026-12-19 (x86, 24 CPUs, loopback, donor four workers, recipient eight, with other work on the machine, so the ticks below are not a benchmark): the image was taken at tick 3,630 and was 14,293,819 bytes compressed; the image's world was live at tick 3,710; the replay was adopted at tick 7,185, about two minutes after the join.
+
+In that run the replay covered 7,185 ticks while the match played 3,555, about twice real time, so the handoff came near twice the join tick. At that rate a join after the middle of a match is never adopted: the match ends on the image's world, the replay is cancelled and the client skips its final digest report. The replay's pool is also not kept off the foreground's CPUs: only the pool of the sim's own width is given cores of its own.
 
 ```sh
 systemd-run --user --scope -p MemoryMax=10G env CARGO_BUILD_JOBS=8 cargo test --release -p ae_services --test skirmish -- --ignored --exact snapshot_large_bot_battle
