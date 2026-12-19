@@ -100,7 +100,7 @@ averages the normals' squared length down the mips.
 `mars` is the game's scanned set: Poly Haven scans under CC0, credited in its `LICENSE.md`, which
 the release's `THIRD_PARTY.txt` includes. `tools/tilesets/mars/build.sh WORK_DIR` rebuilds it: it
 fetches the scans (`sources.txt`, checked by sha256), generates the two sand layers over the sand
-scan (`sand.py`) and bakes `mars.json`. A rebuild from an empty directory gave the committed files
+scan (`sand.py`) and the meadow over the sand (`meadow.py`), and bakes `mars.json`. Before the meadow was added, a rebuild from an empty directory gave the committed files
 byte for byte (x86-64, NumPy 2.5.5, Pillow 13.0.0; arm64 not tried).
 
 | Layer | Scan | Repeat |
@@ -112,6 +112,7 @@ byte for byte (x86-64, NumPy 2.5.5, Pillow 13.0.0; arm64 not tried).
 | stony ground | Dry Ground Rocks | 8 m |
 | slabs (a road's cliffs) | none: generated rock (`stones.py`) | 48 m |
 | road pebbles | none: generated gravel, the same | 12 m |
+| meadow | the grass of Sparse Grass, over the sand layer | 18 m |
 
 | Material | On flat ground | On cliffs |
 |---|---|---|
@@ -119,9 +120,15 @@ byte for byte (x86-64, NumPy 2.5.5, Pillow 13.0.0; arm64 not tried).
 | broken rock | talus | rock |
 | road | road pebbles | slabs |
 | verge (beside a raised road, whose boundary wanders up to two cells) | sand | slabs |
+| meadow | meadow | rock |
 
 The natural layers have close-up detail; rock has strata, 6 m a band at 45%; the set has a relief tint of
 0.5. The slabs and the pebbles declare nothing.
+
+The meadow fades into the sand, though a blend is only about two cells wide. Its gaps show the sand layer itself, and its height is
+its grass's, so in the blend the grass goes first at its thin edges and the ground does not change. The wide part of the
+fade is the map's: over 60 m at the ponds and 80 m at the river ever fewer cells are meadow (`tools/maps/scatter.py`, `oases`). The set has all
+eight layers now.
 
 Two rules came out of making it. Nothing a viewer can pick out may be in a tileable sand: it shows as
 a grid from above, so broad variation comes from noise fixed to the map. And a layer whose mean colour

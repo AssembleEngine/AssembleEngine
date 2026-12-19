@@ -10736,7 +10736,7 @@ load average about 5 during the runs):
   or when it switches between drawn and derived. The allocation lists the dirty derived pages
   (`derivePages` in the history) and writes their indirect dispatches into `shadows.derived`;
   `shadow_derive.comp` runs a group a page in the `shadow tiles` pass, before the tiles' summary, each
-  texel the nearest to the sun of the four below it (an edge can move by half a coarse texel). A pass
+  texel one of the four below it (until 2026-12-19 the nearest to the sun; see below). A pass
   of its own cost about 5 µs with nothing to derive (orbit, lights-200: 8 µs).
   The cull and the raster skip derived pages. `--bench-shadow-pages` counts them.
   - **Why it was needed.** At 1280x720 live-fox's level-1 pages (21, each 256 m across) lie over the
@@ -10747,6 +10747,15 @@ load average about 5 during the runs):
   - **Against drawn pages**, the receiver test's zoom (ground pixels reading level 1): 3 of 575,886
     move over 0.05 at blend 0.125 (worst 0.16), 17 of 690,269 at 0.5 (2 over 0.25). The test
     asserts under one in 10,000 over 0.05. The units' own pixels are not compared.
+  - **One texel of the four, not the nearest to the sun** (2026-12-19). The nearest widens a caster by
+    up to a coarse texel: nothing on a tank, but a dead tree's twigs are about a texel wide. While
+    zooming out, the receivers fade onto level 1 just before the cascades double, where it is derived;
+    then the same texels are drawn. The shadows of two dead trees grew by 43% at 155 m (1672x920; areas
+    799, 1,143, 794 at 153, 155, 157 m) and fell back at once. A derived texel now copies one texel, as
+    a drawn page samples its casters at one point: at most 2% a step over 130-194 m. The corner taken
+    alternates with the level, so that two derivations' quarter-texel shifts do not add up. The
+    comparison against drawn pages above is from before. Test:
+    `a_thin_casters_shadow_keeps_its_weight_over_the_zoom`.
 - **Casters' vertices** (`stats/shadows/vertices`, bench scenes):
 
   | scene | master | blend 0.5 | blend 0.125 | 0.125, derived |
@@ -15337,6 +15346,245 @@ picture had.
 - GPU test `the_ground_is_drawn_where_the_sim_has_it`: on a plateau's stepped edge the drawn
   triangles are at most 0.16 m off the bilinear ground (at least 2.5 m before).
 - Not measured: the frame time and the number of triangles.
+
+## Props (2026-12-19, design; step 1, the decor, the trees and the meadow built)
+
+Rocks, trees, wrecks and cliff dressing for Skirmish, and with them a better Mesas. Decided by the user on
+2026-12-19:
+
+- **Every prop has health, and units have crush damage.** A unit whose crush is higher than a prop's remaining
+  health destroys it by walking into it; any other unit goes around.
+- Green plants grow at a few places on the river's banks and at the ponds; the rest of the map has dead wood.
+- Reclaiming and restoring (and with them metal per player and an engineer) are for later. Nothing below
+  depends on them.
+
+### Props and decor
+
+Two things with nothing in common but looking like part of the land, and so apart by name, file and code (the
+user, 2026-12-19): **props** are the sim's, **decor** is the client's.
+
+| | Prop | Decor |
+|---|---|---|
+| What | rocks, trees, fallen trunks, crashed ships; wrecks | stones under 1.5 m in radius; grass, bushes, branches, tumbleweeds |
+| In the sim | a row with health, and solid or crushed | nothing: units walk over it, shots pass through it |
+| Named in | the map's `props.json`, the sim's defs (step 2) | the map's `decor.json`, which the sim never reads |
+| Models in | `content/models/props/` | `content/client/decor/`, which the lockstep hash leaves out |
+| Placed by | the map, one by one; a death script (wrecks) | the map, one by one |
+| Drawn by | `client/skirmish/src/props.rs`: rows after the units' | the same, the last rows; it shrinks away where it is too small to see, and `decor=0` leaves it out |
+| How many | 11,242 on the Mesas | 101,610 on the Mesas |
+
+There is no kind between them and nothing turns from one into the other. Whatever is tall enough to look like
+an obstacle is a prop, so that what a player sees agrees with what units do. A wreck is a prop that a battle
+makes, with a cap and a lifetime.
+
+### Crushing
+
+- `MovementClass` gets `crush` (its record has an unused word). Crush belongs to the class and not to the unit
+  def because routes are per class: whether a prop closes a cell depends on who asks. Two units with different
+  crush need two classes, each with a navigation hierarchy of its own.
+- A prop's row has `Obstacle { radius, strength }`, an `ae-sdk` component that `host(nav)` reads. The game keeps
+  `strength` equal to the remaining health, so a damaged rock becomes crushable.
+- The rule, everywhere: the prop gives way if `crush > strength`, and is solid otherwise (equal: solid). A failed
+  push does no damage.
+- `host(nav)` emits `Crushed { obstacle, by }` for each prop a unit overlaps and may crush, in a fixed order, and
+  does not push or slow the unit. A game system then destroys the prop: its effect, its despawn.
+
+Starting values, to be tuned in play:
+
+| | Crush | Bush 20 | Dead trunk 50 | Quiver tree 120 | Rock 300 | Boulder 1,500 |
+|---|---|---|---|---|---|---|
+| `Scout` (`fox`, `gunner`) | 60 | crushes | crushes | around | around | around |
+| `Amphibious` (`marsh_fox`) | 150 | crushes | crushes | crushes | around | around |
+| `Heavy` (`big_fox`) | 400 | crushes | crushes | crushes | crushes | around |
+
+### Going around
+
+Navigation knows closed cells of 8 m, and a class needs the whole square of cells around it open: one closed
+cell shuts 24 m to the classes with a clearance of 1 and 40 m to `Heavy`. Closing a cell per tree would wall off
+every grove. So there are three layers, each with the rule above:
+
+1. **Collision.** `push_out` also pushes a body out of the discs solid to its class.
+2. **Steering.** The nearest few solid discs become constraints of the avoidance solver, before the units' own.
+   `linear_program3` is to give way on the units' constraints and keep these, as RVO2 does with obstacles. They
+   are searched for in a grid of their own and take none of the ten neighbours.
+3. **Routes.** Steering alone gets stuck in a row of trees or a pocket between rocks. A cell is closed to a class
+   where its centre is nearer to a big solid disc (4 m, half a cell, or more) than the two radii together, or where
+   it is touched by the line between two solid discs whose gap is narrower than the class's unit. A lone tree
+   closes nothing; a thicket is a wall to those who cannot crush it. Both rules use the class's nominal radius,
+   which must first cover its largest def (`big_fox` is 5 m, `Heavy` 4.16 m).
+
+The third layer is a byte of class bits per cell in nav's `Terrain`, beside `blocked` and not in it: `blocked`
+belongs to the ground, repaints the cell and holds for everyone. Only the passability grid (`ProfileGrid`) reads
+it, after its clearance squares and not in `base_ok`: the two rules count the unit's width already, and
+the squares would widen every closed cell to 24 or 40 m again. Collision (`open_in_tile`) does not: a body is pushed out of the discs, not out of the cells
+between them.
+
+- A map prop's strength only falls, so cells only open after the start and no unit is buried. They open with the
+  existing repair (at most one every 2 s). Until then routes still avoid a prop that is gone, while collision
+  and steering already pass through.
+- Wrecks are the exception: they appear in the middle of a battle. They join the first two layers only, with a
+  strength of a quarter of the unit's health (`fox` 40, `gunner` 55, `marsh_fox` 65, `big_fox` 130): of the classes
+  in play only `Scout` goes around any, a `marsh_fox`'s and a `big_fox`'s. Open: routes do not know them, so scouts
+  may jam in a field of heavy wrecks. Tried in a battle first; lower strengths or a shorter lifetime if they do.
+- Arrival slots, factory exits and start positions must not lie in a solid disc.
+- The reference simulation gets the same rules, since nav's service must equal it bit for bit. With no
+  obstacles every result and digest stays as it is.
+
+### Damage, shots and the ground
+
+- Props carry no `Team`. `on_hit` skips such rows today, so a system of their own (`on_hit_props`) takes blasts and
+  direct hits on rows with `Prop` and `Health`. Giving them a neutral allyteam instead would clash with `Seen`,
+  which uses allies 2 and 3 for shots. Units do not pick props as targets; a player may order it.
+- A def says whether it is **cover**. Rocks and crashed ships stop shots, and `blocks` (the line of fire) must count
+  them: it looks only at allies now, and units would fire into a rock for ever. Trees and bushes stop nothing and
+  are hurt by blasts and crushing.
+- Props do not go into `host(spatial)`'s grids, which are rebuilt every tick. They get a static index, changed only
+  when a prop goes.
+- **Immovable props hold the ground.** A per-cell `held` mask in `ae_ground` keeps the corners under the prop as
+  they are, for craters (which already spare the corners of blocked cells) and for height edits; it is released
+  when the prop is destroyed. It joins the ground's digest. A def sets it: boulders and crashed ships.
+
+### What a client knows
+
+The map's props are in its package, so every client draws them from the start. Only a prop's end is streamed, to
+sides that see the place: until then they keep seeing it standing. A wreck is streamed while in sight.
+
+### Drawing
+
+Not as unit rows: those cost about 11 KB each on the GPU (derived from the buffers' sizes; 340 MB for 30,000),
+and are walked, sorted and uploaded every tick.
+
+- The props are the rows after the units' capacity (`client/skirmish/src/props.rs`, `units_common.glsl`'s `isStill`):
+  32 bytes each beside the units' columns (place, radius, sink, turn, lean, class), written once and not per
+  tick. They go through the units' own cull, levels of detail, prepass, visibility buffer, shading, reflection and
+  shadow pages. A prop keeps its row, so its shadow pages stay cached while the cascades do not move.
+- Each class has lists of its own size (`UnitsSetup::still`, `ModelClass::rows`): as long as there are props of it,
+  where a unit's are as long as the capacity.
+- The fog of war dims a prop as it dims the ground (`vision.glsl`): it is part of the land and shows when out of
+  sight. The camera leaves out a prop less than a pixel wide.
+- A wreck draws its unit's model with a palette shared by all wrecks of that model, so it is never posed, and
+  a burnt tint.
+- Decor is listed in the map and not scattered around the camera. The first version was: a window of 640 m ahead of the
+  eye, its stones computed by the shaders. From 500 m up the window's edge lay across the screen, with stones some pixels wide on
+  one side of it and none on the other, and swept over the ground as the camera zoomed (the user, 2026-12-19). A list
+  has no edge, and it lets the map say why a thing lies where it lies.
+- Each piece of decor fades by its own size on the screen (`units_common.glsl`'s `decorShown`): whole while it is more than about
+  1.6 pixels in radius, gone under about 0.6, both limits moved by up to 1.4 times either way from one to the next, so a field
+  thins out over a long way. Over ten steps of zoom from 400 to 943 m every strip of the screen had its share of decor.
+
+### Art
+
+All CC0; no texture goes in uncompressed. From Poly Haven:
+
+| Use | Scans |
+|---|---|
+| Boulders and stones | `namaqualand_boulder_02` to `_06`, `namaqualand_boulders_01`, `namaqualand_rocks_01`, `namaqualand_stones_01` |
+| Cliff feet and rims | `namaqualand_cliff_01`, `namaqualand_cliff_02`, `rock_face_01` |
+| Fallen trunks | `dead_tree_trunk_02` |
+| Dead trees, branches, bushes, tumbleweeds | the twigs and the bark of `searsia_burchellii` |
+| Trees on the banks | the leaves of `jacaranda_tree`, the bark of `searsia_burchellii` |
+| Grass, green and dry | `grass_medium_01` |
+
+Crashed ships and rovers come from Quaternius' Ultimate Space Kit, by the author of the mechs.
+
+- The scans are far too fine: `namaqualand_boulder_03` is 64,826 triangles. `ae-tool model convert --scan N`
+  (`ae_gltf::scan`, below) makes every level from them.
+- The seven rocks (`boulder_a` to `_c`, `outcrop`, `slab`, `cliff_a`, `cliff_b`; 2,000 to 8,000 triangles at the full level)
+  are 54,450 triangles with every level (of the 166,000 the units leave), the decor's two stones 1,720. Colour and normal at 1K in BC7 are 2.8 MB a rock, at 512 0.7 MB a stone, 21 MB in all (derived);
+  the roughness is one value, and the scan's occlusion is in the colour.
+- They are drawn up to twelve times the size of the scans (the small `boulder_c`), and coloured to the `mars` tileset (`tools/props/props.json`).
+  `tools/props/build.sh WORK_DIR` fetches and rebuilds them in about 8 minutes.
+- The plants are grown by `tools/props/plants.py`, with leaves, twigs and bark cut from the scans: the scans' own trees have
+  300,000 to 8 million triangles. Wood is tubes about a skeleton grown into the crown's volume, leaves are cards. Each makes
+  its own levels of detail: the first so many of its cards, each as much larger as keeps what the crown covers from above and from the
+  side. `ae-tool model convert --levels` (`ae_gltf::levels`) takes them as they are, and gives the cut-out texture mips that keep
+  its cover. A leaf's normals are the crown's from both sides and let light through (`Material::transmission`).
+- All kinds with every level are 84,492 triangles of the 166,000 the units leave.
+
+### The Mesas
+
+`tools/maps/scatter.py` gives everything a cause in the land (the user, 2026-12-19: not random); noise only varies how much
+there is. `mesas.py` mirrors it for the other side.
+
+- **Rock falls from walls.** Cliff pieces stand against the feet of cliffs; boulders, then stones, lie out from them, the more the
+  higher the wall, the farther the fewer; slabs along the rims. Elsewhere rock shows only where a rise is worn down to it: 44 outcrops,
+  each with its rubble on ground painted as broken rock.
+- **Dead wood stands where water once ran.** Each cell sends its rain the cheapest way to the river, a pond or the map's edge
+  (`drainage`); where that of 600 cells comes together there is a wash, painted as stony ground. Groves of dead trees stand
+  along the washes, fallen trunks and branches at their feet, dry bushes and grass down the bed. None within 800 m of a base.
+- **Tumbleweeds** lie where something stopped the wind that brought them: walls that face it, dead groves, outcrops.
+- **Green** grows at both ponds and at four stretches of each bank of the river (`GREEN`): trees, grass, and the tileset's new meadow, which
+  thins out into the sand (`docs/tilesets.md`).
+- Nothing lies on the crossings or within 300 m of a base.
+- Not built: crashed ships as landmarks.
+
+It refuses a map whose bases `Heavy` cannot walk between, and checks that for every land class with the props in.
+
+### Steps
+
+1. **Rocks on the map:** the converter's option, six to eight rock models, `props.json`, the static list and its drawing,
+   `mesas.py`'s feet, rims and flats. Units still walk through them.
+2. **Solid and crushable:** `Obstacle`, `crush`, the three layers, `Crushed`; props as sim rows, the streaming of their end.
+3. **Damage:** `on_hit_props`, cover and the line of fire, the `held` mask.
+4. **Trees and grass** on the banks, dead wood, tumbleweeds. Built on 2026-12-19, before steps 2 and 3.
+5. **Wrecks and crashed ships.**
+
+Each step ends with captures of the same views. Frame and tick times are measured last, with the user's consent.
+
+### A scan's levels of detail (2026-12-19)
+
+The first rocks went through the units' ladder (`ae_gltf::lod`) and visibly changed as the camera zoomed. Their shape
+was right; their shading was not. A level kept some of the scan's vertices with their normals, and a normal
+from inside a crack, spread over a triangle a hundred times the size, drew a dark smudge, another one at every level.
+The ladder measures only how far the shape lies off, so it took these levels for good. The full level
+had the same fault: 3,000 of 65,000 triangles.
+
+`ae_gltf::scan` replaces it for scans (`--scan N`; the units' models convert as before):
+
+- The scan's normals, its normal map's in them, are baked into one map in the model's space
+  (`Material::object_normals`). The shading is the texture's alone, the same on every level.
+- Every level comes from the whole scan: with the UVs in the simplifier's cost and never across a texture
+  island's edge, or by the positions alone, its triangles then fitted into the islands; the one with the smaller error.
+- The error is the larger of the shape's and the texture's: how far 99.5% of a level's surface shows a texel that
+  belongs elsewhere.
+- The light model gives no diffuse light edge on, and drew black specks along a scan's outline and around its
+  cracks, where the normals turn away from the eye. For scans the eye is taken at most 73° off the normal
+  (the view's term alone: the sun's cosine is the normal's). The units have that rim too; it was left alone there.
+- A prop's error on the screen is held to half a unit's (1 pixel at the default): it stands still, so a change shows.
+
+Pixels that change by more than 16 of 255 between every rock at its full level and at the one the camera picks
+(1280x720, one place seen from three distances):
+
+| Distance | Before | The new levels | and at half the error, without the specks |
+|---|---|---|---|
+| 60 m | 7,306 | 932 | 17 |
+| 120 m | 9,037 | 2,292 | 273 |
+| 240 m | 13,007 | 3,246 | 1,553 |
+
+On the map as it is now, with more rocks and without the decor: 0, 493 and 1,896.
+
+### Step 1, built (2026-12-19)
+
+The first version had 8,740 rocks, placed by noise; what is on the map now is in The Mesas, above. The sim reads neither
+file: units walk through everything. Captures at 1280x720 to 2560x1440 show no validation message.
+
+- `props_are_drawn_as_units_that_stand_still` (GPU): two props are drawn, and cast their shadows, as two units
+  with the same model, place and turn.
+- The engine's settings for the module have room for 4,028 bytes; seven more classes went past it, so classes
+  that are not there and classes without lights are left out of them.
+- `MAX_CLASSES` went from 32 to 64: 38 are used with an observer.
+- `a_scans_normals_turn_with_its_prop` and `decor_is_drawn_while_it_can_be_seen` (GPU) cover the normals and the decor,
+  `a_leafs_normal_holds_from_both_sides` the leaves.
+- TODO: a scene without units (`--units 0`, and the benchmarks' terrain scenes) draws no rocks, as the units' renderer
+  draws them.
+- 11,242 sim rows are more than the few thousand step 2 was designed for.
+- A tree's radius in `props.json` is its crown's. Step 2 needs the trunk's for collisions.
+- Open: the decor's bushes reach 3 m in radius and its stones 1.5 m, and units will walk through them.
+- The plants' levels against the full one, at 1280x720 (4x4 blocks of pixels whose mean changes by more than 16 of 255, of 57,600): the
+  pond's shore 3, 35, 120 and 338 at 60, 120, 240 and 480 m; a dead grove 7 to 62; the mesas' feet 21 to 137.
+- Not measured: the frame's cost, with 112,852 rows culled each frame. The committed GPU baseline is of the Mesas without rocks.
+
+Later: reclaiming, restoring, buildings as `Obstacle` rows (units walk through factories today).
 
 ## TODO (open, not a priority now)
 
