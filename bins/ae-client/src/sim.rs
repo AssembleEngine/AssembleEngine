@@ -103,7 +103,7 @@ pub struct SimOptions {
 /// `--connect`: a game through `ae-relay`.
 #[derive(Clone, Debug)]
 pub struct Online {
-    pub trust_player_zero: bool,
+    pub trust_images: bool,
     pub relay: std::net::SocketAddr,
     pub invite: Invite,
     /// The mounted packages, `name@version` in mount order: every player's
@@ -1063,8 +1063,8 @@ fn run(
                 let (latency, jitter, loss) = n.emulate;
                 let net = Emulator::new(latency, jitter, loss, 1);
                 let mut session = Session::connect(n.relay, n.invite, header.clone(), net)?;
-                if n.trust_player_zero {
-                    session.trust_player_zero();
+                if n.trust_images {
+                    session.trust_images();
                 }
                 if let Some((after, length)) = n.outage.filter(|_| !again) {
                     session.cut(after, length);
@@ -1105,13 +1105,19 @@ fn run(
     }
 }
 
+/// `AE_AUTOSAVE=FILE`: the world goes to FILE every `AE_SNAPSHOT_EVERY`
+/// ticks (1,800 unless set; 0: never), alone and in a network game alike.
+///
 /// Keep one write in flight. Wait for it when the match ends so a rematch
 /// cannot race the previous save to the same destination.
-#[derive(Default)]
-struct Autosave(Option<std::thread::JoinHandle<()>>);
+struct Autosave {
+    path: Option<std::ffi::OsString>,
+    every: u64,
+    job: Option<std::thread::JoinHandle<()>>,
+}
 impl Drop for Autosave {
     fn drop(&mut self) {
-        if let Some(job) = self.0.take()
+        if let Some(job) = self.job.take()
             && job.join().is_err()
         {
             eprintln!("autosave worker panicked");
@@ -1119,17 +1125,37 @@ impl Drop for Autosave {
     }
 }
 impl Autosave {
+    fn from_env() -> Result<Self> {
+        Ok(Self {
+            path: std::env::var_os("AE_AUTOSAVE"),
+            every: std::env::var("AE_SNAPSHOT_EVERY").map_or(Ok(1800u64), |s| s.parse())?,
+            job: None,
+        })
+    }
+
+    /// After a tick: save if this one is due. A failure is said, and the
+    /// game goes on.
+    fn tick(&mut self, sim: &Sim) {
+        let Some(path) = self.path.clone() else { return };
+        if self.every == 0 || !sim.world.tick.is_multiple_of(self.every) {
+            return;
+        }
+        if let Err(e) = self.submit(sim, path) {
+            eprintln!("autosave failed at tick {} ({e:#})", sim.world.tick);
+        }
+    }
+
     fn submit(&mut self, sim: &Sim, path: std::ffi::OsString) -> Result<()> {
-        if self.0.as_ref().is_some_and(|job| !job.is_finished()) {
+        if self.job.as_ref().is_some_and(|job| !job.is_finished()) {
             return Ok(());
         }
-        if let Some(job) = self.0.take()
+        if let Some(job) = self.job.take()
             && job.join().is_err()
         {
             eprintln!("autosave worker panicked");
         }
         let capture = sim.rt.capture(&sim.world)?;
-        self.0 = Some(std::thread::Builder::new().name("autosave".into()).spawn(move || {
+        self.job = Some(std::thread::Builder::new().name("autosave".into()).spawn(move || {
             if let Err(e) = capture
                 .encode()
                 .and_then(|bytes| ae_sim::runtime::snapshot::write_file(path, &bytes))
@@ -1143,9 +1169,7 @@ impl Autosave {
 
 /// Tick at the nav rate times `speed`.
 fn play_alone(sim: &mut Sim, ui: &UiQueue, speed: &SimSpeed, show: &mut Show, stop: &AtomicBool) -> Result<Next> {
-    let autosave = std::env::var_os("AE_AUTOSAVE");
-    let mut writer = Autosave::default();
-    let interval = std::env::var("AE_SNAPSHOT_EVERY").map_or(Ok(1800u64), |s| s.parse())?;
+    let mut autosave = Autosave::from_env()?;
     let mut rate = speed.current();
     let mut period = Duration::from_secs_f32(TICK_SECONDS / rate);
     let mut next = Instant::now();
@@ -1176,15 +1200,7 @@ fn play_alone(sim: &mut Sim, ui: &UiQueue, speed: &SimSpeed, show: &mut Show, st
             return Ok(Next::Rematch);
         }
         sim.tick_with(&inputs)?;
-        if let Some(path) = &autosave
-            && interval != 0
-            && sim.world.tick.is_multiple_of(interval)
-        {
-            let result = writer.submit(sim, path.clone());
-            if let Err(e) = result {
-                eprintln!("autosave failed at tick {} ({e:#})", sim.world.tick);
-            }
-        }
+        autosave.tick(sim);
         // Interpolate over the tick length the viewer actually sees.
         let (tick_ms, stream_ms) = show.tick(sim, t0, period, late)?;
         if let Some(p) = &mut par {
@@ -1231,6 +1247,7 @@ fn play_online(
     // Since when ticks are run but not shown.
     let mut shown = Instant::now();
     let mut was_connected = false;
+    let mut autosave = Autosave::from_env()?;
     show.online("connecting to the relay".into());
     while !stop.load(Ordering::Relaxed) {
         session.poll()?;
@@ -1297,6 +1314,11 @@ fn play_online(
         if due && let Some((bundle, period)) = session.take() {
             let t0 = Instant::now();
             sim.run(&bundle)?;
+            // The game's present, on a world this client computed or checked:
+            // not one behind, nor a joiner's image its replay still checks.
+            if session.live() && !session.unchecked() {
+                autosave.tick(sim);
+            }
             if session.live() {
                 late += (live && shown_until.is_some_and(|t| t0 > t + Duration::from_millis(5))) as u64;
                 show.tick(sim, t0, period, late)?;

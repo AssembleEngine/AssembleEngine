@@ -19,7 +19,7 @@ use crate::{Emulator, Input, Invite, LEFT, Packet, Seat, State, Status};
 use ae_replay::{Checkpoint, Header};
 use ae_sim::input::{Command, TickBundle};
 use ae_sim::runtime::Digest;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -45,6 +45,21 @@ const DIGESTS_KEPT: u64 = 1800;
 /// Time between two reports of how this client does.
 const REPORT_EVERY: Duration = Duration::from_secs(1);
 
+/// A world whose next bundle has been due for this long runs late: a join's
+/// replay waits until it does not.
+const LATE: Duration = Duration::from_millis(50);
+
+/// An image's chunks come many a second: this long after the last one the
+/// transfer has stalled, and the command log runs again.
+const CHUNK_STALL: Duration = Duration::from_secs(1);
+
+/// After the game's last tick a join's replay gets this long to catch up:
+/// one a few ticks short still replaces the image's world. Past it the game
+/// ends on the image's world, as every checkpoint since the join was
+/// reported; everyone's end waits for this client's last digest, so the
+/// time is short.
+const REPLAY_GRACE: Duration = Duration::from_secs(1);
+
 /// How a game ended for this client: the code it was closed with
 /// ([`crate::IN_SYNC`], [`crate::DESYNC`], [`crate::REFUSED`],
 /// [`crate::REPLACED`], [`crate::REMATCH`]; none if the connection was lost), and why.
@@ -58,7 +73,24 @@ pub struct Session {
     snapshots: bool,
     donor: Donor,
     pending: Option<Instant>,
+    /// The game begins at this tick, from the relay's image: no bundle
+    /// before it exists.
+    resumed: Option<u64>,
     audit: Option<Audit>,
+    /// Ticks a second the join's replay runs at most (tests).
+    replay_hz: Option<f64>,
+    /// Since when the game is over and the replay still runs.
+    over: Option<Instant>,
+    /// The game ended on a player's image: the replay was dropped.
+    unreplaced: bool,
+    /// When this client connected, when the image's first chunk came, and
+    /// how long the whole image took: from being promised, and from its
+    /// first chunk.
+    began: Instant,
+    first_chunk: Option<Instant>,
+    /// When the image's last chunk so far came.
+    last_chunk: Option<Instant>,
+    arrival: Option<(Duration, Duration)>,
     incoming: Incoming,
     offered: Option<Image>,
     link: Link,
@@ -116,7 +148,15 @@ impl Session {
             snapshots: false,
             donor: Donor::default(),
             pending: None,
+            resumed: None,
             audit: None,
+            replay_hz: None,
+            over: None,
+            unreplaced: false,
+            began: Instant::now(),
+            first_chunk: None,
+            last_chunk: None,
+            arrival: None,
             incoming: Incoming::default(),
             offered: None,
             link,
@@ -192,9 +232,15 @@ impl Session {
                     self.join(input)?;
                 }
                 Event::Packet(Packet::SnapshotRequest(request))
-                    if self.snapshots && self.seat == Some(Seat::Player(0)) =>
+                    if self.snapshots && matches!(self.seat, Some(Seat::Player(_))) =>
                 {
-                    if let Some(reply) = self.donor.request(request) {
+                    // A world that is itself a player's image, not yet
+                    // replaced by this client's replay, is not handed on.
+                    let reply = match self.audit {
+                        Some(_) => Some(Packet::SnapshotUnavailable(request)),
+                        None => self.donor.request(request),
+                    };
+                    if let Some(reply) = reply {
                         self.link.send(self.id, &reply)?;
                     }
                 }
@@ -204,15 +250,36 @@ impl Session {
                 Event::Packet(Packet::SnapshotPending) if self.snapshots && self.tick == 0 => {
                     self.pending = Some(Instant::now())
                 }
-                Event::Packet(Packet::SnapshotUnavailable(_)) => self.pending = None,
-                Event::Packet(Packet::Snapshot(chunk)) if self.pending.is_some() => match self.incoming.push(chunk) {
-                    Ok(Some(image)) => self.offered = Some(image),
-                    Ok(None) => (),
-                    Err(_) => {
-                        self.incoming = Incoming::default();
-                        self.pending = None;
+                Event::Packet(Packet::Resumed(tick)) => {
+                    if !self.snapshots {
+                        bail!("the game resumes from a save at tick {tick}: join it with --trust-images");
                     }
-                },
+                    if self.tick < tick {
+                        self.resumed = Some(tick);
+                        self.pending = Some(Instant::now());
+                        self.incoming = Incoming::default();
+                    }
+                }
+                Event::Packet(Packet::SnapshotUnavailable(_)) => self.pending = None,
+                Event::Packet(Packet::Snapshot(chunk)) if self.pending.is_some() => {
+                    if chunk.offset == 0 {
+                        self.first_chunk = Some(Instant::now());
+                    }
+                    self.last_chunk = Some(Instant::now());
+                    match self.incoming.push(chunk) {
+                        Ok(Some(image)) => {
+                            let since = |t: Option<Instant>| t.map_or(Duration::ZERO, |t| t.elapsed());
+                            self.arrival = Some((since(self.pending), since(self.first_chunk)));
+                            self.offered = Some(image)
+                        }
+                        Ok(None) => (),
+                        Err(e) if self.resumed.is_some() => bail!("the save the game resumes from: {e:#}"),
+                        Err(_) => {
+                            self.incoming = Incoming::default();
+                            self.pending = None;
+                        }
+                    }
+                }
                 Event::Packet(Packet::Snapshot(_)) if self.snapshots => (),
                 Event::Packet(Packet::Bundle(b)) => self.keep(b),
                 Event::Packet(Packet::Repeats { want, pieces }) => {
@@ -271,6 +338,8 @@ impl Session {
         (self.link, self.id) = Link::client(self.relay, self.invite.relay, net)?;
         self.donor = Donor::default();
         self.pending = None;
+        self.resumed = None;
+        self.last_chunk = None;
         self.incoming = Incoming::default();
         self.offered = None;
         self.joined = false;
@@ -388,11 +457,14 @@ impl Session {
     /// Whether the next tick's bundle is here.
     pub fn ready(&self) -> bool {
         // A slow donor must not block catch-up. After a short head start
-        // race the local command log against the outstanding transfer.
-        self.pending
-            .is_none_or(|since| since.elapsed() >= Duration::from_secs(2))
-            && self.seat.is_some()
-            && self.bundles.contains_key(&self.tick)
+        // race the local command log against the outstanding transfer, but
+        // not while the image arrives: a tick of a large world keeps the
+        // caller from the connection for long enough to stall the stream
+        // (30 s for 16 MB, measured, against 1.5 s with the ticks held).
+        let racing = |since: Instant| {
+            since.elapsed() >= Duration::from_secs(2) && self.last_chunk.is_none_or(|t| t.elapsed() >= CHUNK_STALL)
+        };
+        self.pending.is_none_or(racing) && self.seat.is_some() && self.bundles.contains_key(&self.tick)
     }
 
     /// Whether it is here and its time to be shown has come (a client that
@@ -425,7 +497,11 @@ impl Session {
         if !self.caught_up && self.joined && self.tick >= self.live_from && self.behind() <= CAUGHT_UP {
             self.caught_up = true;
             if self.audit.is_some() {
-                eprintln!("snapshot reached live play at tick {} during command replay", self.tick);
+                eprintln!(
+                    "snapshot reached live play at tick {} during command replay, {:.1} s after connecting",
+                    self.tick,
+                    self.began.elapsed().as_secs_f64()
+                );
             }
         }
         Some((bundle, period))
@@ -556,9 +632,25 @@ impl Session {
 }
 
 impl Session {
-    /// Opt in before polling. Only use in a lobby where player zero is trusted.
-    pub fn trust_player_zero(&mut self) {
+    /// Opt in before polling: run a world image the relay hands over (a
+    /// player's, or the save the game resumes from), and give this player's
+    /// to those who join. Only in a lobby whose players and relay are
+    /// trusted.
+    pub fn trust_images(&mut self) {
         self.snapshots = true;
+    }
+
+    /// Whether the world is a player's image that this client's own replay
+    /// of the bundles has not replaced: the replay still runs, or the game
+    /// ended before it caught up.
+    pub fn unchecked(&self) -> bool {
+        self.audit.is_some() || self.unreplaced
+    }
+
+    /// Hold a join's replay to `hz` ticks a second (tests: a replay that
+    /// cannot catch up before the game ends).
+    pub fn limit_replay(&mut self, hz: f64) {
+        self.replay_hz = Some(hz);
     }
 
     /// Called after polling, before taking a bundle. Return true when the
@@ -569,9 +661,38 @@ impl Session {
         w: &mut ae_sim::runtime::World,
     ) -> Result<bool> {
         if let Some(audit) = self.audit.take_if(|a| a.ready(self.tick)) {
+            let (t0, held) = (Instant::now(), audit.held());
             rt.adopt_replay(w, audit.finish()?)?;
-            eprintln!("adopted local command replay at tick {}", w.tick);
+            eprintln!(
+                "adopted local command replay at tick {} (the swap took {:.1} ms on the sim thread, {:.1} s after connecting; the replay waited {held:.1} s for the game's world)",
+                w.tick,
+                t0.elapsed().as_secs_f64() * 1e3,
+                self.began.elapsed().as_secs_f64()
+            );
             return Ok(true);
+        }
+        // The game's world comes first: the replay runs on what it leaves.
+        if let Some(audit) = &self.audit {
+            let late = (self.bundles.contains_key(&self.tick))
+                .then(|| self.playout.as_ref().and_then(|p| p.due(self.tick)))
+                .flatten()
+                .is_some_and(|due| due.elapsed() > LATE);
+            audit.hold(!self.caught_up || late);
+        }
+        // The game is over and the replay is not: it has a while, then the
+        // game ends as it was played, on the image's world.
+        if self.end == Some(self.tick)
+            && self.over.get_or_insert_with(Instant::now).elapsed() >= REPLAY_GRACE
+            && let Some(audit) = self.audit.take()
+        {
+            eprintln!(
+                "the game ended at tick {} on the snapshot's world: the local command replay was at tick {} and had waited {:.1} s for the game's world",
+                self.tick,
+                audit.progress(),
+                audit.held()
+            );
+            audit.cancel();
+            self.unreplaced = true;
         }
         if self.pending.is_some() && self.live() {
             self.pending = None;
@@ -583,6 +704,39 @@ impl Session {
             return Ok(false);
         };
         self.pending = None;
+        self.last_chunk = None;
+        let (waited, transfer) = self.arrival.take().unwrap_or_default();
+        let times = |restore: Duration| {
+            format!(
+                "{} bytes, {:.0} ms after it was promised, {:.0} ms from its first chunk, restored in {:.0} ms, {:.1} s after connecting",
+                image.bytes.len(),
+                waited.as_secs_f64() * 1e3,
+                transfer.as_secs_f64() * 1e3,
+                restore.as_secs_f64() * 1e3,
+                self.began.elapsed().as_secs_f64()
+            )
+        };
+        let t0 = Instant::now();
+        if let Some(at) = self.resumed.take() {
+            // The game's first world: there is no log to fall back to, and
+            // none to check the image with.
+            if image.tick != at || self.tick >= at {
+                bail!("the relay's save is of tick {}, not {at}", image.tick);
+            }
+            rt.join_snapshot(w, &image.bytes)
+                .context("the save the game resumes from")?;
+            self.bundles = self.bundles.split_off(&at);
+            self.tick = w.tick;
+            self.live_from = self.live_from.max(w.tick);
+            self.inbox = Inbox::default();
+            eprintln!(
+                "resumed from the relay's save at tick {}: {}",
+                w.tick,
+                times(t0.elapsed())
+            );
+            self.vouch(rt, w)?;
+            return Ok(true);
+        }
         // History precedes the image on the reliable stream. Refuse any
         // gap, even if the snapshot itself passes all structural checks.
         if image.tick <= self.tick || self.bundles.range(..image.tick).count() as u64 != image.tick - self.tick {
@@ -590,7 +744,7 @@ impl Session {
         }
         match rt.stage_join(w, &image.bytes) {
             Ok(original) => {
-                let audit = Audit::start(original, image.tick, image.digest)?;
+                let audit = Audit::start(original, image.tick, image.digest, self.replay_hz)?;
                 let future = self.bundles.split_off(&image.tick);
                 for (_, bundle) in std::mem::replace(&mut self.bundles, future) {
                     audit.push(bundle);
@@ -599,7 +753,8 @@ impl Session {
                 self.tick = w.tick;
                 self.live_from = self.live_from.max(w.tick);
                 self.inbox = Inbox::default();
-                eprintln!("joined from snapshot at tick {}", self.tick);
+                eprintln!("joined from snapshot at tick {}: {}", w.tick, times(t0.elapsed()));
+                self.vouch(rt, w)?;
                 Ok(true)
             }
             Err(e) => {
@@ -607,6 +762,15 @@ impl Session {
                 Ok(false)
             }
         }
+    }
+
+    /// The world an image gave is at a checkpoint as it is: its digest goes
+    /// out now, since the caller may run the next tick before it asks.
+    fn vouch(&mut self, rt: &ae_sim::runtime::Runtime, w: &ae_sim::runtime::World) -> Result<()> {
+        if self.wants_digest() {
+            self.report(&rt.digest(w)?)?;
+        }
+        Ok(())
     }
 
     /// Capture only on demand, at the first reported checkpoint after a request.

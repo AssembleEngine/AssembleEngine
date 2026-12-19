@@ -71,6 +71,8 @@ pub struct Outgoing {
     pub request: u64,
     pub image: Image,
     offset: usize,
+    /// Since when it is being sent.
+    pub started: std::time::Instant,
 }
 impl Outgoing {
     pub fn new(request: u64, image: Image) -> Self {
@@ -78,6 +80,7 @@ impl Outgoing {
             request,
             image,
             offset: 0,
+            started: std::time::Instant::now(),
         }
     }
     pub fn done(&self) -> bool {
@@ -139,18 +142,37 @@ pub(crate) struct Audit {
     progress: Arc<AtomicU64>,
     worker: std::thread::JoinHandle<Result<LocalReplay>>,
     cancelled: Arc<std::sync::atomic::AtomicBool>,
+    /// The game's own world runs late: the replay waits for it.
+    hold: Arc<std::sync::atomic::AtomicBool>,
+    /// Milliseconds it waited so.
+    held: Arc<AtomicU64>,
 }
 
 impl Audit {
-    pub fn start(mut replay: LocalReplay, at: u64, digest: u128) -> Result<Self> {
+    /// Replay from `replay`'s tick, and compare with the donor's `digest`
+    /// at tick `at`. `hz`: ticks a second at most (tests).
+    pub fn start(mut replay: LocalReplay, at: u64, digest: u128, hz: Option<f64>) -> Result<Self> {
         let (tx, rx) = mpsc::channel::<TickBundle>();
         let progress = Arc::new(AtomicU64::new(0));
         let done = progress.clone();
         let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop = cancelled.clone();
+        let hold = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let held = Arc::new(AtomicU64::new(0));
+        let (wait, waited) = (hold.clone(), held.clone());
         let worker = std::thread::Builder::new().name("join-replay".into()).spawn(move || {
+            let period = hz.map(|hz| std::time::Duration::from_secs_f64(1.0 / hz.max(1e-3)));
             for bundle in rx {
                 ensure!(!stop.load(Ordering::Relaxed), "join replay cancelled");
+                if let Some(period) = period {
+                    std::thread::sleep(period);
+                }
+                // Nothing waits for the replay, and the game's world waits
+                // for every CPU the replay takes from it.
+                while wait.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    waited.fetch_add(1, Ordering::Relaxed);
+                }
                 let tick = replay.advance(&bundle)?;
                 if tick == at {
                     ensure!(
@@ -167,6 +189,8 @@ impl Audit {
             progress,
             worker,
             cancelled,
+            hold,
+            held,
         })
     }
 
@@ -177,6 +201,21 @@ impl Audit {
 
     pub fn ready(&self, tick: u64) -> bool {
         self.worker.is_finished() || self.progress.load(Ordering::Acquire) == tick
+    }
+
+    /// Make the replay wait, or let it go on.
+    pub fn hold(&self, hold: bool) {
+        self.hold.store(hold, Ordering::Relaxed);
+    }
+
+    /// Seconds the replay has waited for the game's world.
+    pub fn held(&self) -> f64 {
+        self.held.load(Ordering::Relaxed) as f64 / 1e3
+    }
+
+    /// The last tick replayed.
+    pub fn progress(&self) -> u64 {
+        self.progress.load(Ordering::Acquire)
     }
 
     pub fn finish(self) -> Result<LocalReplay> {
@@ -203,6 +242,8 @@ pub(crate) enum Donor {
         tick: u64,
         digest: u128,
         job: ae_sim::runtime::snapshot::Pending,
+        /// Since when it is encoded, off the sim thread.
+        since: std::time::Instant,
     },
     Sending(Outgoing),
 }
@@ -235,13 +276,25 @@ impl Donor {
     ) -> Option<Packet> {
         let Self::Requested(request) = *self else { return None };
         if let Some(digest) = digest {
-            match rt.capture_at(w, digest).and_then(|capture| capture.background()) {
-                Ok(job) => {
+            // What the game waits for: the copy of the world on its thread.
+            let t0 = std::time::Instant::now();
+            let captured = rt.capture_at(w, digest).and_then(|capture| {
+                let cost = capture.cost.clone();
+                Ok((capture.background()?, cost))
+            });
+            match captured {
+                Ok((job, cost)) => {
+                    eprintln!(
+                        "join snapshot: captured tick {} in {:.1} ms on the sim thread ({cost})",
+                        w.tick,
+                        t0.elapsed().as_secs_f64() * 1e3
+                    );
                     *self = Self::Encoding {
                         request,
                         tick: w.tick,
                         digest,
                         job,
+                        since: std::time::Instant::now(),
                     };
                     return None;
                 }
@@ -261,12 +314,18 @@ impl Donor {
                 tick,
                 digest,
                 job,
+                since,
             } = std::mem::take(self)
             else {
                 unreachable!()
             };
             match job.finish() {
                 Ok(bytes) if bytes.len() <= LIMIT => {
+                    eprintln!(
+                        "join snapshot: encoded tick {tick} to {} bytes in {:.1} ms",
+                        bytes.len(),
+                        since.elapsed().as_secs_f64() * 1e3
+                    );
                     *self = Self::Sending(Outgoing::new(
                         request,
                         Image {
@@ -282,6 +341,11 @@ impl Donor {
         let Self::Sending(tx) = self else { return None };
         let packet = tx.next_chunk();
         if tx.done() {
+            eprintln!(
+                "join snapshot: tick {} handed to the connection in {:.1} ms",
+                tx.image.tick,
+                tx.started.elapsed().as_secs_f64() * 1e3
+            );
             *self = Self::Idle;
         }
         packet

@@ -55,6 +55,39 @@ pub struct Capture {
     header: Header,
     body: Vec<u8>,
     memory_at: usize,
+    /// What taking it cost on the caller's thread.
+    pub cost: Cost,
+}
+
+/// Where a capture's time went, on the thread that took it (the sim's), and
+/// the bytes of each part before compression.
+#[derive(Clone, Debug, Default)]
+pub struct Cost {
+    /// Each host system's `save`: its name, the time and its bytes.
+    pub hosts: Vec<(String, std::time::Duration, usize)>,
+    /// The ECS store's layout, the events, the check of the memory ranges
+    /// and the metadata's encoding.
+    pub meta: std::time::Duration,
+    /// The copy of the occupied memory, and its bytes.
+    pub memory: std::time::Duration,
+    pub memory_bytes: usize,
+}
+
+impl std::fmt::Display for Cost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ms = |d: &std::time::Duration| d.as_secs_f64() * 1e3;
+        write!(
+            f,
+            "memory {:.1} ms for {:.1} MB, metadata {:.1} ms, hosts",
+            ms(&self.memory),
+            self.memory_bytes as f64 / 1e6,
+            ms(&self.meta)
+        )?;
+        for (name, time, bytes) in self.hosts.iter().filter(|h| h.2 > 0) {
+            write!(f, " {name} {:.1} ms for {:.1} MB", ms(time), *bytes as f64 / 1e6)?;
+        }
+        Ok(())
+    }
 }
 
 impl Capture {
@@ -216,6 +249,7 @@ pub fn expand_frame(delta: &[u8], base: &[u8]) -> Result<Vec<u8>> {
         header: h,
         body: decoded,
         memory_at: at,
+        cost: Cost::default(),
     }
     .encode()
 }
@@ -422,17 +456,19 @@ impl Runtime {
             });
             Ok(())
         })?;
+        let mut cost = Cost::default();
         let hosts = self
             .hosts
             .iter()
             .zip(&w.hosts)
             .map(|(s, system)| {
-                Ok((
-                    s.decl.name.clone(),
-                    system.save().with_context(|| format!("save {}", s.decl.name))?,
-                ))
+                let t0 = std::time::Instant::now();
+                let bytes = system.save().with_context(|| format!("save {}", s.decl.name))?;
+                cost.hosts.push((s.decl.name.clone(), t0.elapsed(), bytes.len()));
+                Ok((s.decl.name.clone(), bytes))
             })
             .collect::<Result<_>>()?;
+        let t0 = std::time::Instant::now();
         let meta = Metadata {
             workers,
             heap: self.pages.image(&self.heap),
@@ -449,6 +485,9 @@ impl Runtime {
             "snapshot exceeds size limit"
         );
         out.try_reserve_exact(len)?;
+        cost.meta = t0.elapsed();
+        cost.memory_bytes = len;
+        let t0 = std::time::Instant::now();
         for (at, len) in ranges {
             ensure!(
                 len <= MAX_BYTES.saturating_sub(out.len()),
@@ -458,10 +497,12 @@ impl Runtime {
             // No worker can enter the guest while this runtime is borrowed.
             out.extend_from_slice(unsafe { std::slice::from_raw_parts(self.memory.ptr(at as u32), len) });
         }
+        cost.memory = t0.elapsed();
         Ok(Capture {
             header: h,
             body: out,
             memory_at,
+            cost,
         })
     }
 

@@ -70,6 +70,172 @@ def wait_for_checkpoint(path, tick, processes):
     raise TimeoutError(f"no agreed checkpoint at tick {tick}")
 
 
+class Game:
+    """A relay and its clients, each with a log file under `root/name`."""
+
+    def __init__(self, root, name, *relay):
+        self.root = root / name
+        self.root.mkdir()
+        self.processes = {}
+        self.start("relay", BIN / "ae-relay", "--bind", "127.0.0.1:0", *relay)
+        self.wait_for("relay", "waiting for")
+        seats = sum(int(relay[relay.index(flag) + 1]) for flag in ("--players", "--spectators") if flag in relay)
+        deadline = time.monotonic() + 30
+        while len(self.invites()) < seats:
+            if time.monotonic() > deadline:
+                raise RuntimeError("the relay printed no invites")
+            time.sleep(0.05)
+        self.addr = re.search(r"relay on ([^ ]+): waiting", self.log("relay"))[1]
+
+    def invites(self):
+        return re.findall(r"--invite (\S+)", self.log("relay"))
+
+    def start(self, name, binary, *args):
+        with (self.root / name).open("w") as log:
+            self.processes[name] = subprocess.Popen([binary, *args], stderr=subprocess.STDOUT, stdout=log)
+
+    def client(self, name, seat, *args):
+        self.start(name, HEADLESS, "--game", "sandbox", "--units", "32", "--workers", "1",
+                   "--connect", self.addr, "--invite", self.invites()[seat], *args)
+
+    def bot(self, name, seat, *args):
+        """Skirmish with 200 units a side, the seat's bot giving the orders."""
+        self.start(name, HEADLESS, "--game", "skirmish", "--content", "games/skirmish/content",
+                   "--map-cells", "256", "--nav", "land", "--units", "0",
+                   "--param-hi", str((2048 >> 8) | (200 << 8)), "--script", "bot", "--workers", "2",
+                   "--connect", self.addr, "--invite", self.invites()[seat], "--trust-images", *args)
+
+    def log(self, name):
+        return (self.root / name).read_text()
+
+    def wait_for(self, name, message, seconds=30):
+        deadline = time.monotonic() + seconds
+        while message not in self.log(name):
+            if time.monotonic() > deadline or any(p.poll() for p in self.processes.values()):
+                self.dump()
+                raise RuntimeError(f"{name} never said: {message}")
+            time.sleep(0.05)
+
+    def kill(self, name):
+        """As a crash: nothing is said to the relay."""
+        process = self.processes.pop(name)
+        process.kill()
+        process.wait()
+
+    def fails(self, name, seconds=30):
+        """Wait for one that must not succeed."""
+        if self.processes.pop(name).wait(timeout=seconds) == 0:
+            self.dump()
+            raise RuntimeError(f"{name} did not fail")
+
+    def finish(self, seconds=60):
+        try:
+            for name, process in self.processes.items():
+                if process.wait(timeout=seconds):
+                    raise RuntimeError(f"{name} failed")
+        except Exception:
+            self.dump()
+            raise
+        finally:
+            self.stop()
+
+    def stop(self):
+        for process in self.processes.values():
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+
+    def dump(self):
+        for path in sorted(self.root.iterdir()):
+            print(path.name, path.read_text()[-1500:])
+
+    def final(self, name):
+        return re.findall(r"digest ([a-f0-9]{16})", self.log(name))[-1]
+
+
+def check_rejoin(root):
+    """Player zero's client dies and a new one takes its seat: player one
+    gives the image, and the new client's own replay replaces it."""
+    end = 400
+    game = Game(root, "rejoin", "--players", "2", "--ticks", str(end))
+    try:
+        game.bot("zero", 0)
+        game.bot("one", 1)
+        game.wait_for("relay", "players joined; game")
+        time.sleep(2)
+        game.kill("zero")
+        # More than a checkpoint: a round passes that no client of the seat
+        # ran, and the relay must not count it against the one that joins.
+        time.sleep(1.5)
+        game.bot("again", 0)
+        game.finish()
+    finally:
+        game.stop()
+    relay, again = game.log("relay"), game.log("again")
+    assert re.search(r"received join snapshot at tick \d+ \(\d+ bytes\) from player 1", relay), relay[-1500:]
+    assert "joined from snapshot" in again and "adopted local command replay" in again, again[-1500:]
+    assert f"{end} ticks," in again and game.final("again") == game.final("one")
+    assert "in sync" in relay and "final digests agree" in relay and "INCOMPLETE" not in relay, relay[-1500:]
+
+
+def check_unfinished(root):
+    """A player joins again and its replay, held to five ticks a second,
+    cannot catch up: the game ends on the image's world, and says so."""
+    end = 300
+    game = Game(root, "unfinished", "--players", "2", "--ticks", str(end))
+    try:
+        game.bot("zero", 0)
+        game.bot("one", 1)
+        game.wait_for("relay", "players joined; game")
+        time.sleep(2)
+        game.kill("one")
+        save = root / "unchecked.aesnap"
+        game.bot("again", 1, "--join-replay-hz", "5", "--save", save)
+        game.finish()
+    finally:
+        game.stop()
+    relay, again = game.log("relay"), game.log("again")
+    assert "joined from snapshot" in again and "adopted local command replay" not in again, again[-1500:]
+    assert f"the game ended at tick {end} on the snapshot's world" in again, again[-1500:]
+    assert "not written" in again and not save.exists(), again[-1500:]
+    assert f"{end} ticks," in again and game.final("again") == game.final("zero")
+    assert "in sync" in relay and "final digests agree" in relay and "INCOMPLETE" not in relay, relay[-1500:]
+
+
+def check_resume(root):
+    """A network game saved at its end, and another begun from the save: it
+    ends where one uninterrupted run without orders does."""
+    save = root / "network.aesnap"
+    whole = digest(run("--ticks", "150"))[-16:]
+    game = Game(root, "saved", "--players", "2", "--ticks", "60")
+    try:
+        game.client("zero", 0, "--save", save)
+        game.client("one", 1)
+        game.finish()
+    finally:
+        game.stop()
+    game = Game(root, "resumed", "--players", "2", "--spectators", "2", "--ticks", "150", "--resume", save)
+    try:
+        # Nobody joins a saved game without taking the relay's image.
+        game.client("refused", 2)
+        game.fails("refused")
+        assert "--trust-images" in game.log("refused"), game.log("refused")[-1500:]
+        game.client("zero", 0, "--trust-images")
+        game.client("one", 1, "--trust-images")
+        game.wait_for("relay", "players joined; game")
+        time.sleep(1)
+        # One who comes later loads the save, then runs the bundles since.
+        game.client("late", 3, "--trust-images")
+        game.finish()
+    finally:
+        game.stop()
+    relay = game.log("relay")
+    for name in ("zero", "one", "late"):
+        assert "resumed from the relay's save at tick 60" in game.log(name), game.log(name)[-1500:]
+        assert "150 ticks," in game.log(name) and game.final(name) == whole, (name, game.final(name), whole)
+    assert "in sync" in relay and "final digests agree" in relay and "INCOMPLETE" not in relay, relay[-1500:]
+
+
 def check_join(root, window=False, large=False, slow=False, long_match=False):
     large = large or long_match
     binaries = BIN.with_name("release") if long_match else BIN
@@ -106,7 +272,7 @@ def check_join(root, window=False, large=False, slow=False, long_match=False):
             # The next checkpoint comes after the log has caught up. The
             # recipient should cancel before player zero captures anything.
             common = ["--game", "sandbox", "--units", "48", "--checkpoint-every", "150",
-                      "--connect", addr, "--trust-player-zero"]
+                      "--connect", addr, "--trust-images"]
             start("donor", HEADLESS, *common, "--invite", invites[0])
             wait_for("players joined; game")
             time.sleep(0.5)
@@ -123,7 +289,7 @@ def check_join(root, window=False, large=False, slow=False, long_match=False):
             common = ["--game", "skirmish", "--content", "games/skirmish/content",
                       "--map-cells", "256", "--nav", "land", "--units", "0",
                       "--param-hi", str((2048 >> 8) | (10000 << 8)), "--script", "bot",
-                      "--connect", addr, "--trust-player-zero"]
+                      "--connect", addr, "--trust-images"]
             headless = binaries / "ae-headless"
             start("donor", headless, *common, "--invite", invites[0], "--workers", "4")
             wait_for("players joined; game")
@@ -161,7 +327,7 @@ def check_join(root, window=False, large=False, slow=False, long_match=False):
             package = maps / "mesas"
             cells = json.loads((package / "map.json").read_text())["cells"]
             common = ["--package", package, "--content", "games/skirmish/content",
-                      "--connect", addr, "--trust-player-zero"]
+                      "--connect", addr, "--trust-images"]
             param_hi = ((cells * 8) >> 8) | (32 << 8)
             start("donor", HEADLESS, *common, "--invite", invites[0], "--game", "skirmish",
                   "--units", "0", "--param-hi", str(param_hi), "--workers", "1", "--script", "bot")
@@ -185,7 +351,7 @@ def check_join(root, window=False, large=False, slow=False, long_match=False):
                   "--workers", "2" if index == 0 else "1", "--range-rows", str(rows),
                   "--connect", addr, "--invite", invites[index],
                   *(["--outage", "0.5,3.5"] if index == 0 else []),
-                  *(["--trust-player-zero"] if trust else []))
+                  *(["--trust-images"] if trust else []))
 
         join(0, "donor", 16)
         wait_for("players joined; game")
@@ -234,8 +400,11 @@ if __name__ == "__main__":
         check_files(Path(directory))
         check_join(Path(directory))
         check_join(Path(directory), slow=True)
+        check_rejoin(Path(directory))
+        check_unfinished(Path(directory))
+        check_resume(Path(directory))
         if options.large:
             check_join(Path(directory), large=True)
         if options.window:
             check_join(Path(directory), window=True)
-    print("Save, load, replay seek, late join and command log fallback passed")
+    print("Save, load, replay seek, late join, rejoin, resume and command log fallback passed")

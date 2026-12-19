@@ -43,7 +43,8 @@
 //! `--game` and `--nav` are not needed (see `setup.rs`).
 //!
 //! `--connect ADDR --invite INVITE` plays in lockstep with `ae-relay`, which
-//! prints the invites (see `client.rs`).
+//! prints the invites (see `client.rs`). There `--save FILE` writes the world
+//! as the game ended, which `ae-relay --resume FILE` begins another from.
 //!
 //! `--compare` also runs the same plan through the standalone nav service
 //! (`ae_nav::scenario`) at each worker count: its state hash must equal the
@@ -68,7 +69,7 @@ const USAGE: &str = "usage: ae-headless --game NAME|PATH.wasm|--package SPEC|PAT
        ae-headless --game NAME --nav water ... --record FILE.aerep [--script orders|bot] [--checkpoint-every N] [--snapshot-every TICKS]
        ae-headless --game NAME --replay FILE.aerep [--verify] [--workers N] [--seek TICK]
        ae-headless --game NAME --replay FILE.aerep --bisect --inject TICK:Component.field:ROW
-       ae-headless --game NAME --nav water ... --connect RELAY_ADDR --invite INVITE [--trust-player-zero] [--script orders|bot] [--latency MS] [--jitter MS] [--loss PCT] [--outage AFTER,SECONDS] [--rematch TICK]";
+       ae-headless --game NAME --nav water ... --connect RELAY_ADDR --invite INVITE [--trust-images] [--save FILE] [--script orders|bot] [--latency MS] [--jitter MS] [--loss PCT] [--outage AFTER,SECONDS] [--rematch TICK]";
 
 /// Who sends player commands (`--script`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,7 +114,11 @@ struct Opts {
     save: Option<String>,
     load: Option<String>,
     seek: Option<u64>,
-    trust_player_zero: bool,
+    /// `--trust-images`: take a world image from the relay, and give this
+    /// player's to those who join.
+    trust_images: bool,
+    /// `--join-replay-hz N`: hold a join's replay to N ticks a second (tests).
+    join_replay_hz: Option<f64>,
     snapshot_every: u64,
     record: Option<String>,
     replay: Option<String>,
@@ -164,7 +169,8 @@ fn parse() -> Result<Opts> {
         save: None,
         load: None,
         seek: None,
-        trust_player_zero: false,
+        trust_images: false,
+        join_replay_hz: None,
         snapshot_every: 1800,
         record: None,
         replay: None,
@@ -229,7 +235,8 @@ fn parse() -> Result<Opts> {
             "--replay" => o.replay = Some(value()?),
             "--verify" => o.verify = true,
             "--bisect" => o.bisect = true,
-            "--trust-player-zero" => o.trust_player_zero = true,
+            "--trust-images" => o.trust_images = true,
+            "--join-replay-hz" => o.join_replay_hz = Some(value()?.parse()?),
             "--connect" => o.connect = Some(value()?),
             "--content" => o.content.push(value()?),
             "--package" => o.packages.push(value()?),
@@ -261,7 +268,8 @@ fn parse() -> Result<Opts> {
     }
     if (o.game.is_empty() && o.packages.is_empty() && o.replay.is_none())
         || ((o.save.is_some() || o.load.is_some())
-            && (o.workers.len() != 1 || o.record.is_some() || o.replay.is_some() || o.connect.is_some() || o.fuel))
+            && (o.workers.len() != 1 || o.record.is_some() || o.replay.is_some() || o.fuel))
+        || (o.load.is_some() && o.connect.is_some())
         || (o.seek.is_some() && (o.replay.is_none() || o.bisect))
         || o.workers.is_empty()
         || o.workers.contains(&0)

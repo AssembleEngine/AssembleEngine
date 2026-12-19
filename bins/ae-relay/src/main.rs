@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! ae-relay --players N [--spectators M] [--ticks T] [--bind ADDR] [--hz 30] [--record FILE.aerep]
-//!          [--latency MS] [--jitter MS] [--loss PCT] [--seed S]
+//!          [--resume FILE.aesnap] [--latency MS] [--jitter MS] [--loss PCT] [--seed S]
 //! ```
 //! Prints an invite for each of N players (`ae-client` or `ae-headless` with
 //! `--connect ADDR --invite INVITE`) and waits for them. An invite names this run's
@@ -46,7 +46,8 @@
 //!
 //! After tick T it tells everyone the game ended, waits for every final
 //! digest, and exits 0 if no digest ever disagreed and every player reported
-//! every one. Without `--ticks` the
+//! every one (but those before the tick of an image it was handed to join
+//! with). Without `--ticks` the
 //! game goes on until every player has left, or until digests disagree. `--record` writes the
 //! game as a replay (bundles, and the clients' digests as checkpoints, with
 //! their parts) that `ae-headless --replay --verify` can check alone, on any
@@ -55,6 +56,18 @@
 //! sends (clients have the same options for theirs). The default address
 //! takes players on this machine only; `--bind 0.0.0.0:7600` takes them from
 //! the network.
+//!
+//! **World images.** A client that opted in (`--trust-images`) and comes
+//! with a new world to a game under way gets a player's image of the world
+//! besides the bundles: the relay asks the first player who opted in and is
+//! at the game's present, checks the image's tick and digest against the
+//! checkpoint agreed on, and hands it on (`ae_net::snapshot`).
+//!
+//! `--resume FILE.aesnap` begins the game at the save's tick instead of 0:
+//! everyone gets the save from the relay and must have opted in, the game
+//! starts once every player has loaded it, and `--ticks` still names the
+//! game's last tick. There are no bundles before the save's tick, so such a
+//! game is not recorded. A rematch begins at tick 0.
 
 use ae_net::quic::{Event, Id, Link, secret};
 use ae_net::repeat::{Inbox, Outbox, encoded};
@@ -74,6 +87,8 @@ struct Opts {
     bind: String,
     hz: f64,
     record: Option<String>,
+    /// A save the first game begins from.
+    resume: Option<String>,
     latency: u64,
     jitter: u64,
     loss: f64,
@@ -88,6 +103,7 @@ fn parse() -> Result<Opts> {
         bind: "127.0.0.1:7600".into(),
         hz: 30.0,
         record: None,
+        resume: None,
         latency: 0,
         jitter: 0,
         loss: 0.0,
@@ -103,6 +119,7 @@ fn parse() -> Result<Opts> {
             "--bind" => o.bind = value()?,
             "--hz" => o.hz = value()?.parse()?,
             "--record" => o.record = Some(value()?),
+            "--resume" => o.resume = Some(value()?),
             "--latency" => o.latency = value()?.parse()?,
             "--jitter" => o.jitter = value()?.parse()?,
             "--loss" => o.loss = value()?.parse::<f64>()? / 100.0,
@@ -111,6 +128,10 @@ fn parse() -> Result<Opts> {
         }
     }
     ensure!(o.players > 0 && o.hz > 0.0, "--players and --hz must be positive");
+    ensure!(
+        o.resume.is_none() || o.record.is_none(),
+        "--record with --resume: a game that begins from a save has no bundles before it to record"
+    );
     Ok(o)
 }
 
@@ -143,8 +164,18 @@ struct Report {
 }
 
 struct Peer {
+    /// It came with a new world and waits for a player's image.
     waiting: bool,
+    /// The image on its way to it.
     transfer: Option<ae_net::snapshot::Outgoing>,
+    /// A player who gives its world's image to those who join.
+    donates: bool,
+    /// It was handed an image of this tick: the rounds before it are not
+    /// its to report (a world that took the bundles instead reports them).
+    excused: u64,
+    /// This connection's world began from a player's image: its own replay
+    /// of the bundles may not have replaced it yet.
+    imaged: bool,
     seat: Seat,
     /// The world it joined with.
     header: Option<Header>,
@@ -194,6 +225,9 @@ impl Peer {
             differs: false,
             waiting: false,
             transfer: None,
+            donates: false,
+            excused: 0,
+            imaged: false,
             next_bundle: 0,
             told_end: false,
             behind: false,
@@ -229,6 +263,7 @@ impl Peer {
         self.rematch = false;
         self.waiting = false;
         self.transfer = None;
+        self.imaged = false;
         self.next_bundle = tick;
         self.told_end = false;
         self.behind = back.is_some();
@@ -386,11 +421,25 @@ impl Digests {
         })
     }
 
-    /// Rounds that each of `players`, the first peers, took part in.
-    fn complete(&self, players: usize) -> u64 {
-        let all = |by: &BTreeSet<usize>| by.range(..players).count() == players;
-        self.agreed.values().filter(|(_, by)| all(by)).count() as u64
+    /// Rounds that each of `players`, the first peers, took part in, or
+    /// joined after with an image of the world.
+    fn complete(&self, players: &[Peer]) -> u64 {
+        let all = |tick: u64, by: &BTreeSet<usize>| {
+            (players.iter().enumerate()).all(|(p, peer)| by.contains(&p) || tick < peer.excused)
+        };
+        (self.agreed.iter()).filter(|(tick, (_, by))| all(**tick, by)).count() as u64
     }
+}
+
+/// The player to ask for an image of the world: one who gives them and is
+/// at the game's present. First one whose world ran every tick itself; one
+/// that began from a player's image only if there is no other (its client
+/// says no while its own replay has not replaced the image).
+fn giver(players: &[Peer]) -> Option<Id> {
+    let gives =
+        |p: &&Peer| p.conn.is_some() && p.donates && p.report.live && !p.behind && !p.waiting && p.transfer.is_none();
+    let own = players.iter().filter(gives).find(|p| !p.imaged);
+    own.or_else(|| players.iter().find(gives)).and_then(|p| p.conn)
 }
 
 /// Where the worlds of one tick are not alike: the parts that differ, and a
@@ -535,6 +584,29 @@ fn play(
     let players = o.players as usize;
     let period = Duration::from_secs_f64(1.0 / o.hz);
     let last = o.ticks.unwrap_or(u64::MAX);
+    // The save the first game begins from, and what it says of its world.
+    let resume = match o.resume.as_ref().filter(|_| game == 0) {
+        Some(path) => {
+            let bytes = ae_sim::runtime::snapshot::read_file(path).with_context(|| format!("the save {path}"))?;
+            let saved = ae_sim::runtime::snapshot::Header::read(&bytes).with_context(|| format!("the save {path}"))?;
+            ensure!(
+                saved.tick > 0 && saved.tick < last && bytes.len() <= ae_net::snapshot::LIMIT,
+                "the save {path} is of tick {} and {} bytes: the game needs a tick from 1 to before its last, and at most {} bytes",
+                saved.tick,
+                bytes.len(),
+                ae_net::snapshot::LIMIT
+            );
+            eprintln!("relay: the game resumes at tick {} from {path}", saved.tick);
+            let image = ae_net::snapshot::Image {
+                tick: saved.tick,
+                digest: saved.digest,
+                bytes: bytes.into(),
+            };
+            Some((image, saved))
+        }
+        None => None,
+    };
+    let first = resume.as_ref().map_or(0, |(image, _)| image.tick);
     let mut peers: Vec<Peer> = seats(o).into_iter().map(Peer::new).collect();
     let mut lobby = Lobby {
         tokens: tokens.to_vec(),
@@ -547,13 +619,14 @@ fn play(
     let mut recorder = None;
     let mut recorded = 0;
 
-    let mut closed = 0u64;
+    let mut closed = first;
     // The bundles closed that have commands; the others are empty.
     let mut history: BTreeMap<u64, TickBundle> = BTreeMap::new();
     let mut digests = Digests::default();
     let mut incoming = ae_net::snapshot::Incoming::default();
     let mut latest: Option<ae_net::snapshot::Image> = None;
-    let mut donor = None;
+    // The connection asked for the image in flight.
+    let mut donor: Option<Id> = None;
     let mut requested: Option<Instant> = None;
     let mut generation = 0u64;
     let mut last_request: Option<Instant> = None;
@@ -594,6 +667,18 @@ fn play(
                 ) if strangers.remove(&id).is_some() => {
                     let joined = lobby.join(token, &header).and_then(|p| {
                         ensure!(tick <= closed, "a world at tick {tick} of a game at {closed}");
+                        if let Some((image, saved)) = resume.as_ref().filter(|_| tick < first) {
+                            ensure!(
+                                snapshot,
+                                "the game resumes from a save at tick {}: join it with --trust-images",
+                                image.tick
+                            );
+                            ensure!(
+                                (saved.module_hash, saved.schema_hash, saved.params)
+                                    == (header.module_hash, header.schema_hash, [header.param, header.param2]),
+                                "the save the game resumes from is of another world"
+                            );
+                        }
                         Ok(p)
                     });
                     match joined {
@@ -614,15 +699,25 @@ fn play(
                             peer.header = Some(header);
                             if let Some(old) = peer.conn {
                                 link.close(old, REPLACED, "the player joined again");
+                                // What it was sending is of a connection gone.
+                                if donor.take_if(|d| *d == old).is_some() {
+                                    latest = None;
+                                    requested = None;
+                                    incoming = Default::default();
+                                }
                             }
                             peer.connect(id, tick, lobby.started.then_some(closed));
-                            if p == 0 {
-                                donor = snapshot.then_some(id);
-                                latest = None;
-                                requested = None;
-                                incoming = Default::default();
+                            peer.donates = snapshot && peer.plays();
+                            // A world from before the save has it to load:
+                            // no bundle before it exists.
+                            let load = resume.as_ref().filter(|_| tick < first).map(|(image, _)| image);
+                            if let Some(image) = load {
+                                peer.next_bundle = first;
+                                peer.report.live = false;
+                                peer.report.behind = closed - tick;
+                                peer.transfer = Some(ae_net::snapshot::Outgoing::new(0, image.clone()));
                             }
-                            peer.waiting = p != 0 && snapshot && tick == 0 && closed > 0 && closed < last;
+                            peer.waiting = load.is_none() && snapshot && tick == 0 && closed > first && closed < last;
                             link.send(
                                 id,
                                 &Packet::Joined {
@@ -635,6 +730,9 @@ fn play(
                             )?;
                             if peer.waiting {
                                 link.send(id, &Packet::SnapshotPending)?;
+                            }
+                            if load.is_some() {
+                                link.send(id, &Packet::Resumed(first))?;
                             }
                             match (lobby.started, before) {
                                 (true, true) => {
@@ -653,14 +751,14 @@ fn play(
                 }
                 // Request zero is reserved for the recipient opting out
                 // after it has caught up from bundles on this connection.
-                (Event::Packet(Packet::SnapshotCancel(0)), Some(p)) if p != 0 => {
+                (Event::Packet(Packet::SnapshotCancel(0)), Some(p)) => {
                     peers[p].waiting = false;
                     peers[p].transfer = None;
                 }
-                (Event::Packet(Packet::SnapshotUnavailable(request)), Some(0)) => {
-                    failed |= requested.is_some() && request == generation;
+                (Event::Packet(Packet::SnapshotUnavailable(request)), Some(p)) if p < players => {
+                    failed |= requested.is_some() && donor == Some(id) && request == generation;
                 }
-                (Event::Packet(Packet::Snapshot(chunk)), Some(0)) => {
+                (Event::Packet(Packet::Snapshot(chunk)), Some(p)) if p < players => {
                     if requested.is_some() && donor == Some(id) && chunk.request == generation && latest.is_none() {
                         if chunk.tick > closed {
                             failed = true;
@@ -672,9 +770,11 @@ fn play(
                         match incoming.push(chunk) {
                             Ok(Some(image)) => {
                                 eprintln!(
-                                    "received join snapshot at tick {} ({} bytes)",
+                                    "received join snapshot at tick {} ({} bytes) from {}, {:.0} ms after asking",
                                     image.tick,
-                                    image.bytes.len()
+                                    image.bytes.len(),
+                                    peers[p].seat,
+                                    last_request.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1e3)
                                 );
                                 latest = Some(image);
                             }
@@ -784,6 +884,21 @@ fn play(
             } else {
                 nobody = Instant::now();
             }
+            // The save goes out before the game: it starts with every
+            // player's world at the save's tick.
+            for peer in &mut peers {
+                let (Some(id), Some(tx)) = (peer.conn, &mut peer.transfer) else {
+                    continue;
+                };
+                while link.backlog(id) < HISTORY_AHEAD {
+                    let Some(packet) = tx.next_chunk() else { break };
+                    link.send(id, &packet)?;
+                }
+                if tx.done() {
+                    peer.excused = peer.excused.max(tx.image.tick);
+                    peer.transfer = None;
+                }
+            }
             if game > 0 && nobody.elapsed() > BACK {
                 println!("relay: nobody came for the rematch");
                 for id in peers.iter().filter_map(|p| p.conn) {
@@ -799,7 +914,8 @@ fn play(
                 .filter(|p| p.conn.is_none())
                 .for_each(|p| p.ready = false);
             // Were one still waiting for a lost answer, it would start behind.
-            if peers[..players].iter().any(|p| !p.ready) {
+            let loading = |p: &Peer| p.transfer.is_some() || p.report.behind > 0;
+            if peers[..players].iter().any(|p| !p.ready || loading(p)) {
                 link.flush();
                 std::thread::sleep(Duration::from_micros(500));
                 continue;
@@ -901,7 +1017,12 @@ fn play(
             }
         }
         let waiting = peers.iter().any(|p| p.waiting && p.conn.is_some());
-        let source = donor.filter(|&id| peers[0].conn == Some(id));
+        // The player asked for the image in flight, while its connection is
+        // there; else the one to ask.
+        let source = match requested {
+            Some(_) => donor.filter(|id| peers[..players].iter().any(|p| p.conn == Some(*id))),
+            None => giver(&peers[..players]),
+        };
         if waiting
             && cached.is_none()
             && !failed
@@ -913,6 +1034,7 @@ fn play(
             } else if last_request.is_none_or(|t| t.elapsed() >= cooldown) {
                 generation += 1;
                 link.send(id, &Packet::SnapshotRequest(generation))?;
+                donor = Some(id);
                 requested = Some(Instant::now());
                 last_request = requested;
             } else {
@@ -925,6 +1047,7 @@ fn play(
             {
                 link.send(id, &Packet::SnapshotCancel(generation))?;
             }
+            donor = None;
             for peer in peers.iter_mut().filter(|p| p.waiting) {
                 peer.waiting = false;
                 if let Some(id) = peer.conn {
@@ -953,6 +1076,15 @@ fn play(
                     link.send(id, &packet)?;
                 }
                 if tx.done() {
+                    eprintln!(
+                        "handed the image of tick {} to {}'s connection in {:.0} ms",
+                        tx.image.tick,
+                        peer.seat,
+                        tx.started.elapsed().as_secs_f64() * 1e3
+                    );
+                    peer.excused = peer.excused.max(tx.image.tick);
+                    // Request 0 is the save a game resumes from: everyone's.
+                    peer.imaged = tx.request != 0;
                     peer.transfer = None;
                 }
                 continue;
@@ -1011,11 +1143,12 @@ fn play(
     if let Some(r) = recorder {
         r.finish(closed)?;
     }
-    let checked = digests.complete(players);
+    let checked = digests.complete(&peers[..players]);
     // Every checkpoint round must have been compared, or "in sync" means
     // nothing (a round only completes once every player reported it).
     let every = lobby.header.map_or(1, |h| h.checkpoint_every.max(1));
-    let expected = o.ticks.filter(|_| !rematch).map(|t| t.div_ceil(every));
+    // A game from a save has the rounds from the save's tick on.
+    let expected = (o.ticks.filter(|_| !rematch)).map(|t| t.div_ceil(every) - first.saturating_sub(1) / every);
     let complete = expected.is_none_or(|e| checked == e);
     println!(
         "relay: {} ticks in {wall:.1} s ({:.1} Hz), {} players, {commands} commands ({late} batches taken late), {unused} after the end, {checked}{} digest rounds compared{}, {}{}; sent {} datagrams ({} KB), dropped {}{}",
@@ -1145,13 +1278,63 @@ mod tests {
             Some(Round::Agreed { digest, wrong }) => assert_eq!((digest.total, wrong), (5, vec![(2, world(60, 9))])),
             _ => panic!("no round"),
         }
-        assert_eq!(d.complete(2), 1, "a round is the players'");
+        assert_eq!(d.complete(&peers[..2]), 1, "a round is the players'");
         assert!(d.report(0, &world(90, 5)) && d.report(1, &world(90, 5)));
         assert!(matches!(d.compare(&peers), Some(Round::Agreed { digest, .. }) if digest.tick == 90));
         assert!(!d.report(2, &world(90, 9)) && d.report(2, &world(90, 5)));
         // Players who differ do so whatever a spectator has.
         assert!(d.report(2, &world(120, 5)) && d.report(0, &world(120, 5)) && d.report(1, &world(120, 6)));
         assert!(matches!(d.compare(&peers), Some(Round::Differs(120, _))));
+    }
+
+    /// A player handed an image of the world has no round before its tick
+    /// to report; from there on it has, like everyone.
+    #[test]
+    fn rounds_before_an_image_are_not_the_joiner_s() {
+        let mut peers = [0, 1].map(|n| Peer::new(Seat::Player(n)));
+        let mut d = Digests::default();
+        for tick in [30, 60, 90] {
+            assert!(d.report(0, &world(tick, 5)));
+            assert!(matches!(d.compare(&peers), Some(Round::Agreed { .. })));
+        }
+        assert_eq!(d.complete(&peers), 0);
+        peers[1].excused = 60;
+        assert_eq!(d.complete(&peers), 1, "the round at 30 only");
+        assert!(d.report(1, &world(60, 5)) && d.report(1, &world(90, 5)));
+        assert_eq!(d.complete(&peers), 3);
+    }
+
+    /// The image a joiner waits for comes from a player at the game's
+    /// present who gives them, and from one whose world began from an image
+    /// itself only when nobody else has one.
+    #[test]
+    fn who_gives_the_image() {
+        let mut peers = [0, 1, 2].map(|n| Peer::new(Seat::Player(n)));
+        for (n, peer) in peers.iter_mut().enumerate() {
+            peer.connect(Id { 0: n }, 0, None);
+        }
+        assert_eq!(giver(&peers), None, "nobody offered");
+        peers[1].donates = true;
+        peers[2].donates = true;
+        assert_eq!(giver(&peers), Some(Id { 0: 1 }));
+        // One that waits for an image, is behind, or is being sent one has none to give.
+        peers[1].waiting = true;
+        assert_eq!(giver(&peers), Some(Id { 0: 2 }));
+        peers[1].waiting = false;
+        peers[1].behind = true;
+        assert_eq!(giver(&peers), Some(Id { 0: 2 }));
+        peers[1].behind = false;
+        peers[1].report.live = false;
+        assert_eq!(giver(&peers), Some(Id { 0: 2 }));
+        peers[1].report.live = true;
+        // A world from an image comes after one that ran every tick.
+        peers[1].imaged = true;
+        assert_eq!(giver(&peers), Some(Id { 0: 2 }));
+        peers[2].conn = None;
+        assert_eq!(giver(&peers), Some(Id { 0: 1 }), "the only one left");
+        // A new connection's world is its own again.
+        peers[1].connect(Id { 0: 7 }, 0, Some(90));
+        assert!(!peers[1].imaged);
     }
 
     /// A player who came back with another world is the one wrong, whichever
@@ -1176,10 +1359,10 @@ mod tests {
                 }
                 _ => panic!("no round"),
             }
-            assert_eq!(d.complete(3), 0);
+            assert_eq!(d.complete(&players(None)), 0);
             // It comes again, with the right world.
             assert!(!d.report(2, &world(60, 9)) && d.report(2, &world(60, 5)));
-            assert_eq!(d.complete(3), 1);
+            assert_eq!(d.complete(&players(None)), 1);
             for p in order {
                 assert!(d.report(p, &world(90, if p == 2 { 9 } else { 5 })));
             }

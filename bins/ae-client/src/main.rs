@@ -549,7 +549,7 @@ fn parse() -> Result<Options> {
     let mut battle = false;
     let mut battle2 = false;
     let mut crater_scale: Option<f64> = None;
-    let mut trust_player_zero = false;
+    let mut trust_images = false;
     let (mut connect, mut invite) = (None, None);
     // `--ev100` alone is a manual exposure; with `--auto-exposure` (either
     // order) it is the reference the scene is stored at.
@@ -918,7 +918,7 @@ fn parse() -> Result<Options> {
                         .context("--crater-scale")?,
                 )
             }
-            "--trust-player-zero" => trust_player_zero = true,
+            "--trust-images" => trust_images = true,
             "--connect" => {
                 let relay = value("--connect", &mut args)?;
                 connect = Some(relay.parse().with_context(|| format!("--connect {relay}"))?);
@@ -1030,7 +1030,7 @@ fn parse() -> Result<Options> {
         observer_given = true;
         o.observer = Some(0);
         o.online = Some(sim::Online {
-            trust_player_zero,
+            trust_images,
             relay,
             invite,
             packages: package_names,

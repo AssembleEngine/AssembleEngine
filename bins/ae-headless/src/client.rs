@@ -11,7 +11,10 @@
 //! checkpoint tick and at the end. `--latency/--jitter/--loss` emulate a bad
 //! network on what this client sends, and `--outage` cuts it off both ways for
 //! a while. A lost connection is made again, and a client started again with
-//! the same invite catches up from tick 0 (`ae_net::client`). `--inject TICK:Component.field:ROW`
+//! the same invite catches up from tick 0 (`ae_net::client`), or with
+//! `--trust-images` from a player's image of the world while its own replay
+//! of the bundles checks it. `--save FILE` writes the world as the game
+//! ended. `--inject TICK:Component.field:ROW`
 //! makes this client diverge (the relay must notice). With `--script bot`
 //! (the skirmish game) player P is allyteam P's bot of
 //! `ae_bot::SkirmishBot::pair` instead, sending what it decides the same way.
@@ -63,8 +66,11 @@ fn play(
 
     let net = Emulator::new(o.latency, o.jitter, o.loss, o.seed ^ 0x9E37);
     let mut session = Session::connect(relay, invite, h, net)?;
-    if o.trust_player_zero {
-        session.trust_player_zero();
+    if o.trust_images {
+        session.trust_images();
+    }
+    if let Some(hz) = o.join_replay_hz {
+        session.limit_replay(hz);
     }
     if let Some((after, length)) = outage {
         session.cut(after, length);
@@ -163,6 +169,14 @@ fn play(
     let (Some(seat), Some(IN_SYNC | DESYNC)) = (session.seat(), closed.code) else {
         bail!("no game with the relay at {relay}: {}", closed.reason);
     };
+    match &o.save {
+        // As the client's autosave: only a world this client computed.
+        Some(path) if session.unchecked() => {
+            eprintln!("{path} not written: the world is a player's image that this client's replay never replaced")
+        }
+        Some(path) => ae_sim::runtime::snapshot::write_file(path, &rt.snapshot(&world)?)?,
+        None => {}
+    }
     let digest = rt.digest(&world)?;
     println!(
         "{seat}: {} ticks, {sent_orders} orders sent, at most {} bundles queued (at tick {}), rtt {rtt_ms:.0} ms, sent {} datagrams (dropped {}); digest {:016x}{}",

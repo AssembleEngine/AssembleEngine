@@ -222,13 +222,17 @@ pub enum Packet {
         tick: u64,
         /// The game the world is of, once the relay said.
         game: Option<u32>,
-        /// The recipient explicitly trusts player zero for a snapshot.
+        /// The client takes a world image from the relay (a player's, or
+        /// the save the game resumes from), and a player gives its own.
         snapshot: bool,
     },
     SnapshotRequest(u64),
     SnapshotUnavailable(u64),
     SnapshotCancel(u64),
     SnapshotPending,
+    /// The game began at this tick, from a save: its image follows, and no
+    /// bundle before the tick exists.
+    Resumed(u64),
     Snapshot(snapshot::Chunk),
     Input(Input),
     /// The player wants another game.
@@ -369,6 +373,7 @@ const SNAPSHOT_HELLO: u8 = 13;
 const SNAPSHOT_REQUEST: u8 = 14;
 const SNAPSHOT_UNAVAILABLE: u8 = 15;
 const SNAPSHOT_CANCEL: u8 = 16;
+const RESUMED: u8 = 17;
 
 impl Packet {
     pub fn encode(&self) -> Vec<u8> {
@@ -411,6 +416,10 @@ impl Packet {
                 w.u64(*id);
             }
             Packet::SnapshotPending => w.u8(SNAPSHOT_PENDING),
+            Packet::Resumed(tick) => {
+                w.u8(RESUMED);
+                w.u64(*tick);
+            }
             Packet::Snapshot(part) => {
                 w.u8(SNAPSHOT);
                 w.u64(part.request);
@@ -531,6 +540,7 @@ impl Packet {
             SNAPSHOT_UNAVAILABLE => Packet::SnapshotUnavailable(r.u64()?),
             SNAPSHOT_CANCEL => Packet::SnapshotCancel(r.u64()?),
             SNAPSHOT_PENDING => Packet::SnapshotPending,
+            RESUMED => Packet::Resumed(r.u64()?),
             SNAPSHOT => {
                 let request = r.u64()?;
                 let (tick, offset, total) = (r.u64()?, r.u32()?, r.u32()?);
@@ -788,6 +798,7 @@ pub(crate) mod tests {
             Packet::SnapshotUnavailable(11),
             Packet::SnapshotCancel(11),
             Packet::SnapshotPending,
+            Packet::Resumed(90),
             Packet::Snapshot(snapshot::Chunk {
                 request: 11,
                 tick: 30,
