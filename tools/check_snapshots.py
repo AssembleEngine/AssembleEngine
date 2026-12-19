@@ -1,5 +1,6 @@
 """Run the sandbox snapshot checks from the checkout after building both debug binaries."""
 
+import argparse
 import os
 from pathlib import Path
 import re
@@ -35,19 +36,24 @@ def check_files(root):
     assert "11 checkpoints match" in run("--replay", replay, "--verify")
     assert "3 checkpoints match" in run("--replay", replay, "--seek", "24", "--verify")
     data = bytearray(replay.read_bytes())
+    assert b"AEDIFF" in data
+    broken = data.copy()
+    broken[broken.index(b"AEDIFF") + 32] ^= 8
+    replay.write_bytes(broken)
+    assert "3 checkpoints match" in run("--replay", replay, "--seek", "24", "--verify")
     data[data.index(b"AESNAP") + 32] ^= 8
     replay.write_bytes(data)
     assert "6 checkpoints match" in run("--replay", replay, "--seek", "15", "--verify")
+    assert "3 checkpoints match" in run("--replay", replay, "--seek", "24", "--verify")
 
 
-def check_join(root):
+def check_join(root, window=False, large=False, slow=False):
     processes = {}
-    env = {**os.environ, "AE_TRUST_PLAYER_ZERO": "1"}
 
     def start(name, binary, *args):
         with (root / name).open("w") as log:
             processes[name] = subprocess.Popen(
-                [binary, *args], stderr=subprocess.STDOUT, stdout=log, env=env,
+                [binary, *args], stderr=subprocess.STDOUT, stdout=log,
             )
 
     def log(name):
@@ -61,30 +67,104 @@ def check_join(root):
             time.sleep(0.05)
 
     try:
-        start("relay", BIN / "ae-relay", "--players", "1", "--spectators", "2",
-              "--ticks", "260", "--bind", "127.0.0.1:0")
-        wait_for("spectator 1: --invite")
+        spectators = 1 if window or large or slow else 3
+        start("relay", BIN / "ae-relay", "--players", "1", "--spectators", str(spectators),
+              "--ticks", "600" if large else "210" if slow else "400", "--bind", "127.0.0.1:0")
+        wait_for(f"spectator {spectators - 1}: --invite")
         addr = re.search(r"relay on ([^ ]+): waiting", log("relay"))[1]
         invites = re.findall(r"--invite (\S+)", log("relay"))
 
-        def join(index, name, rows):
+        if slow:
+            # The next checkpoint comes after the log has caught up. The
+            # recipient should cancel before player zero captures anything.
+            common = ["--game", "sandbox", "--units", "48", "--checkpoint-every", "150",
+                      "--connect", addr, "--trust-player-zero"]
+            start("donor", HEADLESS, *common, "--invite", invites[0])
+            wait_for("players joined; game")
+            time.sleep(0.5)
+            start("recipient", HEADLESS, *common, "--invite", invites[1])
+            for name, process in processes.items():
+                if process.wait(timeout=30):
+                    raise RuntimeError(f"{name} failed")
+            assert "received join snapshot" not in log("relay")
+            assert "joined from snapshot" not in log("recipient")
+            assert "in sync" in log("relay")
+            return
+
+        if large:
+            common = ["--game", "skirmish", "--content", "games/skirmish/content",
+                      "--map-cells", "256", "--nav", "land", "--units", "0",
+                      "--param-hi", str((2048 >> 8) | (10000 << 8)), "--script", "bot",
+                      "--connect", addr, "--trust-player-zero"]
+            start("donor", HEADLESS, *common, "--invite", invites[0], "--workers", "4")
+            wait_for("players joined; game")
+            time.sleep(4)
+            start("recipient", HEADLESS, *common, "--invite", invites[1], "--workers", "8")
+            for name, process in processes.items():
+                if process.wait(timeout=180):
+                    raise RuntimeError(f"{name} failed")
+            assert "joined from snapshot" in log("recipient")
+            assert "adopted local command replay" in log("recipient")
+            assert "in sync" in log("relay")
+            assert re.findall(r"digest ([a-f0-9]{16})", log("donor"))[-1] == re.findall(
+                r"digest ([a-f0-9]{16})", log("recipient"))[-1]
+            return
+
+        if window:
+            common = ["--map-cells", "256", "--connect", addr, "--trust-player-zero"]
+            # The headless upper parameter packs map extent and the per-side count.
+            param_hi = (2048 >> 8) | (32 << 8)
+            start("donor", HEADLESS, *common, "--invite", invites[0], "--game", "skirmish",
+                  "--content", "games/skirmish/content", "--nav", "land", "--units", "0",
+                  "--param-hi", str(param_hi), "--workers", "1", "--script", "bot")
+            wait_for("players joined; game")
+            time.sleep(1)
+            start("window", BIN / "ae-client", *common, "--invite", invites[1], "--map", "land",
+                  "--units", "32", "--workers", "2", "--seconds", "7", "--no-audio",
+                  "--tileset", "none", "--no-water", "--no-shadows")
+            for name, process in processes.items():
+                if process.wait(timeout=90):
+                    raise RuntimeError(f"{name} failed")
+            assert "joined from snapshot" in log("window")
+            assert "adopted local command replay" in log("window")
+            assert "client module: 0 errors" in log("window")
+            assert "validation: 0 errors, 0 warnings" in log("window")
+            assert "in sync" in log("relay")
+            return
+
+        def join(index, name, rows, trust=True):
             start(name, HEADLESS, "--game", "sandbox", "--units", "48",
                   "--workers", "2" if index == 0 else "1", "--range-rows", str(rows),
-                  "--connect", addr, "--invite", invites[index], "--snapshot-every", "90")
+                  "--connect", addr, "--invite", invites[index],
+                  *(["--outage", "0.5,3.5"] if index == 0 else []),
+                  *(["--trust-player-zero"] if trust else []))
 
         join(0, "donor", 16)
-        wait_for("received join snapshot")
+        wait_for("players joined; game")
+        wait_for("player 0 is back at tick")
+        time.sleep(1)
+        assert "received join snapshot" not in log("relay")
         join(1, "recipient", 16)
+        wait_for("received join snapshot")
         join(2, "fallback", 32)
+        join(3, "log_only", 16, trust=False)
         for name, process in processes.items():
             if process.wait(timeout=30):
                 raise RuntimeError(f"{name} failed")
         assert "joined from snapshot" in log("recipient")
+        assert "adopted local command replay" in log("recipient")
+        assert log("relay").count("received join snapshot") == 1
         assert "snapshot rejected" in log("fallback")
+        assert "joined from snapshot" not in log("log_only")
+        assert "snapshot rejected" not in log("log_only")
         assert "in sync" in log("relay")
         digests = [re.findall(r"digest ([a-f0-9]{16})", log(name))[-1]
-                   for name in ("donor", "recipient", "fallback")]
+                   for name in ("donor", "recipient", "fallback", "log_only")]
         assert len(set(digests)) == 1
+    except Exception:
+        for name in processes:
+            print(name, log(name)[-1500:])
+        raise
     finally:
         for process in processes.values():
             if process.poll() is None:
@@ -93,7 +173,16 @@ def check_join(root):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--window", action="store_true", help="also run a windowed Skirmish join")
+    parser.add_argument("--large", action="store_true", help="also join a 10,000-per-side Skirmish match")
+    options = parser.parse_args()
     with TemporaryDirectory() as directory:
         check_files(Path(directory))
         check_join(Path(directory))
+        check_join(Path(directory), slow=True)
+        if options.large:
+            check_join(Path(directory), large=True)
+        if options.window:
+            check_join(Path(directory), window=True)
     print("Save, load, replay seek, late join and command log fallback passed")

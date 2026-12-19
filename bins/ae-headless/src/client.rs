@@ -63,7 +63,7 @@ fn play(
 
     let net = Emulator::new(o.latency, o.jitter, o.loss, o.seed ^ 0x9E37);
     let mut session = Session::connect(relay, invite, h, net)?;
-    if std::env::var("AE_TRUST_PLAYER_ZERO").as_deref() == Ok("1") {
+    if o.trust_player_zero {
         session.trust_player_zero();
     }
     if let Some((after, length)) = outage {
@@ -149,7 +149,7 @@ fn play(
         }
         if session.wants_digest() {
             session.report(&rt.digest(&world)?)?;
-            session.publish_snapshot(&rt, &world, o.snapshot_every);
+            session.publish_snapshot(&rt, &world)?;
         }
         session.flush()?;
         if !ran {

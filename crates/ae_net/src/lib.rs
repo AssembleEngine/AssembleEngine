@@ -225,9 +225,11 @@ pub enum Packet {
         /// The recipient explicitly trusts player zero for a snapshot.
         snapshot: bool,
     },
+    SnapshotRequest(u64),
+    SnapshotUnavailable(u64),
+    SnapshotCancel(u64),
+    SnapshotPending,
     Snapshot(snapshot::Chunk),
-    /// Accepted tick, or zero to request the complete command log.
-    SnapshotAck(u64),
     Input(Input),
     /// The player wants another game.
     Rematch,
@@ -362,8 +364,11 @@ const REPORT: u8 = 8;
 const PLAYERS: u8 = 9;
 const REMATCH_WANTED: u8 = 10;
 const SNAPSHOT: u8 = 11;
-const SNAPSHOT_ACK: u8 = 12;
+const SNAPSHOT_PENDING: u8 = 12;
 const SNAPSHOT_HELLO: u8 = 13;
+const SNAPSHOT_REQUEST: u8 = 14;
+const SNAPSHOT_UNAVAILABLE: u8 = 15;
+const SNAPSHOT_CANCEL: u8 = 16;
 
 impl Packet {
     pub fn encode(&self) -> Vec<u8> {
@@ -393,17 +398,27 @@ impl Packet {
                 w.u8(game.is_some() as u8);
                 w.u32(game.unwrap_or(0));
             }
+            Packet::SnapshotRequest(id) => {
+                w.u8(SNAPSHOT_REQUEST);
+                w.u64(*id);
+            }
+            Packet::SnapshotUnavailable(id) => {
+                w.u8(SNAPSHOT_UNAVAILABLE);
+                w.u64(*id);
+            }
+            Packet::SnapshotCancel(id) => {
+                w.u8(SNAPSHOT_CANCEL);
+                w.u64(*id);
+            }
+            Packet::SnapshotPending => w.u8(SNAPSHOT_PENDING),
             Packet::Snapshot(part) => {
                 w.u8(SNAPSHOT);
+                w.u64(part.request);
                 w.u64(part.tick);
                 w.u32(part.offset);
                 w.u32(part.total);
                 w.u32(part.bytes.len() as u32);
                 w.0.extend_from_slice(&part.bytes);
-            }
-            Packet::SnapshotAck(tick) => {
-                w.u8(SNAPSHOT_ACK);
-                w.u64(*tick);
             }
             Packet::Rematch => w.u8(REMATCH_WANTED),
             Packet::Input(i) => {
@@ -512,8 +527,12 @@ impl Packet {
                     snapshot: kind == SNAPSHOT_HELLO,
                 }
             }
-            SNAPSHOT_ACK => Packet::SnapshotAck(r.u64()?),
+            SNAPSHOT_REQUEST => Packet::SnapshotRequest(r.u64()?),
+            SNAPSHOT_UNAVAILABLE => Packet::SnapshotUnavailable(r.u64()?),
+            SNAPSHOT_CANCEL => Packet::SnapshotCancel(r.u64()?),
+            SNAPSHOT_PENDING => Packet::SnapshotPending,
             SNAPSHOT => {
+                let request = r.u64()?;
                 let (tick, offset, total) = (r.u64()?, r.u32()?, r.u32()?);
                 let len = r.u32()? as usize;
                 ensure!(
@@ -524,6 +543,7 @@ impl Packet {
                     "bad snapshot part"
                 );
                 Packet::Snapshot(snapshot::Chunk {
+                    request,
                     tick,
                     offset,
                     total,
@@ -764,8 +784,12 @@ pub(crate) mod tests {
                 snapshot: true,
             },
             Packet::Rematch,
-            Packet::SnapshotAck(30),
+            Packet::SnapshotRequest(11),
+            Packet::SnapshotUnavailable(11),
+            Packet::SnapshotCancel(11),
+            Packet::SnapshotPending,
             Packet::Snapshot(snapshot::Chunk {
+                request: 11,
                 tick: 30,
                 offset: 0,
                 total: 2,

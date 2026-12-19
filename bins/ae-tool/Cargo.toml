@@ -9,7 +9,7 @@ license.workspace = true
 tracy = ["ae_profile/tracy"]
 
 [dependencies]
-wasmparser = { version = "0.263", default-features = false, features = ["std"] }
+ae_wasm.workspace = true
 ae_catalog.workspace = true
 ae_gltf.workspace = true
 ae_model.workspace = true

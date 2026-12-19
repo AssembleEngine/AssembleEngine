@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 serde.workspace = true
 postcard.workspace = true
+zstd.workspace = true
 ae_abi.workspace = true
 ae_store.workspace = true
 ae_profile.workspace = true

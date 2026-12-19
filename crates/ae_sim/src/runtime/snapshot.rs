@@ -5,7 +5,7 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use xxhash_rust::xxh3::xxh3_128;
 
-const MAGIC: &[u8; 8] = b"AESNAP\0\x01";
+const MAGIC: &[u8; 8] = b"AESNAP\0\x02";
 const PREFIX: usize = 24;
 pub const MAX_BYTES: usize = 512 << 20;
 
@@ -48,6 +48,198 @@ fn payload(bytes: &[u8]) -> Result<&[u8]> {
     let data = &bytes[PREFIX..];
     ensure!(xxh3_128(data).to_le_bytes() == bytes[8..PREFIX], "damaged snapshot");
     Ok(data)
+}
+
+/// A frozen tick. No pointers into the live runtime cross the thread boundary.
+pub struct Capture {
+    header: Header,
+    body: Vec<u8>,
+    memory_at: usize,
+}
+
+impl Capture {
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        use std::io::Write;
+        let mut out = MAGIC.to_vec();
+        out.resize(PREFIX, 0);
+        out.extend(postcard::to_allocvec(&self.header)?);
+        let mut encoder = zstd::stream::Encoder::new(out, 1)?;
+        encoder.write_all(&self.body)?;
+        let mut out = encoder.finish()?;
+        ensure!(out.len() <= MAX_BYTES, "compressed image exceeds size limit");
+        let checksum = xxh3_128(&out[PREFIX..]);
+        out[8..PREFIX].copy_from_slice(&checksum.to_le_bytes());
+        Ok(out)
+    }
+
+    /// A replay delta stores full metadata and the XOR of occupied memory
+    /// against one independent keyframe. Keep the full frame if smaller.
+    fn relative(mut self, base: &Anchor) -> Result<Vec<u8>> {
+        let full = self.encode()?;
+        let check = xxh3_128(&self.body);
+        use std::io::Read;
+        let bytes = base.image.get().context("base frame still being encoded")?;
+        let (_, compressed) = postcard::take_from_bytes::<Header>(payload(bytes)?)?;
+        let mut source = zstd::stream::Decoder::with_buffer(compressed)?;
+        std::io::copy(&mut source.by_ref().take(base.memory_at as u64), &mut std::io::sink())?;
+        let mut scratch = [0; 64 << 10];
+        let mut memory = &mut self.body[self.memory_at..];
+        while !memory.is_empty() {
+            let n = source.read(&mut scratch)?;
+            if n == 0 {
+                break;
+            }
+            xor_memory(memory, &scratch[..n]);
+            let consumed = n.min(memory.len());
+            memory = &mut memory[consumed..];
+        }
+        let mut delta = DIFF.to_vec();
+        delta.resize(PREFIX, 0);
+        delta.extend(postcard::to_allocvec(&(
+            &self.header,
+            base.tick,
+            self.memory_at,
+            check,
+        ))?);
+        zstd::stream::copy_encode(&self.body[..], &mut delta, 1)?;
+        if delta.len() >= full.len() {
+            return Ok(full);
+        }
+        let checksum = xxh3_128(&delta[PREFIX..]);
+        delta[8..PREFIX].copy_from_slice(&checksum.to_le_bytes());
+        Ok(delta)
+    }
+
+    pub fn background(self) -> Result<Pending> {
+        Ok(Pending(
+            std::thread::Builder::new()
+                .name("snapshot".into())
+                .spawn(move || self.encode())?,
+        ))
+    }
+}
+
+const DIFF: &[u8; 8] = b"AEDIFF\0\x01";
+
+fn xor_memory(bytes: &mut [u8], base: &[u8]) {
+    for (x, y) in bytes.iter_mut().zip(base) {
+        *x ^= *y;
+    }
+}
+
+struct Anchor {
+    tick: u64,
+    memory_at: usize,
+    image: std::sync::OnceLock<Vec<u8>>,
+}
+
+/// At most seven deltas reference one full frame. Seeking never walks a chain.
+#[derive(Default)]
+pub struct Keyframes {
+    base: Option<Arc<Anchor>>,
+    remaining: u8,
+}
+impl Keyframes {
+    pub fn encode(&mut self, capture: Capture) -> Result<Pending> {
+        let builder = std::thread::Builder::new().name("keyframe".into());
+        if self.remaining > 0
+            && let Some(base) = self.base.clone()
+        {
+            self.remaining -= 1;
+            return Ok(Pending(builder.spawn(move || capture.relative(&base))?));
+        }
+        let base = Arc::new(Anchor {
+            tick: capture.header.tick,
+            memory_at: capture.memory_at,
+            image: Default::default(),
+        });
+        let job = builder.spawn({
+            let base = Arc::clone(&base);
+            move || {
+                let bytes = capture.encode()?;
+                base.image.get_or_init(|| bytes.clone());
+                Ok(bytes)
+            }
+        })?;
+        self.base = Some(base);
+        self.remaining = 7;
+        Ok(Pending(job))
+    }
+}
+
+type DeltaHeader = (Header, u64, usize, u128);
+fn diff_parts(bytes: &[u8]) -> Result<(DeltaHeader, &[u8])> {
+    ensure!(
+        (PREFIX..=MAX_BYTES).contains(&bytes.len()) && bytes.starts_with(DIFF),
+        "invalid delta"
+    );
+    ensure!(
+        xxh3_128(&bytes[PREFIX..]).to_le_bytes() == bytes[8..PREFIX],
+        "damaged delta"
+    );
+    Ok(postcard::take_from_bytes(&bytes[PREFIX..])?)
+}
+
+/// A hint for indexing a replay file without reading entire frames.
+/// Always check frame_header on the complete record before use.
+pub fn frame_hint(prefix: &[u8]) -> Option<Header> {
+    if !prefix.starts_with(MAGIC) && !prefix.starts_with(DIFF) {
+        return None;
+    }
+    Some(postcard::take_from_bytes(prefix.get(PREFIX..)?).ok()?.0)
+}
+
+/// Read the frame and its optional base tick without decompressing either.
+pub fn frame_header(bytes: &[u8]) -> Result<(Header, Option<u64>)> {
+    if !bytes.starts_with(DIFF) {
+        return Ok((Header::read(bytes)?, None));
+    }
+    let ((h, t, _, _), _) = diff_parts(bytes)?;
+    ensure!(t < h.tick, "invalid base tick");
+    Ok((h, Some(t)))
+}
+
+/// Reconstruct a standalone image from a replay delta and its full base.
+pub fn expand_frame(delta: &[u8], base: &[u8]) -> Result<Vec<u8>> {
+    let ((h, t, at, check), rest) = diff_parts(delta)?;
+    let (anchor, compressed) = postcard::take_from_bytes::<Header>(payload(base)?)?;
+    ensure!(
+        anchor.tick == t && t < h.tick && anchor.module_hash == h.module_hash && anchor.schema_hash == h.schema_hash,
+        "wrong base frame"
+    );
+    let body = decode_body(compressed)?;
+    let (_, memory) = postcard::take_from_bytes::<Metadata>(&body)?;
+    let mut decoded = decode_body(rest)?;
+    xor_memory(decoded.get_mut(at..).context("bad delta offset")?, memory);
+    ensure!(xxh3_128(&decoded) == check, "delta reconstruction failed");
+    Capture {
+        header: h,
+        body: decoded,
+        memory_at: at,
+    }
+    .encode()
+}
+
+pub struct Pending(std::thread::JoinHandle<Result<Vec<u8>>>);
+impl Pending {
+    pub fn ready(&self) -> bool {
+        self.0.is_finished()
+    }
+    pub fn finish(self) -> Result<Vec<u8>> {
+        self.0
+            .join()
+            .map_err(|_| anyhow::anyhow!("snapshot encoder panicked"))?
+    }
+}
+
+fn decode_body(rest: &[u8]) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut decoder = zstd::stream::Decoder::with_buffer(rest)?;
+    decoder.window_log_max(27)?;
+    let mut body = Vec::new();
+    decoder.take(MAX_BYTES as u64 + 1).read_to_end(&mut body)?;
+    ensure!(body.len() <= MAX_BYTES, "expanded image exceeds size limit");
+    Ok(body)
 }
 
 /// Bound file input before allocating space for its contents.
@@ -101,6 +293,12 @@ impl Runtime {
             self.cfg.metering == Metering::None,
             "fuel-metered runtimes do not support snapshots"
         );
+        if let Err(reason) = self
+            .snapshot_check
+            .get_or_init(|| ae_wasm::snapshot::check(&self.module_bytes).map_err(|e| e.to_string()))
+        {
+            anyhow::bail!("unsupported snapshot guest: {reason}");
+        }
         ensure!(
             self.owner_globals.is_some(),
             "snapshot requires __tls_base and __stack_pointer"
@@ -190,6 +388,16 @@ impl Runtime {
     /// A tick-boundary image. Copies the module region and occupied runs
     /// only. The recipient derives the runs again from the ownership records.
     pub fn snapshot(&self, w: &World) -> Result<Vec<u8>> {
+        self.capture(w)?.encode()
+    }
+
+    /// Freeze on the simulation thread. Encoding and I/O can run elsewhere.
+    pub fn capture(&self, w: &World) -> Result<Capture> {
+        self.check_world(w)?;
+        self.capture_at(w, self.digest(w)?.total)
+    }
+    /// Reuse the digest computed for this exact tick before any more changes.
+    pub fn capture_at(&self, w: &World, digest: u128) -> Result<Capture> {
         self.check_world(w)?;
         ensure!(self.at_boundary, "cannot snapshot a failed tick");
         let h = Header {
@@ -198,7 +406,7 @@ impl Runtime {
             tick: w.tick,
             params: [w.param, w.param2],
             cfg: self.cfg,
-            digest: self.digest(w)?.total,
+            digest,
             events_at: self.events_at,
             scripts: self.script_layout(),
             accessible: self.shared.data_size(),
@@ -233,9 +441,14 @@ impl Runtime {
             hosts,
         };
         let ranges = self.ranges_for(w, &h, &meta)?;
-        let mut out = MAGIC.to_vec();
-        out.resize(PREFIX, 0);
-        out.extend(postcard::to_allocvec(&(h, meta))?);
+        let mut out = postcard::to_allocvec(&meta)?;
+        let memory_at = out.len();
+        let len = ranges.iter().map(|r| r.1).sum::<usize>();
+        ensure!(
+            memory_at + len + PREFIX + postcard::to_allocvec(&h)?.len() <= MAX_BYTES,
+            "snapshot exceeds size limit"
+        );
+        out.try_reserve_exact(len)?;
         for (at, len) in ranges {
             ensure!(
                 len <= MAX_BYTES.saturating_sub(out.len()),
@@ -245,9 +458,11 @@ impl Runtime {
             // No worker can enter the guest while this runtime is borrowed.
             out.extend_from_slice(unsafe { std::slice::from_raw_parts(self.memory.ptr(at as u32), len) });
         }
-        let checksum = xxh3_128(&out[PREFIX..]);
-        out[8..PREFIX].copy_from_slice(&checksum.to_le_bytes());
-        Ok(out)
+        Ok(Capture {
+            header: h,
+            body: out,
+            memory_at,
+        })
     }
 
     /// Restore in the existing memory and Wasmtime stores. The recipient
@@ -275,7 +490,8 @@ impl Runtime {
                 } == self.cfg,
             "snapshot configuration mismatch"
         );
-        let (m, raw) = postcard::take_from_bytes::<Metadata>(rest)?;
+        let body = decode_body(rest)?;
+        let (m, raw) = postcard::take_from_bytes::<Metadata>(&body)?;
         let ranges = self.ranges_for(w, &h, &m)?;
         ensure!(
             ranges.iter().map(|r| r.1).sum::<usize>() == raw.len(),
@@ -368,13 +584,43 @@ impl Runtime {
     }
 }
 
+/// Local state retained while viewing a speculative join. The world must
+/// drop before its backing runtime. Keep the pair together across threads.
+pub struct LocalReplay {
+    world: World,
+    runtime: Runtime,
+}
+
+impl LocalReplay {
+    pub fn advance(&mut self, bundle: &crate::input::TickBundle) -> Result<u64> {
+        ensure!(
+            self.world.tick == bundle.tick,
+            "missing command history at tick {}",
+            self.world.tick
+        );
+        self.runtime
+            .tick_with(&mut self.world, self.runtime.max_workers(), bundle)?;
+        Ok(self.world.tick)
+    }
+
+    pub fn digest(&self) -> Result<Digest> {
+        self.runtime.digest(&self.world)
+    }
+}
+
 impl Runtime {
     /// Join atomically. A rejected remote image must leave a pristine world
     /// for catch-up from the command log, including after a digest failure.
     pub fn join_snapshot(&mut self, w: &mut World, bytes: &[u8]) -> Result<()> {
-        self.check_world(w)?;
         ensure!(w.tick == 0, "join requires a fresh world");
+        self.stage_join(w, bytes).map(drop)
+    }
+
+    /// Retain the original local state for independent command replay.
+    pub fn stage_join(&mut self, w: &mut World, bytes: &[u8]) -> Result<LocalReplay> {
+        self.check_world(w)?;
         let header = Header::read(bytes)?;
+        ensure!(header.tick >= w.tick, "snapshot older than local replay");
         ensure!((1..=64).contains(&header.cfg.max_workers), "bad donor capacity");
         let cfg = RuntimeConfig {
             max_workers: self.cfg.max_workers.max(header.cfg.max_workers),
@@ -385,8 +631,35 @@ impl Runtime {
         rt.restore(&mut staged, bytes)?;
         rt.set_channels(self.channels.clone());
         rt.channels.clear();
-        *w = staged;
-        *self = rt;
+        self.set_channels(Default::default());
+        for host in &mut w.hosts {
+            host.replaying(true);
+        }
+        let old = std::mem::replace(w, staged);
+        Ok(LocalReplay {
+            world: old,
+            runtime: std::mem::replace(self, rt),
+        })
+    }
+
+    /// Replace speculative guest state, including bytes outside the digest.
+    pub fn adopt_replay(&mut self, w: &mut World, mut replay: LocalReplay) -> Result<()> {
+        self.check_world(w)?;
+        let LocalReplay { runtime: local, world } = &mut replay;
+        local.check_world(world)?;
+        ensure!(
+            world.tick == w.tick && self.module_hash == local.module_hash && self.digest(w)? == local.digest(world)?,
+            "snapshot diverged from command replay at tick {}",
+            w.tick
+        );
+        local.set_channels(self.channels.clone());
+        local.channels.clear();
+        for host in &mut world.hosts {
+            host.replaying(false);
+            host.restored();
+        }
+        *w = replay.world;
+        *self = replay.runtime;
         Ok(())
     }
 }
@@ -420,15 +693,19 @@ mod tests {
         let mut fresh = receiver.world_with(params, 1)?;
         let before = receiver.snapshot(&fresh)?;
         for overlap in [true, false] {
-            let ((mut h, mut m), raw) = postcard::take_from_bytes::<(Header, Metadata)>(payload(&bytes)?)?;
+            let (mut h, rest) = postcard::take_from_bytes::<Header>(payload(&bytes)?)?;
+            let body = decode_body(rest)?;
+            let (mut m, raw) = postcard::take_from_bytes::<Metadata>(&body)?;
             if overlap {
                 m.workers[0].ids = m.workers[0].desc;
             } else {
                 h.digest ^= 1;
             }
             let mut forged = bytes[..PREFIX].to_vec();
-            forged.extend(postcard::to_allocvec(&(h, m))?);
-            forged.extend_from_slice(raw);
+            forged.extend(postcard::to_allocvec(&h)?);
+            let mut data = postcard::to_allocvec(&m)?;
+            data.extend_from_slice(raw);
+            zstd::stream::copy_encode(&data[..], &mut forged, 1)?;
             let checksum = xxh3_128(&forged[PREFIX..]);
             forged[8..PREFIX].copy_from_slice(&checksum.to_le_bytes());
             let err = receiver.join_snapshot(&mut fresh, &forged).unwrap_err();
@@ -444,6 +721,33 @@ mod tests {
         )?;
         let world = metered.world_with(params, 1)?;
         assert!(metered.snapshot(&world).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_delta_requires_matching_base() -> Result<()> {
+        let wasm = crate::build::game("sandbox")?;
+        let mut rt = Runtime::new(
+            &wasm,
+            RuntimeConfig {
+                max_workers: 1,
+                memory_pages: 256,
+                ..Default::default()
+            },
+        )?;
+        let mut world = rt.world(128)?;
+        rt.tick(&mut world, 1)?;
+        let mut frames = Keyframes::default();
+        let base = frames.encode(rt.capture(&world)?)?.finish()?;
+        rt.tick(&mut world, 1)?;
+        let digest = rt.digest(&world)?;
+        let delta = frames.encode(rt.capture(&world)?)?.finish()?;
+        assert_eq!(frame_header(&delta)?.1, Some(1));
+        let wrong = rt.snapshot(&world)?;
+        assert!(expand_frame(&delta, &wrong).is_err());
+        rt.tick(&mut world, 1)?;
+        rt.restore(&mut world, &expand_frame(&delta, &base)?)?;
+        assert_eq!(rt.digest(&world)?, digest);
         Ok(())
     }
 
@@ -480,6 +784,37 @@ mod tests {
                 left.iter().zip(right).position(|(x, y)| x != y)
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_replay_replaces_hidden_state() -> Result<()> {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshot_guest/Cargo.toml");
+        let wasm = crate::build::build_guest(&manifest, "ae_sim_tests_snapshot_guest")?;
+        let cfg = RuntimeConfig {
+            max_workers: 1,
+            memory_pages: 256,
+            ..Default::default()
+        };
+        let mut donor = Runtime::new(&wasm, cfg)?;
+        let mut wrong = donor.world_with([0, 456], 1)?;
+        donor.tick(&mut wrong, 1)?;
+        let mut image = donor.capture(&wrong)?;
+        // The heap still contains 456. Neither the digest nor the checksum
+        // detects this producer substituting another world's parameters.
+        image.header.params[1] = 123;
+        let mut rt = Runtime::new(&wasm, cfg)?;
+        let mut world = rt.world_with([0, 123], 1)?;
+        let mut original = rt.stage_join(&mut world, &image.encode()?)?;
+        original.advance(&crate::input::TickBundle::new(0))?;
+        assert_eq!(rt.digest(&world)?, original.digest()?);
+        rt.adopt_replay(&mut world, original)?;
+        while world.tick < 13 {
+            rt.tick(&mut world, 1)?;
+            donor.tick(&mut wrong, 1)?;
+        }
+        assert_eq!(rt.rows(&world, "Revealed")?[0].1, (123u64 ^ 0xfeed).to_le_bytes());
+        assert_ne!(rt.digest(&world)?, donor.digest(&wrong)?);
         Ok(())
     }
 

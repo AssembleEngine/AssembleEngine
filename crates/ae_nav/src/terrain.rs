@@ -697,8 +697,13 @@ impl Terrain {
     /// any overlays; blocking sets 255; unblocking sets a cost of 255 to
     /// 10. Then the overlays. Reads nothing of the ground.
     pub fn apply_costs(&mut self, mut patch: TerrainPatch) -> TerrainPatch {
-        self.version += 1;
+        self.apply_costs_ref(&patch);
         patch.version = self.version;
+        patch
+    }
+
+    pub(crate) fn apply_costs_ref(&mut self, patch: &TerrainPatch) {
+        self.version += 1;
         for e in &patch.cells {
             if e.x < 0 || e.y < 0 || e.x >= self.geom.cells_x || e.y >= self.geom.cells_y {
                 continue;
@@ -736,7 +741,6 @@ impl Terrain {
             self.overlay[i] = o;
             self.move_cost[i] = effective_cost(self.base_cost[i], o);
         }
-        patch
     }
 
     /// Deterministic digest of authoritative terrain, for replay checks:

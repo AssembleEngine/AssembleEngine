@@ -103,6 +103,7 @@ pub struct SimOptions {
 /// `--connect`: a game through `ae-relay`.
 #[derive(Clone, Debug)]
 pub struct Online {
+    pub trust_player_zero: bool,
     pub relay: std::net::SocketAddr,
     pub invite: Invite,
     /// The mounted packages, `name@version` in mount order: every player's
@@ -1062,7 +1063,7 @@ fn run(
                 let (latency, jitter, loss) = n.emulate;
                 let net = Emulator::new(latency, jitter, loss, 1);
                 let mut session = Session::connect(n.relay, n.invite, header.clone(), net)?;
-                if std::env::var("AE_TRUST_PLAYER_ZERO").as_deref() == Ok("1") {
+                if n.trust_player_zero {
                     session.trust_player_zero();
                 }
                 if let Some((after, length)) = n.outage.filter(|_| !again) {
@@ -1104,9 +1105,46 @@ fn run(
     }
 }
 
+/// Keep one write in flight. Wait for it when the match ends so a rematch
+/// cannot race the previous save to the same destination.
+#[derive(Default)]
+struct Autosave(Option<std::thread::JoinHandle<()>>);
+impl Drop for Autosave {
+    fn drop(&mut self) {
+        if let Some(job) = self.0.take()
+            && job.join().is_err()
+        {
+            eprintln!("autosave worker panicked");
+        }
+    }
+}
+impl Autosave {
+    fn submit(&mut self, sim: &Sim, path: std::ffi::OsString) -> Result<()> {
+        if self.0.as_ref().is_some_and(|job| !job.is_finished()) {
+            return Ok(());
+        }
+        if let Some(job) = self.0.take()
+            && job.join().is_err()
+        {
+            eprintln!("autosave worker panicked");
+        }
+        let capture = sim.rt.capture(&sim.world)?;
+        self.0 = Some(std::thread::Builder::new().name("autosave".into()).spawn(move || {
+            if let Err(e) = capture
+                .encode()
+                .and_then(|bytes| ae_sim::runtime::snapshot::write_file(path, &bytes))
+            {
+                eprintln!("autosave failed ({e:#})");
+            }
+        })?);
+        Ok(())
+    }
+}
+
 /// Tick at the nav rate times `speed`.
 fn play_alone(sim: &mut Sim, ui: &UiQueue, speed: &SimSpeed, show: &mut Show, stop: &AtomicBool) -> Result<Next> {
     let autosave = std::env::var_os("AE_AUTOSAVE");
+    let mut writer = Autosave::default();
     let interval = std::env::var("AE_SNAPSHOT_EVERY").map_or(Ok(1800u64), |s| s.parse())?;
     let mut rate = speed.current();
     let mut period = Duration::from_secs_f32(TICK_SECONDS / rate);
@@ -1142,10 +1180,7 @@ fn play_alone(sim: &mut Sim, ui: &UiQueue, speed: &SimSpeed, show: &mut Show, st
             && interval != 0
             && sim.world.tick.is_multiple_of(interval)
         {
-            let result = sim
-                .rt
-                .snapshot(&sim.world)
-                .and_then(|bytes| ae_sim::runtime::snapshot::write_file(path, &bytes));
+            let result = writer.submit(sim, path.clone());
             if let Err(e) = result {
                 eprintln!("autosave failed at tick {} ({e:#})", sim.world.tick);
             }
@@ -1279,7 +1314,7 @@ fn play_online(
         }
         if session.wants_digest() {
             session.report(&sim.digest()?)?;
-            session.publish_snapshot(&sim.rt, &sim.world, 1800);
+            session.publish_snapshot(&sim.rt, &sim.world)?;
         }
         session.flush()?;
         if !session.due() {

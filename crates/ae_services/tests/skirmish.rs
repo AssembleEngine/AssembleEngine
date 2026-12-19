@@ -4583,3 +4583,74 @@ fn snapshot_battle_continues_across_worker_counts() -> Result<()> {
     }
     Ok(())
 }
+
+/// Large correctness run. Compare every tick after a cut during active pathing.
+#[test]
+#[ignore = "20,000 units, run separately in release"]
+fn snapshot_large_bot_battle() -> Result<()> {
+    let _turn = turn();
+    let game = Game::new()?;
+    let cfg = RuntimeConfig {
+        max_workers: 8,
+        range_rows: 512,
+        ..match_config()
+    };
+    let params = EXTENT << 24 | 10_000 << 40;
+    if let Some(path) = std::env::var_os("AE_LARGE_READ") {
+        let (image, commands, totals): (Vec<u8>, Vec<u8>, Vec<u128>) = postcard::from_bytes(&std::fs::read(path)?)?;
+        let mut receiver = game.runtime(RuntimeConfig { max_workers: 12, ..cfg }, None)?;
+        let mut restored = receiver.world(params)?;
+        receiver.restore(&mut restored, &image)?;
+        assert_eq!(restored.tick, 900);
+        assert_eq!(totals.len(), 900);
+        let mut rest = commands.as_slice();
+        for expected in totals {
+            let (bundle, n) = TickBundle::decode(rest)?;
+            rest = &rest[n..];
+            assert_eq!(bundle.tick, restored.tick);
+            receiver.tick_with(&mut restored, 12, &bundle)?;
+            assert_eq!(receiver.digest(&restored)?.total, expected, "tick {}", restored.tick);
+        }
+        assert!(rest.is_empty());
+        return Ok(());
+    }
+    let mut rt = game.runtime(cfg, None)?;
+    let mut world = rt.world(params)?;
+    let bots = SkirmishBot::pair(&rt)?;
+    let mut log = Vec::new();
+    let mut orders = 0;
+    let mut cut = None;
+    for tick in 0..1800 {
+        let mut bundle = TickBundle::new(tick);
+        for bot in &bots {
+            bot.commands(&rt, &world, &mut bundle.commands)?;
+        }
+        orders += bundle.commands.len();
+        rt.tick_with(&mut world, 8, &bundle)?;
+        if tick == 2 {
+            assert!(rt.count(&world, "Team")? >= 20_000);
+        }
+        if world.tick == 900 {
+            assert!(orders > 0);
+            cut = Some(rt.snapshot(&world)?);
+        } else if world.tick > 900 {
+            log.push((bundle, rt.digest(&world)?));
+        }
+    }
+    let image = cut.unwrap();
+    if let Some(path) = std::env::var_os("AE_LARGE_WRITE") {
+        let mut commands = Vec::new();
+        let mut totals = Vec::new();
+        for (bundle, digest) in &log {
+            bundle.encode(&mut commands);
+            totals.push(digest.total);
+        }
+        std::fs::write(path, postcard::to_allocvec(&(&image, commands, totals))?)?;
+    }
+    rt.restore(&mut world, &image)?;
+    for (bundle, expected) in log {
+        rt.tick_with(&mut world, 4, &bundle)?;
+        assert_eq!(rt.digest(&world)?, expected, "tick {}", world.tick);
+    }
+    Ok(())
+}

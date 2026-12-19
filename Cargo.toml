@@ -9,6 +9,8 @@ edition = "2024"
 license = "Apache-2.0"
 
 [workspace.dependencies]
+zstd = "0.13"
+wasmparser = { version = "0.263", default-features = false, features = ["std"] }
 ae_framegraph = { path = "crates/ae_framegraph" }
 ae_text = { path = "crates/ae_text" }
 ae_ui = { path = "crates/ae_ui" }

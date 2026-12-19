@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+wasmparser.workspace = true
 serde.workspace = true
 ae_ecs.workspace = true
 ae_threads.workspace = true

@@ -83,6 +83,8 @@ pub fn record(o: &Opts, path: &str) -> Result<bool> {
     let mut world = rt.world_with(params, o.workers[0])?;
     let file = std::fs::File::create(path).with_context(|| format!("create {path}"))?;
     let mut interval = o.snapshot_every;
+    let mut frames = ae_sim::runtime::snapshot::Keyframes::default();
+    let mut pending: Option<ae_sim::runtime::snapshot::Pending> = None;
     let mut rec = Recorder::new(std::io::BufWriter::new(file), &header)?;
     let (mut commands, mut checkpoints) = (0usize, 0usize);
     let bots = if o.script == Script::Bot {
@@ -103,18 +105,41 @@ pub fn record(o: &Opts, path: &str) -> Result<bool> {
         commands += bundle.commands.len();
         rec.bundle(&bundle)?;
         rt.tick_with(&mut world, o.workers[0], &bundle)?;
+        let mut total = None;
         if world.tick % every == 0 || world.tick == o.ticks {
-            rec.checkpoint(&Checkpoint::of(world.tick, &rt.digest(&world)?))?;
+            let digest = rt.digest(&world)?;
+            total = Some(digest.total);
+            rec.checkpoint(&Checkpoint::of(world.tick, &digest))?;
             checkpoints += 1;
         }
-        if interval > 0 && world.tick.is_multiple_of(interval) {
-            match rt.snapshot(&world) {
+        let due = interval > 0 && world.tick.is_multiple_of(interval);
+        if let Some(job) = pending.take_if(|job| job.ready() || due || world.tick == o.ticks) {
+            match job.finish() {
                 Ok(bytes) => rec.snapshot(&bytes)?,
+                Err(e) => {
+                    eprintln!("keyframe encoding failed ({e:#})");
+                    interval = 0;
+                }
+            }
+        }
+        if due && interval != 0 {
+            let capture = match total {
+                Some(d) => rt.capture_at(&world, d),
+                None => rt.capture(&world),
+            };
+            match capture.and_then(|c| frames.encode(c)) {
+                Ok(job) => pending = Some(job),
                 Err(err) => {
                     eprintln!("continuing with command log only ({err:#})");
                     interval = 0;
                 }
             }
+        }
+    }
+    if let Some(job) = pending {
+        match job.finish() {
+            Ok(bytes) => rec.snapshot(&bytes)?,
+            Err(e) => eprintln!("final keyframe encoding failed ({e:#})"),
         }
     }
     rec.finish(world.tick)?;
@@ -139,12 +164,13 @@ pub fn replay(o: &Opts, path: &str, verify: bool) -> Result<bool> {
     ensure!(start <= replay.end, "seek past replay end");
     let image = o.seek.and_then(|t| replay.keyframe(t));
     let capacity = image
+        .as_deref()
         .and_then(|b| ae_sim::runtime::snapshot::Header::read(b).ok())
         .filter(|s| s.cfg.max_workers <= 64)
         .map_or(workers, |s| s.cfg.max_workers.max(workers));
     let mut rt = setup.runtime(capacity, o.range_rows)?;
     let mut world = rt.world_with([h.param, h.param2], workers)?;
-    if let Some(bytes) = image {
+    if let Some(bytes) = image.as_deref() {
         let result = rt.restore(&mut world, bytes).and_then(|()| {
             if let Some(c) = replay.checkpoints.iter().find(|c| c.tick == world.tick) {
                 ensure!(c.total == rt.digest(&world)?.total, "keyframe checkpoint mismatch");
@@ -157,6 +183,7 @@ pub fn replay(o: &Opts, path: &str, verify: bool) -> Result<bool> {
             world = rt.world_with([h.param, h.param2], workers)?;
         }
     }
+    drop(image);
     // Seek to the exact requested tick before continuing normal playback.
     while world.tick < start {
         let b = replay.bundle(world.tick);

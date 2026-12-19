@@ -67,7 +67,7 @@ const SLOW_EXTRA: [u64; 5] = [0, 1, 2, 4, 9];
 /// changed level: a queue at a narrow gap is only a few blocks.
 const MIN_CHANGED_SLOW_BLOCKS: usize = 4;
 
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct CrowdMap {
     /// Identity of this map's levels: 0 while no block has ever been dense;
     /// every new map gets a fresh number from the simulation (unique across

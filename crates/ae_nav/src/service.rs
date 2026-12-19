@@ -641,6 +641,10 @@ enum PendingKind {
 
 #[derive(Serialize, Deserialize)]
 struct PendingJob {
+    // Immutable retry input until the job is published. Keep it outside the
+    // metadata so hundreds of fields can reference the same hierarchy.
+    #[serde(skip)]
+    input: Option<Arc<WorkerJob>>,
     due_tick: u64,
     kind: PendingKind,
     stale: bool,
@@ -2299,10 +2303,12 @@ impl NavService {
     // ----- job scheduling ---------------------------------------------------
 
     fn submit(&mut self, job: WorkerJob, kind: PendingKind, label: &'static str, due_tick: u64) -> u64 {
-        let jid = self.pool.submit(job);
+        let job = Arc::new(job);
+        let jid = self.pool.submit_shared(Arc::clone(&job));
         self.pending.insert(
             jid,
             PendingJob {
+                input: Some(job),
                 due_tick,
                 kind,
                 stale: false,
@@ -5373,32 +5379,34 @@ mod tests {
     }
 }
 
-// Keep the field order of the save and load paths together. Job outputs
-// are complete in the image, but their scheduled publication is unchanged.
+// Keep the field order of the save and load paths together.
 macro_rules! nav_image {
     ($($field:ident: $ty:ty,)*) => {
         #[derive(Serialize)]
         struct Borrowed<'a> {
-            jobs: Vec<u8>,
+            jobs: JobInputs,
             $( $field: &'a $ty, )*
         }
         #[derive(Deserialize)]
         struct Saved {
-            jobs: Vec<u8>,
+            jobs: JobInputs,
             $( $field: $ty, )*
         }
         impl NavService {
             pub fn save_state(&self) -> anyhow::Result<Vec<u8>> {
                 // A standalone ground store is rebuilt lazily from latest_ground.
-                let ids = self.pending.keys().copied().collect::<Vec<_>>();
-                let jobs = self.pool.save_pending(&ids)?;
+                let jobs = self.freeze_jobs()?;
                 Ok(postcard::to_allocvec(&Borrowed { jobs, $( $field: &self.$field, )* })?)
             }
             /// Install only on a freshly instantiated service, before any jobs are submitted.
             pub fn load_state(&mut self, bytes: &[u8]) -> anyhow::Result<()> {
-                let saved: Saved = postcard::from_bytes(bytes)?;
+                self.load_with_ground(bytes,None)
+            }
+            pub fn load_with_ground(&mut self,bytes:&[u8],current:Option<Arc<GroundVersion>>)->anyhow::Result<()> {
+                let mut saved: Saved = postcard::from_bytes(bytes)?;
                 anyhow::ensure!(self.pending.is_empty() && self.tick == 0, "expected fresh nav service");
-                saved.validate_and_load_jobs(self)?;
+                let mut ground=saved.reconnect(current)?;
+                saved.validate_and_load_jobs(self,&mut ground)?;
                 self.own_ground=None;
                 $( self.$field = saved.$field; )*
                 self.terrain = Arc::clone(&self.hierarchy.terrain);
@@ -5453,8 +5461,132 @@ nav_image! {
     cost_overlays: CostOverlays,
 }
 
+#[derive(Serialize, Deserialize)]
+struct JobInputs {
+    next: u64,
+    fields: BTreeMap<u64, u32>,
+    older: BTreeMap<u32, Arc<NavHierarchy>>,
+    repairs: BTreeMap<u64, RepairInput>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RepairInput {
+    ground: Arc<GroundVersion>,
+    patches: Vec<TerrainPatch>,
+    rects: Vec<(i32, i32, i32, i32)>,
+}
+
+impl NavService {
+    fn freeze_jobs(&self) -> anyhow::Result<JobInputs> {
+        let mut inputs = JobInputs {
+            next: self.pool.next_id(),
+            fields: BTreeMap::new(),
+            older: BTreeMap::new(),
+            repairs: BTreeMap::new(),
+        };
+        for (&id, pending) in &self.pending {
+            match pending.input.as_deref() {
+                Some(WorkerJob::BuildField { hierarchy, .. }) => {
+                    inputs.fields.insert(id, hierarchy.version);
+                    if hierarchy.version != self.hierarchy.version {
+                        inputs
+                            .older
+                            .entry(hierarchy.version)
+                            .or_insert_with(|| Arc::clone(hierarchy));
+                    }
+                }
+                Some(WorkerJob::RepairOnto {
+                    previous,
+                    ground,
+                    patches,
+                    rects,
+                    ..
+                }) => {
+                    anyhow::ensure!(previous.version == self.hierarchy.version, "repair base mismatch");
+                    inputs.repairs.insert(
+                        id,
+                        RepairInput {
+                            ground: Arc::clone(ground),
+                            patches: patches.clone(),
+                            rects: rects.clone(),
+                        },
+                    );
+                }
+                _ => anyhow::bail!("unexpected standalone repair"),
+            }
+        }
+        Ok(inputs)
+    }
+}
+
+// A version number or field key alone is insufficient. Only fold exact
+// value matches, including when the cache has since evicted a running field.
+pub(crate) fn intern<K: Ord, T: PartialEq>(known: &mut BTreeMap<K, Arc<T>>, key: K, value: &mut Arc<T>) {
+    let first = known.entry(key).or_insert_with(|| Arc::clone(value));
+    if **first == **value {
+        *value = Arc::clone(first);
+    }
+}
+
+#[derive(Default)]
+struct GroundVersions(BTreeMap<u32, Arc<GroundVersion>>);
+
+impl GroundVersions {
+    fn share(&mut self, value: &mut Arc<GroundVersion>) {
+        if let Some(version) = self.0.get(&value.seq) {
+            if value.same_content(version) {
+                *value = Arc::clone(version);
+            }
+        } else {
+            self.0.insert(value.seq, Arc::clone(value));
+        }
+    }
+
+    fn hierarchy(&mut self, h: &mut Arc<NavHierarchy>) {
+        self.share(&mut Arc::make_mut(&mut Arc::make_mut(h).terrain).ground);
+    }
+}
+
 impl Saved {
-    fn validate_and_load_jobs(&self, nav: &mut NavService) -> anyhow::Result<()> {
+    fn reconnect(&mut self, current: Option<Arc<GroundVersion>>) -> anyhow::Result<GroundVersions> {
+        let mut ground = GroundVersions::default();
+        if let Some(version) = current {
+            anyhow::ensure!(self.latest_ground.same_content(&version), "ground and nav disagree");
+            self.latest_ground = version;
+        }
+        ground.share(&mut self.latest_ground);
+        ground.share(&mut self.committed_ground);
+        ground.hierarchy(&mut self.hierarchy);
+        for (_, version) in &mut self.queued_terrain {
+            ground.share(version);
+        }
+        let mut fields: BTreeMap<_, _> = self
+            .field_cache
+            .shared_fields()
+            .map(|f| (f.key.clone(), Arc::clone(f)))
+            .collect();
+        let mut contexts: BTreeMap<_, _> = self
+            .contexts
+            .iter()
+            .map(|(k, (c, _))| (k.clone(), Arc::clone(c)))
+            .collect();
+        for cohort in self.cohorts.values_mut() {
+            for stage in &mut cohort.stages {
+                if let Some(ctx) = &mut stage.ctx {
+                    intern(&mut contexts, ctx.key.clone(), ctx);
+                }
+                for slot in stage.slots.values_mut().flatten() {
+                    if let Some(field) = &mut slot.field {
+                        anyhow::ensure!(field.key == slot.key, "wrong field in nav slot");
+                        intern(&mut fields, field.key.clone(), field);
+                    }
+                }
+            }
+        }
+        Ok(ground)
+    }
+
+    fn validate_and_load_jobs(&mut self, nav: &mut NavService, ground: &mut GroundVersions) -> anyhow::Result<()> {
         anyhow::ensure!(self.hierarchy.terrain.geom == nav.terrain.geom, "wrong nav geometry");
         anyhow::ensure!(
             self.index_of.len() == self.next_unit_id as usize
@@ -5483,12 +5615,60 @@ impl Saved {
                 && h.hierarchies.len() == nav.hierarchy.hierarchies.len()
         };
         anyhow::ensure!(valid(&self.hierarchy), "invalid nav hierarchy");
-        nav.pool
-            .load_pending(&self.jobs, &ids, |id, result| match (&self.pending[&id].kind, result) {
-                (PendingKind::Field(expected), WorkerResult::Field { key, .. }) => expected == key,
-                (PendingKind::Repair, WorkerResult::Hierarchy { hierarchy }) => valid(hierarchy),
-                _ => false,
-            })?;
+        let inputs = &mut self.jobs;
+        anyhow::ensure!(
+            (1..u64::MAX).contains(&inputs.next)
+                && inputs.fields.len() + inputs.repairs.len() == ids.len()
+                && inputs.repairs.len() <= 1,
+            "invalid nav retry queue"
+        );
+        for (&version, h) in &mut inputs.older {
+            anyhow::ensure!(valid(h) && h.version == version, "invalid old hierarchy");
+            ground.hierarchy(h);
+        }
+        let mut jobs = BTreeMap::new();
+        for (&id, pending) in &mut self.pending {
+            anyhow::ensure!(id > 0 && id < inputs.next, "invalid job id");
+            let job = match &pending.kind {
+                PendingKind::Field(key) => {
+                    let version = *inputs
+                        .fields
+                        .get(&id)
+                        .ok_or_else(|| anyhow::anyhow!("missing field input"))?;
+                    let h = if version == self.hierarchy.version {
+                        &self.hierarchy
+                    } else {
+                        inputs
+                            .older
+                            .get(&version)
+                            .ok_or_else(|| anyhow::anyhow!("missing hierarchy"))?
+                    };
+                    anyhow::ensure!((key.profile_id as usize) < h.grids.len(), "invalid field profile");
+                    WorkerJob::BuildField {
+                        hierarchy: Arc::clone(h),
+                        key: key.clone(),
+                    }
+                }
+                PendingKind::Repair => {
+                    let mut repair = inputs
+                        .repairs
+                        .remove(&id)
+                        .ok_or_else(|| anyhow::anyhow!("missing repair input"))?;
+                    ground.share(&mut repair.ground);
+                    WorkerJob::RepairOnto {
+                        previous: Arc::clone(&self.hierarchy),
+                        ground: repair.ground,
+                        patches: repair.patches,
+                        rects: repair.rects,
+                        threads: nav.cfg.worker_count,
+                    }
+                }
+            };
+            let job = Arc::new(job);
+            pending.input = Some(Arc::clone(&job));
+            jobs.insert(id, job);
+        }
+        nav.pool.resume(inputs.next, jobs);
         Ok(())
     }
 }
@@ -5516,9 +5696,13 @@ fn snapshot_in_flight_and_queued_ground_repairs() -> anyhow::Result<()> {
     nav.advance_tick();
     assert!(nav.repair_rect.is_some());
     edit(&mut nav, 64);
+    assert!(!nav.pending.is_empty());
+    assert_eq!(nav.freeze_jobs()?.repairs.len(), 1);
     let image = nav.save_state()?;
     let mut restored = make();
-    restored.load_state(&image)?;
+    restored.load_with_ground(&image, Some(ground.current().clone()))?;
+    assert!(Arc::ptr_eq(&restored.latest_ground, ground.current()));
+    assert!(Arc::ptr_eq(&restored.queued_terrain[0].1, ground.current()));
     assert_eq!(restored.queued_terrain.len(), 1);
     for _ in 0..24 {
         assert_eq!(nav.pending_job_due_ticks(), restored.pending_job_due_ticks());

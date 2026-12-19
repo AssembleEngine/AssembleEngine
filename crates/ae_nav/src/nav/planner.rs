@@ -35,7 +35,7 @@ pub struct ContextKey {
     pub crowd: u32,
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct DestContext {
     pub key: ContextKey,
     /// Cost-to-go per abstract node (`u64::MAX` = cannot reach the goal).

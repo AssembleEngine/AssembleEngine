@@ -644,9 +644,14 @@ impl HostSystem for Nav {
     fn save(&self) -> Result<Vec<u8>> {
         Ok(postcard::to_allocvec(&(&self.used_groups, self.service.save_state()?))?)
     }
-    fn load(&mut self, bytes: &[u8], _: &mut ae_sim::host::Shared) -> Result<()> {
+    fn load(&mut self, bytes: &[u8], shared: &mut ae_sim::host::Shared) -> Result<()> {
         let (groups, state): (BTreeSet<u64>, Vec<u8>) = postcard::from_bytes(bytes)?;
-        self.service.load_state(&state)?;
+        let ground = shared
+            .get(&std::any::TypeId::of::<crate::ground::WorldGround>())
+            .and_then(|v| v.downcast_ref::<crate::ground::WorldGround>())
+            .map(|g| g.current())
+            .transpose()?;
+        self.service.load_with_ground(&state, ground)?;
         self.used_groups = groups;
         for (i, unit) in self.service.units.iter().enumerate() {
             let index = entity_index(unit.entity);

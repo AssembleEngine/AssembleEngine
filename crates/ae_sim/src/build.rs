@@ -48,5 +48,7 @@ pub fn game(name: &str) -> Result<Vec<u8>> {
         "no game `{name}` (looked for {}; run from the checkout or the unpacked SDK, or name a --package)",
         manifest.display()
     );
-    build_guest(&manifest, &format!("ae_game_{name}"))
+    let bytes = build_guest(&manifest, &format!("ae_game_{name}"))?;
+    ae_wasm::snapshot::check(&bytes).context("linked game violates snapshot requirements")?;
+    Ok(bytes)
 }

@@ -14,7 +14,7 @@
 use crate::playout::Playout;
 use crate::quic::{Event, Id, Link};
 use crate::repeat::{Inbox, Outbox, REPEAT_EVERY, encoded};
-use crate::snapshot::{Image, Incoming, LIMIT, Outgoing};
+use crate::snapshot::{Audit, Donor, Image, Incoming};
 use crate::{Emulator, Input, Invite, LEFT, Packet, Seat, State, Status};
 use ae_replay::{Checkpoint, Header};
 use ae_sim::input::{Command, TickBundle};
@@ -56,9 +56,11 @@ pub struct Closed {
 
 pub struct Session {
     snapshots: bool,
+    donor: Donor,
+    pending: Option<Instant>,
+    audit: Option<Audit>,
     incoming: Incoming,
     offered: Option<Image>,
-    outgoing: Option<Outgoing>,
     link: Link,
     id: Id,
     relay: SocketAddr,
@@ -112,9 +114,11 @@ impl Session {
         let (link, id) = Link::client(relay, invite.relay, net)?;
         Ok(Self {
             snapshots: false,
+            donor: Donor::default(),
+            pending: None,
+            audit: None,
             incoming: Incoming::default(),
             offered: None,
-            outgoing: None,
             link,
             id,
             relay,
@@ -169,7 +173,7 @@ impl Session {
                         header: self.header.clone(),
                         tick: self.tick,
                         game: self.game,
-                        snapshot: self.snapshots && self.tick == 0,
+                        snapshot: self.snapshots,
                     };
                     self.link.send(self.id, &hello)?;
                 }
@@ -187,15 +191,29 @@ impl Session {
                     self.caught_up = next <= self.tick;
                     self.join(input)?;
                 }
-                Event::Packet(Packet::Snapshot(chunk)) if self.snapshots && self.tick == 0 => {
-                    let last = chunk.offset as usize + chunk.bytes.len() == chunk.total as usize;
-                    match self.incoming.push(chunk) {
-                        Ok(Some(image)) if image.tick <= self.live_from => self.offered = Some(image),
-                        Ok(None) => (),
-                        _ if last => self.link.send(self.id, &Packet::SnapshotAck(0))?,
-                        _ => (),
+                Event::Packet(Packet::SnapshotRequest(request))
+                    if self.snapshots && self.seat == Some(Seat::Player(0)) =>
+                {
+                    if let Some(reply) = self.donor.request(request) {
+                        self.link.send(self.id, &reply)?;
                     }
                 }
+                Event::Packet(Packet::SnapshotCancel(request)) => {
+                    self.donor.cancel(request);
+                }
+                Event::Packet(Packet::SnapshotPending) if self.snapshots && self.tick == 0 => {
+                    self.pending = Some(Instant::now())
+                }
+                Event::Packet(Packet::SnapshotUnavailable(_)) => self.pending = None,
+                Event::Packet(Packet::Snapshot(chunk)) if self.pending.is_some() => match self.incoming.push(chunk) {
+                    Ok(Some(image)) => self.offered = Some(image),
+                    Ok(None) => (),
+                    Err(_) => {
+                        self.incoming = Incoming::default();
+                        self.pending = None;
+                    }
+                },
+                Event::Packet(Packet::Snapshot(_)) if self.snapshots => (),
                 Event::Packet(Packet::Bundle(b)) => self.keep(b),
                 Event::Packet(Packet::Repeats { want, pieces }) => {
                     for piece in pieces {
@@ -251,8 +269,9 @@ impl Session {
         let mut net = std::mem::replace(&mut self.link.net, Emulator::new(0, 0, 0.0, 0));
         net.clear();
         (self.link, self.id) = Link::client(self.relay, self.invite.relay, net)?;
+        self.donor = Donor::default();
+        self.pending = None;
         self.incoming = Incoming::default();
-        self.outgoing = None;
         self.offered = None;
         self.joined = false;
         self.told = false;
@@ -368,7 +387,12 @@ impl Session {
 
     /// Whether the next tick's bundle is here.
     pub fn ready(&self) -> bool {
-        self.seat.is_some() && self.bundles.contains_key(&self.tick)
+        // A slow donor must not block catch-up. After a short head start
+        // race the local command log against the outstanding transfer.
+        self.pending
+            .is_none_or(|since| since.elapsed() >= Duration::from_secs(2))
+            && self.seat.is_some()
+            && self.bundles.contains_key(&self.tick)
     }
 
     /// Whether it is here and its time to be shown has come (a client that
@@ -387,8 +411,13 @@ impl Session {
     /// it is due. What the caller does from here to its [`Session::flush`]
     /// is this client's load.
     pub fn take(&mut self) -> Option<(TickBundle, Duration)> {
-        self.seat?;
+        if !self.ready() {
+            return None;
+        }
         let bundle = self.bundles.remove(&self.tick)?;
+        if let Some(audit) = &self.audit {
+            audit.push(bundle.clone());
+        }
         self.running = Some(Instant::now());
         self.tick += 1;
         let playout = self.playout.as_mut().filter(|_| bundle.tick >= self.live_from);
@@ -429,7 +458,8 @@ impl Session {
     /// not reported yet. The last tick is one; the end may be known only
     /// after it.
     pub fn wants_digest(&self) -> bool {
-        self.tick > self.reported
+        !(self.end == Some(self.tick) && self.audit.is_some())
+            && self.tick > self.reported
             && (self.tick.is_multiple_of(self.header.checkpoint_every.max(1)) || self.end == Some(self.tick))
     }
 
@@ -475,14 +505,9 @@ impl Session {
         self.tell()?;
         if self.joined
             && self.link.backlog(self.id) < crate::snapshot::CHUNK
-            && let Some(tx) = &mut self.outgoing
+            && let Some(packet) = self.donor.poll()
         {
-            if let Some(packet) = tx.next_chunk() {
-                self.link.send(self.id, &packet)?;
-            }
-            if tx.done() {
-                self.outgoing = None;
-            }
+            self.link.send(self.id, &packet)?;
         }
         if self.joined && self.last_repeat.elapsed() >= REPEAT_EVERY {
             self.last_repeat = Instant::now();
@@ -538,49 +563,64 @@ impl Session {
         rt: &mut ae_sim::runtime::Runtime,
         w: &mut ae_sim::runtime::World,
     ) -> Result<bool> {
+        if let Some(audit) = self.audit.take_if(|a| a.ready(self.tick)) {
+            rt.adopt_replay(w, audit.finish()?)?;
+            eprintln!("adopted local command replay at tick {}", w.tick);
+            return Ok(true);
+        }
+        if self.pending.is_some() && self.live() {
+            self.pending = None;
+            self.offered = None;
+            self.incoming = Incoming::default();
+            self.link.send(self.id, &Packet::SnapshotCancel(0))?;
+        }
         let Some(image) = self.offered.take() else {
             return Ok(false);
         };
-        match rt.join_snapshot(w, &image.bytes) {
-            Ok(()) => {
+        self.pending = None;
+        // History precedes the image on the reliable stream. Refuse any
+        // gap, even if the snapshot itself passes all structural checks.
+        if image.tick <= self.tick || self.bundles.range(..image.tick).count() as u64 != image.tick - self.tick {
+            return Ok(false);
+        }
+        match rt.stage_join(w, &image.bytes) {
+            Ok(original) => {
+                let audit = Audit::start(original, image.tick, image.digest)?;
+                let future = self.bundles.split_off(&image.tick);
+                for (_, bundle) in std::mem::replace(&mut self.bundles, future) {
+                    audit.push(bundle);
+                }
+                self.audit = Some(audit);
                 self.tick = w.tick;
-                self.bundles.retain(|&tick, _| tick >= self.tick);
+                self.live_from = self.live_from.max(w.tick);
                 self.inbox = Inbox::default();
-                self.link.send(self.id, &Packet::SnapshotAck(self.tick))?;
                 eprintln!("joined from snapshot at tick {}", self.tick);
                 Ok(true)
             }
             Err(e) => {
-                eprintln!("snapshot rejected ({e:#}), catching up from tick zero");
-                self.link.send(self.id, &Packet::SnapshotAck(0))?;
+                eprintln!("snapshot rejected ({e:#}), continuing from local history");
                 Ok(false)
             }
         }
     }
 
-    /// Upload at a checkpoint. A failed or oversized save leaves the
-    /// previous image and the full command log available.
-    pub fn publish_snapshot(&mut self, rt: &ae_sim::runtime::Runtime, w: &ae_sim::runtime::World, interval: u64) {
-        if !self.snapshots
-            || !self.joined
-            || !self.live()
-            || self.seat != Some(Seat::Player(0))
-            || interval == 0
-            || !self.tick.is_multiple_of(interval)
-            || self.outgoing.is_some()
-        {
-            return;
+    /// Capture only on demand, at the first reported checkpoint after a request.
+    pub fn publish_snapshot(&mut self, rt: &ae_sim::runtime::Runtime, w: &ae_sim::runtime::World) -> Result<()> {
+        let checkpoint = self
+            .digests
+            .back()
+            .filter(|d| self.live() && self.tick == w.tick && d.tick == w.tick);
+        if let Some(packet) = self.donor.capture(rt, w, checkpoint.map(|d| d.total)) {
+            self.link.send(self.id, &packet)?;
         }
-        match rt.snapshot(w) {
-            Ok(bytes) if bytes.len() <= LIMIT => {
-                self.outgoing = Some(Outgoing::new(Image {
-                    tick: w.tick,
-                    digest: self.digests.back().map_or(0, |d| d.total),
-                    bytes: bytes.into(),
-                }));
-            }
-            Ok(_) => eprintln!("snapshot exceeds relay limit"),
-            Err(e) => eprintln!("could not make join snapshot: {e:#}"),
+        Ok(())
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(audit) = self.audit.take() {
+            audit.cancel();
         }
     }
 }

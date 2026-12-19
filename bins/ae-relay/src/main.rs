@@ -143,6 +143,7 @@ struct Report {
 }
 
 struct Peer {
+    waiting: bool,
     transfer: Option<ae_net::snapshot::Outgoing>,
     seat: Seat,
     /// The world it joined with.
@@ -191,6 +192,7 @@ impl Peer {
             ready: false,
             lost: None,
             differs: false,
+            waiting: false,
             transfer: None,
             next_bundle: 0,
             told_end: false,
@@ -225,6 +227,7 @@ impl Peer {
         self.ready = false;
         // It asks again if it did.
         self.rematch = false;
+        self.waiting = false;
         self.transfer = None;
         self.next_bundle = tick;
         self.told_end = false;
@@ -550,6 +553,12 @@ fn play(
     let mut digests = Digests::default();
     let mut incoming = ae_net::snapshot::Incoming::default();
     let mut latest: Option<ae_net::snapshot::Image> = None;
+    let mut donor = None;
+    let mut requested: Option<Instant> = None;
+    let mut generation = 0u64;
+    let mut last_request: Option<Instant> = None;
+    let mut cached: Option<ae_net::snapshot::Image> = None;
+    let mut failed = false;
     let (mut desync, mut commands, mut late, mut rejoined) = (0u64, 0u64, 0u64, 0u64);
     // The parts that differ at the tick of the desync.
     let mut desync_in = String::new();
@@ -607,17 +616,13 @@ fn play(
                                 link.close(old, REPLACED, "the player joined again");
                             }
                             peer.connect(id, tick, lobby.started.then_some(closed));
-                            if snapshot
-                                && tick == 0
-                                && let Some(image) = &latest
-                                && image.tick <= closed
-                                && digests
-                                    .agreed
-                                    .get(&image.tick)
-                                    .is_some_and(|(c, _)| c.total == image.digest)
-                            {
-                                peer.transfer = Some(ae_net::snapshot::Outgoing::new(image.clone()));
+                            if p == 0 {
+                                donor = snapshot.then_some(id);
+                                latest = None;
+                                requested = None;
+                                incoming = Default::default();
                             }
+                            peer.waiting = p != 0 && snapshot && tick == 0 && closed > 0 && closed < last;
                             link.send(
                                 id,
                                 &Packet::Joined {
@@ -628,6 +633,9 @@ fn play(
                                     input: peer.next_input,
                                 },
                             )?;
+                            if peer.waiting {
+                                link.send(id, &Packet::SnapshotPending)?;
+                            }
                             match (lobby.started, before) {
                                 (true, true) => {
                                     rejoined += 1;
@@ -643,23 +651,31 @@ fn play(
                         }
                     }
                 }
-                (Event::Packet(Packet::Snapshot(chunk)), Some(0)) if players > 0 && chunk.tick <= closed => {
-                    match incoming.push(chunk) {
-                        Ok(Some(image)) if latest.as_ref().is_none_or(|old| image.tick > old.tick) => {
-                            eprintln!("received join snapshot at tick {}", image.tick);
-                            latest = Some(image);
-                        }
-                        Err(_) => incoming = ae_net::snapshot::Incoming::default(),
-                        _ => (),
-                    }
+                // Request zero is reserved for the recipient opting out
+                // after it has caught up from bundles on this connection.
+                (Event::Packet(Packet::SnapshotCancel(0)), Some(p)) if p != 0 => {
+                    peers[p].waiting = false;
+                    peers[p].transfer = None;
                 }
-                (Event::Packet(Packet::SnapshotAck(tick)), Some(p)) => {
-                    let peer = &mut peers[p];
-                    if let Some(tx) = peer.transfer.take() {
-                        // Anything except acceptance of this exact transfer
-                        // resumes from the original Hello cursor (tick zero).
-                        if tx.done() && tick == tx.image.tick {
-                            peer.next_bundle = tick;
+                (Event::Packet(Packet::SnapshotUnavailable(request)), Some(0)) => {
+                    failed |= requested.is_some() && request == generation;
+                }
+                (Event::Packet(Packet::Snapshot(chunk)), Some(0)) => {
+                    if requested.is_some() && donor == Some(id) && chunk.request == generation && latest.is_none() {
+                        if chunk.tick > closed {
+                            failed = true;
+                            continue;
+                        }
+                        // A slow link can keep making progress. Old requests
+                        // cannot reset this one's timer or poison its chunks.
+                        requested = Some(Instant::now());
+                        match incoming.push(chunk) {
+                            Ok(Some(image)) => {
+                                eprintln!("received join snapshot at tick {}", image.tick);
+                                latest = Some(image);
+                            }
+                            Err(_) => failed = true,
+                            Ok(None) => (),
                         }
                     }
                 }
@@ -864,14 +880,76 @@ fn play(
                 ended_at = Some(now);
             }
         }
+        // Coalesce concurrent joins and cap donor freezes to one per
+        // cooldown, including cancelled or failed attempts.
+        let cooldown = Duration::from_secs(30);
+        if last_request.is_some_and(|t| t.elapsed() >= cooldown) {
+            cached = None;
+        }
+        if let Some(image) = &latest
+            && let Some((checkpoint, _)) = digests.agreed.get(&image.tick)
+        {
+            if checkpoint.total == image.digest {
+                cached = latest.take();
+                requested = None;
+            } else {
+                failed = true;
+            }
+        }
+        let waiting = peers.iter().any(|p| p.waiting && p.conn.is_some());
+        let source = donor.filter(|&id| peers[0].conn == Some(id));
+        if waiting
+            && cached.is_none()
+            && !failed
+            && closed < last
+            && let Some(id) = source
+        {
+            if let Some(progress) = requested {
+                failed = progress.elapsed() >= Duration::from_secs(30);
+            } else if last_request.is_none_or(|t| t.elapsed() >= cooldown) {
+                generation += 1;
+                link.send(id, &Packet::SnapshotRequest(generation))?;
+                requested = Some(Instant::now());
+                last_request = requested;
+            } else {
+                failed = true;
+            }
+        }
+        if !waiting || failed || closed == last || source.is_none() || cached.is_some() {
+            if requested.take().is_some()
+                && let Some(id) = source
+            {
+                link.send(id, &Packet::SnapshotCancel(generation))?;
+            }
+            for peer in peers.iter_mut().filter(|p| p.waiting) {
+                peer.waiting = false;
+                if let Some(id) = peer.conn {
+                    if let Some(image) = &cached {
+                        peer.transfer = Some(ae_net::snapshot::Outgoing::new(generation, image.clone()));
+                    } else {
+                        link.send(id, &Packet::SnapshotUnavailable(generation))?;
+                    }
+                }
+            }
+            incoming = Default::default();
+            latest = None;
+            failed = false;
+        }
         // Everyone gets the bundles after the last it got: the one that
         // just closed, or what it missed.
         for peer in &mut peers {
             let Some(id) = peer.conn else { continue };
-            if let Some(tx) = &mut peer.transfer {
+            // Deliver the log while the donor works. The joiner can replay
+            // it independently, or immediately fall back after rejection.
+            if let Some(tx) = &mut peer.transfer
+                && peer.next_bundle >= tx.image.tick
+            {
                 while link.backlog(id) < HISTORY_AHEAD {
                     let Some(packet) = tx.next_chunk() else { break };
                     link.send(id, &packet)?;
+                }
+                if tx.done() {
+                    peer.transfer = None;
                 }
                 continue;
             }

@@ -163,6 +163,8 @@ pub trait HostSystem: Send {
     }
     /// Publish external view changes only after the restore has succeeded.
     fn restored(&self) {}
+    /// Suppress external publications during independent command replay.
+    fn replaying(&mut self, _active: bool) {}
 
     fn run(&mut self, ctx: &mut HostCtx<'_>) -> Result<()>;
     /// Hash of state kept outside components, if any; part of the world

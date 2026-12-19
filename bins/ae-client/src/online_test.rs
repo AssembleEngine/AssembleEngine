@@ -157,6 +157,7 @@ impl Window {
 fn window(addr: &str, invite: &str, units: u32, outage: Option<(Duration, Duration)>) -> Window {
     let players = PlayersFeed::default();
     let online = Online {
+        trust_player_zero: false,
         relay: addr.parse().unwrap(),
         invite: invite.parse().unwrap(),
         packages: Vec::new(),

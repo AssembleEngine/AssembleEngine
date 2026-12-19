@@ -140,6 +140,7 @@ dependencies = [
  "ae_render_abi",
  "ae_sim",
  "ae_vfs",
+ "ae_wasm",
  "anyhow",
  "ash",
  "chull",
@@ -151,7 +152,6 @@ dependencies = [
  "rustfft",
  "serde",
  "serde_json",
- "wasmparser",
 ]
 
 [[package]]
@@ -444,6 +444,7 @@ dependencies = [
  "serde",
  "wasmtime",
  "xxhash-rust",
+ "zstd 0.13.5",
 ]
 
 [[package]]
@@ -519,6 +520,7 @@ dependencies = [
  "ae_threads",
  "anyhow",
  "serde",
+ "wasmparser",
  "wasmtime",
 ]
 

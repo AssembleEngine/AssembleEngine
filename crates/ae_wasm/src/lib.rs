@@ -23,6 +23,7 @@
 //!   them.
 
 pub mod guest;
+pub mod snapshot;
 
 use anyhow::{Context, Result, bail, ensure};
 use std::path::{Path, PathBuf};

@@ -195,6 +195,22 @@ fn corners_of_cells(cells_x: i32, cells_y: i32, bed: &[i16]) -> Vec<i16> {
 }
 
 impl GroundVersion {
+    /// Compare the authoritative data when reconnecting separately decoded versions.
+    pub fn same_content(&self, other: &Self) -> bool {
+        self.seq == other.seq
+            && self.cells_x == other.cells_x
+            && self.cells_y == other.cells_y
+            && self.water_level == other.water_level
+            && self.wet == other.wet
+            && (0..self.corners.page_count()).all(|p| self.corners.page_at(p) == other.corners.page_at(p))
+            && (0..self.blocked.page_count()).all(|p| {
+                self.blocked.page_at(p) == other.blocked.page_at(p)
+                    && self.material.page_at(p) == other.material.page_at(p)
+            })
+    }
+}
+
+impl GroundVersion {
     /// A version at `seq` 0: the `corners`' heights (centimetres,
     /// `cells + 1` a side) and the cells' flags and materials, row-major.
     #[allow(clippy::too_many_arguments)]

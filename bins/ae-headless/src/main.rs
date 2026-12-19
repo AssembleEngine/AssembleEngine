@@ -68,7 +68,7 @@ const USAGE: &str = "usage: ae-headless --game NAME|PATH.wasm|--package SPEC|PAT
        ae-headless --game NAME --nav water ... --record FILE.aerep [--script orders|bot] [--checkpoint-every N] [--snapshot-every TICKS]
        ae-headless --game NAME --replay FILE.aerep [--verify] [--workers N] [--seek TICK]
        ae-headless --game NAME --replay FILE.aerep --bisect --inject TICK:Component.field:ROW
-       ae-headless --game NAME --nav water ... --connect RELAY_ADDR --invite INVITE [--script orders|bot] [--latency MS] [--jitter MS] [--loss PCT] [--outage AFTER,SECONDS] [--rematch TICK]";
+       ae-headless --game NAME --nav water ... --connect RELAY_ADDR --invite INVITE [--trust-player-zero] [--script orders|bot] [--latency MS] [--jitter MS] [--loss PCT] [--outage AFTER,SECONDS] [--rematch TICK]";
 
 /// Who sends player commands (`--script`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +113,7 @@ struct Opts {
     save: Option<String>,
     load: Option<String>,
     seek: Option<u64>,
+    trust_player_zero: bool,
     snapshot_every: u64,
     record: Option<String>,
     replay: Option<String>,
@@ -163,6 +164,7 @@ fn parse() -> Result<Opts> {
         save: None,
         load: None,
         seek: None,
+        trust_player_zero: false,
         snapshot_every: 1800,
         record: None,
         replay: None,
@@ -227,6 +229,7 @@ fn parse() -> Result<Opts> {
             "--replay" => o.replay = Some(value()?),
             "--verify" => o.verify = true,
             "--bisect" => o.bisect = true,
+            "--trust-player-zero" => o.trust_player_zero = true,
             "--connect" => o.connect = Some(value()?),
             "--content" => o.content.push(value()?),
             "--package" => o.packages.push(value()?),

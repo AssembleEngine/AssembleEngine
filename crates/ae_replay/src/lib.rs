@@ -18,9 +18,10 @@
 
 use ae_sim::input::TickBundle;
 use ae_sim::runtime::Digest;
+use ae_sim::runtime::snapshot::{expand_frame, frame_header};
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{Read, Seek, Write};
 use std::path::Path;
 
 pub const MAGIC: &[u8; 8] = b"AEREP\0\0\x01";
@@ -164,9 +165,30 @@ pub struct Replay {
     pub bundles: BTreeMap<u64, TickBundle>,
     pub checkpoints: Vec<Checkpoint>,
     /// Optional acceleration records. The complete log remains authoritative.
-    pub snapshots: BTreeMap<u64, Vec<u8>>,
+    snapshots: BTreeMap<u64, Frame>,
     /// The world's tick when recording ended.
     pub end: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Frame {
+    Memory(Vec<u8>),
+    File(std::sync::Arc<std::path::PathBuf>, u64, usize),
+}
+
+impl Frame {
+    fn read(&self) -> Option<std::borrow::Cow<'_, [u8]>> {
+        match self {
+            Self::Memory(bytes) => Some(bytes.as_slice().into()),
+            Self::File(path, offset, len) => {
+                let mut file = std::fs::File::open(&**path).ok()?;
+                file.seek(std::io::SeekFrom::Start(*offset)).ok()?;
+                let mut bytes = Vec::new();
+                file.take(*len as u64).read_to_end(&mut bytes).ok()?;
+                (bytes.len() == *len).then(|| bytes.into())
+            }
+        }
+    }
 }
 
 impl Replay {
@@ -179,11 +201,31 @@ impl Replay {
     }
 
     /// Closest compatible keyframe before (or at) a requested tick.
-    pub fn keyframe(&self, tick: u64) -> Option<&[u8]> {
+    pub fn keyframe(&self, tick: u64) -> Option<std::borrow::Cow<'_, [u8]>> {
         self.snapshots
             .range(..=tick.min(self.end))
-            .next_back()
-            .map(|(_, v)| v.as_slice())
+            .rev()
+            .find_map(|(&indexed, frame)| {
+                let bytes = frame.read()?;
+                let (header, base) = frame_header(&bytes).ok()?;
+                if indexed != header.tick || !self.matches(&header) {
+                    return None;
+                }
+                match base {
+                    None => Some(bytes),
+                    Some(t) => expand_frame(&bytes, &self.snapshots.get(&t)?.read()?)
+                        .ok()
+                        .map(Into::into),
+                }
+            })
+    }
+
+    fn matches(&self, h: &ae_sim::runtime::snapshot::Header) -> bool {
+        self.header.as_ref().is_some_and(|game| {
+            h.module_hash == game.module_hash
+                && h.schema_hash == game.schema_hash
+                && h.params == [game.param, game.param2]
+        })
     }
 
     pub fn header(&self) -> Result<&Header> {
@@ -191,24 +233,59 @@ impl Replay {
     }
 
     pub fn load(path: &Path) -> Result<Self> {
-        let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
-        Self::decode(&bytes).with_context(|| format!("decode {}", path.display()))
+        let file = std::fs::File::open(path).with_context(|| format!("read {}", path.display()))?;
+        let path = std::sync::Arc::new(std::path::absolute(path)?);
+        Self::read(std::io::BufReader::new(file), Some(path.clone()))
+            .with_context(|| format!("decode {}", path.display()))
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        ensure!(bytes.starts_with(MAGIC), "not a replay (bad magic)");
+        Self::read(std::io::Cursor::new(bytes), None)
+    }
+
+    fn read(mut input: impl Read + Seek, path: Option<std::sync::Arc<std::path::PathBuf>>) -> Result<Self> {
+        use ae_sim::runtime::snapshot::{MAX_BYTES, frame_hint};
+        let size = input.seek(std::io::SeekFrom::End(0))?;
+        input.rewind()?;
+        let mut magic = [0; MAGIC.len()];
+        input.read_exact(&mut magic)?;
+        ensure!(&magic == MAGIC, "not a replay (bad magic)");
         let mut r = Replay::default();
-        let mut at = MAGIC.len();
+        let mut at = MAGIC.len() as u64;
         let mut ended = false;
-        while at < bytes.len() {
+        let mut buffer = Vec::new();
+        while at < size {
             ensure!(!ended, "records after the end record");
-            ensure!(at + 5 <= bytes.len(), "truncated record header at byte {at}");
-            let kind = bytes[at];
-            let len = u32::from_le_bytes(bytes[at + 1..at + 5].try_into().unwrap()) as usize;
-            let payload = bytes
-                .get(at + 5..at + 5 + len)
-                .with_context(|| format!("truncated record at byte {at}"))?;
-            at += 5 + len;
+            let mut record = [0; 5];
+            input
+                .read_exact(&mut record)
+                .with_context(|| format!("truncated record header at byte {at}"))?;
+            let kind = record[0];
+            let len = u32::from_le_bytes(record[1..].try_into().unwrap()) as usize;
+            let offset = at + 5;
+            at = offset + len as u64;
+            ensure!(at <= size, "truncated record at byte {offset}");
+            if kind == SNAPSHOT
+                && let Some(path) = &path
+            {
+                // The header is only an index hint. A damaged or replaced
+                // file must pass all checks again when the frame is read.
+                let mut prefix = [0; 512];
+                let n = len.min(prefix.len());
+                input.read_exact(&mut prefix[..n])?;
+                if len <= MAX_BYTES
+                    && let Some(h) = frame_hint(&prefix[..n])
+                    && r.matches(&h)
+                {
+                    r.snapshots.insert(h.tick, Frame::File(path.clone(), offset, len));
+                }
+                input.seek(std::io::SeekFrom::Start(at))?;
+                continue;
+            }
+            ensure!(len <= MAX_BYTES, "oversized replay record");
+            buffer.resize(len, 0);
+            input.read_exact(&mut buffer)?;
+            let payload = buffer.as_slice();
             let mut p = Reader { bytes: payload, at: 0 };
             match kind {
                 HEADER => {
@@ -258,13 +335,10 @@ impl Replay {
                 }
                 SNAPSHOT => {
                     // Invalid keyframes never invalidate the command log.
-                    if let Ok(h) = ae_sim::runtime::snapshot::Header::read(payload)
-                        && let Some(game) = &r.header
-                        && h.module_hash == game.module_hash
-                        && h.schema_hash == game.schema_hash
-                        && h.params == [game.param, game.param2]
+                    if let Ok((h, _)) = frame_header(payload)
+                        && r.matches(&h)
                     {
-                        r.snapshots.insert(h.tick, payload.to_vec());
+                        r.snapshots.insert(h.tick, Frame::Memory(payload.to_vec()));
                     }
                     p.at = payload.len();
                 }
@@ -362,7 +436,7 @@ impl<W: Write> Recorder<W> {
     }
 
     pub fn snapshot(&mut self, image: &[u8]) -> Result<()> {
-        ae_sim::runtime::snapshot::Header::read(image)?;
+        frame_header(image)?;
         self.record(SNAPSHOT, image)
     }
 

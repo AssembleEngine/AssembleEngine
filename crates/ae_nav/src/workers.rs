@@ -12,7 +12,6 @@ use std::sync::{Arc, Condvar, Mutex};
 
 /// Independent navigation jobs. Each is a pure function of immutable inputs,
 /// so the result does not depend on which worker runs it or when.
-#[derive(Clone)]
 pub enum WorkerJob {
     /// Terrain edits and the local hierarchy repair they need (the frozen
     /// reference's; the service uses `RepairOnto`): `patches`
@@ -50,7 +49,6 @@ impl WorkerJob {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
 pub enum WorkerResult {
     Hierarchy {
         hierarchy: Arc<NavHierarchy>,
@@ -71,12 +69,12 @@ struct Sink {
 
 #[derive(Default)]
 struct Queues {
-    urgent: VecDeque<(u64, WorkerJob)>,
-    normal: VecDeque<(u64, WorkerJob)>,
+    urgent: VecDeque<(u64, Arc<WorkerJob>)>,
+    normal: VecDeque<(u64, Arc<WorkerJob>)>,
 }
 
 impl Queues {
-    fn pop(&mut self) -> Option<(u64, WorkerJob)> {
+    fn pop(&mut self) -> Option<(u64, Arc<WorkerJob>)> {
         self.urgent.pop_front().or_else(|| self.normal.pop_front())
     }
 }
@@ -94,7 +92,7 @@ pub struct ComputePool {
 
 /// Run `job`. One job, one section: how many there are and how long each
 /// takes (the wait for them is `TickPhases::jobs_ms`).
-fn run(job: WorkerJob, worker_count: usize) -> WorkerResult {
+fn run(job: &WorkerJob, worker_count: usize) -> WorkerResult {
     let _busy = crate::thread_load::busy();
     let name = match job {
         WorkerJob::RepairHierarchy { .. } | WorkerJob::RepairOnto { .. } => "nav.jobs.repair",
@@ -111,10 +109,10 @@ fn run(job: WorkerJob, worker_count: usize) -> WorkerResult {
         } => {
             let mut terrain: Terrain = (*previous.terrain).clone();
             for p in patches {
-                terrain.apply_patch(p);
+                terrain.apply_patch(p.clone());
             }
             WorkerResult::Hierarchy {
-                hierarchy: Arc::new(previous.rebuild_local(Arc::new(terrain), &rects, threads)),
+                hierarchy: Arc::new(previous.rebuild_local(Arc::new(terrain), rects, *threads)),
             }
         }
         WorkerJob::RepairOnto {
@@ -125,19 +123,19 @@ fn run(job: WorkerJob, worker_count: usize) -> WorkerResult {
             threads,
         } => {
             let mut terrain: Terrain = (*previous.terrain).clone();
-            terrain.ground = ground;
+            terrain.ground = Arc::clone(ground);
             for p in patches {
-                terrain.apply_costs(p);
+                terrain.apply_costs_ref(p);
             }
             WorkerResult::Hierarchy {
-                hierarchy: Arc::new(previous.rebuild_local(Arc::new(terrain), &rects, threads)),
+                hierarchy: Arc::new(previous.rebuild_local(Arc::new(terrain), rects, *threads)),
             }
         }
         WorkerJob::BuildField { hierarchy, key } => {
             let grid = hierarchy.grid(key.profile_id);
             let field = build_flow_field(&hierarchy.terrain, grid, key.clone());
             WorkerResult::Field {
-                key,
+                key: key.clone(),
                 field: field.map(Box::new),
             }
         }
@@ -150,7 +148,7 @@ fn run_next(queues: &Mutex<Queues>, sink: &Sink, worker_count: usize) {
     let next = queues.lock().unwrap_or_else(|e| e.into_inner()).pop();
     let Some((id, job)) = next else { return };
     let started = std::time::Instant::now();
-    let result = run(job, worker_count);
+    let result = run(&job, worker_count);
     sink.busy_ns
         .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
     // Hold `discarded` while publishing so a concurrent `discard(id)` either
@@ -197,8 +195,27 @@ impl ComputePool {
     }
 
     pub fn submit(&mut self, job: WorkerJob) -> u64 {
+        self.submit_shared(Arc::new(job))
+    }
+
+    pub(crate) fn submit_shared(&mut self, job: Arc<WorkerJob>) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
+        self.enqueue(id, job);
+        id
+    }
+
+    pub(crate) fn next_id(&self) -> u64 {
+        self.next_id
+    }
+    pub(crate) fn resume(&mut self, next: u64, jobs: BTreeMap<u64, Arc<WorkerJob>>) {
+        self.next_id = next;
+        for (id, job) in jobs {
+            self.enqueue(id, job);
+        }
+    }
+
+    fn enqueue(&self, id: u64, job: Arc<WorkerJob>) {
         {
             let mut q = self.queues.lock().unwrap_or_else(|e| e.into_inner());
             if job.urgent() {
@@ -209,7 +226,6 @@ impl ComputePool {
         }
         let (queues, sink, n) = (Arc::clone(&self.queues), Arc::clone(&self.sink), self.worker_count);
         self.pool.spawn(move || run_next(&queues, &sink, n));
-        id
     }
 
     /// Drop `value` on one of the pool's threads: freeing a hierarchy with
@@ -273,46 +289,5 @@ impl ComputePool {
 impl Drop for ComputePool {
     fn drop(&mut self) {
         *self.queues.lock().unwrap_or_else(|e| e.into_inner()) = Queues::default();
-    }
-}
-
-impl ComputePool {
-    // Finish outstanding work without publishing it ahead of its due tick.
-    pub(crate) fn save_pending(&self, ids: &[u64]) -> anyhow::Result<Vec<u8>> {
-        self.wait_for(ids);
-        let results = self
-            .sink
-            .results
-            .lock()
-            .map_err(|_| anyhow::anyhow!("nav results poisoned"))?;
-        Ok(postcard::to_allocvec(&(self.next_id, &*results))?)
-    }
-
-    pub(crate) fn load_pending(
-        &mut self,
-        bytes: &[u8],
-        expected: &[u64],
-        matches: impl Fn(u64, &WorkerResult) -> bool,
-    ) -> anyhow::Result<()> {
-        let (next, saved): (u64, BTreeMap<u64, WorkerResult>) = postcard::from_bytes(bytes)?;
-        anyhow::ensure!(
-            saved.keys().copied().eq(expected.iter().copied()),
-            "missing nav job result"
-        );
-        anyhow::ensure!(
-            next > 0 && next < u64::MAX && saved.keys().all(|&id| id > 0 && id < next),
-            "invalid nav job sequence"
-        );
-        anyhow::ensure!(
-            saved.iter().all(|(&id, result)| matches(id, result)),
-            "invalid nav job result"
-        );
-        self.next_id = next;
-        *self
-            .sink
-            .results
-            .lock()
-            .map_err(|_| anyhow::anyhow!("nav results poisoned"))? = saved;
-        Ok(())
     }
 }
