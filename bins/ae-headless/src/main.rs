@@ -66,8 +66,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "usage: ae-headless --game NAME|PATH.wasm|--package SPEC|PATH... [--packages DIR] [--content DIR] [--units N] [--ticks N] [--workers 1,2,4,8] [--digest] [--every N] [--fuel] [--range-rows N] [--param-hi N] [--param2 N] [--nav water|land] [--map-cells N] [--compare] [--overlap on|off] [--teams N] [--observers K] [--par-stats] [--save FILE] [--load FILE]
-       ae-headless --game NAME --nav water ... --record FILE.aerep [--script orders|bot] [--checkpoint-every N] [--snapshot-every TICKS]
-       ae-headless --game NAME --replay FILE.aerep [--verify] [--workers N] [--seek TICK]
+       ae-headless --game NAME --nav water ... --record FILE.aerep [--script orders|bot] [--checkpoint-every N]
+       ae-headless --game NAME --replay FILE.aerep [--verify] [--workers N]
        ae-headless --game NAME --replay FILE.aerep --bisect --inject TICK:Component.field:ROW
        ae-headless --game NAME --nav water ... --connect RELAY_ADDR --invite INVITE [--trust-images] [--save FILE] [--script orders|bot] [--latency MS] [--jitter MS] [--loss PCT] [--outage AFTER,SECONDS] [--rematch TICK]";
 
@@ -113,13 +113,11 @@ struct Opts {
     overlap: bool,
     save: Option<String>,
     load: Option<String>,
-    seek: Option<u64>,
     /// `--trust-images`: take a world image from the relay, and give this
     /// player's to those who join.
     trust_images: bool,
     /// `--join-replay-hz N`: hold a join's replay to N ticks a second (tests).
     join_replay_hz: Option<f64>,
-    snapshot_every: u64,
     record: Option<String>,
     replay: Option<String>,
     verify: bool,
@@ -168,10 +166,8 @@ fn parse() -> Result<Opts> {
         observers: 0,
         save: None,
         load: None,
-        seek: None,
         trust_images: false,
         join_replay_hz: None,
-        snapshot_every: 1800,
         record: None,
         replay: None,
         verify: false,
@@ -229,8 +225,6 @@ fn parse() -> Result<Opts> {
             }
             "--save" => o.save = Some(value()?),
             "--load" => o.load = Some(value()?),
-            "--seek" => o.seek = Some(value()?.parse()?),
-            "--snapshot-every" => o.snapshot_every = value()?.parse()?,
             "--record" => o.record = Some(value()?),
             "--replay" => o.replay = Some(value()?),
             "--verify" => o.verify = true,
@@ -270,7 +264,6 @@ fn parse() -> Result<Opts> {
         || ((o.save.is_some() || o.load.is_some())
             && (o.workers.len() != 1 || o.record.is_some() || o.replay.is_some() || o.fuel))
         || (o.load.is_some() && o.connect.is_some())
-        || (o.seek.is_some() && (o.replay.is_none() || o.bisect))
         || o.workers.is_empty()
         || o.workers.contains(&0)
         || (o.compare && o.nav.is_none())
