@@ -49,9 +49,16 @@ summarise what exists. The numbers come from PLAN.md, which states how each was 
 | M16 Water port from the RedAlert-graphics prototype | Done |
 | M17 Formatting, lints, commit hook | Done |
 | Sound (own mixer over SDL3, HRTF) | Built: WAV and Ogg Vorbis, resampled to 48 kHz at load; positioned sounds heard from the module's listener, the nearest 64 through `hrtf` and SADIE II's D1 set (headphones) or panned (speakers), the rest through a first-order ambisonic field (8 virtual speakers through `hrtf`, or two cardioids), with a crossfade between the two, distance gain and air absorption; 256 voices, a `Play` past them stealing the lowest priority times audibility, a voice limit lowered under load; pitch and gain fades; per-instance buses with gain fades and pause; the user's volumes; a look-ahead limiter at −1 dBFS; Skirmish's sound table (`audio/sounds.json`): every effect where it happens, each with a level, a `near` and a `far` on one distance law (`docs/sound-for-designers.md`), and the HUD's click, selection and order sounds; culled by cell, threshold and a budget a second per effect, stopped on an observer switch, paused with the game, muffled under the water; an effect on radar and out of sight heard and not drawn (`FX_RADAR` records); the 12 loudest moving units hum, a looping voice each that follows the unit and ends when it stops or leaves the feed; a battle makes a din heard across the map (the 4 loudest 500 m zones, a low loop each, as loud as the zone is busy); the sounds are synthesised placeholders; in a 10,000-a-side battle the mixer takes 1.0 ms of each 10.7 ms frame, 2.6 ms at the longest (Ryzen 9 5900X) |
-| M9 AI hosting, saves, late join; M10 tooling | Not started |
+| M9 AI hosting, saves, late join | [Saves, replay seeks and late joins](docs/SNAPSHOT_PROBE.md) are prototyped. AI hosting is pending. |
+| M10 Tooling | Not started |
 
 ### Simulation
+
+Headless games support `--save FILE`, `--load FILE` and `--replay FILE --seek TICK`.
+For multiplayer, the command log is the default. In a trusted lobby both sides can pass
+`--trust-player-zero` to load a temporary snapshot while the recipient independently
+replays the commands. Images expose private guest memory. See the
+[snapshot guide](docs/SNAPSHOT_PROBE.md) for compatibility, verification and tests.
 
 A game is a WASM module built with `ae-sdk`. It declares its components, events and systems with
 Rust macros, and those declarations go into a schema section inside the module. From the schema the
