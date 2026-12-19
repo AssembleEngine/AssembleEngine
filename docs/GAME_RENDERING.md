@@ -648,7 +648,7 @@ The tests:
   - `bins/ae-client/tests/water_visibility.rs` (4 tests): the sim's observer stream through the
     native app and the deleted feeds (wakes, impacts, bursts). Their invariants on the module:
     blips and ghosts stay out of the refraction copy
-    (`refraction_frames_draw_blips_and_ghosts_over_the_water_only`); floating hulls riding the
+    (`refraction_frames_draw_ghosts_and_radar_dots_over_the_water_only`); floating hulls riding the
     swell are in the full-tier capture, bit for bit with master.
 
 Checked at the end (release client, `AE_VK_VALIDATION=1`, every capture zero validation

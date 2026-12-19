@@ -293,7 +293,7 @@ cargo test -p ae_render --test skirmish -- --ignored --test-threads=1 refraction
 
 Add `--teams 2 --observer 0` to exercise sonar and observer switching. The client's
 visibility tests (`water_visibility`) ran on the native app and went with it; on the module,
-`refraction_frames_draw_blips_and_ghosts_over_the_water_only` checks that blips and ghosts stay
+`refraction_frames_draw_ghosts_and_radar_dots_over_the_water_only` checks that blips and ghosts stay
 out of the refraction copy.
 
 ## Surface dynamics (M16.15–M16.18)

@@ -609,7 +609,8 @@ glides to the height of the ground it pans over in about 0.8 s;
 `+`/`-` sim speed, Pause pauses the sim and the animation clocks, `[`/`]` terrain detail, T
 wireframe, L colour by LOD depth, G fog, C freeze the LOD, P print the camera (as `--camera`, at the
 distance the zoom glides to), V v-sync, N render module flag 0, M tileset, B blend weights, O water,
-H shadows, Z bloom, X explosion under the mouse, **U HDR/SDR**, **F8 GPU profiling**, Esc quits (or,
+H shadows, K the fog of war's look (today's, A, B, C, D, the default; `--set fog.look=b`), J its edge (smoothed grid or
+circles; `--set fog.edge=grid`), Z bloom, X explosion under the mouse, **U HDR/SDR**, **F8 GPU profiling**, Esc quits (or,
 while a UI text field has focus, leaves it).
 
 F8 (or `--gpu-profile` at start; off by default, and off costs nothing: no query pools, no
