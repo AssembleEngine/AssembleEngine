@@ -24,7 +24,7 @@ The client accepts `AE_AUTOSAVE=/path/to/game.aesnap` to replace one local save 
 
 Headless recordings group up to eight frames. The first frame stands alone. Each later frame stores either an independent compressed image or a smaller compressed delta against the first. Deltas retain complete metadata and XOR the occupied memory bytes with the base. The recorder retains one compressed base and reads its memory in chunks for XOR. File playback indexes frame offsets and reads the selected frame and at most one base on demand. The decoder checks the reconstructed bytes and skips a delta with a missing or damaged base.
 
-Capture freezes the simulation on its thread, including host serialization and the guest memory copy. Autosaves, network joins and replay recording move compression and checksumming to a worker. The offline client also writes the file on that worker and skips an interval if the previous save is still running. Recording waits for a pending frame at the next interval or at the end. The synchronous runtime API remains available.
+Capture freezes the simulation on its thread for what only that thread can take: the copy of the occupied guest memory, the ECS store's and the heap's layout, a copy of the events, the check that each occupied byte has one owner, and the first step of each host system's save (`HostSystem::freeze`). A host system's first step returns its second, which gives the bytes on any thread; the default does all the encoding in the first step, and `host(nav)` encodes only its changing state there and leaves its flow fields and destination contexts, which nothing writes once built, to the second. Autosaves, network joins and replay recording run the second steps, the metadata's encoding, compression and checksumming on a worker. The offline client also writes the file on that worker and skips an interval if the previous save is still running. Recording waits for a pending frame at the next interval or at the end. The synchronous runtime API remains available.
 
 ## Late joins and rejoins
 
@@ -57,11 +57,11 @@ The audit requires a second live world and enough CPU to catch up. It can lag un
 
 `Runtime::snapshot(&world)` and `Runtime::restore(&mut world, &bytes)` require one live world belonging to that runtime and unmetered execution. Snapshot at a successful tick boundary. In-tree game builds and the first snapshot operation on any runtime enforce the same rules as `ae-tool check-snapshot`. The check requires a shared imported memory and just two mutable globals, exported as `__stack_pointer` and `__tls_base`. It rejects memory growth, table mutation and data drops outside startup.
 
-The AESNAP v2 prefix contains a version and a 128-bit XXH3 checksum. The header is readable without decompressing the Zstandard body. Earlier experimental formats are unsupported. Postcard encodes the header and metadata. The header includes module and schema hashes, tick, digest, game parameters, runtime config and arena layout. Memory follows in address order, covering the module region and occupied pool runs. Free pages are omitted, and a restore leaves whatever the receiver has in them.
+The AESNAP v3 prefix contains a version and a 128-bit XXH3 checksum (a replay delta is AEDIFF v2). The header is readable without decompressing the Zstandard body. Earlier formats are unsupported. Postcard encodes the header and metadata. The header includes module and schema hashes, tick, digest, game parameters, runtime config and arena layout. The body is the metadata, then each host system's state as a length and its raw bytes, then the memory; a restore hands each host system a slice of the body. Memory follows in address order, covering the module region and occupied pool runs. Free pages are omitted, and a restore leaves whatever the receiver has in them.
 
 That adds a requirement on guests: a guest reads only memory it owns and has written. Peers that ran every tick hold the same old bytes in a freed page wherever their allocations ran in the same order, and a world restored from an image does not. Safe Rust keeps the rule (reading freed or uninitialised memory, or a free page through a raw address, needs `unsafe`), and the heap already hands pages out as uninitialised (`ae-heap` tells dlmalloc `allocates_zeros` is false). The engine does not enforce it: the guest shares one writable memory, and nothing stops a write to a page nobody owns. Not built: saving the free runs below the pool's top too (a larger image, not measured), or making free pages fault. File and decompressed body sizes are bounded at 512 MiB. Host plugins recreate shared values on load.
 
-Navigation saves immutable job inputs, including pinned versions for fields and terrain repairs. On load it queues the work with the original IDs and publication ticks. Workers and the pending queue share immutable inputs. Restoration reconnects equal ground versions, flow fields and destination contexts after decoding. Separate versions can still duplicate individual pages. The encoder serializes shared values by value, so peak memory can exceed steady-state memory.
+Navigation saves immutable job inputs, including pinned versions for fields and terrain repairs. On load it queues the work with the original IDs and publication ticks. Workers and the pending queue share immutable inputs. A flow field or a destination context is one allocation held by its cache and by every stage and slot routed through it. The save writes each once, in a table at its front, and the state holds indices into the table that follow who holds the same allocation (a key alone does not name one value: a stage may still use a value its cache dropped and built again). A load gives every holder the value it had. Ground versions and hierarchies are still written by value at each holder and reconnected when equal after decoding; separate versions can still duplicate individual pages.
 
 In-place restore reuses the Wasmtime instances and memory. It stages new host and ECS state, checks allocator ownership and worker reservations, and checks the digest after application. After a late failure discard the runtime or restore a known good image. For a fresh join, `Runtime::join_snapshot` stages an independent runtime so a rejected image leaves tick zero available.
 
@@ -104,11 +104,35 @@ On 2026-12-19, release builds, Skirmish with 10,000 units a side and both bots, 
 - **Sync.** Five matches of 10,800 ticks (three with both players on the PC and the Spark joining twice, one the other way round, one with a player on each machine whose clients were each killed and started again): every one compared 360 of 360 digest rounds, in sync, with equal final digests. The image came from an x86 world to an ARM one and back, between different worker counts (6, 8 and 12).
 - **Resume.** The save a rejoined Spark client wrote at tick 10,800 (14.1 MB) began a match of 3,600 more ticks with a player on each machine and a spectator that came 1,800 ticks later: 121 of 121 rounds, in sync, equal final digests. Receiving and restoring took 1.7 s and 0.5 s on the PC, 0.16 s and 0.35 s on the Spark.
 - **Time to play.** The image's world was at the game's present 4.9 to 9.5 s after the client connected. Most of it is waiting: up to a second for the donor's next checkpoint, then capture, encode and the two hops.
-- **The donor's stall.** The capture stops the donor's sim for 0.24 to 0.67 s (7 to 20 ticks), about 20 ms per MB of image. The other players go on; the donor catches up.
+- **The donor's stall.** The capture stopped the donor's sim for 0.24 to 0.67 s (7 to 20 ticks), about 20 ms per MB of image. The other players go on; the donor catches up. These matches ran before the capture was changed (next section); the table's image sizes, capture, encode and restore times are of that code and were not measured again between the two machines.
 - **The swap** to the replayed world took 13 to 34 ms on the sim thread.
 - **The replay's rate.** Alone on a machine it ran at 95 to 110 ticks a second, so a join is checked before the match ends if it comes in the first 70% of it. On the Spark with the default placement it ran at 23 ticks a second, below real time, and no join was ever checked: sim pools of any width go to the ten fast cores there, so the game's eight threads and the replay's four share them. With `AE_PLACE=off` it ran at 110.
 - **A worker count above the fast cores** is far worse on the Spark, with or without snapshots: the same bot battle offline ran 2,400 ticks in 24 s with 8 workers and in 223 s with 12.
 - **An invalid first match** is not counted: it ran 12 workers on the Spark and several clients on one machine, so the Spark's clients fell behind real time. It showed the stalled download above. No digest differed in it.
+
+## What the capture costs
+
+The donor's stall above was not the memory copy. A breakdown of the capture (the donor's log prints it) on 2026-12-19, in a loopback match on the x86 machine: release, 10,000 units a side with both bots at six workers and `AE_PLACE=off`, a spectator joining at tick 1,830. Each column is one match and one reading, and the machine was not reserved for them (the second ran at a load average of 2.5), so read the sizes as exact and the times as indicative. The two matches are not tick for tick the same, as the bots' orders arrive over the network.
+
+| | Before | After |
+|---|---|---|
+| Capture, on the donor's sim thread | 304 ms | 40 ms |
+| of it: copy of 95.4 MB of occupied memory | 17 ms | 25 ms |
+| of it: `host(nav)` | 188 ms (its whole save, 77.0 MB) | 8.7 ms (first step) |
+| of it: metadata | 93 ms (with the host states inside its encoding) | 1.0 ms (layout and range check; encoded later) |
+| Encode, on the worker | 127 ms | 97 ms (compression 76 ms, `host(nav)`'s second step 19 ms for 13.3 MB, metadata 0.9 ms for 0.4 MB) |
+| Image | 19.7 MB | 8.7 MB |
+| Restore on the joiner | 641 ms | 178 ms |
+| Joiner at the game's present, after connecting | 2.9 s | 1.3 s |
+
+Both matches compared 90 of 90 digest rounds in sync, and the joiner ended on the players' digest after 870 ticks on the image's world.
+
+Two things were wrong, and neither was the copy:
+
+- **Nav wrote each shared value at every holder.** The same battle recorded offline (deterministic, tick 1,830) had 57.6 MB of slots repeating fields whose cache was 17.1 MB. Written once, nav's save there went from about 78.7 MB to 21.7 MB, and the recording with one keyframe from 25.3 MB to 14.7 MB, with the same final digest. (That battle is not the network match of the table: its bots order without a network between them, and it held more fields at that tick, so its 21.7 MB and the table's 13.3 MB are two different worlds.)
+- **Encoding ran on the sim thread, and nav's bytes went through it three times.** They were encoded, wrapped in a second postcard value by its host system, then placed inside the metadata's postcard value, which writes a byte string one byte at a time. Host states are now raw bytes after the metadata, and every encoding runs on the worker.
+
+What is left on the sim thread is the copy (about 0.2 to 0.3 ms per MB here) and nav's changing state. Not built: a copy that does not stop the sim (copy-on-write pages, or copying only what changed since the last image).
 
 ```sh
 systemd-run --user --scope -p MemoryMax=10G env CARGO_BUILD_JOBS=8 cargo test --release -p ae_services --test skirmish -- --ignored --exact snapshot_large_bot_battle

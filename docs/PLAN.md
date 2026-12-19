@@ -2388,6 +2388,20 @@ until 2026-12-16):
 - Two faults the matches showed, fixed: the joiner's catch-up ticks starved the image's download
   (30 s for 16 MB; it now holds its ticks while chunks arrive), and nothing made the replay give
   way to the game's world (it now waits while that world is late).
+- The donor's stall, taken apart and cut (2026-12-19; the guide's "What the capture costs" has the
+  table and its conditions: loopback, one reading each, machine not reserved). Of a 304 ms capture
+  the memory copy was 17 ms; `host(nav)`'s save was 188 ms for 77 MB and the metadata step 93 ms.
+  - Nav wrote a flow field or a context at every stage and slot that holds it (57.6 MB of slots
+    for a 17.1 MB cache). It now writes each once, with indices that follow who holds the same
+    allocation; the same recorded battle's nav save went from about 78.7 MB to 21.7 MB.
+  - `HostSystem::freeze` splits a save in two steps: the sim thread encodes what changes and
+    takes hold of what does not, and the image's thread encodes the rest. A capture leaves the
+    metadata's encoding there too, and host states are raw bytes after the metadata (AESNAP 3,
+    AEDIFF 2).
+  - After: capture 40 ms (copy 25 ms, nav 8.7 ms), image 8.7 MB (was 19.7 MB), restore 178 ms
+    (was 641 ms). The two-machine numbers above are from before this and were not taken again.
+  - Not built: a copy that does not stop the sim (copy-on-write pages, or only what changed since
+    the last image); ground versions and hierarchies written once (under 3 MB in that battle).
 - Not built: a place for the replay's pool on a machine with fast and efficient cores. On the
   Spark every sim pool goes to the ten fast cores, so the replay ran at 23 ticks a second and no
   join was checked; with `AE_PLACE=off` it ran at 110.
