@@ -15354,7 +15354,7 @@ Rocks, trees, wrecks and cliff dressing for Skirmish, and with them a better Mes
 
 - **Every prop has health, and units have crush damage.** A unit whose crush is higher than a prop's remaining
   health destroys it by walking into it; any other unit goes around.
-- Green plants grow at a few places on the river's banks and at the ponds; the rest of the map has dead wood.
+- Green grows along the whole river and at the ponds, and thins out over a long way; the rest of the map has dead wood.
 - Reclaiming and restoring (and with them metal per player and an engineer) are for later. Nothing below
   depends on them.
 
@@ -15371,7 +15371,7 @@ user, 2026-12-19): **props** are the sim's, **decor** is the client's.
 | Models in | `content/models/props/` | `content/client/decor/`, which the lockstep hash leaves out |
 | Placed by | the map, one by one; a death script (wrecks) | the map, one by one |
 | Drawn by | `client/skirmish/src/props.rs`: rows after the units' | the same, the last rows; it shrinks away where it is too small to see, and `decor=0` leaves it out |
-| How many | 11,242 on the Mesas | 101,610 on the Mesas |
+| How many | 13,098 on the Mesas | 116,638 on the Mesas |
 
 There is no kind between them and nothing turns from one into the other. Whatever is tall enough to look like
 an obstacle is a prop, so that what a player sees agrees with what units do. A wreck is a prop that a battle
@@ -15468,6 +15468,11 @@ and are walked, sorted and uploaded every tick.
   eye, its stones computed by the shaders. From 500 m up the window's edge lay across the screen, with stones some pixels wide on
   one side of it and none on the other, and swept over the ground as the camera zoomed (the user, 2026-12-19). A list
   has no edge, and it lets the map say why a thing lies where it lies.
+- Grass casts no shadow (`props.rs`'s `FLAT`, `castsNone`). It is lower than the shadow lookup's offset of 2.5 texels, and the texels double at
+  one distance, so its shadows went out in two steps as the camera rose, at about 39 and 80 m: at each a patch lost a fifth of
+  what it does to the picture (the user, 2026-12-19). Its blades are painted dark toward the root instead (`plants.py`'s `root`), and the green has the
+  painted grass's hue. Now that stays within 7% from 30 to 90 m and falls to two fifths by 1,000 m without a step. The rest is cover: 6.6% of the
+  ground at 60 m, 4.8% at 170 m, 2.3% at 1,200 m (at one meadow's edge). Open: it is lost at the full level too, so not by the levels.
 - Each piece of decor fades by its own size on the screen (`units_common.glsl`'s `decorShown`): whole while it is more than about
   1.6 pixels in radius, gone under about 0.6, both limits moved by up to 1.4 times either way from one to the next, so a field
   thins out over a long way. Over ten steps of zoom from 400 to 943 m every strip of the screen had its share of decor.
@@ -15479,7 +15484,7 @@ All CC0; no texture goes in uncompressed. From Poly Haven:
 | Use | Scans |
 |---|---|
 | Boulders and stones | `namaqualand_boulder_02` to `_06`, `namaqualand_boulders_01`, `namaqualand_rocks_01`, `namaqualand_stones_01` |
-| Cliff feet and rims | `namaqualand_cliff_01`, `namaqualand_cliff_02`, `rock_face_01` |
+| Cliff feet and rims | `namaqualand_cliff_02` (`namaqualand_cliff_01` was tried: of its face only round lumps show once its rim is in the wall) |
 | Fallen trunks | `dead_tree_trunk_02` |
 | Dead trees, branches, bushes, tumbleweeds | the twigs and the bark of `searsia_burchellii` |
 | Trees on the banks | the leaves of `jacaranda_tree`, the bark of `searsia_burchellii` |
@@ -15489,7 +15494,7 @@ Crashed ships and rovers come from Quaternius' Ultimate Space Kit, by the author
 
 - The scans are far too fine: `namaqualand_boulder_03` is 64,826 triangles. `ae-tool model convert --scan N`
   (`ae_gltf::scan`, below) makes every level from them.
-- The seven rocks (`boulder_a` to `_c`, `outcrop`, `slab`, `cliff_a`, `cliff_b`; 2,000 to 8,000 triangles at the full level)
+- The six rocks (`boulder_a` to `_c`, `outcrop`, `slab`, `cliff`; 2,000 to 8,000 triangles at the full level)
   are 54,450 triangles with every level (of the 166,000 the units leave), the decor's two stones 1,720. Colour and normal at 1K in BC7 are 2.8 MB a rock, at 512 0.7 MB a stone, 21 MB in all (derived);
   the roughness is one value, and the scan's occlusion is in the colour.
 - They are drawn up to twelve times the size of the scans (the small `boulder_c`), and coloured to the `mars` tileset (`tools/props/props.json`).
@@ -15499,22 +15504,28 @@ Crashed ships and rovers come from Quaternius' Ultimate Space Kit, by the author
   its own levels of detail: the first so many of its cards, each as much larger as keeps what the crown covers from above and from the
   side. `ae-tool model convert --levels` (`ae_gltf::levels`) takes them as they are, and gives the cut-out texture mips that keep
   its cover. A leaf's normals are the crown's from both sides and let light through (`Material::transmission`).
-- All kinds with every level are 84,492 triangles of the 166,000 the units leave.
+- All kinds with every level are 74,504 triangles of the 166,000 the units leave.
 
 ### The Mesas
 
 `tools/maps/scatter.py` gives everything a cause in the land (the user, 2026-12-19: not random); noise only varies how much
 there is. `mesas.py` mirrors it for the other side.
 
-- **Rock falls from walls.** Cliff pieces stand against the feet of cliffs; boulders, then stones, lie out from them, the more the
+- **Rock falls from walls.** Cliff pieces stand out of the walls near their feet. The piece is a scan of a face, a shell with no back:
+  `Land.fit` tries 300 places, turns and sizes for each, keeps its whole rim 0.3 m in the ground (`tools/maps/shells.json`)
+  and takes the one that shows the most, or none (754 stand; 0 with a rim over the ground). The first placement did not look at the rim: all
+  2,118 showed a hollow edge, by 5 to 7 m on the median. Where none fits, a closed rock (`outcrop`) lies now and then. Boulders, then stones, lie out from them, the more the
   higher the wall, the farther the fewer; slabs along the rims. Elsewhere rock shows only where a rise is worn down to it: 44 outcrops,
   each with its rubble on ground painted as broken rock.
 - **Dead wood stands where water once ran.** Each cell sends its rain the cheapest way to the river, a pond or the map's edge
   (`drainage`); where that of 600 cells comes together there is a wash, painted as stony ground. Groves of dead trees stand
   along the washes, fallen trunks and branches at their feet, dry bushes and grass down the bed. None within 800 m of a base.
 - **Tumbleweeds** lie where something stopped the wind that brought them: walls that face it, dead groves, outcrops.
-- **Green** grows at both ponds and at four stretches of each bank of the river (`GREEN`): trees, grass, and the tileset's new meadow, which
-  thins out into the sand (`docs/tilesets.md`).
+- **Green** grows along all the water (`green`), the widest at the ponds and at four stretches of each bank (`GREEN`). It falls off with the
+  distance from the shore over 130 to 290 m, more or less in places: meadow, thin meadow, tufts (`docs/tilesets.md`), each giving way to the next by
+  patches, the trees and the green grass thinning out on the way and dry grass taking over.
+  It took a tileset of 12 layers and maps of 12 materials (8 before); the ground's shader blends three groups of four shares where
+  materials meet, and its cost is not measured.
 - Nothing lies on the crossings or within 300 m of a base.
 - Not built: crashed ships as landmarks.
 
@@ -15577,7 +15588,7 @@ file: units walk through everything. Captures at 1280x720 to 2560x1440 show no v
   `a_leafs_normal_holds_from_both_sides` the leaves.
 - TODO: a scene without units (`--units 0`, and the benchmarks' terrain scenes) draws no rocks, as the units' renderer
   draws them.
-- 11,242 sim rows are more than the few thousand step 2 was designed for.
+- 13,098 sim rows are more than the few thousand step 2 was designed for.
 - A tree's radius in `props.json` is its crown's. Step 2 needs the trunk's for collisions.
 - Open: the decor's bushes reach 3 m in radius and its stones 1.5 m, and units will walk through them.
 - The plants' levels against the full one, at 1280x720 (4x4 blocks of pixels whose mean changes by more than 16 of 255, of 57,600): the

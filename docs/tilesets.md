@@ -62,20 +62,20 @@ The game's set, `mars`, on a map of mesas (a test terrain, not in the repository
 
 | Part | Contents |
 |---|---|
-| Layers | 1 to 8 (`MAX_LAYERS`). `mars` has 7. |
+| Layers | 1 to 12 (`MAX_LAYERS`). `mars` has 10. |
 | Albedo array | `BC7_SRGB` 2D array, one array layer per tileset layer, every mip baked. RGB is albedo; A is the layer's height (0..1, linear: alpha is never sRGB-encoded). |
 | Normal array | `BC7_UNORM` 2D array with the same shape. B carries squared XY length. Tangent-space normal x and y (z is reconstructed); x runs along the texture's u axis, y along v. |
 | Size | Square, a power of two (`mars`: 1024). |
-| Materials | By name, each a **ground** layer for flat ground and a **cliff** layer for steep slopes. A set may have any number; a map uses up to 8 (`MATERIAL_SLOTS`). |
+| Materials | By name, each a **ground** layer for flat ground and a **cliff** layer for steep slopes. A set may have any number; a map uses up to 12 (`MATERIAL_SLOTS`). |
 | Per-layer settings | `tile_size`: world metres per repeat. `normal_strength`. `roughness`: the layer's GGX specular response (0 mirror, 1 matte). `specular` (0..1, default 1): the strength of that response; `mars` has 0.25 on its two sands (see "What a tileset may declare"). `projection`: `ByOrientation` (planar on ground, duoplanar on cliffs) or `Triplanar`. `directional`: the texture has a direction (strata, ripples), so anti-tiling shifts its copies instead of rotating them. `anti_tiling`: the layer's share of the set's degree. `detail` (0..1, default 0): how much of the texture's second octave is added close up. `strata` (default none): on cliffs, level bands of lighter and darker rock, as their share of the albedo and a band's height in metres. |
 | Per-tileset settings | `anti_tiling`: the degree of anti-tiling, 0..1 (0 samples each layer once, 1 uses 8 versions; see "Anti-tiling" below). `cliff_slope`: the slope range over which ground turns to cliff, as 1 − n.y (`mars`: 0.16..0.36). `blend_depth`: the sharpness of the height blend (`mars`: 0.5). `detail_tilt`: how much detail normals move the cliff mask (`mars`: 0.35). `warp`: boundary meander (`mars`: 2 cells with 40 m features). `macro_variation`: anti-tiling brightness (`mars`: ±20 % with 160 m features). `relief_tint` (0..1, default 0): ridges and rims lighter, hollows and the feet of slopes darker. |
 
-**Memory.** `mars`, 7 layers of 1024² in BC7, is 18.7 MiB with its mips; the client prints the size at
+**Memory.** `mars`, 10 layers of 1024² in BC7, is 26.7 MB with its mips; the client prints the size at
 start-up.
 
 **GPU side.** The renderer uploads both arrays once with `upload::image_layers`, every level from the files. (A
 `Tileset` can also hold uncompressed texels, whose mips the GPU makes; only the tests use that.)
-It uploads the table (`TilesetUbo`, 688 bytes, std140 with only 16-byte members, size asserted)
+It uploads the table (`TilesetUbo`, 1,008 bytes, std140 with only 16-byte members, size asserted)
 as a device-local uniform buffer. They are bound at set 0, bindings 10, 11 and 12 of the terrain
 pipeline, sampled with a trilinear REPEAT sampler. Without a tileset the bindings hold 1×1
 placeholders and the shader takes the palette path.
@@ -120,15 +120,16 @@ byte for byte (x86-64, NumPy 2.5.5, Pillow 13.0.0; arm64 not tried).
 | broken rock | talus | rock |
 | road | road pebbles | slabs |
 | verge (beside a raised road, whose boundary wanders up to two cells) | sand | slabs |
-| meadow | meadow | rock |
+| meadow, thin meadow, tufts | the same: grass over 77%, 44% and 18% of the sand | rock |
 
 The natural layers have close-up detail; rock has strata, 6 m a band at 45%; the set has a relief tint of
 0.5. The slabs and the pebbles declare nothing.
 
-The meadow fades into the sand, though a blend is only about two cells wide. Its gaps show the sand layer itself, and its height is
-its grass's, so in the blend the grass goes first at its thin edges and the ground does not change. The wide part of the
-fade is the map's: over 60 m at the ponds and 80 m at the river ever fewer cells are meadow (`tools/maps/scatter.py`, `oases`). The set has all
-eight layers now.
+The meadow fades into the sand over a long way, though a blend between two materials is only about two cells wide. Two
+thinner grasses lie between them (`meadow.py`, by its COVER). The gaps of all three show the sand layer itself, and the
+tufts of a thinner one are the cores of the thicker one's, in the same places and drier in colour: the grass thins out
+and the ground does not change. A layer's height is its grass's, so in a blend the thin edges go first. Where each grows is
+the map's (`tools/maps/scatter.py`, `green`).
 
 Two rules came out of making it. Nothing a viewer can pick out may be in a tileable sand: it shows as
 a grid from above, so broad variation comes from noise fixed to the map. And a layer whose mean colour
@@ -209,7 +210,7 @@ is one ground shader for every set.
 ### Painting a map
 
 `types.png` has a type per cell, `map.json` the types' table. A type's `material` is one of the map's
-`materials` (at most 8 names; without the field the seven of `MATERIALS`), and the client finds each name
+`materials` (at most 12 names; without the field the seven of `MATERIALS`), and the client finds each name
 in the tileset. A map that names its tileset and a material the set does not have is refused; under
 another set (`--tileset`) such a material is drawn as that set's first, and the client says so. The sim
 knows two materials by their place: it shows a cell it blocks as the fourth of the list, and one it opens
