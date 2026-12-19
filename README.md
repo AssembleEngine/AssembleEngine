@@ -55,9 +55,11 @@ summarise what exists. The numbers come from PLAN.md, which states how each was 
 ### Simulation
 
 Headless games support `--save FILE`, `--load FILE` and `--replay FILE --seek TICK`.
-For multiplayer, the command log is the default. In a trusted lobby both sides can pass
-`--trust-player-zero` to load a temporary snapshot while the recipient independently
-replays the commands. Images expose private guest memory. See the
+For multiplayer, the command log is the default. In a trusted lobby the clients can pass
+`--trust-images`: one that joins late, or again after a crash, then loads a player's image of the
+world while it independently replays the commands. A network client saves too (`--save FILE`,
+`AE_AUTOSAVE`), and `ae-relay --resume FILE` begins a game from a save. Images expose private
+guest memory. See the
 [snapshot guide](docs/SNAPSHOT_PROBE.md) for compatibility, verification and tests.
 
 A game is a WASM module built with `ae-sdk`. It declares its components, events and systems with
