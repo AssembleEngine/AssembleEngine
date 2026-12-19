@@ -39,6 +39,7 @@ mod pose;
 mod pose_tests;
 mod post;
 mod program;
+mod props;
 mod pyramid;
 mod radar;
 mod rays;
@@ -504,7 +505,7 @@ impl SceneModule for Scene {
             )
         });
         if let Some(u) = &units {
-            u.declare_draw(g, shading, sun, units_of);
+            u.declare_draw(g, shading, sun, terrain.fog_images(), units_of);
         }
         // MSAA: every kind shaded, the samples averaged in.
         shading.declare_resolve(g, (w, h));

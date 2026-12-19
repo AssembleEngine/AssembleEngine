@@ -313,6 +313,10 @@ impl SimOptions {
             }
             for f in vfs.list("models", "aemodel")? {
                 let name = f.trim_start_matches("models/").trim_end_matches(".aemodel").to_string();
+                // The props' (`models/props/`) are the renderer's alone.
+                if name.contains('/') {
+                    continue;
+                }
                 if !out.iter().any(|(n, _)| *n == name) {
                     let model = ae_model::Model::from_bytes(&vfs.read(&f)?).with_context(|| format!("model {f}"))?;
                     out.push((name, Arc::new(model)));

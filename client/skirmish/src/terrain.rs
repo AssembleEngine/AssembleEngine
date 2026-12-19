@@ -657,6 +657,12 @@ impl Terrain {
         );
     }
 
+    /// The fog of war's field and, after [`Self::declare_clouds`], its bank of
+    /// cloud over the prepass's surfaces.
+    pub fn fog_images(&self) -> [Option<ImageId>; 2] {
+        [self.ground.fog.map(|[field, _]| field), self.clouds_image]
+    }
+
     /// The shading (master's `terrain`), after everything that writes what
     /// it samples (the shadow pool): a compute dispatch over the visibility
     /// buffer's terrain pixels (`visibility.rs`), reading the prepass's

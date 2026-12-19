@@ -321,10 +321,10 @@ impl Shadows {
         maps: Maps,
         get: impl Fn(&mut M) -> (&mut Shadows, &Units) + Copy + 'static,
     ) -> Self {
-        let capacity = units.shape.capacity as u64;
+        let rows = units.row_ranges().1 as u64;
         let cache = g.buffer(
             "shadows.history",
-            HISTORY_HEADER_BYTES + HISTORY_CASTER_BYTES * capacity,
+            HISTORY_HEADER_BYTES + HISTORY_CASTER_BYTES * rows,
             // Tests probe its stats.
             vk::BUFFER_STORAGE | vk::BUFFER_TRANSFER_DST | vk::BUFFER_TRANSFER_SRC,
             Class::State,
@@ -560,10 +560,11 @@ impl Shadows {
         r.bind(self.reset);
         r.dispatch(LEVEL_PAGES / 8, LEVEL_PAGES * CASCADES as u32 / 8, 1);
         r.barrier(step);
-        let rows = u.rows();
-        if self.casting && rows != 0 {
+        let casting = self.casting && !u.is_empty();
+        if casting {
+            // Every row a unit may have had: one that went leaves its pages.
             r.bind(self.mark);
-            r.dispatch(u.shape.capacity.div_ceil(64), 1, 1);
+            u.dispatch_rows(r, &push, u.shape.capacity);
             r.barrier(step);
         }
         // The allocation's own words: the derived pages' dispatches.
@@ -576,10 +577,10 @@ impl Shadows {
         r.push(&push);
         r.bind(self.clear);
         r.dispatch(POOL_PAGES, 1, 1);
-        if self.casting && rows != 0 {
+        if casting {
             r.barrier(step);
             r.bind(self.cull);
-            r.dispatch(rows.div_ceil(64), 1, 1);
+            u.dispatch_rows(r, &push, u.rows());
         }
     }
 
@@ -587,7 +588,7 @@ impl Shadows {
     /// each page drawn or derived this frame sums up its tiles
     /// (`shadow_tiles.comp`).
     fn record_tiles(&self, r: &mut Recorder<'_>, u: &Units) {
-        if !self.casting || u.rows() == 0 {
+        if !self.casting || u.is_empty() {
             return;
         }
         let map = r.storage_image(self.maps.map);
@@ -614,8 +615,7 @@ impl Shadows {
     }
 
     fn record_casters(&self, r: &mut Recorder<'_>, u: &Units) {
-        let rows = u.rows();
-        if !self.casting || rows == 0 {
+        if !self.casting || u.is_empty() {
             return;
         }
         let map = r.storage_image(self.maps.map);

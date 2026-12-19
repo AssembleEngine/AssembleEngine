@@ -26,5 +26,5 @@ void main() {
     if (alpha < m.emissive.w) {
         discard;
     }
-    outVis = visPack(true, inVis.x, inVis.y, gl_FrontFacing ? inNormal : -inNormal);
+    outVis = visPack(true, inVis.x, inVis.y, gl_FrontFacing || m.pbr.w > 0.0 ? inNormal : -inNormal);
 }

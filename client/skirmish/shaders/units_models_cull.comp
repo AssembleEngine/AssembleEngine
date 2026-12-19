@@ -79,8 +79,9 @@ void appendMirror(uint i, ModelClass mc, uint level) {
 }
 #endif
 
+// The dispatch's rows: the units', or the props', from words.x.
 void cull(uint i) {
-    if (i >= u.counts.x) {
+    if (i >= (isStill(i) ? u.lists.w : u.counts.x)) {
         return;
     }
 #ifdef MIRROR
@@ -89,12 +90,15 @@ void cull(uint i) {
     Unit unit = loadUnit(i);
     placeUnit(UNIT_VISIBLE_INDEX, i, unit);
     ModelClass mc = modelClasses[unit.cls];
-    uint pose = attru(ATTR_POSE, i);
+    uint pose = isStill(i) ? NO_POSE : attru(ATTR_POSE, i);
     if (pose != NO_POSE && (pose & POSE_ALWAYS) != 0u) {
         queuePose(i);
     }
     // The camera's level of detail for the row, which every view draws.
     uint level = 0u;
+    // A prop under a pixel wide: the camera leaves it out (its shadow is
+    // the pages' own cull's).
+    bool unseen = false;
 #ifdef MIRROR
     // The camera's cull picked it (when it ran before this pass).
     if (mc.cmd.y != 0u) {
@@ -107,10 +111,17 @@ void cull(uint i) {
         vec3 c = place(unit, mc.sphere.xyz);
         float cr = mc.sphere.w * unit.size;
         float near = max(distance(c, UNIT_VIEW_POS) - cr, 1e-3);
-        level = pickLevel(mc, unit.size * u.camPos.w / near);
+        // A prop stands still, so a change of level shows as it would not on
+        // a unit: half the units' error.
+        level = pickLevel(mc, (isStill(i) ? 2.0 : 1.0) * unit.size * u.camPos.w / near);
+        unseen = isStill(i) && unit.size * u.camPos.w / near < 0.5;
     }
     ae_Levels[UNIT_VISIBLE_INDEX].levelWords[levelAt(i)] = level;
 #endif
+    // (A size of 0: decor too small to see.)
+    if (unseen || unit.size <= 0.0) {
+        return;
+    }
 #ifndef MIRROR
     if (mirrorListsBound() && eligible(i)) {
         Unit m = mirrorUnit(unit, i);
@@ -145,7 +156,7 @@ void cull(uint i) {
 }
 
 void main() {
-    uint i = gl_GlobalInvocationID.x;
+    uint i = ae.words.x + gl_GlobalInvocationID.x;
     cull(i);
     flushPose(i);
 }

@@ -291,6 +291,11 @@ pub struct Material {
     pub metallic_roughness_texture: Option<TextureRef>,
     pub normal_texture: Option<TextureRef>,
     pub normal_scale: f32,
+    /// The normal map holds normals of the model's space at rest, not of
+    /// the tangents': the shading is the same on every level of detail,
+    /// whatever its vertices (`ae_gltf::scan`; a model that stands still).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub object_normals: bool,
     pub occlusion_texture: Option<TextureRef>,
     pub occlusion_strength: f32,
     /// Linear RGB, `KHR_materials_emissive_strength` multiplied in.
@@ -298,6 +303,15 @@ pub struct Material {
     pub emissive_texture: Option<TextureRef>,
     pub alpha: AlphaMode,
     pub double_sided: bool,
+    /// How much of the sunlight on the far side shines through, 0 to 1
+    /// (`KHR_materials_diffuse_transmission`): above 0 the material is
+    /// leaves, whose normals are the plant's and hold from both sides.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub transmission: f32,
+}
+
+fn is_zero(x: &f32) -> bool {
+    *x == 0.0
 }
 
 impl Default for Material {
@@ -311,12 +325,14 @@ impl Default for Material {
             metallic_roughness_texture: None,
             normal_texture: None,
             normal_scale: 1.0,
+            object_normals: false,
             occlusion_texture: None,
             occlusion_strength: 1.0,
             emissive: [0.0; 3],
             emissive_texture: None,
             alpha: AlphaMode::Opaque,
             double_sided: false,
+            transmission: 0.0,
         }
     }
 }

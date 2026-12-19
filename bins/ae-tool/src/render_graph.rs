@@ -127,6 +127,7 @@ pub fn render_graph(args: &[String]) -> Result<()> {
     }
     if units > 0 {
         inputs = inputs.with_units(UnitsSetup {
+            still: Vec::new(),
             world: Arc::new(RenderLink::new(Vec::new())),
             looks: 0,
             posed: Vec::new(),

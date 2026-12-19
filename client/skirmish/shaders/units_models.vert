@@ -47,7 +47,7 @@ void main() {
     // overlay's (ae.words.x).
     uint row = drawnRow(d.visibleBase, uint(gl_InstanceIndex));
 #if defined(SUB) && !defined(PREPASS)
-    outSceneAlpha = attrf(ATTR_WATER, row) > 0.0 ? 0.5 : 1.0;
+    outSceneAlpha = rowWater(row) > 0.0 ? 0.5 : 1.0;
 #endif
     Unit unit = placedUnit(row);
 #ifdef PULL
@@ -62,7 +62,7 @@ void main() {
 #endif
 #ifndef PREPASS
     outWorld = world;
-    outTangent = vec4(orient(unit, s.tangent.xyz), s.tangent.w);
+    outTangent = objectNormals(d.material) ? unit.rot : vec4(orient(unit, s.tangent.xyz), s.tangent.w);
     outClass = unit.cls;
 #endif
 #if !defined(PREPASS) || defined(PREPASS_MASKED)

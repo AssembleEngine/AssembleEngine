@@ -24,7 +24,8 @@ bool touchesDirtyPage(vec4 bounds, int level) {
 }
 
 void cull(uint row) {
-    if (row >= shadowCache.casterCount) return;
+    // The props are there whatever the units' count (shadow_mark.comp).
+    if (row >= (isStill(row) ? u.lists.w : shadowCache.casterCount)) return;
     ShadowCaster caster = shadowCache.casters[row];
     if (caster.state.x == 0u) return;
     ModelClass model = modelClasses[caster.state.x - 1u];
@@ -36,7 +37,7 @@ void cull(uint row) {
 }
 
 void main() {
-    uint row = gl_GlobalInvocationID.x;
+    uint row = ae.words.x + gl_GlobalInvocationID.x;
     cull(row);
     flushPose(row);
 }

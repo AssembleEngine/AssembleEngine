@@ -20,6 +20,14 @@
 #include "visibility.glsl"
 #include "visibility_resolve.glsl"
 #include "units_shade.glsl"
+#define VISION_GRID u.vision
+#define VISION_BUFFER AE_BUF(25)
+#define VISION_FIELD sampler2D(ae_images[AE_IMAGE(10)], ae_samplers[AE_SAMPLER(1)])
+#define FOG_LOOK int(u.decor.y)
+#include "vision.glsl"
+// A prop: part of the land, so the fog of war dims it as the ground (a unit
+// out of sight has no row).
+bool inProp;
 vec3 inWorld;
 vec3 inNormal;
 vec4 inTangent;
@@ -134,15 +142,18 @@ void resolveModel() {
     inWorld = l.x * w0 + l.y * w1 + l.z * w2;
     surfaceFragCoord = fragCoordAt(u.viewProj, inWorld, shadeXY);
     inNormal = orient(unit, l.x * s0.normal + l.y * s1.normal + l.z * s2.normal);
-    inTangent = vec4(orient(unit, l.x * s0.tangent.xyz + l.y * s1.tangent.xyz + l.z * s2.tangent.xyz), s0.tangent.w);
+    inTangent = objectNormals(d.material)
+        ? unit.rot
+        : vec4(orient(unit, l.x * s0.tangent.xyz + l.y * s1.tangent.xyz + l.z * s2.tangent.xyz), s0.tangent.w);
     inUv = l.x * s0.uv + l.y * s1.uv + l.z * s2.uv;
     uvDx = b.ddx.x * s0.uv + b.ddx.y * s1.uv + b.ddx.z * s2.uv;
     uvDy = b.ddy.x * s0.uv + b.ddy.y * s1.uv + b.ddy.z * s2.uv;
     inColor = l.x * s0.color + l.y * s1.color + l.z * s2.color;
     inClass = unit.cls;
+    inProp = isStill(row);
     inMaterial = d.material | (min(d.level, 7u) << 28u) | (selectedRow(row) ? 0x80000000u : 0u);
 #ifdef SUB
-    inSceneAlpha = attrf(ATTR_WATER, row) > 0.0 ? 0.5 : 1.0;
+    inSceneAlpha = rowWater(row) > 0.0 ? 0.5 : 1.0;
 #endif
 }
 #endif
@@ -181,13 +192,17 @@ void main() {
     base.rgb = mix(base.rgb, vec3(1.0), 0.5 * float(inMaterial >> 31));
     vec3 n = normalize(inNormal);
     vec3 t = inTangent.xyz;
-    // A back face (a two-sided command's): its normal reversed (glTF).
-    if (inBackFace) {
+    // A back face (a two-sided command's): its normal reversed (glTF). A
+    // leaf's is the crown's from both sides.
+    if (inBackFace && m.pbr.w <= 0.0) {
         n = -n;
         t = -t;
     }
     vec3 surfaceNormal = n;
-    if (m.tex.y != 0u && dot(t, t) > 1e-12) {
+    if (m.pbr.z > 0.5) {
+        n = normalize(rotate(inTangent, sampleTex(m, 1u).xyz * 2.0 - 1.0));
+        n = inBackFace ? -n : n;
+    } else if (m.tex.y != 0u && dot(t, t) > 1e-12) {
         t = normalize(t - n * dot(n, t));
         vec3 b = cross(n, t) * inTangent.w;
         vec3 tn = sampleTex(m, 1u).xyz * 2.0 - 1.0;
@@ -210,6 +225,15 @@ void main() {
     roughness = max(roughness, 0.04);
 
     vec3 v = normalize(UNIT_VIEW_POS - inWorld);
+    if (m.pbr.z > 0.5 || m.pbr.w > 0.0) {
+        // A scan's normals turn away from the eye along its outline and
+        // around its cracks (a leaf's anywhere), where the light model has no
+        // diffuse light left
+        // (brdfDiffuse): black specks, others at every level. The eye is
+        // taken no farther round than this; the sun's cosine stays.
+        const float FACING = 0.3;
+        v = normalize(v + n * max(FACING - dot(n, v), 0.0));
+    }
     vec3 tint;
     float units = unitSunAt(inWorld, surfaceNormal, tint);
     // Illuminance (lux) before the cosine; the particles' tint colours the
@@ -220,6 +244,8 @@ void main() {
     SurfaceBRDF s = SurfaceBRDF(base.rgb, mix(vec3(0.04), base.rgb, metallic), roughness, metallic, 1.0);
     vec3 sun = normalize(u.sun.xyz);
     vec3 color = brdfLight(s, n, v, sun, sunE);
+    // The sun through a leaf: the light its far side takes.
+    color += m.pbr.w * s.albedo * max(-dot(n, sun), 0.0) * sunE / 3.14159265;
     color += brdfSky(s, n, v, sun, sunE, sunlight * open, u.fog.rgb, u.photometry, u.sky) * ao;
     // glTF's emissive factor x strength is dimensionless; the engine reads
     // it as luminance in cd/m² at this scale (documented in lighting.md).
@@ -232,7 +258,25 @@ void main() {
 #endif
     float dist = distance(inWorld, UNIT_VIEW_POS);
     float fog = 1.0 - exp(-pow(dist * u.fog.w, 1.5));
-    outColor = vec4(mix(color, u.fog.rgb, fog) * u.photometry.x, 1.0);
+    color = mix(color, u.fog.rgb, fog);
+#ifdef RESOLVE
+    // After the distance fog, as the ground (terrain_shading.glsl's applyVision).
+    if (inProp && u.vision.w > 0.0) {
+        color = dimVision(color, inWorld.xz);
+        emitted = dimVision(emitted, inWorld.xz);
+        if (FOG_LOOK >= FOG_CLOUDS) {
+            // The bank over it: fog_clouds.comp takes it from the prepass's
+            // depth, so at the prop's own place.
+#define fogCloudsTex sampler2D(ae_images[AE_IMAGE(12)], ae_samplers[AE_SAMPLER(1)])
+            vec4 over = textureLod(fogCloudsTex, shadeXY * 0.5 / vec2(textureSize(fogCloudsTex, 0)), 0.0);
+            // The metres a pixel covers, as fogOfWarSeen's.
+            float pixel = dist / u.camPos.w / sqrt(max(abs(UNIT_VIEW_POS.y - inWorld.y) / max(dist, 1e-3), 0.1));
+            over *= 1.0 - fogOfWar(fogFieldAt(inWorld.xz), FOG_LOOK, pixel).sight;
+            color = color * (1.0 - over.a) + over.rgb / u.photometry.x;
+        }
+    }
+#endif
+    outColor = vec4(color * u.photometry.x, 1.0);
 #ifdef SUB
     outColor.a = inSceneAlpha;
 #endif

@@ -11,6 +11,9 @@
 //!   type table. A type is what gameplay needs of a cell (traversal cost in
 //!   tenths, whether it is solid) and the material it shows.
 //!
+//! A fourth, `props.json` ([`props::Props`]), is optional: what stands on
+//! the map.
+//!
 //! Colour and normal detail are not in the map: render takes them from the
 //! shared material tilesets by material and slope.
 //!
@@ -20,6 +23,8 @@
 //! map can be exported and loads back bit-identical. Files are written
 //! deterministically ([`GameMap::files`]): `map.json` with sorted keys,
 //! PNGs with fixed settings.
+
+pub mod props;
 
 use ae_ground::version::{CM_PER_DM, GroundVersion};
 use ae_nav::service::NavConfig;

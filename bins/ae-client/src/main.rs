@@ -241,7 +241,7 @@ use ae_render::terrain::info::Wireframe;
 use ae_render::terrain::tileset::{self, Tileset};
 use ae_render::terrain::view::{TerrainSource, TerrainView, VisionFeed};
 use ae_render::thread::{GpuRenderConfig, GpuRenderThread, HdrControl};
-use ae_render::units::{RenderLink, UnitsSetup};
+use ae_render::units::{RenderLink, UnitClass, UnitsSetup};
 use ae_render::window::{HeldKeys, SdlWindow, SurfaceSource as _, keys};
 use ae_services::nav::Map;
 use anyhow::{Context, Result, bail};
@@ -1373,7 +1373,7 @@ fn content_files(o: &Options) -> Result<Option<ae_vfs::Vfs>> {
 /// (`link`), the classes, each class's model and the rig and model id it
 /// is posed by.
 fn units_setup(s: &sim::SimOptions, link: Arc<RenderLink>, min_pixels: f32) -> Result<UnitsSetup> {
-    let classes = s.classes();
+    let mut classes = s.classes();
     if let Some(c) = s
         .models
         .iter()
@@ -1388,11 +1388,13 @@ fn units_setup(s: &sim::SimOptions, link: Arc<RenderLink>, min_pixels: f32) -> R
     }
     // With an observer the classes end with the blips'.
     let blip = s.observer.map(|_| classes.len() - 1);
-    let models = models::per_class(&s.models, classes.len(), blip);
+    let mut models = models::per_class(&s.models, classes.len(), blip);
     // Each class's model by name; the module poses a unit whose `Layers`
     // names that model (its clips through the `ae_model` imports).
     let names = models::names_per_class(&s.models, classes.len(), blip);
+    let still = add_still(s, &mut classes, &mut models)?;
     Ok(UnitsSetup {
+        still,
         world: link,
         looks: s.own_classes().len() as u32,
         posed: names
@@ -1405,6 +1407,47 @@ fn units_setup(s: &sim::SimOptions, link: Arc<RenderLink>, min_pixels: f32) -> R
         tick_hz: (1.0 / ae_nav::math::TICK_SECONDS).round() as u32,
         models,
     })
+}
+
+/// What stands still, as classes after the units': a class and a model for
+/// each kind of the map's props, then for each of its decor. Returns the
+/// rows of each.
+fn add_still(
+    s: &sim::SimOptions,
+    classes: &mut Vec<UnitClass>,
+    models: &mut Vec<Option<Arc<ae_model::Model>>>,
+) -> Result<Vec<u32>> {
+    use ae_map::props::{DECOR_JSON, PROPS_JSON, Props};
+    let mut vfs = ae_vfs::Vfs::new();
+    for m in &s.mounts {
+        vfs.mount(m)?;
+    }
+    let extent = s.map_cells as f32 * ae_nav::service::NavConfig::default().cell_size;
+    let mut still = Vec::new();
+    for (list, folder) in [(PROPS_JSON, "models/props"), (DECOR_JSON, "client/decor")] {
+        let Some(props) = Props::load(&vfs, list, extent)? else {
+            continue;
+        };
+        let file = |kind: &String| format!("{folder}/{kind}.aemodel");
+        // A test guest on the game's map has none of the game's models.
+        if !props.kinds.iter().any(|k| vfs.exists(&file(k))) {
+            eprintln!("the map's {list} is not drawn: the content has no models for it");
+            return Ok(still);
+        }
+        for (kind, rows) in props.kinds.iter().zip(props.counts()) {
+            let file = file(kind);
+            let model = ae_model::Model::from_bytes(&vfs.read(&file)?).with_context(|| file.clone())?;
+            models.resize(classes.len(), None);
+            classes.push(UnitClass {
+                color: [1.0; 3],
+                gamut: ae_render::colorspace::Gamut::Bt709,
+                floats: false,
+            });
+            models.push(Some(Arc::new(model)));
+            still.push(rows);
+        }
+    }
+    Ok(still)
 }
 
 /// The render source of the nav terrain's ground (bed under water), with

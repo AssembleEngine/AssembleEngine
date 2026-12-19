@@ -19,7 +19,7 @@ use ae_render_sdk::abi::table::vk as tvk;
 use ae_render_sdk::scene::*;
 use ae_render_sdk::{spirv, vk};
 
-pub const MAX_CLASSES: usize = 32;
+pub const MAX_CLASSES: usize = 64;
 pub const ATTRIBUTE_COUNT: u64 = crate::feed::ATTRIBUTE_COUNT as u64;
 /// Bytes of a palette entry (a 3x4 matrix).
 const PALETTE_ENTRY_BYTES: u64 = 48;
@@ -101,7 +101,8 @@ pub struct Shape {
     pub capacity: u32,
     pub min_pixels: f32,
     /// The most pixels a level of detail's error may cover on the screen
-    /// (`units.lod_pixels`; 0: every unit at its full level).
+    /// (`units.lod_pixels`; 0: every unit at its full level; a prop's half as
+    /// many).
     pub lod_pixels: f32,
     /// A coarser level while the finer one has more than this many
     /// triangles a pixel of the unit's box on the screen
@@ -227,6 +228,8 @@ struct FrameUbo {
     lod: [f32; 4],
     clouds: crate::clouds::CloudUniforms,
     sky: [u32; 4],
+    vision: [f32; 4],
+    decor: [u32; 4],
 }
 
 /// The engine's model and stream inputs.
@@ -353,6 +356,10 @@ pub struct Units {
     samplers: Samplers,
     lights: LightBuffers,
     push: Push,
+    /// The map's props and decor, the rows from the capacity on.
+    props: crate::props::Props,
+    /// The frames left to write them (one per `Upload` copy).
+    props_pending: u32,
     /// The feed's shape (the animation table's layout).
     feed: crate::feed::Shape,
     /// The clip table's words (written when the state is fresh).
@@ -388,6 +395,10 @@ impl Units {
     ) -> Self {
         let shape = Shape::new(env);
         let feed = feed_shape(env);
+        let props = crate::props::Props::of(env);
+        // The units' rows, then what stands still.
+        let rows = shape.capacity as u64 + props.rows.len() as u64;
+        assert!(rows <= 1 << 20, "{rows} rows: the visibility buffer names 1048576");
         // The depth prepass's samples a pixel (`visibility.rs`).
         let msaa = crate::settings::msaa(env);
         let capacity = shape.capacity as u64;
@@ -409,13 +420,13 @@ impl Units {
         let probed = storage | vk::BUFFER_TRANSFER_SRC;
         let instances = g.buffer(
             "units.instances",
-            (capacity * ATTRIBUTE_COUNT * 4).max(16),
+            (capacity * ATTRIBUTE_COUNT * 4 + props.rows.len() as u64 * crate::props::ROW_BYTES).max(16),
             probed,
             Class::Upload,
         );
         let visible_len = shape.models.visible;
         let placement = visible_len.next_multiple_of(4);
-        let list_bytes = (placement + (PLACEMENT_WORDS + LEVEL_WORDS) * capacity) * 4;
+        let list_bytes = (placement + (PLACEMENT_WORDS + LEVEL_WORDS) * rows) * 4;
         let visible = g.buffer("units.visible", list_bytes, probed, Class::State);
         let indirect = g.buffer(
             "units.indirect",
@@ -741,6 +752,8 @@ impl Units {
             samplers,
             lights,
             push: Push::default(),
+            props,
+            props_pending: 0,
             feed,
             clip_words,
             pose_bones,
@@ -757,6 +770,32 @@ impl Units {
     /// The frame's rows.
     pub fn rows(&self) -> u32 {
         self.rows
+    }
+
+    /// The units' capacity, past which the rows that stand still are (the
+    /// props', the decor's), and the rows with them.
+    pub fn row_ranges(&self) -> (u32, u32) {
+        (self.shape.capacity, self.shape.capacity + self.props.rows.len() as u32)
+    }
+
+    /// Nothing to draw: no unit and nothing that stands still.
+    pub fn is_empty(&self) -> bool {
+        let (units, rows) = self.row_ranges();
+        self.rows == 0 && rows == units
+    }
+
+    /// Dispatches the bound pass (64 rows a group, words.x the first) over
+    /// the first `rows` units, then over what stands still; `push` is left bound.
+    pub fn dispatch_rows(&self, r: &mut Recorder<'_>, push: &Push, rows: u32) {
+        let mut push = *push;
+        let (still, end) = self.row_ranges();
+        for (first, count) in [(0, rows), (still, end - still)] {
+            if count > 0 {
+                push.words[0] = first;
+                r.push(&push);
+                r.dispatch(count.div_ceil(64), 1, 1);
+            }
+        }
     }
 
     /// The push block of the units' passes (images, samplers, table).
@@ -844,27 +883,34 @@ impl Units {
 
     /// The shading, after the terrain (master's `units`): compute
     /// dispatches over the visibility buffer's models' pixels
-    /// (`visibility.rs`).
+    /// (`visibility.rs`). `fog`: the fog of war's field and its bank of cloud
+    /// ([`crate::terrain::Terrain::fog_images`]), which lie on the props.
     pub fn declare_draw<M: 'static>(
         &self,
         g: &mut Graph<M>,
         shading: crate::visibility::Shading,
         sun: Option<crate::sun_mask::SunMask>,
+        fog: [Option<ImageId>; 2],
         get: impl Fn(&mut M) -> &mut Units + Copy + 'static,
     ) {
         let cs = ShaderStage::Compute;
         let pass = self
             .camera_reads(Pass::compute("units"), true, Some(cs))
-            .sampled(self.visibility, cs);
+            .sampled(self.visibility, cs)
+            .read(self.received.vision, cs);
         let pass = self.ground.sky.reads(pass, cs);
         let pass = self
             .lights
             .reads(self.received.sampled_shadows_at(shading.reads(pass), cs), cs);
+        let pass = fog
+            .into_iter()
+            .flatten()
+            .fold(pass, |pass, image| pass.sampled(image, cs));
         let pass = match sun {
             Some(sun) => sun.reads(pass, cs),
             None => pass,
         };
-        g.add_pass(pass.executes(move |m: &mut M, r| get(m).record_resolve(r, &shading, sun)));
+        g.add_pass(pass.executes(move |m: &mut M, r| get(m).record_resolve(r, &shading, sun, fog)));
     }
 
     /// The water overlay: the blips and ghosts the SUB cull split off,
@@ -968,6 +1014,13 @@ impl Units {
                 up.write_pod(self.instances, a as u64 * capacity * 4, &column[..rows]);
             }
         }
+        if self.fresh {
+            self.props_pending = f.upload_copies;
+        }
+        if !self.props.rows.is_empty() && (f.upload_copies == 0 || self.props_pending > 0) {
+            self.props_pending = self.props_pending.saturating_sub(1);
+            up.write_pod(self.instances, capacity * ATTRIBUTE_COUNT * 4, &self.props.rows);
+        }
         let mi = &self.models;
         if write_rows {
             up.write_pod(mi.rows, 0, &feed.row_words);
@@ -1024,7 +1077,12 @@ impl Units {
             unit_shadow,
             anim: [(feed.tick as u32).wrapping_sub(1), f.alpha.to_bits(), self.writes, 0],
             photometry: c.photometry(),
-            lists: [self.placement as u32, ix.storage_buffer(self.selected), words as u32, 0],
+            lists: [
+                self.placement as u32,
+                ix.storage_buffer(self.selected),
+                words as u32,
+                self.row_ranges().1,
+            ],
             pose: [
                 self.feed.pool() as u32,
                 self.feed.frame_seconds().to_bits(),
@@ -1039,6 +1097,16 @@ impl Units {
             ],
             clouds,
             sky,
+            vision: c
+                .vision
+                .filter(|_| f.flags & ae_render_sdk::abi::module::debug::VISION != 0)
+                .unwrap_or([0.0; 4]),
+            decor: [
+                self.shape.capacity + self.props.props,
+                crate::vision::choice() as u32,
+                0,
+                0,
+            ],
         };
         up.write(self.frame, 0, bytes_of(&ubo));
         if self.mirror.is_some()
@@ -1081,6 +1149,7 @@ impl Units {
                 ix.storage_buffer(mi.posing),
                 ix.storage_buffer(mi.indices),
                 ix.storage_buffer(mi.triangles),
+                ix.storage_buffer(self.received.vision),
             ]);
         }
         up.write(self.table, 0, slice_bytes(&handles));
@@ -1142,7 +1211,7 @@ impl Units {
     }
 
     fn record_cull(&self, r: &mut Recorder<'_>) {
-        if self.rows == 0 {
+        if self.is_empty() {
             return;
         }
         let mirror = self.mirror.filter(|_| self.water_drawn);
@@ -1165,8 +1234,7 @@ impl Units {
             }
         }
         r.bind(self.active().map_or(self.cull, |s| s.cull));
-        r.push(&push);
-        r.dispatch(self.rows.div_ceil(64), 1, 1);
+        self.dispatch_rows(r, &push, self.rows);
     }
 
     /// The mirrored draw into the reflection (clockwise: the mirror flips
@@ -1261,6 +1329,7 @@ impl Units {
         r: &mut Recorder<'_>,
         shading: &crate::visibility::Shading,
         sun: Option<crate::sun_mask::SunMask>,
+        fog: [Option<ImageId>; 2],
     ) {
         let (visibility, sub) = (self.visibility, self.active().is_some());
         let mut push = self.push;
@@ -1277,6 +1346,8 @@ impl Units {
             .image(7, spans)
             .image(8, scene)
             .image(9, glow);
+        let [field, bank] = fog.map(|image| image.map_or(0, |image| r.sampled(image)));
+        push.image(10, field).image(12, bank);
         push.words[2] = shading.samples_index(r);
         if let Some(sun) = sun {
             push.image(2, r.sampled(sun.mask)).image(3, r.sampled(sun.tint));

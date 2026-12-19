@@ -52,6 +52,11 @@
       "name": "verge",
       "ground": 0,
       "cliff": 5
+    },
+    {
+      "name": "meadow",
+      "ground": 7,
+      "cliff": 2
     }
   ],
   "layers": [
@@ -200,6 +205,26 @@
         0.319,
         0.2795,
         0.4822
+      ]
+    },
+    {
+      "name": "meadow",
+      "tile_size": 18.0,
+      "normal_strength": 1.2,
+      "roughness": 0.91,
+      "triplanar": false,
+      "directional": false,
+      "detail": 1.0,
+      "strata": [
+        0.0,
+        1.0
+      ],
+      "anti_tiling": 1.0,
+      "mean": [
+        0.26,
+        0.1788,
+        0.0582,
+        0.5587
       ]
     }
   ]

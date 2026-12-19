@@ -99,6 +99,7 @@ pub fn wreck(args: &[String]) -> Result<()> {
     let converted = ae_gltf::Converted {
         model,
         warnings: Vec::new(),
+        scan: None,
         lod: rungs,
     };
     println!("{workflow}: {}", serde_json::to_string(&recipe)?);

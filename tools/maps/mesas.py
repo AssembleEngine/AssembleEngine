@@ -9,7 +9,9 @@ meets a mesa: a causeway crosses it in the middle and a ford on either side (uni
 wade 2 m), and each side has a pond. A half turn maps the ground onto itself, so both sides play
 the same map. Each base has flat ground 850 m around it; sand drifted up some
 of the cliffs makes the ramps. Cells steeper than 45 degrees are solid, for every class.
-Ripples, broken rock and stones are materials of the map's cells (`paint.py` suggests where).
+Ripples, broken rock, stones and meadow are materials of the map's cells (`paint.py` and `scatter.py`
+suggest where); its props (rocks, trees) and its decor (stones, grass, dead wood) are `scatter.py`'s, the same
+on both sides. Green grows at the ponds and at four stretches of the river (`GREEN`).
 
 It refuses to write a map whose bases the heavy units cannot walk between.
 Needs numpy and Pillow; the committed files are seed 7's.
@@ -24,6 +26,7 @@ import numpy as np
 from PIL import Image
 
 import paint
+import scatter
 
 args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 args.add_argument("out", type=pathlib.Path)
@@ -38,6 +41,7 @@ WATER = 12.0                        # the water's level, metres
 FORD = 2050.0                       # the fords' distance from the causeway, along the river
 DECK = 20.0                         # the causeway's top above the water
 POND = (3300.0, 1500.0)             # side 0's
+GREEN = [(-3150.0, 330.0), (-1080.0, 260.0), (1250.0, 300.0), (3350.0, 360.0)]   # side 0's green banks: where along the river, how far
 yy, xx = np.mgrid[0:n, 0:n] * CELL
 def ss(a, b, x):
     t = np.clip((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t)
@@ -146,11 +150,31 @@ Image.fromarray(cm).save(args.out / "height.png")
 # the verge's, since the tileset lets a boundary wander two cells)
 c = (np.arange(cells) + 0.5) * CELL - SIDE / 2
 along, across = np.abs(c)[None, :], np.abs(c)[:, None]
-ground = paint.land(h, CELL, lambda metres, seed: fbm(max(round(SIDE / metres), 1), 200 + 10 * seed, 2))
-ground = np.where(np.arange(cells)[:, None] < cells // 2, ground, ground[::-1, ::-1])   # rounding aside, it is already
+noise_at = lambda metres, seed: fbm(max(round(SIDE / metres), 1), 200 + 10 * seed, 2)
+ground = paint.land(h, CELL, noise_at)
+ground[h[:-1, :-1] < WATER] = paint.SAND                # no wind down there
+# what stands and lies on base 0's half, and the same a half turn on; nothing in the water, on the crossings
+# or close around a base
+mine = (xx + yy < SIDE - 40)[:-1, :-1]
+free = mine & (near[:-1, :-1] > 300) & (ford[:-1, :-1] > 200) & (np.hypot(u, v)[:-1, :-1] > 420)
+free[0] = free[:, 0] = False
+land = scatter.Land(h, CELL, solid, free, WATER, lambda metres, seed: paint.even(noise_at(metres, 30 + seed)[:-1, :-1]),
+                    np.random.default_rng([SEED, 400]))
+MEADOW = 6
+green = [(*POND, 420.0, True)]
+for along_, reach in GREEN:         # on the river's middle line
+    across_ = bend(np.array(along_))
+    green.append(((SIDE + np.sqrt(2) * (across_ + along_)) / 2, (SIDE + np.sqrt(2) * (across_ - along_)) / 2, reach, False))
+land.oases(green, ground, MEADOW)
+land.rocks()
+tops = land.outcrops(ground, paint.BROKEN_ROCK)
+beds = land.dead_wood(ground, paint.STONES, near[:-1, :-1] > 800)
+land.blown(tops)
+order = np.add.outer(np.arange(cells), np.arange(cells)) * cells + np.arange(cells)[:, None]
+ground = np.where(order < order[::-1, ::-1], ground, ground[::-1, ::-1])
 kind = np.where((along < 300) & (across < 48), 4, np.where((along < 340) & (across < 80), 5, ground))
 types = 2 * kind + solid
-print("cells of " + ", ".join(f"{k} {100*(ground == i).mean():.0f}%" for i, k in enumerate(("sand", "ripples", "stones", "broken rock"))))
+print("cells of " + ", ".join(f"{k} {100*(ground == i).mean():.1f}%" for i, k in enumerate(("sand", "ripples", "stones", "broken rock", "", "", "meadow")) if k))
 Image.fromarray(types.astype(np.uint8)).save(args.out / "types.png")
 def write(name, value):
     (args.out / name).write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
@@ -162,13 +186,19 @@ write("map.json", {
     "starts": [[BASE, BASE], [SIDE - BASE, SIDE - BASE]],
     "tileset": "mars",
     "water_level": round(WATER * 10),
-    "materials": ["sand", "rippled sand", "stony ground", "rock", "broken rock", "road", "verge"],
+    "materials": ["sand", "rippled sand", "stony ground", "rock", "broken rock", "road", "verge", "meadow"],
     "types": [
         {"cost": cost, "material": material, "name": material + (" cliff" if solid else ""), "solid": solid}
-        for material, cost in (("sand", 10), ("rippled sand", 10), ("stony ground", 10), ("broken rock", 10), ("road", 8), ("verge", 10))
+        for material, cost in (("sand", 10), ("rippled sand", 10), ("stony ground", 10), ("broken rock", 10), ("road", 8), ("verge", 10), ("meadow", 10))
         for solid in (False, True)
     ],
 })
+things = {}
+for file, kinds, own in (("props.json", scatter.PROPS, land.props), ("decor.json", scatter.DECOR, land.decor)):
+    own = [p for p in own if p[1] + p[2] < SIDE - 40 and min(p[1], p[2]) > 1]
+    things[file] = own + [(k, SIDE - x, SIDE - z, turn + 180, *rest) for k, x, z, turn, *rest in own]
+    (args.out / file).write_text(scatter.package(kinds, things[file]))
+    print(f"{file}: " + ", ".join(f"{name} {sum(p[0] == i for p in things[file])}" for i, name in enumerate(kinds)) + f"; {len(things[file])} in all")
 write("manifest.json", {"name": "skirmish-mesas", "version": "1", "kind": "map", "depends": []})
 
 if args.preview:
@@ -179,4 +209,13 @@ if args.preview:
     no = np.pad(~seen, ((0, 1), (0, 1)))
     no &= h >= WATER
     im[no] = im[no] // 2 + np.array([0, 0, 110], np.uint8)
+    im = im.repeat(2, 0).repeat(2, 1)
+    beds = beds | beds[::-1, ::-1]
+    tint = {"boulder": (255, 220, 60), "slab": (255, 220, 60), "outcrop": (255, 120, 0), "cliff": (255, 120, 220), "log": (90, 50, 20), "dead": (90, 50, 20),
+            "tree": (0, 120, 0), "stone": (200, 170, 120), "branch": (140, 90, 50), "tumbleweed": (255, 255, 255), "dry": (200, 190, 60), "grass": (60, 220, 60)}
+    im[:-2, :-2][np.kron(kind == MEADOW, np.ones((2, 2), bool))] //= 2
+    im[:-2, :-2][np.kron(beds, np.ones((2, 2), bool))] = (60, 60, 160)
+    for file, kinds in (("decor.json", scatter.DECOR), ("props.json", scatter.PROPS)):
+        for k, x, z, *_ in things[file]:
+            im[int(2 * z / CELL), int(2 * x / CELL)] = tint[kinds[k].split("_")[0]]
     Image.fromarray(im).save(args.preview)

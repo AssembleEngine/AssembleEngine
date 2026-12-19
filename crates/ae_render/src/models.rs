@@ -108,7 +108,9 @@ struct GpuMaterial {
     emissive: [f32; 4],
     /// Normal scale, occlusion strength, double-sided, unused.
     params: [f32; 4],
-    /// Metallic factor, roughness factor.
+    /// Metallic factor, roughness factor, the normal map in the model's
+    /// space (`Material::object_normals`), the light let through
+    /// (`Material::transmission`).
     pbr: [f32; 4],
     /// Texture slots: base colour, normal, occlusion, emissive (0: none).
     tex: [u32; 4],
@@ -143,7 +145,8 @@ struct GpuClass {
     /// In the animation table (vec4s): the first bone, bones, the first
     /// joint, 0.
     pose: [u32; 4],
-    /// x: levels of detail (1: the full one alone); 0, 0, 0.
+    /// x: levels of detail (1: the full one alone); y: the entries of each
+    /// of its regions of the visible list; 0, 0.
     levels: [u32; 4],
     /// The error of levels 1 to 7 (`ae_model::Lod::error`, measured at
     /// the rest pose) in fitted units, as the sphere: level k at
@@ -229,8 +232,10 @@ pub struct ModelClass {
     /// Its levels of detail, the full one included.
     pub levels: u32,
     /// Its full level's region of the visible list; level `l`'s is
-    /// `l * REGIONS * capacity` entries further.
+    /// `l * REGIONS * rows` entries further.
     pub visible_base: u32,
+    /// The most rows it is drawn for at once: a region's entries.
+    pub rows: u32,
     /// Its commands (indices into [`ModelSet::draws`]), level by level,
     /// each level's in its model's primitive order.
     pub commands: Vec<u32>,
@@ -454,7 +459,12 @@ fn gpu_material(mat: &ae_model::Material, tex: &mut Textures<'_>, model: &Model,
             mat.double_sided as u32 as f32,
             (mat.name == CLASS_COLOUR) as u32 as f32,
         ],
-        pbr: [mat.metallic, mat.roughness, 0.0, 0.0],
+        pbr: [
+            mat.metallic,
+            mat.roughness,
+            mat.object_normals as u32 as f32,
+            mat.transmission,
+        ],
         tex: [0; 4],
         uv: [0; 4],
         tex2: [0; 4],
@@ -499,23 +509,23 @@ fn gpu_material(mat: &ae_model::Material, tex: &mut Textures<'_>, model: &Model,
 
 impl ModelSet {
     /// Regions of the visible list per model class and level of detail:
-    /// the camera's, then one per shadow cascade, each `capacity` rows.
+    /// the camera's, then one per shadow cascade, each of its class's rows.
     pub const REGIONS: u32 = 1 + CASCADES;
 
     /// Entries of the visible list: each model class's levels' regions.
-    pub fn visible_len(&self, capacity: u32) -> u64 {
-        let levels: u64 = self.classes.iter().map(|c| c.levels as u64).sum();
-        capacity as u64 * Self::REGIONS as u64 * levels
+    pub fn visible_len(&self) -> u64 {
+        let entries: u64 = self.classes.iter().map(|c| c.levels as u64 * c.rows as u64).sum();
+        Self::REGIONS as u64 * entries
     }
 
     /// `models[class]` for each unit class (`None`: not drawn; the scene's
-    /// units give every class one, the placeholder by default); `capacity`
-    /// units per visible-list region.
+    /// units give every class one, the placeholder by default); `most[class]`
+    /// rows per visible-list region of the class.
     pub fn new(
         gpu: &GpuDevice,
         bindless: &mut Bindless,
         models: &[Option<Arc<Model>>],
-        capacity: u32,
+        most: &[u32],
         max_classes: usize,
     ) -> Result<Self> {
         ensure!(
@@ -529,7 +539,7 @@ impl ModelSet {
             image_indices: Vec::new(),
             image_of: Vec::new(),
         };
-        match Self::build(gpu, models, capacity, max_classes, &mut tex) {
+        match Self::build(gpu, models, most, max_classes, &mut tex) {
             Ok(set) => Ok(set),
             Err(err) => {
                 tex.destroy();
@@ -541,7 +551,7 @@ impl ModelSet {
     fn build(
         gpu: &GpuDevice,
         models: &[Option<Arc<Model>>],
-        capacity: u32,
+        most: &[u32],
         max_classes: usize,
         tex: &mut Textures<'_>,
     ) -> Result<Self> {
@@ -681,17 +691,18 @@ impl ModelSet {
         // (pipeline group, model class, level, command in the level, draw
         // record, command)
         let mut pending: Vec<(usize, usize, usize, usize, GpuDraw, Draw)> = Vec::new();
-        // Levels given regions so far.
-        let mut regions = 0u32;
+        // Entries of the visible list given out so far.
+        let mut entries = 0u32;
         for (c, model) in models.iter().take(max_classes).enumerate() {
             let Some(model) = model else { continue };
             let m = unique.iter().position(|u| Arc::ptr_eq(u, model)).unwrap();
             let (levels, base_material) = &placed[m];
             // Per model class and level the camera's region and one per
             // shadow cascade.
-            let visible_base = capacity * Self::REGIONS * regions;
+            let rows = most[c];
+            let visible_base = entries;
             for (level, prims) in levels.iter().enumerate() {
-                let level_base = visible_base + level as u32 * Self::REGIONS * capacity;
+                let level_base = visible_base + level as u32 * Self::REGIONS * rows;
                 for (k, (p, &(streams, parts))) in model.primitives.iter().zip(prims).enumerate() {
                     let masked = !matches!(model.materials[p.material as usize].alpha, AlphaMode::Opaque);
                     let record = GpuDraw {
@@ -720,7 +731,7 @@ impl ModelSet {
                     }
                 }
             }
-            regions += levels.len() as u32;
+            entries += levels.len() as u32 * Self::REGIONS * rows;
             let (mut lod_error, mut lod_triangles) = ([[0.0; 4]; 2], [[0u32; 4]; 2]);
             let (footprint, _) = fit(model);
             for (k, lod) in model.lods.iter().enumerate() {
@@ -741,7 +752,7 @@ impl ModelSet {
                 cmd: [0, 2 * model.primitives.len() as u32, *rest_offset, joints],
                 fit: [1.0 / footprint, 0.0, 0.0, 0.0],
                 pose: *pose,
-                levels: [levels.len() as u32, 0, 0, 0],
+                levels: [levels.len() as u32, rows, 0, 0],
                 lod_error,
                 lod_triangles,
             };
@@ -757,6 +768,7 @@ impl ModelSet {
                 bones: model.bones.len() as u32,
                 levels: levels.len() as u32,
                 visible_base,
+                rows,
                 commands: vec![u32::MAX; levels.len() * 2 * model.primitives.len()],
             });
         }

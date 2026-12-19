@@ -114,6 +114,7 @@ impl Case {
             .with_decals(Decals::new(None, Vec::new(), DECALS));
         if self.units {
             inputs = inputs.with_units(UnitsSetup {
+                still: Vec::new(),
                 world: Arc::new(RenderLink::new(Vec::new())),
                 looks: 0,
                 posed: Vec::new(),

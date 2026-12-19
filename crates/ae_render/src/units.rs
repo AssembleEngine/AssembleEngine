@@ -80,7 +80,7 @@ pub const NO_POSE: u32 = u32::MAX;
 pub const POSE_ALWAYS: u32 = 1 << 31;
 
 /// Classes with their own colour; higher class ids use the last one.
-pub const MAX_CLASSES: usize = 32;
+pub const MAX_CLASSES: usize = 64;
 
 /// What a static scene writes into each new world ([`RenderLink::with_frame`]).
 type WriteFrame = Box<dyn Fn(&mut Writer) + Send + Sync>;
@@ -191,6 +191,10 @@ pub struct UnitsSetup {
     /// Instances per frame; rows beyond it are not drawn.
     pub capacity: u32,
     pub classes: Vec<UnitClass>,
+    /// The last of `classes` that are no unit's: things that stand still,
+    /// each with how many of it there are at most. The module places them itself (no
+    /// instance stream, no palette range), after the units' `capacity` rows.
+    pub still: Vec<u32>,
     /// Units smaller than this on screen are drawn this large (pixels,
     /// across), so they stay visible from far away.
     pub min_pixels: f32,

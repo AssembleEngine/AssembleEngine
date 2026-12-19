@@ -8,7 +8,8 @@
 //! * the metallic-roughness material with every texture, alpha modes,
 //!   double-sided, samplers, `KHR_texture_transform` (kept per texture
 //!   reference), `KHR_materials_emissive_strength` (multiplied in),
-//!   `KHR_texture_basisu` ([`textures`]);
+//!   `KHR_texture_basisu` ([`textures`]), the factor of
+//!   `KHR_materials_diffuse_transmission` (leaves);
 //! * POSITION, NORMAL (flat normals where absent), TANGENT (MikkTSpace
 //!   where absent and a normal map needs it), TEXCOORD_0/1, COLOR_0,
 //!   JOINTS_0/1 + WEIGHTS_0/1 (the four strongest kept, renormalised);
@@ -27,12 +28,14 @@
 //! Warned and dropped: TEXCOORD_2+, COLOR_1+, more than four influences,
 //! morph targets and their weight channels, points and lines, cameras,
 //! directional lights, unknown optional extensions. Refused: any required
-//! extension besides the four above (Draco and meshopt among them).
+//! extension besides [`ACCEPTED_EXTENSIONS`] (Draco and meshopt among them).
 
 pub mod cook;
+pub mod levels;
 pub mod lod;
 mod mesh;
 mod optimize;
+pub mod scan;
 pub mod textures;
 
 use ae_model::{
@@ -47,7 +50,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 /// Required extensions the converter handles.
-pub const ACCEPTED_EXTENSIONS: [&str; 4] = [
+pub const ACCEPTED_EXTENSIONS: [&str; 5] = [
+    "KHR_materials_diffuse_transmission",
     "KHR_texture_transform",
     "KHR_materials_emissive_strength",
     "KHR_texture_basisu",
@@ -58,29 +62,44 @@ pub struct Converted {
     pub model: Model,
     /// What was dropped or approximated, one line each.
     pub warnings: Vec<String>,
-    /// What each rung of the level-of-detail ladder measured.
+    /// What a scan's conversion measured ([`Options::scan`]).
+    pub scan: Option<scan::Report>,
+    /// What each rung of the level-of-detail ladder measured (a scan's:
+    /// none).
     pub lod: Vec<lod::Rung>,
+}
+
+/// How to convert.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options {
+    /// The cook's tolerances for cubic-spline clips.
+    pub tolerances: Tolerances,
+    /// The model is a scan ([`scan`]), its full level to have about this
+    /// many triangles.
+    pub scan: Option<usize>,
+    /// The file brings its levels of detail ([`levels`]).
+    pub levels: bool,
 }
 
 /// Converts the file at `path` (external buffers and images relative to it).
 pub fn convert_file(path: &Path) -> Result<Converted> {
-    convert_file_with(path, &Tolerances::default())
+    convert_file_with(path, &Options::default())
 }
 
-/// [`convert_file`] with the cook's tolerances for cubic-spline clips.
-pub fn convert_file_with(path: &Path, tolerances: &Tolerances) -> Result<Converted> {
+/// [`convert_file`] with `options`.
+pub fn convert_file_with(path: &Path, options: &Options) -> Result<Converted> {
     let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
-    convert_with(&bytes, path.parent(), tolerances)
+    convert_with(&bytes, path.parent(), options)
 }
 
 /// Converts glTF or GLB bytes; `base` resolves relative URIs (`None`: only
 /// embedded data allowed).
 pub fn convert(bytes: &[u8], base: Option<&Path>) -> Result<Converted> {
-    convert_with(bytes, base, &Tolerances::default())
+    convert_with(bytes, base, &Options::default())
 }
 
-/// [`convert`] with the cook's tolerances for cubic-spline clips.
-pub fn convert_with(bytes: &[u8], base: Option<&Path>, tolerances: &Tolerances) -> Result<Converted> {
+/// [`convert`] with `options`.
+pub fn convert_with(bytes: &[u8], base: Option<&Path>, options: &Options) -> Result<Converted> {
     let gltf = gltf::Gltf::from_slice_without_validation(bytes).context("glTF parse")?;
     let blob = gltf.blob;
     let json = gltf.document.into_json();
@@ -110,16 +129,41 @@ pub fn convert_with(bytes: &[u8], base: Option<&Path>, tolerances: &Tolerances) 
         joint_of: HashMap::new(),
         texture_of: HashMap::new(),
         material_of: HashMap::new(),
-        tolerances: *tolerances,
+        tolerances: options.tolerances,
+        pixels: (options.scan.is_some() || options.levels).then(HashMap::new),
     };
     c.run()?;
     let mut model = c.model;
-    model.merge_primitives();
-    let lod = lod::generate(&mut model);
+    let mut pixels = c.pixels.unwrap_or_default();
+    let (mut scan, mut lod) = (None, Vec::new());
+    if options.levels {
+        ensure!(options.scan.is_none(), "a scan has no levels of its own");
+        levels::gather(&mut model, &doc)?;
+        model.bounds = rest_bounds(&model);
+    } else {
+        model.merge_primitives();
+        match options.scan {
+            Some(triangles) => scan = Some(scan::convert(&mut model, triangles, &mut pixels)?),
+            None => lod = lod::generate(&mut model),
+        }
+    }
+    for (t, p) in pixels {
+        // Only a base colour or an emissive map is sRGB.
+        let srgb = c.texture_of.iter().any(|(&(_, srgb), &of)| of == t && srgb);
+        let cutoff = model.materials.iter().find_map(|m| match m.alpha {
+            AlphaMode::Mask { cutoff } if m.base_color_texture.is_some_and(|r| r.texture == t) => Some(cutoff),
+            _ => None,
+        });
+        model.textures[t as usize] = match cutoff {
+            Some(cutoff) if options.levels => textures::write(&levels::masked_mips(&p, cutoff)?)?,
+            _ => textures::from_pixels(&p, srgb)?,
+        };
+    }
     model.validate().context("converted model")?;
     Ok(Converted {
         model,
         warnings: c.warnings,
+        scan,
         lod,
     })
 }
@@ -191,6 +235,9 @@ struct Converter<'a> {
     /// glTF material (None: the default) -> model material.
     material_of: HashMap<Option<usize>, u32>,
     tolerances: Tolerances,
+    /// A scan's, or with levels of its own: each texture's pixels, in place
+    /// of its KTX2 until [`convert_with`] encodes them.
+    pixels: Option<HashMap<u32, scan::Pixels>>,
 }
 
 impl<'a> Converter<'a> {
@@ -245,7 +292,7 @@ impl<'a> Converter<'a> {
         for a in self.doc.animations() {
             self.add_clip(&a)?;
         }
-        self.model.bounds = self.rest_bounds();
+        self.model.bounds = rest_bounds(&self.model);
         Ok(())
     }
 
@@ -474,12 +521,17 @@ impl<'a> Converter<'a> {
             metallic_roughness_texture,
             normal_texture,
             normal_scale,
+            object_normals: false,
             occlusion_texture,
             occlusion_strength,
             emissive: m.emissive_factor().map(|c| c * strength),
             emissive_texture,
             alpha,
             double_sided: m.double_sided(),
+            transmission: m
+                .extension_value("KHR_materials_diffuse_transmission")
+                .and_then(|v| v.get("diffuseTransmissionFactor")?.as_f64())
+                .unwrap_or(0.0) as f32,
         };
         let i = self.model.materials.len() as u32;
         self.model.materials.push(material);
@@ -587,8 +639,17 @@ impl<'a> Converter<'a> {
             }
             gltf::image::Source::Uri { uri, .. } => read_uri(uri, self.base, &what)?,
         };
-        let ktx2 = textures::to_ktx2(&bytes, srgb, &mut self.warnings, &what)?;
         let t = self.model.textures.len() as u32;
+        let ktx2 = match &mut self.pixels {
+            None => textures::to_ktx2(&bytes, srgb, &mut self.warnings, &what)?,
+            // Encoded once the scan's conversion is through with them.
+            Some(pixels) => {
+                let (width, height, rgba) = textures::decode_rgba8(&bytes).with_context(|| what.clone())?;
+                let (width, height) = (width as usize, height as usize);
+                pixels.insert(t, scan::Pixels { width, height, rgba });
+                Vec::new()
+            }
+        };
         self.model.textures.push(ktx2);
         self.model
             .texture_names
@@ -691,30 +752,29 @@ impl<'a> Converter<'a> {
         }
         Ok(())
     }
-
-    fn rest_bounds(&self) -> Bounds {
-        let palette = pose::rest_palette(&self.model);
-        let mut min = Vec3::splat(f32::INFINITY);
-        let mut max = Vec3::splat(f32::NEG_INFINITY);
-        for v in &self.model.vertices {
-            let p = Vec3::from(v.position);
-            let mut q = Vec3::ZERO;
-            for k in 0..4 {
-                let w = v.weights[k] as f32 / 65535.0;
-                if w > 0.0 {
-                    q += palette[v.joints[k] as usize].transform_point3(p) * w;
-                }
-            }
-            min = min.min(q);
-            max = max.max(q);
-        }
-        Bounds {
-            min: min.to_array(),
-            max: max.to_array(),
-        }
-    }
 }
 
+fn rest_bounds(model: &Model) -> Bounds {
+    let palette = pose::rest_palette(model);
+    let mut min = Vec3::splat(f32::INFINITY);
+    let mut max = Vec3::splat(f32::NEG_INFINITY);
+    for v in &model.vertices {
+        let p = Vec3::from(v.position);
+        let mut q = Vec3::ZERO;
+        for k in 0..4 {
+            let w = v.weights[k] as f32 / 65535.0;
+            if w > 0.0 {
+                q += palette[v.joints[k] as usize].transform_point3(p) * w;
+            }
+        }
+        min = min.min(q);
+        max = max.max(q);
+    }
+    Bounds {
+        min: min.to_array(),
+        max: max.to_array(),
+    }
+}
 /// `KHR_texture_transform` from a raw extension value (for the normal and
 /// occlusion infos, which the gltf crate gives no accessor for).
 fn transform_of(v: Option<&gltf::json::Value>) -> Option<(UvTransform, Option<u32>)> {

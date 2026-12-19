@@ -8,7 +8,8 @@
     "rock",
     "broken rock",
     "road",
-    "verge"
+    "verge",
+    "meadow"
   ],
   "seed": 7,
   "starts": [
@@ -93,6 +94,18 @@
       "cost": 10,
       "material": "verge",
       "name": "verge cliff",
+      "solid": true
+    },
+    {
+      "cost": 10,
+      "material": "meadow",
+      "name": "meadow",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "material": "meadow",
+      "name": "meadow cliff",
       "solid": true
     }
   ],

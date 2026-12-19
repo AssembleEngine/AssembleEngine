@@ -634,7 +634,7 @@ impl<'a> Surface<'a> {
 }
 
 /// The root of `i` in the union-find forest `parent`, halving the path.
-fn root(parent: &mut [u32], mut i: u32) -> u32 {
+pub(crate) fn root(parent: &mut [u32], mut i: u32) -> u32 {
     while parent[i as usize] != i {
         let up = parent[parent[i as usize] as usize];
         parent[i as usize] = up;
@@ -974,7 +974,7 @@ pub fn distances(a: &[[Vec3; 3]], b: &[[Vec3; 3]], step: f32) -> Distances {
 
 /// Points sampled per edge of triangle `t`: one per `step` of its longest
 /// edge, within [`SAMPLES`].
-fn samples(t: &[Vec3; 3], step: f32) -> usize {
+pub(crate) fn samples(t: &[Vec3; 3], step: f32) -> usize {
     let longest = (t[1] - t[0])
         .length()
         .max((t[2] - t[1]).length())
@@ -1010,7 +1010,7 @@ fn one_way(from: &[[Vec3; 3]], to: &Grid<'_>, step: f32) -> (f32, f64, f64) {
 
 /// Triangles bucketed by a uniform grid over the bounds of both surfaces,
 /// for nearest-distance queries.
-struct Grid<'a> {
+pub(crate) struct Grid<'a> {
     triangles: &'a [[Vec3; 3]],
     lo: Vec3,
     cell: f32,
@@ -1019,7 +1019,7 @@ struct Grid<'a> {
 }
 
 impl<'a> Grid<'a> {
-    fn new(triangles: &'a [[Vec3; 3]], lo: Vec3, hi: Vec3) -> Self {
+    pub(crate) fn new(triangles: &'a [[Vec3; 3]], lo: Vec3, hi: Vec3) -> Self {
         let extent = (hi - lo).max(Vec3::splat(1e-6));
         // About one triangle per cell, at most 64 cells a side.
         let cell =
@@ -1061,7 +1061,7 @@ impl<'a> Grid<'a> {
     /// The nearest triangle to `p` that `keep` keeps, and the barycentric
     /// of its point nearest `p`: rings of cells outward from `p`'s (clamped
     /// to the grid) until no farther ring can hold a nearer one.
-    fn nearest_where(&self, p: Vec3, keep: impl Fn(usize) -> bool) -> Option<(usize, Vec3)> {
+    pub(crate) fn nearest_where(&self, p: Vec3, keep: impl Fn(usize) -> bool) -> Option<(usize, Vec3)> {
         let c = (p - self.lo) / self.cell;
         let home = [0, 1, 2].map(|k| (c[k].max(0.0) as usize).min(self.dims[k] - 1) as isize);
         // How far `p` lies outside the grid: rings must reach that much

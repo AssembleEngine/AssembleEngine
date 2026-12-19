@@ -99,12 +99,16 @@ fn catalog_fmt(files: &[String]) -> Result<()> {
 }
 
 /// `model convert [--rotation-deg D] [--linear-pct P] [--linear-floor F]
-/// [--min-spacing S] [--stance CLIP] [--footprint R] IN OUT` / `model info
-/// FILE` / `model wreck ...` ([`wreck`]). The first four flags are the cook's tolerances for cubic-spline
-/// clips (`ae_gltf::cook::Tolerances`).
+/// [--min-spacing S] [--stance CLIP] [--footprint R] [--scan N | --levels] IN OUT` /
+/// `model info FILE` / `model wreck ...` ([`wreck`]). The first four flags are the
+/// cook's tolerances for cubic-spline clips (`ae_gltf::cook::Tolerances`);
+/// `--scan N` takes the model for a scan (`ae_gltf::scan`), its full level of
+/// about N triangles; `--levels` takes the levels of detail from the file
+/// (`ae_gltf::levels`).
 fn model(args: &[String]) -> Result<()> {
     if args.first().is_some_and(|c| c == "convert") {
-        let mut tol = ae_gltf::cook::Tolerances::default();
+        let mut options = ae_gltf::Options::default();
+        let tol = &mut options.tolerances;
         let mut files = Vec::new();
         let mut stance = None;
         let mut footprint = None;
@@ -123,15 +127,17 @@ fn model(args: &[String]) -> Result<()> {
                 "--min-spacing" => tol.min_spacing = value(a)?,
                 "--stance" => stance = Some(it.next().context("--stance needs a clip name")?.clone()),
                 "--footprint" => footprint = Some(value(a)?),
+                "--levels" => options.levels = true,
+                "--scan" => options.scan = Some(value(a)? as usize),
                 _ => files.push(a.clone()),
             }
         }
         let [input, output] = files.as_slice() else {
             bail!(
-                "usage: ae-tool model convert [--rotation-deg D] [--linear-pct P] [--linear-floor F] [--min-spacing S] [--stance CLIP] [--footprint R] IN OUT"
+                "usage: ae-tool model convert [--rotation-deg D] [--linear-pct P] [--linear-floor F] [--min-spacing S] [--stance CLIP] [--footprint R] [--scan N | --levels] IN OUT"
             );
         };
-        return convert_model(input, output, &tol, stance.as_deref(), footprint);
+        return convert_model(input, output, &options, stance.as_deref(), footprint);
     }
     if args.first().is_some_and(|c| c == "wreck") {
         return wreck::wreck(&args[1..]);
@@ -152,12 +158,12 @@ fn model(args: &[String]) -> Result<()> {
 fn convert_model(
     input: &str,
     output: &str,
-    tol: &ae_gltf::cook::Tolerances,
+    options: &ae_gltf::Options,
     stance: Option<&str>,
     footprint: Option<f32>,
 ) -> Result<()> {
     let start = std::time::Instant::now();
-    let mut converted = ae_gltf::convert_file_with(Path::new(input), tol).with_context(|| input.to_string())?;
+    let mut converted = ae_gltf::convert_file_with(Path::new(input), options).with_context(|| input.to_string())?;
     for w in &converted.warnings {
         eprintln!("warning: {w}");
     }
@@ -167,6 +173,9 @@ fn convert_model(
         m.stance = Some(ae_model::pose::clip_bounds(m, clip));
     }
     converted.model.footprint = footprint;
+    if let Some(scan) = &converted.scan {
+        print_scan(scan, converted.model.footprint());
+    }
     print_lod_rungs(&converted);
     let bytes = converted.model.to_bytes();
     std::fs::write(output, &bytes).with_context(|| format!("write {output}"))?;
@@ -176,6 +185,32 @@ fn convert_model(
         start.elapsed().as_secs_f64() * 1e3
     );
     model_info(output)
+}
+
+/// A scan's levels as measured at convert time, over the footprint `f`.
+fn print_scan(scan: &ae_gltf::scan::Report, f: f32) {
+    println!(
+        "  a scan of {} triangles, {:.2}% of its texels shared by two places",
+        scan.triangles,
+        100.0 * scan.overlap
+    );
+    for (k, l) in scan.levels.iter().enumerate() {
+        println!(
+            "  level {k} (target {}): {} triangles, {} vertices, {}{} wrapped, error/F {:.4}; the shape off by {:.4} at most, RMS {:.4}; the texture moved {:.4} at {}%, RMS {:.4}, {:.4} at most",
+            l.target,
+            l.triangles,
+            l.vertices,
+            if l.across { "across the islands, " } else { "" },
+            l.wrapped,
+            l.error / f,
+            l.shape.max / f,
+            l.shape.rms / f,
+            l.slide.most / f,
+            100.0 * ae_gltf::scan::SLIDE_SHARE,
+            l.slide.rms / f,
+            l.slide.max / f,
+        );
+    }
 }
 
 /// The level-of-detail ladder's rungs as measured at convert time: per

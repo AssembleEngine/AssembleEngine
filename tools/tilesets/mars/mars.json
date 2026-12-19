@@ -15,7 +15,8 @@
     {"name": "rock", "ground": 2, "cliff": 2},
     {"name": "broken rock", "ground": 3, "cliff": 2},
     {"name": "road", "ground": 6, "cliff": 5},
-    {"name": "verge", "ground": 0, "cliff": 5}
+    {"name": "verge", "ground": 0, "cliff": 5},
+    {"name": "meadow", "ground": 7, "cliff": 2}
   ],
   "layers": [
     {
@@ -83,6 +84,14 @@
       "tile_size": 12.0,
       "normal_strength": 1.0,
       "roughness": 0.82,
+      "anti_tiling": 1.0
+    },
+    {
+      "name": "meadow",
+      "source": "meadow",
+      "tile_size": 18.0,
+      "normal_strength": 1.2,
+      "detail": 1.0,
       "anti_tiling": 1.0
     }
   ]
