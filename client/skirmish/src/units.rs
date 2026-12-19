@@ -1103,9 +1103,9 @@ impl Units {
                 .unwrap_or([0.0; 4]),
             decor: [
                 self.shape.capacity + self.props.props,
+                self.props.flat as u32,
+                (self.props.flat >> 32) as u32,
                 crate::vision::choice() as u32,
-                0,
-                0,
             ],
         };
         up.write(self.frame, 0, bytes_of(&ubo));

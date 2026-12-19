@@ -23,7 +23,7 @@
 #define VISION_GRID u.vision
 #define VISION_BUFFER AE_BUF(25)
 #define VISION_FIELD sampler2D(ae_images[AE_IMAGE(10)], ae_samplers[AE_SAMPLER(1)])
-#define FOG_LOOK int(u.decor.y)
+#define FOG_LOOK int(u.decor.w)
 #include "vision.glsl"
 // A prop: part of the land, so the fog of war dims it as the ground (a unit
 // out of sight has no row).

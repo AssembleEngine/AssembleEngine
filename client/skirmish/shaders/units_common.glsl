@@ -70,7 +70,7 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame
     uvec4 cloudMap;      // their noise's and sampler's indices, the wind's offset (float bits)
     uvec4 sky;           // the sky's map, its sampler, its diffuse light, 1 = reflected (sky_map.glsl)
     vec4 vision;         // the vision grid (vision.glsl), w 0: everything is seen
-    uvec4 decor;         // x: the decor's first row (isDecor); y: the fog of war's look (vision.glsl)
+    uvec4 decor;         // x: the decor's first row (isDecor); y, z: the classes that cast no shadow, a bit each (castsNone); w: the fog of war's look (vision.glsl)
 // The mirror frame (src/water/reflect.rs) and the camera's inverse
 // view-projection: written whenever the scene has water (the cull reads
 // them only while it fills the reflection's lists).
@@ -186,6 +186,8 @@ bool selectedRow(uint i) {
 // smallest size on the screen, and every observer sees them.
 bool isStill(uint i) { return i >= u.counts.y; }
 bool isDecor(uint i) { return i >= u.decor.x; }
+// A class so low that the shadow map loses it (src/props.rs, FLAT).
+bool castsNone(uint cls) { return (u.decor[1u + (cls >> 5u)] >> (cls & 31u) & 1u) != 0u; }
 float groundAt(vec2 p) {
     vec2 uv = (p / u.map.x + 0.5) * u.map.yz;
     return textureLod(heightTex, uv, 0.0).r * u.height.x + u.height.y;

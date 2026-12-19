@@ -329,7 +329,8 @@ class Cards:
             low, high = (mid, high) if self.covers(atlas, n, mid, grid) < wanted else (low, mid)
         return high
 
-    def into(self, mesh, atlas, n, scale, normal, shade, flat=False):
+    def into(self, mesh, atlas, n, scale, normal, shade, flat=False, root=1.0):
+        """`root`: how light a card is at its start, 1 at its end."""
         corners, uv = self.corners(atlas, n, scale)
         p = corners.reshape(-1, 3)
         if flat:                                   # two triangles, no fold
@@ -338,6 +339,7 @@ class Cards:
         else:
             one, m = np.array([0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4]), 6
         c = np.ones((len(p), 4)); c[:, :3] *= np.repeat(shade[:n], m)[:, None]
+        c[np.arange(len(p)) % m < m // 2, :3] *= root
         mesh.add(p, normal(p), uv.reshape(-1, 2), c, one[None] + m * np.arange(n)[:, None])
 
 
@@ -511,7 +513,7 @@ def tufts(rng, spec, pictures):
         m = Mesh(); k = max(3, round(share * n))
         scale = 1.0 if share == 1 else cards.scale_of(atlas, k, max(spread, 1.0) / 40)
         lift = spec.get("up", 1.6)
-        cards.into(m, atlas, k, scale, lambda p: unit(unit(p * [1, 0.3, 1]) * 0.5 + lift * UP), shade, flat=True)
+        cards.into(m, atlas, k, scale, lambda p: unit(unit(p * [1, 0.3, 1]) * 0.5 + lift * UP), shade, flat=True, root=spec.get("root", 1.0))
         levels.append((error, None, m, scale))
     return atlas, levels
 

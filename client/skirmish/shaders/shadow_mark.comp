@@ -66,8 +66,10 @@ void main() {
 
     ShadowCaster current = ShadowCaster(vec4(0.0), vec4(0.0), vec4(0.0), uvec4(0u));
     if (row < casterCount && eligible(row)) current = currentCaster(row);
-    // Decor too small to see.
-    if (current.positionSize.w <= 0.0) current.state = uvec4(0u);
+    // Decor too small to see, or too low to cast.
+    if (current.positionSize.w <= 0.0 || (current.state.x != 0u && castsNone(current.state.x - 1u))) {
+        current.state = uvec4(0u);
+    }
 
     bool changed = true;
     if (row < oldRows) {

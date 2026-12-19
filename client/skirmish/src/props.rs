@@ -22,6 +22,12 @@ pub const DECOR: &str = "decor.json";
 /// Bytes of a row after the units' columns.
 pub const ROW_BYTES: u64 = 32;
 const VERSION: u32 = 1;
+/// Decor that casts no shadow. It is lower than the shadow lookup's offset
+/// (2.5 texels, `unitShadowAt`) as soon as the camera is a little way off,
+/// and the texels double at once, so its shadow went out in one step while
+/// the camera zoomed. Its models are painted dark toward the ground instead
+/// (`tools/props/plants.py`, `root`).
+const FLAT: [&str; 2] = ["grass", "dry_grass"];
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,6 +47,8 @@ pub struct Props {
     pub rows: Vec<[f32; 8]>,
     /// How many of them are props.
     pub props: u32,
+    /// The classes that cast no shadow ([`FLAT`]), a bit each.
+    pub flat: u64,
 }
 
 impl Props {
@@ -61,8 +69,11 @@ impl Props {
             let Some(bytes) = ae_render_sdk::content::read(file) else {
                 continue;
             };
-            let (rows, of) = Self::parse(&bytes, first + kinds).expect(file);
-            kinds += of;
+            let (rows, names) = Self::parse(&bytes, first + kinds).expect(file);
+            if file == DECOR {
+                all.flat = flat(&names, first + kinds);
+            }
+            kinds += names.len() as u32;
             assert!(kinds <= still, "{file} is not the engine's");
             all.rows.extend(rows);
             if file == PROPS {
@@ -72,9 +83,9 @@ impl Props {
         all
     }
 
-    /// The rows of `bytes`, kind k drawn as class `first` + k, and how many
-    /// kinds there are.
-    fn parse(bytes: &[u8], first: u32) -> Result<(Vec<[f32; 8]>, u32), String> {
+    /// The rows of `bytes`, kind k drawn as class `first` + k, and the
+    /// kinds' names.
+    fn parse(bytes: &[u8], first: u32) -> Result<(Vec<[f32; 8]>, Vec<String>), String> {
         let file: File = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
         if file.version != VERSION {
             return Err(format!("version {} (this module reads {VERSION})", file.version));
@@ -90,8 +101,15 @@ impl Props {
                 Ok([x, z, radius, sink, sin, cos, lean, (first + kind) as f32])
             })
             .collect::<Result<_, _>>()?;
-        Ok((rows, file.kinds.len() as u32))
+        Ok((rows, file.kinds))
     }
+}
+
+/// The bits of `kinds` ([`Props::flat`]), kind k being class `first` + k.
+fn flat(kinds: &[String], first: u32) -> u64 {
+    (kinds.iter().zip(first..))
+        .filter(|(kind, _)| FLAT.contains(&kind.as_str()))
+        .fold(0, |bits, (_, class)| bits | 1 << class)
 }
 
 #[cfg(test)]
@@ -120,6 +138,15 @@ mod tests {
     fn a_kind_the_file_does_not_name_is_refused() {
         let file = br#"{"version": 1, "kinds": ["a"], "props": [[1, 0, 0, 0, 1, 0, 0]]}"#;
         assert!(Props::parse(file, 0).is_err());
+    }
+
+    #[test]
+    fn low_grass_casts_no_shadow() {
+        let kinds = ["stone_a", "grass", "dry_bush", "dry_grass"].map(String::from);
+        assert_eq!(flat(&kinds, 30), 1 << 31 | 1 << 33);
+        let decor = include_bytes!("../../../games/skirmish/maps/mesas/decor.json");
+        let names = Props::parse(decor, 0).unwrap().1;
+        assert!(FLAT.iter().all(|f| names.iter().any(|n| n == f)), "{names:?}");
     }
 
     /// The committed map's files read.
