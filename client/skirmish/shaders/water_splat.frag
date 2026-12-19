@@ -1,7 +1,7 @@
 #version 460
-// The raw displacement: a wave particle's bump (RA3 writes the same
-// amplitude everywhere; the blur turns the scalar bump into a wave train),
-// or a blast's splash stamp.
+// The raw displacement: a wave particle's bump, which the wave filter
+// (water_blur.comp) smooths with its neighbours into a crest, or a blast's
+// splash stamp.
 #include "water_splat.glsl"
 
 // The prototype's splash flip-book (makeSplashFlipbook), evaluated: a

@@ -4,8 +4,8 @@
 //! `makeAnimatedNormalMap`, `makeFoamTexture`):
 //!
 //! * the static map: a tileable value-noise fBm, its normal in rgb and its
-//!   height in alpha (RA3's `StaticDisplacementTexture`). The wave blur adds
-//!   two scrolling copies of the height to the displacement; the surface
+//!   height in alpha. The wave filter adds two trains of the height to the
+//!   displacement, the wind's chop; the surface
 //!   reads its normals for the fine ripples and the churned water's facets;
 //! * the wind ripples: a loop of [`RIPPLE_FRAMES`] frames, [`RIPPLE_LOOP`]
 //!   seconds long, of travelling waves with whole cycles per tile and per
@@ -33,7 +33,8 @@ pub const RIPPLE_LOOP: f32 = 12.0;
 /// The foam texture's side.
 pub const FOAM_SIZE: u32 = 512;
 pub(crate) const FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
-/// Metres per ripple tile: one over the surface's octave scale.
+/// Metres per ripple tile, for the waves' speeds: one over the surface's
+/// `OCTAVE_SCALE`, and its wider near tile.
 const RIPPLE_TILE: f32 = 1.0 / 0.021;
 
 fn hash(mut x: u32) -> u32 {

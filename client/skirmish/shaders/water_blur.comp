@@ -1,13 +1,11 @@
 #version 460
-// The camera patch's wave filter (the prototype's blur.comp, RA3's
-// OceanDisplacement.fx BlurU/BlurV): the particles' raw displacement plus
-// RA3's static displacement, blurred by the 21-tap raised cosine along U,
-// then along V, in shared memory for a 32 x 32 block. RA3's transversal
-// bell shapes the height; its longitudinal (choppy, horizontal) term is not
-// ported -- the surface is displaced vertically only. The slopes come from
-// the same pass: the blur's derivative taps (the bell's exact derivative)
-// give the gradient of the blurred field. Then RA3's soft limit, metres,
-// and the analytic swell, limited by the depth (water_swell.glsl).
+// The camera patch's wave filter: the particles' raw bumps plus the wind's
+// chop, smoothed along U, then along V, in shared memory for a 32 x 32 block.
+// The bell is a biweight, (1 - (k / R)^2)^2, which reaches zero smoothly at R
+// texels; its weights sum to one, so a swelling wider than the bell keeps its
+// height. The slopes come from the same pass, through the bell's derivative,
+// so they are the smoothed field's own. Then a soft limit, metres, and the
+// analytic swell, limited by the depth (water_swell.glsl).
 //
 // Writes water.waves: (d height / dx, d height / dz, height (m), 0).
 // Push: image 0 the raw splat, 7 the static map, 8 the ground height;
@@ -21,23 +19,30 @@
 layout(local_size_x = 16, local_size_y = 16) in;
 layout(rgba16f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform writeonly image2D outWaves[];
 
-const int APRON = 9;                // the end taps of the 21 weigh zero
+const int APRON = 9;                // R is 10: the taps at R weigh zero
 const int TILE = 32;
 const int SPAN = TILE + 2 * APRON;
 const int SRC_STRIDE = SPAN + 1;    // odd strides: no bank conflicts across rows
 const int MID_STRIDE = TILE + 1;
-const float TRANS[19] = float[](0.024471742, 0.095491503, 0.206107374, 0.345491503, 0.500000000, 0.654508497, 0.793892626, 0.904508497, 0.975528258, 1.000000000, 0.975528258, 0.904508497, 0.793892626, 0.654508497, 0.500000000, 0.345491503, 0.206107374, 0.095491503, 0.024471742);
-// d/dx of the blurred field per texel: minus the bell's derivative.
-const float DERIV[19] = float[](-0.048540276, -0.092329092, -0.127080092, -0.149391608, -0.157079633, -0.149391608, -0.127080092, -0.092329092, -0.048540276, 0.000000000, 0.048540276, 0.092329092, 0.127080092, 0.149391608, 0.157079633, 0.149391608, 0.127080092, 0.092329092, 0.048540276);
-const float NORM = 1.0 / 21.0;
-// Metres per raw unit (the prototype's kHeightScale), and RA3's soft limit
-// (linear to the knee, easing into the limit; prototype units).
-const float HEIGHT_SCALE = 8.0;
-const float KNEE = 0.09;
-const float LIMIT = 1.6;
-// The static displacement: tiles per metre and tiles per second.
-const float STATIC_SCALE = 1.0 / 38.0;
-const float STATIC_SPEED = 0.02;
+// (1 - (k / 10)^2)^2 over its sum, k from -9 to 9.
+const float BELL[19] = float[](0.0033844, 0.0121501, 0.0243845, 0.0384002, 0.0527347, 0.0661504, 0.0776349, 0.0864005, 0.0918849, 0.0937506, 0.0918849, 0.0864005, 0.0776349, 0.0661504, 0.0527347, 0.0384002, 0.0243845, 0.0121501, 0.0033844);
+// Its slope, k (1 - (k / 10)^2), scaled to give a ramp of 1 a texel as 1.
+const float BELL_SLOPE[19] = float[](-0.0064935, -0.0109364, -0.0135566, -0.0145819, -0.0142401, -0.0127592, -0.0103668, -0.0072910, -0.0037594, 0.0000000, 0.0037594, 0.0072910, 0.0103668, 0.0127592, 0.0142401, 0.0145819, 0.0135566, 0.0109364, 0.0064935);
+// Metres per raw unit (wave_sources.rs HEIGHT_SCALE), and the soft limit in
+// raw units: linear to the knee, easing into the limit.
+const float HEIGHT_SCALE = 2.0;
+const float KNEE = 0.36;
+const float LIMIT = 6.4;
+// The wind's chop: two trains of the static map's height, of different
+// lengths, each running with the swell but some way off its heading.
+const int CHOP_TRAINS = 2;
+const float CHOP_TILE[CHOP_TRAINS] = float[](47.0, 29.0);   // metres
+const float CHOP_TURN[CHOP_TRAINS] = float[](0.38, -0.61);  // radians
+const float CHOP_HEIGHT[CHOP_TRAINS] = float[](0.19, 0.135); // raw units, trough to crest
+// A quarter of the deep-water speed of the map's broadest features, a fifth
+// of a tile long: the map keeps its shape as it runs, and at the full speed it
+// slides by as a sheet.
+const float CHOP_PACE = 0.25;
 
 shared float src[SPAN * SRC_STRIDE];
 shared vec2 mid[SPAN * MID_STRIDE];  // along U: (bell, derivative)
@@ -48,19 +53,20 @@ Swell swell() {
     return Swell(vec2(param(2), param(3)), param(4), param(5));
 }
 
-// OceanDisplacement.fx PS_StaticDisplacement: two copies of the static
-// map's height, rotated +-75 degrees and scrolling along x, at the mip a
-// fragment over the patch would pick.
-float staticDisplacement(vec2 world, float texel) {
-    vec2 tc = world * STATIC_SCALE;
-    float c = cos(radians(75.0)), s = sin(radians(75.0));
-    mat2 rot = mat2(c, -s, s, c);
-    vec2 drift = vec2(param(6) * STATIC_SPEED, 0.0);
-    vec2 diverge = rot * tc + drift, divergeInv = transpose(rot) * tc + drift;
-    float lod = log2(max(texel * STATIC_SCALE * float(textureSize(AE_S2D(7, 2), 0).x), 1e-6));
-    float d = textureLod(AE_S2D(7, 2), diverge, lod).a * 2.0 - 1.0;
-    d += textureLod(AE_S2D(7, 2), divergeInv, lod).a * 2.0 - 1.0;
-    return d * 0.09 * param(5);
+// The chop's height at `world`, read at the mip of a patch's texel.
+float windChop(vec2 world, float texel) {
+    vec2 run = -vec2(param(2), param(3)); // the way the swell's crests travel
+    float mapSize = float(textureSize(AE_S2D(7, 2), 0).x);
+    float height = 0.0;
+    for (int i = 0; i < CHOP_TRAINS; ++i) {
+        float c = cos(CHOP_TURN[i]), s = sin(CHOP_TURN[i]);
+        vec2 heading = vec2(c * run.x - s * run.y, s * run.x + c * run.y);
+        float speed = CHOP_PACE * sqrt(9.81 * 0.2 * CHOP_TILE[i] / 6.2831853);
+        vec2 at = vec2(dot(world, heading) - speed * param(6), dot(world, vec2(-heading.y, heading.x)));
+        float lod = max(log2(texel * mapSize / CHOP_TILE[i]), 0.0);
+        height += CHOP_HEIGHT[i] * (textureLod(AE_S2D(7, 2), at / CHOP_TILE[i], lod).a - 0.5);
+    }
+    return height * param(5);
 }
 
 float groundAt(vec2 world) {
@@ -77,16 +83,16 @@ void main() {
         ivec2 c = ivec2(i % SPAN, i / SPAN);
         ivec2 t = clamp(origin + c, ivec2(0), size - 1);
         vec2 world = patchOrigin() + (vec2(t) + 0.5) * texel;
-        src[c.y * SRC_STRIDE + c.x] = texelFetch(AE_S2D(0, 1), t, 0).r + staticDisplacement(world, texel);
+        src[c.y * SRC_STRIDE + c.x] = texelFetch(AE_S2D(0, 1), t, 0).r + windChop(world, texel);
     }
     barrier();
     for (int i = lid; i < SPAN * TILE; i += 256) {
         int x = i % TILE, y = i / TILE;
         vec2 acc = vec2(0.0);
         for (int k = 0; k < 2 * APRON + 1; ++k) {
-            acc += src[y * SRC_STRIDE + x + k] * vec2(TRANS[k], DERIV[k]);
+            acc += src[y * SRC_STRIDE + x + k] * vec2(BELL[k], BELL_SLOPE[k]);
         }
-        mid[y * MID_STRIDE + x] = acc * NORM;
+        mid[y * MID_STRIDE + x] = acc;
     }
     barrier();
     Swell s = swell();
@@ -96,11 +102,10 @@ void main() {
         vec3 acc = vec3(0.0); // height, d/dx, d/dz (raw units per texel)
         for (int k = 0; k < 2 * APRON + 1; ++k) {
             vec2 m = mid[(y + k) * MID_STRIDE + x];
-            acc += vec3(m.x * TRANS[k], m.y * TRANS[k], m.x * DERIV[k]);
+            acc += vec3(m.x * BELL[k], m.y * BELL[k], m.x * BELL_SLOPE[k]);
         }
-        acc *= NORM;
-        // RA3's limit with a soft knee: a hard clamp turns an overloaded
-        // area into a plateau with a cliff around it.
+        // A soft knee: a hard clamp turns an overloaded area into a plateau
+        // with a cliff around it.
         float a = abs(acc.x);
         float t = tanh((a - KNEE) / (LIMIT - KNEE));
         float height = a > KNEE ? sign(acc.x) * (KNEE + (LIMIT - KNEE) * t) : acc.x;
@@ -109,7 +114,7 @@ void main() {
         vec2 world = patchOrigin() + (vec2(dest) + 0.5) * texel;
         // Signed: above the rest level the allowance runs out, so the swell
         // washes up the beach only as far as it could; the simulated waves
-        // (the static displacement, wakes, rings) die out where the water
+        // (the chop, wakes, rings) die out where the water
         // ends.
         float seabed = level - groundAt(world);
         float wet = smoothstep(-0.2, 0.6, seabed);

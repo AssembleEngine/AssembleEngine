@@ -1,13 +1,13 @@
 #ifndef AE_WATER_OCEAN
 #define AE_WATER_OCEAN
-// The full tier's surface detail, ported from the prototype's ocean.frag
-// (RA3's Ocean.fx PS_ULTRAHIGH as rebuilt in ~/RedAlert-graphics):
+// The full tier's surface detail, after the look of Red Alert 3's ocean:
 //
-// * the wave normal: the camera patch's waves (wakes, rings, the static
-//   displacement and the swell, water_blur.comp) blended into the analytic
-//   swell's gradient beyond the patch;
-// * the detail octaves: two +-55 degree copies of a looping animation of
-//   wind ripples (after 0 A.D.), flattened in the lee and the shallows;
+// * the wave normal: the camera patch's waves (wakes, rings, the wind's chop
+//   and the swell, water_blur.comp) blended into the analytic swell's
+//   gradient beyond the patch;
+// * the wind ripples: two copies of a looping animation (after 0 A.D.'s), of
+//   different sizes, running on headings either side of the swell's,
+//   flattened in the lee and the shallows;
 // * churned water (wakes, blasts, surf) drawn with normals, not a foam
 //   colour: octaves of the static map at metre scales, each rotated and
 //   drifting its own way, the finer pushed around by the coarser so the
@@ -32,19 +32,41 @@ Swell surfaceSwell() {
     return Swell(uintBitsToFloat(ae.words.xy), uintBitsToFloat(ae.words.z), uintBitsToFloat(ae.words.w));
 }
 
-// The ripple loop's length (detail.rs RIPPLE_LOOP) and the octaves' scale.
+// The ripple loop's length (detail.rs RIPPLE_LOOP) and its tiles a metre where
+// it is read untiled.
 const float RIPPLE_LOOP = 12.0;
 const float OCTAVE_SCALE = 0.021;
+// The two copies of the loop over the near water: their tiles (metres) and how
+// far off the swell's heading each runs (radians). The tiles share no short
+// multiple, so the pair repeats far less often than either.
+const float RIPPLE_TILE[2] = float[](47.6, 33.1);
+const float RIPPLE_TURN[2] = float[](0.31, -0.52);
+// How far each layer's slope tilts the shaded normal. The simulated waves are
+// steepened so that wakes and rings read from above, and the ripples calmed so
+// that they do not drown them.
+const float SWELL_TILT = 0.56;
+const float WAVE_TILT = 1.24;
+const float CHURN_TILT = 1.35;
+const float RIPPLE_TILT = 0.225;
 // Metres a pixel over which they go over to an untiled copy.
 const vec2 RIPPLE_UNTILED = vec2(0.3, 0.5);
 
-vec3 animatedNormal(vec2 uv, float t) {
+// The wind ripples' tilt (minus their slope) at p: the loop's waves run along
+// its x axis, so each copy is laid with that axis on its own heading near `run`
+// (the way the swell travels), and its tilt is turned back to the world.
+vec2 windRipples(vec2 p, vec2 run, float t) {
     float frames = float(textureSize(rippleTex, 0).z);
-    float f = fract(t / RIPPLE_LOOP) * frames;
-    float f0 = floor(f);
-    vec3 a = texture(rippleTex, vec3(uv, f0)).xyz;
-    vec3 b = texture(rippleTex, vec3(uv, mod(f0 + 1.0, frames))).xyz;
-    return mix(a, b, f - f0) * 2.0 - 1.0;
+    float at = fract(t / RIPPLE_LOOP) * frames, frame = floor(at);
+    vec2 tilt = vec2(0.0);
+    for (int i = 0; i < 2; ++i) {
+        float c = cos(RIPPLE_TURN[i]), s = sin(RIPPLE_TURN[i]);
+        vec2 along = vec2(c * run.x - s * run.y, s * run.x + c * run.y), across = vec2(-along.y, along.x);
+        vec2 uv = vec2(dot(p, along), dot(p, across)) / RIPPLE_TILE[i];
+        vec2 n = mix(texture(rippleTex, vec3(uv, frame)).xy, texture(rippleTex, vec3(uv, mod(frame + 1.0, frames))).xy,
+                     at - frame) * 2.0 - 1.0;
+        tilt += n.x * along + n.y * across;
+    }
+    return tilt;
 }
 
 // A texture without its tiling (Heitz and Neyret's stochastic tiling): a
@@ -95,20 +117,19 @@ vec2 untiledNormal(vec2 uv, float lod) {
     return n;
 }
 
-// The ripple loop, untiled.
-vec3 untiledRipples(vec2 uv, vec2 dx, vec2 dy, float t) {
+// The ripple loop's tilt, untiled.
+vec2 untiledRipples(vec2 uv, vec2 dx, vec2 dy, float t) {
     float frames = float(textureSize(rippleTex, 0).z);
     float f = fract(t / RIPPLE_LOOP) * frames;
     float f0 = floor(f), f1 = mod(f0 + 1.0, frames);
     Untiled m = untile(uv);
-    vec3 n = vec3(0.0);
+    vec2 n = vec2(0.0);
     for (int k = 0; k < 3; ++k) {
         vec2 at = m.rot[k] * uv + m.offset[k], ax = m.rot[k] * dx, ay = m.rot[k] * dy;
-        vec3 nk = mix(textureGrad(rippleTex, vec3(at, f0), ax, ay).xyz, textureGrad(rippleTex, vec3(at, f1), ax, ay).xyz,
+        vec2 nk = mix(textureGrad(rippleTex, vec3(at, f0), ax, ay).xy, textureGrad(rippleTex, vec3(at, f1), ax, ay).xy,
                       f - f0) * 2.0 - 1.0;
-        n += vec3(m.w[k] * (transpose(m.rot[k]) * nk.xy), m.w[k] * nk.z);
+        n += m.w[k] * (transpose(m.rot[k]) * nk);
     }
-    n.z /= m.w.x + m.w.y + m.w.z;
     return n;
 }
 
@@ -282,7 +303,7 @@ vec2 swellShadeGrad(Swell s, vec2 p, float t, float pix, out float lost) {
 struct Ocean {
     vec3 N;        // world normal
     float rough;   // 0..1: unresolved and churned detail widening the highlight
-    vec2 detail;   // the ripple octaves' slope (breaks up the reflection)
+    vec2 ripples;  // the wind ripples' tilt (breaks up the reflection)
     vec2 churnN;   // the churn's and fine ripples' slope
     float churn;   // 0..1
     float bubbles; // 0..1: the young churn's bubbles, lightening its facets
@@ -302,9 +323,6 @@ Ocean oceanSurface(vec3 P, float t, float water, float waveWeight) {
     float shore = swellShoreFactor(sw, seabed);
     float swellH = swellHeight(sw, P.xz, t, swellGrad) * shore;
     swellGrad *= shore;
-    // The prototype's normal takes the simulated waves' slope about 2.2
-    // times (RA3's nDisp: 30 per raw unit per texel) and the swell's as it
-    // is: wakes and rings read from above.
     vec2 dpx = dFdx(P.xz), dpy = dFdy(P.xz);
     float pix = max(length(abs(dpx) + abs(dpy)), 1e-4);
     float swellLost;
@@ -312,25 +330,21 @@ Ocean oceanSurface(vec3 P, float t, float water, float waveWeight) {
     swellLost *= shore * shore;
     // The patch's waves include the whole swell: it comes off them as it
     // is, and goes back on as shaded.
-    vec2 slope = swellShade + (wave.xy - swellGrad) * (patchMix * waveWeight * 2.2);
+    vec2 slope = SWELL_TILT * swellShade + (WAVE_TILT * patchMix * waveWeight) * (wave.xy - swellGrad);
     // The wind ripples flatten in the lee of land and in the shallows.
     float wind = smoothstep(0.5, 6.0, still);
 
-    float ca = cos(radians(55.0)), sa = sin(radians(55.0));
-    mat2 rot = mat2(ca, -sa, sa, ca);
-    vec2 nUV = P.xz * OCTAVE_SCALE;
     // From afar the loop's tile repeats across the view, a woven pattern.
     float far = smoothstep(RIPPLE_UNTILED.x, RIPPLE_UNTILED.y, pix);
-    vec3 detail = vec3(0.0);
+    vec2 ripples = vec2(0.0);
     if (far < 1.0) {
-        detail = (animatedNormal(rot * nUV, t) + animatedNormal(transpose(rot) * nUV, t)) * (1.0 - far);
+        ripples = windRipples(P.xz, -sw.wind, t) * (1.0 - far);
     }
     if (far > 0.0) {
         // One copy stands for the two: their slopes add as noise does.
-        vec3 n = untiledRipples(nUV, dpx * OCTAVE_SCALE, dpy * OCTAVE_SCALE, t);
-        detail += vec3(n.xy * 1.4142, n.z * 2.0) * far;
+        ripples += untiledRipples(P.xz * OCTAVE_SCALE, dpx * OCTAVE_SCALE, dpy * OCTAVE_SCALE, t) * (1.4142 * far);
     }
-    detail.xy *= mix(0.25, 1.0, wind);
+    ripples *= mix(0.25, 1.0, wind);
 
     // Churn: the particles' (with their mean age) and a little at the edge.
     vec3 churnSample = texture(churnTex, uvPatch).rgb * patchMix;
@@ -349,17 +363,12 @@ Ocean oceanSurface(vec3 P, float t, float water, float waveWeight) {
         // pinpoint glint.
         rough = max(rough, clamp(churn * (0.5 + 0.6 * lost), 0.0, 1.0));
     }
-    // Tangent space (x, z, up), composed as the prototype composes it
-    // (RA3's nDisp): the waves at half and the churn over an up of 0.5,
-    // then + static * 0.2 before normalising (the octaves' two unit
-    // normals add about 0.4 to the up). Normalising between the two, with
-    // an up of 1, left the fine ripples over calm water two thirds of
-    // their slope and the octaves less, and the glitter thinned to the
-    // sun's path.
-    vec3 n = normalize(vec3(-slope * 0.5 + churnN * 1.2, 0.5) + detail * 0.2);
-    o.N = vec3(n.x, n.z, n.y);
+    // Every layer is a height over the same plane, so their slopes add before
+    // the one normalisation: no layer flattens another.
+    vec2 tilt = CHURN_TILT * churnN + RIPPLE_TILT * ripples - slope;
+    o.N = normalize(vec3(tilt.x, 1.0, tilt.y));
     o.rough = rough;
-    o.detail = detail.xy;
+    o.ripples = ripples;
     o.churnN = churnN;
     o.churn = churn;
     // Fresh churn is full of bubbles; they rise out within seconds, and
@@ -369,7 +378,7 @@ Ocean oceanSurface(vec3 P, float t, float water, float waveWeight) {
 
     // Foam: the shore, the simulated waves breaking, whitewater.
     float ca2 = cos(1.1), sa2 = sin(1.1);
-    vec2 nudge = detail.xy * 0.03;
+    vec2 nudge = ripples * 0.03;
     float foamTexel = texture(foamTex, P.xz / 9.0 + vec2(0.011, 0.004) * t + nudge).r
         + texture(foamTex, mat2(ca2, sa2, -sa2, ca2) * P.xz / 14.3 + vec2(-0.006, 0.009) * t - nudge).r;
     float simCrest = max(wave.z - swellH, 0.0) * patchMix;  // metres

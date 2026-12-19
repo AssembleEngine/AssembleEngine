@@ -392,33 +392,40 @@ its constants assume a 640 m island seen from 100-300 m, and several of them had
 for an RTS map (below). Delivery 5 changes the seabed, the underwater pass and the caustic
 web, which the `refract` tier shares; the M7 and `reflect` frames are unchanged.
 
+The prototype was written from EA's published Red Alert 3 shaders, which are under the GPL. On
+2026-12-19 the parts that still followed them (the static displacement, the blur's kernel, the wave
+particles' fade, the ripple octaves with the normal they compose into, and the sheen's weight) were
+replaced by this engine's own, described below. The captures in this file are from before that.
+
 - **Swell** (`water_swell.glsl`): the prototype's three trains, each A((1 + sin)/2)²,
   turned so the first runs with the map's wind, scaled from its 105 m train to the map's
   swell length and from its default sea (0.4 m) to the map's amplitude, and depth-limited
   near the shore. The blur adds it to the patch, where floating hulls ride it; beyond the
   patch the surface takes its gradient.
-- **Static displacement**: two ±75° scrolling copies of a tileable fBm height (RA3's
-  `StaticDisplacement`), added as the blur loads its tile.
+- **Wind chop** (`windChop` in `water_blur.comp`): two trains of a tileable fBm height, on 47 m
+  and 29 m tiles, running 22° and 35° either side of the swell's heading at a quarter of the
+  deep-water speed of their length, added as the filter loads its tile.
 - **Wave particles** (`waves.rs`, `water_splat.*`): spawn records evaluated in closed form
   on the GPU. A hull drops a Kelvin pair at the stern drifting out at 0.354 of its speed,
-  a faster bow pair and a centre trail of propeller wash; the amplitude fades as exp(−age/4). A blast drops a splash stamp (the prototype's crater
+  a faster bow pair and a centre trail of propeller wash; the amplitude falls as
+  1 / (1 + (age/2.8 s)²). A blast drops a splash stamp (the prototype's crater
   flip-book, evaluated: cavity, collapse, jet), three ring waves of 200, 140 and 100
   particles that run out at their wavelength's speed for 15–39 s, and a churned boil whose
   whitewater comes as the thrown water falls back. Records live in a host list of up to
   65,536 (at most about 2,000 per hull at steady state, 537 per blast).
-- **Blur** (`water_blur.comp`): RA3's 21-tap raised cosine along U then V on a 32×32 tile
-  in shared memory; the derivative taps give the slopes from the same pass. RA3's soft
-  limit (linear to 0.09, easing to 1.6 raw units) and 8 m per unit; the patch is clamped
-  to ±4 m (`WAVE_BOUND`). The longitudinal (horizontal chop) term is not ported: the surface
-  moves vertically only, so the other consumers of `water.waves` keep its layout.
-- **Surface** (`water_ocean.glsl`, under `WATER_MESH` in `water.frag`): the waves' slope
-  (2.2 times for the simulated part, as RA3's normal takes it), two ±55° octaves of a 64-frame
-  12 s loop of wind ripples (from 0.3 to 0.5 m a pixel they go over to one copy with stochastic
+- **Filter** (`water_blur.comp`): a biweight bell, (1 − (k/10)²)² over its sum, along U then V
+  on a 32×32 tile in shared memory; its derivative taps give the slopes from the same pass. A
+  soft limit (linear to 0.72 m, easing towards 12.8 m) at 2 m a raw unit; the patch is clamped
+  to ±4 m (`WAVE_BOUND`). The surface moves vertically only.
+- **Surface** (`water_ocean.glsl`, under `WATER_MESH` in `water.frag`): the layers'
+  slopes add before one normalisation, each with its own weight (`*_TILT`): the swell, the
+  simulated waves at 2.2 times the swell's weight, two copies of a 64-frame 12 s loop of wind
+  ripples on 47.6 m and 33.1 m tiles, 18° and 30° either side of the swell's heading (from 0.3 to 0.5 m a pixel they go over to one copy with stochastic
   tiling: the 48 m tile showed as a weave from afar), fine ripples and the churned water's facets from the static map
   with stochastic tiling, growing and easing as the churn ages; churned water lightens where
   its facets face the sun while it is young (its bubbles rise out within seconds). The composition is the prototype's: the sky's luminance through a
-  dark teal (`ENV_COLOR`) weighted by a linear Fresnel floored at 0.1 and by the shadow, plus
-  the planar reflection at 0.3 of twice that, added over the refraction.
+  dark teal (`ENV_COLOR`) weighted by a ramp with the view angle (0.2 overhead, 2 along the
+  water) and by the shadow, plus the planar reflection at 0.3 of that ramp (at most 0.3), added over the refraction.
 - **Foam**: crests at the swell's periods breaking on the shore, each a contour of the shore
   field's travel time, so they run straight in whatever the swell's heading
   (the default graph's waves tier now bakes and samples `water.shore`); the simulated waves

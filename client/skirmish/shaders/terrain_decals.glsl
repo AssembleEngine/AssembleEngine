@@ -117,16 +117,18 @@ vec2 unfold(vec2 c, vec2 d, out vec2 turn) {
     return sum;
 }
 
-// Recoil's black body (shadertoy MslSDl): the colour of a body at `t`
-// kelvin, its brightness rising as t^4 (1 near 2500 K), in gamma space.
+// The colour of a black body at `t` kelvin, its brightness rising as t^4 (1 at
+// 2500 K), as gamma-space values. The colour is our own cubic in 1000 / t,
+// fitted from 1000 to 4500 K (within 0.5% from 1500 K) to Planck's law seen by
+// the CIE 1931 observer (the analytic fit of Wyman, Sloan and Shirley, JCGT
+// 2013) in Rec. 709 at unit luminance (tools/shaders/black_body.py). Cooler
+// bodies keep the colour of 1000 K.
 vec3 blackBody(float t) {
-    float cu = (0.860117757 + 1.54118254e-4 * t + 1.28641212e-7 * t * t) / (1.0 + 8.42420235e-4 * t + 7.08145163e-7 * t * t);
-    float v = (0.317398726 + 4.22806245e-5 * t + 4.20481691e-8 * t * t) / (1.0 - 2.89741816e-5 * t + 1.61456053e-7 * t * t);
-    float x = 3.0 * cu / (2.0 * cu - 8.0 * v + 4.0);
-    float y = 2.0 * v / (2.0 * cu - 8.0 * v + 4.0);
-    vec3 xyz = vec3(x / y, 1.0, (1.0 - x - y) / y);
-    vec3 rgb = xyz * mat3(3.2404542, -1.5371385, -0.4985314, -0.9692660, 1.8760108, 0.0415560, 0.0556434, -0.2040259, 1.0572252);
-    return max(rgb, 0.0) * pow(0.0004 * t, 4.0);
+    float m = 1000.0 / max(t, 1000.0);
+    vec3 colour = vec3(0.505, 1.033, 2.135)
+        + m * (vec3(2.979, 0.062, -9.387) + m * (vec3(3.04, -2.274, 13.575) + m * vec3(-2.245, 1.332, -6.583)));
+    float b = t / 2500.0;
+    return max(colour, 0.0) * (b * b * b * b);
 }
 
 // Gamma 2.2 to linear of Recoil's `2 * decal * ground` (Blend::Modulate),

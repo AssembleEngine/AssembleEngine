@@ -1,26 +1,24 @@
 #version 460
-// The water surface (M7), after RA3's Ocean.fx as rebuilt in
-// ~/RedAlert-graphics (shaders/ocean.frag), cut down to what reads at RTS
-// distances and drawn over the terrain instead of from copies of it:
+// The water surface (M7), after the look of Red Alert 3's ocean, cut down to
+// what reads at RTS distances and drawn over the terrain instead of from
+// copies of it:
 //
-// * RA3 composes refraction + reflection + environment × fresnel. Here the
-//   refraction is what the target already holds: the terrain under the
-//   water is tinted by its depth and lit by caustics (terrain.frag, the
-//   part of RA3's underwater pass that applies), and the surface blends
-//   over it, premultiplied: the sky it reflects weighted by fresnel, plus
+// * The refraction is what the target already holds: the terrain under the
+//   water is tinted by its depth and lit by caustics (terrain.frag), and
+//   the surface blends over it, premultiplied: the sky it reflects plus
 //   the sun's glints (added light). No planar reflection, no refraction
 //   copy, no wave particles: the surface has no geometry of its own to
 //   reflect at these distances, and units are a few pixels across.
 // * The waves are analytic and shade only (the plane is not displaced):
 //   eight trains of sines from 48 m to 0.7 m, each fading out as it nears
 //   the pixel size, its slope then counted as roughness that widens the
-//   sun's highlight (RA3's `rough`), so the glitter neither aliases nor
+//   sun's highlight, so the glitter neither aliases nor
 //   vanishes with distance.
-// * Shore foam (RA3's shoreWaves, by the water's depth instead of a baked
-//   travel time): crests running in to the waterline and a foam line
+// * Shore foam, by the water's depth: crests running in to the waterline
+//   and a foam line
 //   along it, broken up by noise.
 // * The waterline fades over the first half metre of depth, where the
-//   terrain mesh and the plane meet (RA3's soft waterline).
+//   terrain mesh and the plane meet.
 #define GRAPHICS
 #ifdef RICH
 #define UNDERWATER
@@ -162,7 +160,7 @@ void main() {
     vec2 shift = 0.025 * N.xz;
 #ifdef WATER_MESH
     // Churned water breaks the reflection into fragments.
-    shift += ocean.detail * 0.035 + ocean.churnN * 0.03;
+    shift += ocean.ripples * 0.035 + ocean.churnN * 0.03;
 #endif
     // Bounded: the units' mirror cull keeps only what this can reach.
     vec2 uv = clip.xy / clip.w * 0.5 + 0.5 + clamp(shift, -REFLECT_SHIFT, REFLECT_SHIFT);
@@ -196,13 +194,15 @@ void main() {
     // At grazing angles the reflected sky (or a mirrored surface) replaces
     // transmission. Use the same weight for premultiplied RGB and alpha,
     // so the depth tint cannot shine through a near-perfect reflection.
-    float fresnelLinear = max(f, 0.1);
+    // The sheen grows with the angle, from a fifth overhead to twice the
+    // sky's tint along the water.
+    float sheenWeight = 0.2 + 0.9 * f * (1.0 + f);
     const vec3 ENV_COLOR = vec3(0.15, 0.24, 0.24);
     float skyLuminance = dot(sky, wide ? AE_LUMA_2020 : AE_LUMA_709);
     float shade = min(sunAt(P.xz, P.y), units);
-    vec3 sheen = skyLuminance * aeToWorking(ENV_COLOR, wide) * (fresnelLinear * 2.0 * shade);
+    vec3 sheen = skyLuminance * aeToWorking(ENV_COLOR, wide) * (sheenWeight * shade);
 #ifdef REFLECT
-    sheen += planar.rgb / max(u.photometry.x, 1e-6) * (0.3 * min(fresnelLinear * 2.0, 1.0));
+    sheen += planar.rgb / max(u.photometry.x, 1e-6) * (0.3 * min(sheenWeight, 1.0));
 #endif
     // As the camera crosses the waves, the volume takes over. Fade the
     // sky contribution before back-facing facets clamp cosE to zero.

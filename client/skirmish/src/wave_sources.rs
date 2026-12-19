@@ -17,11 +17,12 @@ pub const MAX_SOURCES: usize = 65_536;
 pub const SOURCE_WORDS: usize = 20;
 
 /// The prototype's simulation texel (600 m over 2048 texels): its
-/// amplitudes and blur gains are tuned for it, and the patch matches it at
-/// its closest.
+/// amplitudes are tuned for it, and the patch matches it at its closest.
 const PROTOTYPE_TEXEL: f32 = 600.0 / 2048.0;
 /// Metres per raw unit (`water_blur.comp` HEIGHT_SCALE).
-const HEIGHT_SCALE: f32 = 8.0;
+const HEIGHT_SCALE: f32 = 2.0;
+/// The radius of the filter's bell in texels (`water_blur.comp` BELL).
+const BELL_RADIUS: i32 = 10;
 const G: f32 = 9.81;
 /// Wake particles: amplitude per 0.05 s of emission, life; the churned
 /// centre trail's life.
@@ -66,7 +67,8 @@ pub struct WaveParticle {
     pub foam: f32,
     pub grow: f32,
     pub arc: f32,
-    pub decay: f32,
+    /// The age at which its wave is down to half its height (s).
+    pub half: f32,
     pub spread: f32,
     /// 0 a wave particle, 1 a blast's splash stamp.
     pub kind: f32,
@@ -84,7 +86,7 @@ impl WaveParticle {
             life: WAKE_LIFE,
             amplitude,
             radius,
-            decay: 4.0,
+            half: 2.8,
             spread: 1.0,
             ..Self::default()
         }
@@ -106,7 +108,7 @@ impl WaveParticle {
             self.foam,
             self.grow,
             self.arc,
-            self.decay,
+            self.half,
             self.spread,
             self.kind,
             self.scale,
@@ -128,17 +130,18 @@ fn hash01(i: u32, salt: u32) -> f32 {
     (hash(i.wrapping_mul(2_654_435_761) ^ salt.wrapping_mul(2_246_822_519).wrapping_add(1)) & 0xffff) as f32 / 65535.0
 }
 
-/// Peak of a Gaussian bump (standard deviation `sigma`, metres) after one
-/// pass of RA3's blur (21 taps of a raised cosine, normalised by 21) at the
-/// prototype's texel: a flat field keeps 10/21 of its height per pass.
-fn blur_gain(sigma: f32) -> f32 {
-    (-10..=10)
-        .map(|i| {
-            let x = i as f32 * PROTOTYPE_TEXEL;
-            (-x * x / (2.0 * sigma * sigma)).exp() * 0.5 * ((std::f32::consts::PI * i as f32 / 10.0).cos() + 1.0)
-        })
-        .sum::<f32>()
-        / 21.0
+/// What the wave filter (`water_blur.comp`) leaves of the peak of a ridge with a
+/// Gaussian section (standard deviation `sigma`, metres) at the prototype's
+/// texel: its bell's mean over the section.
+fn filter_gain(sigma: f32) -> f32 {
+    let (mut kept, mut whole) = (0.0, 0.0);
+    for k in 1 - BELL_RADIUS..BELL_RADIUS {
+        let bell = (1.0 - (k as f32 / BELL_RADIUS as f32).powi(2)).powi(2);
+        let across = k as f32 * PROTOTYPE_TEXEL / sigma;
+        kept += bell * (-0.5 * across * across).exp();
+        whole += bell;
+    }
+    kept / whole
 }
 
 /// A ship's wake records for the path it covered in one tick (the
@@ -249,16 +252,15 @@ pub fn blast(at: Vec2, radius: f32, birth: f32, seed: u32, out: &mut Vec<WavePar
     let t = (r / G).sqrt();
     let k = r / BLAST_RADIUS_DEFAULT;
     let phase = hash01(seed, 7) * TAU;
-    let flat_gain = (10.0f32 / 21.0).powi(2);
     // The crater is half as deep as it is wide; the stamp's half size is
     // twice its radius.
     out.push(WaveParticle {
         position: at,
         birth,
         life: 6.0 * t,
-        amplitude: 0.5 * r / HEIGHT_SCALE / flat_gain,
+        amplitude: 0.5 * r / HEIGHT_SCALE,
         radius: 2.0 * r,
-        decay: 1.0,
+        half: 1.0,
         kind: 1.0,
         scale: t,
         ..WaveParticle::default()
@@ -307,10 +309,10 @@ pub fn blast(at: Vec2, radius: f32, birth: f32, seed: u32, out: &mut Vec<WavePar
     for (n, ring) in rings.iter().enumerate().take(ring_count) {
         let speed = (G * 2.8 * ring.b / TAU).sqrt();
         // The summed crest of N bumps on the circle, per unit particle
-        // amplitude, through both blur passes (along the ring it is flat).
+        // amplitude, through the filter across it (along the ring it is flat,
+        // and the filter keeps a flat field).
         let overlap = ring.count as f32 * ring.b * 0.98 / (TAU * ring.r0);
-        let gain = 10.0 / 21.0 * blur_gain(0.395 * ring.b.max(4.0));
-        let amp = ring.height / HEIGHT_SCALE / gain / overlap;
+        let amp = ring.height / HEIGHT_SCALE / filter_gain(0.395 * ring.b.max(4.0)) / overlap;
         let nf = n as f32;
         for i in 0..ring.count {
             let a = TAU * (i as f32 + 0.5) / ring.count as f32;
@@ -332,7 +334,7 @@ pub fn blast(at: Vec2, radius: f32, birth: f32, seed: u32, out: &mut Vec<WavePar
                 foam: ring.foam / overlap,
                 grow: vel.length() / rr,
                 arc: 1.4 * TAU / ring.count as f32,
-                decay: 15.0,
+                half: 10.4,
                 spread: k.min(1.0),
                 ..WaveParticle::default()
             });
@@ -360,7 +362,7 @@ pub fn blast(at: Vec2, radius: f32, birth: f32, seed: u32, out: &mut Vec<WavePar
             radius: ((0.8 + 0.4 * h1) * r).max(0.5),
             churn: 0.35 * 32.0 / count as f32,
             foam: 0.3 * 32.0 / count as f32,
-            decay: 4.0,
+            half: 2.8,
             spread: k.min(1.0),
             ..WaveParticle::default()
         });

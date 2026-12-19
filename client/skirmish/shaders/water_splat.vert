@@ -48,15 +48,15 @@ void main() {
         world = center + c * halfSize;
     } else {
         float radius = p.ampRadiusChurnFoam.y;
-        float grow = p.growArcDecaySpread.x, arc = p.growArcDecaySpread.y;
-        float decay = p.growArcDecaySpread.z, spread = p.growArcDecaySpread.w;
-        // RA3's exponential fade and min(amplitude, 1); a ring's particles
+        float grow = p.growArcHalfSpread.x, arc = p.growArcHalfSpread.y;
+        float aged = age / p.growArcHalfSpread.z, spread = p.growArcHalfSpread.w;
+        // A wave swells up smoothly, holds, then sinks: to half its height at
+        // the record's half age, a fifth at twice that. A ring's particles
         // grow as sqrt(1 + grow age) and widen along the ring as it spreads,
         // their amplitude scaled down to match.
         float halfWidth = max(radius, arc * length(p.posVel.zw) * age);
         float amp = p.ampRadiusChurnFoam.x * sqrt(1.0 + grow * age) * (radius / halfWidth)
-            * exp(-age / decay) * clamp(age / 0.3, 0.0, 1.0);
-        amp = min(amp, 1.0) * lifeFade;
+            * smoothstep(0.0, 0.3, age) / (1.0 + aged * aged) * lifeFade;
         // The churned water calms over ~9 s, or over half its life if that
         // is shorter (a fast hull's trail is a fixed length, so its records
         // live briefly: the trail then thins along its whole length instead
