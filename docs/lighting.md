@@ -72,7 +72,9 @@ in the same frame's bloom and tonemap.
   and the inverse view-projection, reads the vision planes there (the same
   bilinear lookup as `terrain_shading.glsl`) and divides the tap by it, so a
   mostly unexplored frame meters as if it were in sight and the fog stays
-  as dark as at a manual EV. Texels with no geometry (depth 0, reverse-Z)
+  as dark as at a manual EV. The division undoes the dimming because the vision goes on
+  after the distance fog (`applyVision`), which also keeps the look's colours
+  when zoomed out. Texels with no geometry (depth 0, reverse-Z)
   count as in sight.
 - **The glow counts**: the meter also samples the glow (the light sources
   the bloom spreads) and adds it to each tap at the bloom's strength (0.3,

@@ -2718,7 +2718,8 @@ Water (`cargo test -p ae_render --test gpu water -- --ignored`):
   line along the waterline, laid on by drifting noise (RA3's `shoreWaves`, by depth instead of a
   baked travel time). The waterline fades over the first 0.5 m (the mesh and the plane meet there).
   Fog of war and distance fog apply to the surface's share, so the blend gives the fogged mix of
-  surface and ground. Vision lookup, fog and noise moved to `terrain_shading.glsl`, shared with the
+  surface and ground (the distance fog first, the fog of war over it, since 2026-12-19; the other way
+  round, zooming out washed the fog of war away). Vision lookup, fog and noise moved to `terrain_shading.glsl`, shared with the
   terrain.
 - GPU test `water_covers_the_low_ground_only` (flat map, land half 20 m above the water, water half
   20 m under it, an island 35 m high in it, a land unit and a ship; validation on): water added but
