@@ -95,7 +95,7 @@ void main() {
 
     // Levels 1 and 2, in turn: a backed page whose 2x2 pages below are
     // each backed or hold no casters is derived from them
-    // (shadow_derive.comp: their nearest texel to the sun in each 2x2),
+    // (shadow_derive.comp: one texel of each 2x2),
     // not drawn. Its content follows theirs: it is dirty when one of them
     // is, or when it was drawn before (and the other way round).
     const uint LEVEL_TABLE = uint(SHADOW_LEVEL_PAGES * SHADOW_LEVEL_PAGES);
