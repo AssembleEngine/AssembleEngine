@@ -1,6 +1,6 @@
 //! The thread pools the crates share.
 
-use crate::place::{Role, place};
+use crate::place::{Role, place, sized_by_cores};
 use crate::sim_pool::SimPool;
 use crate::topology::{Class, topology};
 use rayon::ThreadPoolBuilder;
@@ -39,11 +39,11 @@ pub fn loading<R: Send>(f: impl FnOnce() -> R + Send) -> R {
 }
 
 /// The sim pool's threads where nothing else says: a fast core each, with
-/// one left for the render thread; 1 to 8. Where the cores are not known,
-/// half the CPUs.
+/// one left for the render thread; 1 to 8. Where the cores do not count
+/// (`sized_by_cores`), half the CPUs.
 pub fn sim_threads() -> usize {
     let t = topology();
-    let n = match cfg!(target_os = "linux") {
+    let n = match sized_by_cores() {
         true => t.cores(Class::Fast).len().saturating_sub(1),
         false => t.cpus.len() / 2,
     };
@@ -52,14 +52,19 @@ pub fn sim_threads() -> usize {
 
 /// Threads for nav's jobs beside a sim pool of `sim_threads`: the efficient
 /// cores when there are any, else the cores the sim and the render thread
-/// leave. `AE_JOB_THREADS` sets another count, for comparing them.
+/// leave (the CPUs, where the cores do not count). `AE_JOB_THREADS` sets
+/// another count, for comparing them.
 pub fn job_threads(sim_threads: usize) -> usize {
     if let Some(n) = std::env::var("AE_JOB_THREADS").ok().and_then(|n| n.parse().ok()) {
         return n;
     }
     let t = topology();
-    match t.cores(Class::Efficient).len() {
-        0 => t.cores(Class::Fast).len().saturating_sub(sim_threads + 1).clamp(2, 4),
+    let (fast, efficient) = match sized_by_cores() {
+        true => (t.cores(Class::Fast).len(), t.cores(Class::Efficient).len()),
+        false => (t.cpus.len(), 0),
+    };
+    match efficient {
+        0 => fast.saturating_sub(sim_threads + 1).clamp(2, 4),
         n => n.clamp(2, 8),
     }
 }

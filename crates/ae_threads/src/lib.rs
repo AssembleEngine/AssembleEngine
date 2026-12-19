@@ -9,6 +9,8 @@ mod place;
 mod pools;
 mod sim_pool;
 mod topology;
+#[cfg(windows)]
+mod windows;
 
 pub use place::{Role, configure, place};
 pub use pools::{job_threads, loading, shared, sim_threads};

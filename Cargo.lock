@@ -472,6 +472,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "rayon",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

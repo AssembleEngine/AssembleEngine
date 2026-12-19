@@ -14,6 +14,11 @@
 //! - `off`: every thread anywhere.
 //!
 //! `AE_PLACE=class,jobs=fast` moves nav's jobs to the fast cores.
+//!
+//! On Windows the default is `off` until placement is measured there;
+//! `AE_PLACE=auto` gives the default above. A placed thread prefers its CPUs
+//! there (CPU sets) and is not held to them. On other systems nothing is
+//! placed.
 
 use crate::topology::{Class, Topology, topology};
 use std::sync::OnceLock;
@@ -57,13 +62,15 @@ struct Config {
 const SPARE: usize = 3;
 
 impl Config {
-    fn parse(text: &str) -> Result<Self, String> {
+    /// `default` is the policy where `text` names none.
+    fn parse(text: &str, default: Policy) -> Result<Self, String> {
         let mut config = Self {
-            policy: Policy::Auto,
+            policy: default,
             jobs: Class::Efficient,
         };
         for word in text.split(',').map(str::trim).filter(|w| !w.is_empty()) {
             match word {
+                "auto" => config.policy = Policy::Auto,
                 "off" => config.policy = Policy::Off,
                 "class" => config.policy = Policy::Class,
                 "cores" => config.policy = Policy::Cores,
@@ -74,6 +81,22 @@ impl Config {
         }
         Ok(config)
     }
+}
+
+/// The process's, from `AE_PLACE`.
+fn config() -> Config {
+    static CONFIG: OnceLock<Config> = OnceLock::new();
+    *CONFIG.get_or_init(|| {
+        let default = if cfg!(windows) { Policy::Off } else { Policy::Auto };
+        let text = std::env::var("AE_PLACE").unwrap_or_default();
+        Config::parse(&text, default).unwrap_or_else(|e| panic!("{e}"))
+    })
+}
+
+/// Whether the pools are sized by the machine's cores. On Windows only where
+/// threads are placed too, so that the default there stays as it was.
+pub(crate) fn sized_by_cores() -> bool {
+    cfg!(target_os = "linux") || (cfg!(windows) && config().policy != Policy::Off)
 }
 
 /// The sim pool's threads under `cores` (0: not configured).
@@ -116,17 +139,12 @@ fn cpus(t: &Topology, config: Config, sim_threads: usize, role: Role) -> Option<
     })
 }
 
-/// Keep the calling thread on the CPUs for `role`. Threads it starts later
-/// inherit them, so a thread that starts others for another purpose calls
-/// this for each. A CPU the system refuses leaves the thread as it was:
+/// Keep the calling thread on the CPUs for `role`. On Linux threads it starts
+/// later inherit them, so a thread that starts others for another purpose
+/// calls this for each. A CPU the system refuses leaves the thread as it was:
 /// placement is never needed for a right result.
 pub fn place(role: Role) {
-    static CONFIG: OnceLock<Config> = OnceLock::new();
-    let config = *CONFIG.get_or_init(|| {
-        let text = std::env::var("AE_PLACE").unwrap_or_default();
-        Config::parse(&text).unwrap_or_else(|e| panic!("{e}"))
-    });
-    if let Some(cpus) = cpus(topology(), config, SIM_THREADS.load(Ordering::Relaxed), role) {
+    if let Some(cpus) = cpus(topology(), config(), SIM_THREADS.load(Ordering::Relaxed), role) {
         set(&cpus);
     }
 }
@@ -159,8 +177,13 @@ fn set(cpus: &[usize]) {
     }
 }
 
-/// Not built yet elsewhere: the scheduler decides.
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+fn set(cpus: &[usize]) {
+    crate::windows::select(cpus);
+}
+
+/// Not built elsewhere: the scheduler decides.
+#[cfg(not(any(target_os = "linux", windows)))]
 fn set(_cpus: &[usize]) {}
 
 #[cfg(test)]
@@ -169,7 +192,7 @@ mod tests {
     use crate::topology::tests::{ryzen, spark};
 
     fn config(text: &str) -> Config {
-        Config::parse(text).unwrap()
+        Config::parse(text, Policy::Auto).unwrap()
     }
 
     #[test]
@@ -186,7 +209,11 @@ mod tests {
         assert_eq!(at("", Role::Anywhere).len(), 20);
         assert_eq!(at("", Role::SimPool { index: 3, size: 8 }).len(), 10);
         assert_eq!(cpus(&t, config("off"), 8, Role::Sim), None);
-        assert!(Config::parse("clas").is_err());
+        assert!(Config::parse("clas", Policy::Auto).is_err());
+        // Where `off` is the default, `auto` asks for the machine's own.
+        let parse = |text| Config::parse(text, Policy::Off).unwrap();
+        assert_eq!(parse("jobs=fast").policy, Policy::Off);
+        assert_eq!(parse("auto"), config(""));
     }
 
     #[test]
