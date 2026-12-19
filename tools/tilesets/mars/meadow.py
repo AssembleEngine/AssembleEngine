@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""The meadow layer of the Mars tileset: grass over the sand layer.
+"""A grass layer of the Mars tileset: grass over the sand layer.
 
-    meadow.py SAND_DIR GRASS_DIR OUT_DIR
+    meadow.py SAND_DIR GRASS_DIR OUT_DIR COVER
 
 The grass of the scan (what is greener than its soil) lies over the map's own sand, and is the high part of
 the layer. The height blend (docs/tilesets.md) then lets sand win where there is sand, so toward the
-meadow's edge the grass thins out on ground that does not change. Writes Diffuse, Displacement, nor_gl and
+meadow's edge the grass thins out on ground that does not change. COVER is the share of the ground in
+grass: the tileset has the meadow at 0.86 and two thinner ones, whose tufts are the cores of the meadow's
+in the same places, for the long way from it to bare sand. Writes Diffuse, Displacement, nor_gl and
 Rough as the scans have them; the colours are final (the layer has no tint).
 """
 import pathlib
@@ -15,11 +17,11 @@ import numpy as np
 from PIL import Image
 
 sand, scan, out = map(pathlib.Path, sys.argv[1:4])
+COVER = float(sys.argv[4])
 out.mkdir(parents=True, exist_ok=True)
 SAND = (0.80, 0.50, 0.42)           # the sand layer's tint (mars.json), sRGB
-GRASS = (0.43, 0.45, 0.20)
+GRASS = np.array([0.43, 0.45, 0.20]) + [0.10, 0.02, 0.04] * np.array((0.86 - COVER) / 0.66)  # drier where it is thin
 STRAW = (0.66, 0.50, 0.29)          # a tuft's thin edge
-COVER = 0.86                        # of the ground
 SIZE = 1024
 
 
@@ -77,4 +79,4 @@ normal = load(sand, "nor_gl") * (1 - w) + load(scan, "nor_gl") * w
 Image.fromarray(np.round(normal * 255).astype(np.uint8)).save(out / "nor_gl.png")
 rough = load(sand, "Rough", "L") * (1 - over) + load(scan, "Rough", "L") * over
 Image.fromarray(np.round(rough * 255).astype(np.uint8)).save(out / "Rough.png")
-print(f"meadow: grass over {100 * (over > 0.5).mean():.0f}% of the sand")
+print(f"{out.name}: grass over {100 * (over > 0.5).mean():.0f}% of the sand")

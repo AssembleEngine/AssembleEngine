@@ -154,7 +154,7 @@ impl Default for WaterLook {
 }
 
 /// Most materials a map has (what the ground's shader blends between).
-pub const MAX_MATERIALS: usize = 8;
+pub const MAX_MATERIALS: usize = 12;
 
 /// `map.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

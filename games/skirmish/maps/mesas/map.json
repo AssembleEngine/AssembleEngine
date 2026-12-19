@@ -9,7 +9,9 @@
     "broken rock",
     "road",
     "verge",
-    "meadow"
+    "meadow",
+    "thin meadow",
+    "tufts"
   ],
   "seed": 7,
   "starts": [
@@ -106,6 +108,30 @@
       "cost": 10,
       "material": "meadow",
       "name": "meadow cliff",
+      "solid": true
+    },
+    {
+      "cost": 10,
+      "material": "thin meadow",
+      "name": "thin meadow",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "material": "thin meadow",
+      "name": "thin meadow cliff",
+      "solid": true
+    },
+    {
+      "cost": 10,
+      "material": "tufts",
+      "name": "tufts",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "material": "tufts",
+      "name": "tufts cliff",
       "solid": true
     }
   ],

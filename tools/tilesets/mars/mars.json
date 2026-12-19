@@ -16,7 +16,9 @@
     {"name": "broken rock", "ground": 3, "cliff": 2},
     {"name": "road", "ground": 6, "cliff": 5},
     {"name": "verge", "ground": 0, "cliff": 5},
-    {"name": "meadow", "ground": 7, "cliff": 2}
+    {"name": "meadow", "ground": 7, "cliff": 2},
+    {"name": "thin meadow", "ground": 8, "cliff": 2},
+    {"name": "tufts", "ground": 9, "cliff": 2}
   ],
   "layers": [
     {
@@ -89,6 +91,22 @@
     {
       "name": "meadow",
       "source": "meadow",
+      "tile_size": 18.0,
+      "normal_strength": 1.2,
+      "detail": 1.0,
+      "anti_tiling": 1.0
+    },
+    {
+      "name": "thin meadow",
+      "source": "thin_meadow",
+      "tile_size": 18.0,
+      "normal_strength": 1.2,
+      "detail": 1.0,
+      "anti_tiling": 1.0
+    },
+    {
+      "name": "tufts",
+      "source": "tufts",
       "tile_size": 18.0,
       "normal_strength": 1.2,
       "detail": 1.0,

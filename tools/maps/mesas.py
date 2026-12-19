@@ -11,7 +11,7 @@ the same map. Each base has flat ground 850 m around it; sand drifted up some
 of the cliffs makes the ramps. Cells steeper than 45 degrees are solid, for every class.
 Ripples, broken rock, stones and meadow are materials of the map's cells (`paint.py` and `scatter.py`
 suggest where); its props (rocks, trees) and its decor (stones, grass, dead wood) are `scatter.py`'s, the same
-on both sides. Green grows at the ponds and at four stretches of the river (`GREEN`).
+on both sides. Green grows along all the water, most at the ponds and at four stretches of the river (`GREEN`).
 
 It refuses to write a map whose bases the heavy units cannot walk between.
 Needs numpy and Pillow; the committed files are seed 7's.
@@ -41,7 +41,7 @@ WATER = 12.0                        # the water's level, metres
 FORD = 2050.0                       # the fords' distance from the causeway, along the river
 DECK = 20.0                         # the causeway's top above the water
 POND = (3300.0, 1500.0)             # side 0's
-GREEN = [(-3150.0, 330.0), (-1080.0, 260.0), (1250.0, 300.0), (3350.0, 360.0)]   # side 0's green banks: where along the river, how far
+GREEN = [(-3150.0, 330.0), (-1080.0, 260.0), (1250.0, 300.0), (3350.0, 360.0)]   # where side 0's river banks are greenest: where along the river, how far
 yy, xx = np.mgrid[0:n, 0:n] * CELL
 def ss(a, b, x):
     t = np.clip((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t)
@@ -160,12 +160,17 @@ free = mine & (near[:-1, :-1] > 300) & (ford[:-1, :-1] > 200) & (np.hypot(u, v)[
 free[0] = free[:, 0] = False
 land = scatter.Land(h, CELL, solid, free, WATER, lambda metres, seed: paint.even(noise_at(metres, 30 + seed)[:-1, :-1]),
                     np.random.default_rng([SEED, 400]))
-MEADOW = 6
-green = [(*POND, 420.0, True)]
+MEADOWS = (6, 7, 8)                 # from thick to thin
+# green grows along all the water; more of it at the ponds and in places along the river
+rich = 0.75 * ss(0.35, 0.75, paint.even(noise_at(700, 90)[:-1, :-1]))
 for along_, reach in GREEN:         # on the river's middle line
     across_ = bend(np.array(along_))
-    green.append(((SIDE + np.sqrt(2) * (across_ + along_)) / 2, (SIDE + np.sqrt(2) * (across_ - along_)) / 2, reach, False))
-land.oases(green, ground, MEADOW)
+    from_ = np.hypot(xx - (SIDE + np.sqrt(2) * (across_ + along_)) / 2, yy - (SIDE + np.sqrt(2) * (across_ - along_)) / 2)[:-1, :-1]
+    rich = np.maximum(rich, 1 - ss(0.4 * reach, 2.2 * reach, from_))
+rich = np.maximum(rich, 1 - ss(450, 1000, pond[:-1, :-1]))
+floor = (pond[:-1, :-1] < 500) & (h[:-1, :-1] < WATER)
+calm = ss(300, 520, near[:-1, :-1]) * ss(200, 380, ford[:-1, :-1]) * ss(420, 640, np.hypot(u, v)[:-1, :-1])
+land.green(rich, floor, calm, ground, MEADOWS)
 land.rocks()
 tops = land.outcrops(ground, paint.BROKEN_ROCK)
 beds = land.dead_wood(ground, paint.STONES, near[:-1, :-1] > 800)
@@ -174,7 +179,7 @@ order = np.add.outer(np.arange(cells), np.arange(cells)) * cells + np.arange(cel
 ground = np.where(order < order[::-1, ::-1], ground, ground[::-1, ::-1])
 kind = np.where((along < 300) & (across < 48), 4, np.where((along < 340) & (across < 80), 5, ground))
 types = 2 * kind + solid
-print("cells of " + ", ".join(f"{k} {100*(ground == i).mean():.1f}%" for i, k in enumerate(("sand", "ripples", "stones", "broken rock", "", "", "meadow")) if k))
+print("cells of " + ", ".join(f"{k} {100*(ground == i).mean():.1f}%" for i, k in enumerate(("sand", "ripples", "stones", "broken rock", "", "", "meadow", "thin meadow", "tufts")) if k))
 Image.fromarray(types.astype(np.uint8)).save(args.out / "types.png")
 def write(name, value):
     (args.out / name).write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
@@ -186,10 +191,10 @@ write("map.json", {
     "starts": [[BASE, BASE], [SIDE - BASE, SIDE - BASE]],
     "tileset": "mars",
     "water_level": round(WATER * 10),
-    "materials": ["sand", "rippled sand", "stony ground", "rock", "broken rock", "road", "verge", "meadow"],
+    "materials": ["sand", "rippled sand", "stony ground", "rock", "broken rock", "road", "verge", "meadow", "thin meadow", "tufts"],
     "types": [
         {"cost": cost, "material": material, "name": material + (" cliff" if solid else ""), "solid": solid}
-        for material, cost in (("sand", 10), ("rippled sand", 10), ("stony ground", 10), ("broken rock", 10), ("road", 8), ("verge", 10), ("meadow", 10))
+        for material, cost in (("sand", 10), ("rippled sand", 10), ("stony ground", 10), ("broken rock", 10), ("road", 8), ("verge", 10), ("meadow", 10), ("thin meadow", 10), ("tufts", 10))
         for solid in (False, True)
     ],
 })
@@ -213,7 +218,7 @@ if args.preview:
     beds = beds | beds[::-1, ::-1]
     tint = {"boulder": (255, 220, 60), "slab": (255, 220, 60), "outcrop": (255, 120, 0), "cliff": (255, 120, 220), "log": (90, 50, 20), "dead": (90, 50, 20),
             "tree": (0, 120, 0), "stone": (200, 170, 120), "branch": (140, 90, 50), "tumbleweed": (255, 255, 255), "dry": (200, 190, 60), "grass": (60, 220, 60)}
-    im[:-2, :-2][np.kron(kind == MEADOW, np.ones((2, 2), bool))] //= 2
+    im[:-2, :-2][np.kron(np.isin(kind, MEADOWS), np.ones((2, 2), bool))] //= 2
     im[:-2, :-2][np.kron(beds, np.ones((2, 2), bool))] = (60, 60, 160)
     for file, kinds in (("decor.json", scatter.DECOR), ("props.json", scatter.PROPS)):
         for k, x, z, *_ in things[file]:

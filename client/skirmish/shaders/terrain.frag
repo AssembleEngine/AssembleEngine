@@ -127,14 +127,14 @@ vec3 hue(float h) {
 #define tileAlbedo AE_S2D_ARRAY(4, 6) // rgb albedo, a height
 #define tileNormal AE_S2D_ARRAY(5, 6) // rg tangent-space normal
 layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform TilesetUBO {
-    uvec4 materials[8]; // per material id of the map: x ground layer, y cliff layer
-    vec4 layers[8];     // x repeats per world unit, y normal strength, z flags (bit 0
+    uvec4 materials[12]; // per material id of the map: x ground layer, y cliff layer
+    vec4 layers[12];    // x repeats per world unit, y normal strength, z flags (bit 0
                         // triplanar, bit 1 directional), w the layer's share
                         // of the anti-tiling degree
-    vec4 means[8];      // per layer: mean albedo (linear) and height
-    vec4 roughness[8];  // per layer: x GGX roughness, y close-up detail, z strata,
+    vec4 means[12];     // per layer: mean albedo (linear) and height
+    vec4 roughness[12]; // per layer: x GGX roughness, y close-up detail, z strata,
                         // w the strata's bands a metre
-    vec4 specular[8];   // per layer: x the speculars' strength
+    vec4 specular[12];   // per layer: x the speculars' strength
     vec4 params;        // x, y cliff slope start/end, z blend depth, w detail tilt
     vec4 warp;          // x boundary warp (cells), y 1 / its feature size (world units),
                         // z macro variation, w 1 / its feature size
@@ -372,9 +372,10 @@ Tap withDetail(Tap t, Tap d, uint layer, vec3 n, float share) {
     return t;
 }
 
-const vec3 LAYER_COLORS[8] = vec3[](
+const vec3 LAYER_COLORS[12] = vec3[](
     vec3(0.10, 0.75, 0.10), vec3(0.05, 0.35, 0.10), vec3(0.95, 0.85, 0.25), vec3(0.55, 0.55, 0.60),
-    vec3(0.15, 0.35, 0.95), vec3(0.90, 0.45, 0.10), vec3(0.45, 0.25, 0.10), vec3(0.95, 0.10, 0.85));
+    vec3(0.15, 0.35, 0.95), vec3(0.90, 0.45, 0.10), vec3(0.45, 0.25, 0.10), vec3(0.95, 0.10, 0.85),
+    vec3(0.10, 0.85, 0.80), vec3(0.95, 0.95, 0.95), vec3(0.50, 0.10, 0.60), vec3(0.95, 0.15, 0.10));
 
 struct Surface { vec3 albedo; vec3 normal; vec3 weights; float roughness; float specular; };
 
@@ -387,30 +388,33 @@ struct Surface { vec3 albedo; vec3 normal; vec3 weights; float roughness; float 
 // grass in its cracks) instead of a smooth line.
 // The materials of the 2x2 cells that meet at `corner`.
 uvec4 materialCells(vec2 corner) {
-    return min(textureGather(materialTex, corner / u.map.xy, 0), uvec4(7u));
+    return min(textureGather(materialTex, corner / u.map.xy, 0), uvec4(11u));
 }
 
-void addShares(uvec4 m, vec2 x, vec2 y, inout vec4 lo, inout vec4 hi) {
+// The shares of the map's materials (at most 12): a column four of them.
+#define ALL_SHARES mat3x4
+void addShares(uvec4 m, vec2 x, vec2 y, inout ALL_SHARES all) {
     // A gather's order: (0, 1), (1, 1), (1, 0), (0, 0).
     vec4 share = x.xyyx * y.yyxx;
     for (int k = 0; k < 4; k++) {
-        lo += share[k] * vec4(equal(uvec4(m[k]), uvec4(0u, 1u, 2u, 3u)));
-        hi += share[k] * vec4(equal(uvec4(m[k]), uvec4(4u, 5u, 6u, 7u)));
+        all[0] += share[k] * vec4(equal(uvec4(m[k]), uvec4(0u, 1u, 2u, 3u)));
+        all[1] += share[k] * vec4(equal(uvec4(m[k]), uvec4(4u, 5u, 6u, 7u)));
+        all[2] += share[k] * vec4(equal(uvec4(m[k]), uvec4(8u, 9u, 10u, 11u)));
     }
 }
 
-// The shares of the map's eight materials around `p` (cells, from a cell's
+// The shares of the map's materials around `p` (cells, from a cell's
 // centre): a cubic B-spline over the 4x4 cells. Blending the nearest four
 // alone prints the cells' staircase on a boundary; this rounds it off.
 // False, with the material in `only`, where the 16 cells share one.
-bool materialShares(vec2 p, out vec4 lo, out vec4 hi, out uint only) {
+bool materialShares(vec2 p, out ALL_SHARES all, out uint only) {
     vec2 c0 = floor(p);
     // Four gathers of 2x2 cells; the sampler clamps at the map's edge. Not
     // an array: shaderc 2023.8 gives a uvec4[4] here a uniform block's
     // stride, which validation rejects.
     uvec4 a = materialCells(c0), b = materialCells(c0 + vec2(2.0, 0.0)),
           c = materialCells(c0 + vec2(0.0, 2.0)), d = materialCells(c0 + 2.0);
-    lo = hi = vec4(0.0);
+    all = ALL_SHARES(0.0);
     only = a.x;
     if (a == uvec4(only) && b == uvec4(only) && c == uvec4(only) && d == uvec4(only)) {
         return false;
@@ -419,25 +423,29 @@ bool materialShares(vec2 p, out vec4 lo, out vec4 hi, out uint only) {
     vec2 w0 = h * h * h / 6.0, w1 = (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0,
          w2 = (4.0 - 6.0 * h * h + 3.0 * h * h * h) / 6.0, w3 = f * f * f / 6.0;
     vec2 x0 = vec2(w0.x, w1.x), x1 = vec2(w2.x, w3.x), y0 = vec2(w0.y, w1.y), y1 = vec2(w2.y, w3.y);
-    addShares(a, x0, y0, lo, hi);
-    addShares(b, x1, y0, lo, hi);
-    addShares(c, x0, y1, lo, hi);
-    addShares(d, x1, y1, lo, hi);
+    addShares(a, x0, y0, all);
+    addShares(b, x1, y0, all);
+    addShares(c, x0, y1, all);
+    addShares(d, x1, y1, all);
     return true;
 }
 
-// Take the largest share out of `lo` and `hi`: its material and its size.
-uint takeShare(inout vec4 lo, inout vec4 hi, out float share) {
-    share = max(max(max(lo.x, lo.y), max(lo.z, lo.w)), max(max(hi.x, hi.y), max(hi.z, hi.w)));
+float most(vec4 v) {
+    return max(max(v.x, v.y), max(v.z, v.w));
+}
+
+float largest(ALL_SHARES all) {
+    return max(max(most(all[0]), most(all[1])), most(all[2]));
+}
+
+// Take the largest share out of `all`: its material and its size.
+uint takeShare(inout ALL_SHARES all, out float share) {
+    share = largest(all);
     uint m = 0u;
-    for (uint i = 0u; i < 4u; i++) {
-        if (hi[i] == share) m = 4u + i;
+    for (uint i = 12u; i-- > 0u;) {
+        if (all[i >> 2][i & 3u] == share) m = i;
     }
-    for (uint i = 0u; i < 4u; i++) {
-        if (lo[i] == share) m = i;
-    }
-    lo *= vec4(notEqual(uvec4(m), uvec4(0u, 1u, 2u, 3u)));
-    hi *= vec4(notEqual(uvec4(m), uvec4(4u, 5u, 6u, 7u)));
+    all[m >> 2][m & 3u] = 0.0;
     return m;
 }
 
@@ -454,15 +462,14 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     float wy = valueNoise(q + vec2(41.7, 7.3)) * 0.65 + valueNoise(q * 2.03 + vec2(3.9, 29.4)) * 0.35;
     vec2 p = cell + (vec2(wx, wy) - 0.5) * 2.0 * tiles.warp.x - 0.5;
     if ((u.cfg.z & FLAG_MATERIALS) != 0u) {
-        vec4 lo, hi;
-        if (materialShares(p, lo, hi, mats[0])) {
+        ALL_SHARES all;
+        if (materialShares(p, all, mats[0])) {
             // The two largest shares, less the third's: where the second and
             // the third change places both are 0, so nothing jumps, and
             // between two materials they are the shares themselves.
-            float third;
-            mats[0] = takeShare(lo, hi, wc[0]);
-            mats[1] = takeShare(lo, hi, wc[1]);
-            third = max(max(max(lo.x, lo.y), max(lo.z, lo.w)), max(max(hi.x, hi.y), max(hi.z, hi.w)));
+            mats[0] = takeShare(all, wc[0]);
+            mats[1] = takeShare(all, wc[1]);
+            float third = largest(all);
             vec2 two = max(vec2(wc[0], wc[1]) - third, vec2(1e-6, 0.0));
             // To the power 1.5 the wide kernel's slope across a boundary is
             // one a cell, as between the nearest cells, so the blend below
@@ -561,7 +568,7 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
         s.albedo += b * mix(taps[i].albedo.rgb, tiles.means[layer[i]].rgb, filtered);
         variance += b * taps[i].variance;
         s.normal += b * taps[i].normal;
-        s.weights += b * LAYER_COLORS[layer[i] & 7u];
+        s.weights += b * LAYER_COLORS[layer[i]];
         s.roughness += b * tiles.roughness[layer[i]].x;
         s.specular += b * tiles.specular[layer[i]].x;
         total += b;

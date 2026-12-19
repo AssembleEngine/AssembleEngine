@@ -5623,6 +5623,8 @@ fn a_map_shows_the_materials_it_names_and_nothing_else() {
         [0.90, 0.45, 0.10],
         [0.45, 0.25, 0.10],
         [0.95, 0.10, 0.85],
+        [0.10, 0.85, 0.80],
+        [0.95, 0.95, 0.95],
     ]
     .map(srgb_bytes);
     assert_eq!(t.layers.len(), colours.len());

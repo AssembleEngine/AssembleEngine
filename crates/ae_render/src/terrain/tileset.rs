@@ -21,9 +21,9 @@
 
 use crate::terrain::noise::{gradient, srgb_decode};
 
-pub const MAX_LAYERS: usize = 8;
+pub const MAX_LAYERS: usize = 12;
 /// Most materials of a map: the ids the uniform table covers.
-pub const MATERIAL_SLOTS: usize = 8;
+pub const MATERIAL_SLOTS: usize = 12;
 
 /// How a layer is projected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,7 +189,7 @@ pub struct TilesetUbo {
     pub anti_tiling: [f32; 4],
 }
 
-pub const TILESET_UBO_BYTES: usize = 688;
+pub const TILESET_UBO_BYTES: usize = 1008;
 const _: () = assert!(size_of::<TilesetUbo>() == TILESET_UBO_BYTES);
 
 /// Finite and above zero (NaN is not).
@@ -642,7 +642,11 @@ mod tests {
         assert_eq!(t.validate(), Ok(()));
         assert_eq!(missing, ["lava"]);
         let ground = t.ubo().materials.map(|m| m[0]);
-        assert_eq!(ground, [1, 0, 2, 1, 1, 1, 1, 1], "past the map's: its first");
+        assert_eq!(
+            ground,
+            [1, 0, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+            "past the map's: its first"
+        );
     }
 
     /// The uniform table: the layers' scale, flags and surface, nothing

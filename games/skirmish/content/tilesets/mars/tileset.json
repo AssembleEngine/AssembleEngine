@@ -57,6 +57,16 @@
       "name": "meadow",
       "ground": 7,
       "cliff": 2
+    },
+    {
+      "name": "thin meadow",
+      "ground": 8,
+      "cliff": 2
+    },
+    {
+      "name": "tufts",
+      "ground": 9,
+      "cliff": 2
     }
   ],
   "layers": [
@@ -225,6 +235,46 @@
         0.1788,
         0.0582,
         0.5587
+      ]
+    },
+    {
+      "name": "thin meadow",
+      "tile_size": 18.0,
+      "normal_strength": 1.2,
+      "roughness": 0.87,
+      "triplanar": false,
+      "directional": false,
+      "detail": 1.0,
+      "strata": [
+        0.0,
+        1.0
+      ],
+      "anti_tiling": 1.0,
+      "mean": [
+        0.3999,
+        0.1932,
+        0.0943,
+        0.3874
+      ]
+    },
+    {
+      "name": "tufts",
+      "tile_size": 18.0,
+      "normal_strength": 1.2,
+      "roughness": 0.83,
+      "triplanar": false,
+      "directional": false,
+      "detail": 1.0,
+      "strata": [
+        0.0,
+        1.0
+      ],
+      "anti_tiling": 1.0,
+      "mean": [
+        0.5177,
+        0.2049,
+        0.1251,
+        0.2419
       ]
     }
   ]

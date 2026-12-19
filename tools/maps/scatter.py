@@ -19,14 +19,19 @@ A thing is a prop when it is in somebody's way and decor when it is not: stones 
 radius, grass, branches, bushes, tumbleweeds.
 """
 import heapq
+import json
+import pathlib
 
 import numpy as np
 
-PROPS = ["boulder_a", "boulder_b", "boulder_c", "outcrop", "slab", "cliff_a", "cliff_b",
+PROPS = ["boulder_a", "boulder_b", "boulder_c", "outcrop", "slab", "cliff",
          "log", "dead_tree_a", "dead_tree_b", "tree_a", "tree_b"]
 DECOR = ["stone_a", "stone_b", "branch", "tumbleweed", "dry_bush", "dry_grass", "grass"]
 BOULDERS = ("boulder_a", "boulder_b", "boulder_c")
 LEAST = 1.5
+# the open scans' rims and faces (tools/props/shells.py)
+SHELLS = {name: {k: np.array(v) for k, v in shell.items()}
+          for name, shell in json.loads((pathlib.Path(__file__).parent / "shells.json").read_text()).items()}
 WIND = np.array([0.8, 0.6])         # the way it blows (x, z)
 
 
@@ -156,6 +161,40 @@ class Land:
         props = kind in PROPS
         (self.props if props else self.decor).append(((PROPS if props else DECOR).index(kind), x, z, turn, radius, sink, lean))
 
+    def ats(self, px, pz):                             # `at`, of arrays
+        n, h = self.n, self.h
+        px, pz = np.clip(px / self.cell, 0, n - 1e-3), np.clip(pz / self.cell, 0, n - 1e-3)
+        i, j = pz.astype(int), px.astype(int)
+        f, g = pz - i, px - j
+        return (h[i, j] * (1 - g) + h[i, j + 1] * g) * (1 - f) + (h[i + 1, j] * (1 - g) + h[i + 1, j + 1] * g) * f
+
+    def fit(self, kind, x, z, turn, radius, *, tries=1, shift=0.0, sway=0.0, least=0.25, deep=0.3):
+        """Puts an open scan where no part of its rim shows: its highest point of the rim is `deep` metres in
+        the ground. Of `tries` places up to `shift` radii into what it faces away from (and half as far out),
+        a radius of 0.6 to 1.1 and a turn within `sway` degrees, the one that shows the most; none when that
+        is under `least` of its face. What keeps others away is then its own place."""
+        rng, shell = self.rng, SHELLS[kind]
+        a = np.radians(turn + rng.uniform(-1, 1, tries) * sway)
+        c = radius * (rng.uniform(0.6, 1.1, tries) if tries > 1 else np.ones(1))
+        into, side = rng.uniform(-0.5 * shift, shift, tries) * radius, rng.uniform(-0.5, 0.5, tries) * shift * radius
+        px = x - np.cos(a) * into + np.sin(a) * side
+        pz = z + np.sin(a) * into + np.cos(a) * side
+
+        def over(points):                              # how far they are over the ground with the origin at height 0
+            qx, qy, qz = (points * 1.0).T[:, None, :] * c[None, :, None]
+            gx = px[:, None] + np.cos(a)[:, None] * qx + np.sin(a)[:, None] * qz
+            gz = pz[:, None] - np.sin(a)[:, None] * qx + np.cos(a)[:, None] * qz
+            return qy - self.ats(gx, gz)
+        y = -deep - over(shell["rim"]).max(1)
+        shown = over(shell["face"]) + y[:, None]
+        part = (shown > 0.3).mean(1) * (shown.max(1) > 1.2)
+        best = int(np.argmax(part * c))
+        if part[best] < least or not self.slot(self.taken, px[best], pz[best], 1.1 * c[best]):
+            return False
+        self.props.append((PROPS.index(kind), px[best], pz[best], np.degrees(a[best]), c[best],
+                           self.at(px[best], pz[best]) - y[best], 0))
+        return True
+
     def plant(self, kind, x, z, radius, apart, lean=0.0, sink=0.03, turn=None):
         """One that grows or lies there, when it may."""
         if not self.of(self.flat, x, z):
@@ -194,21 +233,16 @@ class Land:
         rng, cell = self.rng, self.cell
         high = ss(2, 18, self.wall)
         fall = high * (0.45 + 0.55 * ss(0.15, 0.8, self.noise(220, 1)))     # where more has come down
-        # cliff pieces: on level ground right at the wall (on the wall itself they would hang)
+        # cliff pieces stand out of the wall, their open backs in it; where none fits, a great rock lies at
+        # its foot now and then
         beside, *_ = near(self.solid, self.ground, 1)
-        cy, cx, x, z = self.pick(np.where(self.foot & (beside > 0), 0.6 * fall, 0))
-        way = np.hypot(self.gx[cy, cx], self.gy[cy, cx]) + 1e-6
-        big = rng.random(len(cx)) < 0.45
-        radius = np.where(big, rng.uniform(11, 17, len(cx)), rng.uniform(7, 12, len(cx)))
+        cy, cx, x, z = self.pick(np.where(self.foot & (beside > 0), 0.8 * fall, 0))
+        radius = rng.uniform(9, 17, len(cx))
         for i in range(len(cx)):
-            foot = (cx[i] + 0.5) * cell, (cy[i] + 0.5) * cell
-            # its open back goes into the wall
-            px = foot[0] + self.gx[cy[i], cx[i]] / way[i] * 0.12 * radius[i]
-            pz = foot[1] + self.gy[cy[i], cx[i]] / way[i] * 0.12 * radius[i]
-            if self.slot(self.taken, px, pz, radius[i] * 1.3):
-                # (its height is the foot's: the ground under its middle is the wall's)
-                self.put("cliff_b" if big[i] else "cliff_a", px, pz, self.facing(cy[i], cx[i]) + rng.normal(0, 8), radius[i],
-                         rng.uniform(0.04, 0.12), 0, foot)
+            turn = self.facing(cy[i], cx[i])
+            if not self.fit("cliff", x[i], z[i], turn, radius[i], tries=300, shift=1.6, sway=30) \
+                    and rng.random() < 0.25:
+                self.fit("outcrop", x[i], z[i], turn + 90, rng.uniform(4, 8), tries=20, shift=0.6, sway=40, least=0.45)
         # fallen boulders, then stones among and below them
         away = distance(self.solid, 8)
         for share, low, span in ((0.24 * fall * np.exp(-(away - 1) / 1.1), 1.8, 5.5), (0.06 * fall * np.exp(-(away - 1) / 2.0), 1.6, 3.0)):
@@ -257,8 +291,7 @@ class Land:
             if not self.slot(places, x, z, apart, apart):
                 continue
             size = rng.uniform(6, 10)
-            self.slot(self.taken, x, z, size)
-            self.put("outcrop", x, z, rng.uniform(0, 360), size, 0.2, 1)
+            self.fit("outcrop", x, z, rng.uniform(0, 360), size, tries=40, shift=0.4, sway=180, least=0.4)
             lie = rng.uniform(0, np.pi)                # the bed of rock shows along a line
             for _ in range(rng.integers(5, 9)):
                 d, r = rng.normal(0, 1.7) * size, rng.uniform(LEAST, 0.5 * size)
@@ -298,7 +331,7 @@ class Land:
         rng, cell = self.rng, self.cell
         bed, rain, way = self.washes(clear)
         near_bed = distance(bed, 6)
-        paint[(near_bed < 0.6 + 1.0 * self.noise(110, 16)) & self.flat & (self.noise(60, 4) > 0.06)] = stony
+        paint[(near_bed < 0.6 + 1.0 * self.noise(110, 16)) & self.flat & (self.life < 0.1) & (self.noise(60, 4) > 0.06)] = stony
         # the groves: along the washes, the greater first
         ys, xs = np.nonzero(bed)
         places = {}
@@ -355,51 +388,51 @@ class Land:
                 p = np.array([ox, oz]) - WIND * rng.uniform(9, 15) + np.array([-WIND[1], WIND[0]]) * rng.normal(0, 7)
                 self.plant("tumbleweed", *p, rng.uniform(0.7, 1.4), 1.6, sink=0.05)
 
-    def oases(self, places, paint, meadow):
-        """Green about each of `places` (x, z, radius in metres; whether the water's bed is green too, as a
-        pond's), as far as the water reaches."""
-        rng, cell, n = self.rng, self.cell, self.n
-        yy, xx = np.mgrid[0:n, 0:n]
-        life, still = np.zeros((n, n)), np.zeros((n, n), bool)
-        ragged = 0.5 * self.noise(90, 8) + 0.35 * self.noise(35, 9) + 0.15 * self.noise(16, 15) - 0.5
-        for x, z, radius, whole in places:
-            d = np.hypot((xx + 0.5) * cell - x, (yy + 0.5) * cell - z) / radius
-            life = np.maximum(life, np.clip(1.25 - d ** 2, 0, 1))
-            still |= whole & (d < 1.2) & (self.ground < self.water)
-        reach = 1 - ss(0.0, 16.0, self.shore + 8 * ragged)           # from the water, cells
-        low = 1 - ss(5, 13, self.ground - self.water)
-        life = np.clip(ss(0, 0.8, life) * reach * low * 1.5, 0, 1) * self.allowed
-        # it ends over a long way: the thinner it grows the smaller and the fewer its patches, on bare sand
-        patches = 0.22 * self.noise(40, 17) + 0.23 * self.noise(20, 18) + 0.55 * self.rng.random((n, n))
-        patches = (np.argsort(np.argsort(patches, axis=None)) / n ** 2).reshape(n, n)
-        soil = life > 0.04 + 0.80 * patches
-        dry = self.ground > self.water - 0.6
-        paint[(life > 0.02) & ~self.solid & dry & (paint != 3)] = 0
-        paint[soil & ~self.solid & dry] = meadow
-        paint[still] = meadow
-        # trees in clumps, back from the edge of the water
-        clump = self.noise(55, 10)
-        _, _, x, z = self.pick(np.where(self.flat & (life > 0.22) & (self.shore > 1) & (clump > 0.42), 0.75 * ss(0.2, 0.7, life), 0))
+    def green(self, rich, beds, calm, paint, meadows):
+        """Green along all the water, as far as the water reaches: thickest at its edge, then thinner and
+        thinner grass, then tufts on bare sand. `rich`: per cell how much grows there (0 to 1); `beds`: the
+        cells whose ground is green under water too (a pond's); `calm`: where things may stand, 0 to 1 (they
+        thin out toward what must stay clear; the ground's grass does not stop there); `meadows`: the
+        materials, from thick to thin."""
+        rng, n = self.rng, self.n
+        # from the water, cells: ragged bays and tongues, and a long way in some places, a short one in others
+        away = distance(self.wet, 40)
+        ragged = 0.5 * self.noise(150, 8) + 0.3 * self.noise(60, 9) + 0.2 * self.noise(28, 15) - 0.5
+        reach = (16 + 20 * rich) * (1 + 0.9 * ragged)
+        low = 1 - ss(7, 24, self.ground - self.water)
+        life = np.clip(1 - away / np.maximum(reach, 1), 0, 1) ** 0.8 * low * (0.55 + 0.45 * rich)
+        life *= 1 - 0.8 * (self.rise > 5)
+        life = self.life = np.where(away < 40, life, 0)
+        # each grass gives way to the next by patches, some large, some a cell wide
+        patches = 0.40 * self.noise(45, 17) + 0.30 * self.noise(20, 18) + 0.30 * rng.random((n, n))
+        patches = (np.argsort(np.argsort(patches, axis=None)) / n ** 2).reshape(n, n) - 0.5
+        dry = ~self.solid & (self.ground > self.water - 0.6)
+        value = life + 0.28 * patches
+        paint[(life > 0.02) & dry & (paint != 3)] = 0
+        for material, least in zip(reversed(meadows), (0.12, 0.34, 0.60)):
+            paint[(value > least) & (life > 0.02) & dry] = material
+        paint[beds] = meadows[0]
+        stand = self.allowed * calm
+        # trees in clumps, back from the edge of the water, the fewer the drier
+        clump = self.noise(70, 10)
+        _, _, x, z = self.pick(np.where(self.flat & (away > 1), 0.55 * stand * ss(0.25, 0.75, life) * ss(0.50, 0.72, clump + 0.18 * rich), 0))
         trees = []
         for px, pz in zip(x, z):
             big = rng.random() < 0.55
             r = rng.uniform(6.0, 9.5) if big else rng.uniform(4.2, 6.5)
-            if self.plant("tree_a" if big else "tree_b", px, pz, r, r * rng.uniform(1.25, 2.0)):
+            if self.plant("tree_a" if big else "tree_b", px, pz, r, r * rng.uniform(1.25, 2.4)):
                 trees.append((px, pz))
-        # grass: closed along the water and under the trees, in patches farther out
+        # grass: in drifts, closed along the water; drier kinds take over farther out
         damp = self.allowed & ~self.solid & (self.rise < 5) & (self.ground > self.water - 0.15)
-        patchy = self.noise(28, 11)
-        dense = np.where(damp & (life > 0.06), 4.5 * ss(0.06, 0.75, life) * np.where(soil, 1, 0.35) * (0.3 + 0.7 * ss(0.3, 0.6, patchy)), 0)
-        _, _, x, z = self.pick(dense)
+        drift = 0.12 + 0.88 * ss(0.35, 0.75, self.noise(28, 11))
+        _, _, x, z = self.pick(np.where(damp, 2.6 * stand * ss(0.2, 0.95, life) * drift, 0))
         for px, pz in zip(x, z):
             if self.of(damp, px, pz) and self.at(px, pz) > self.water + 0.05 and self.slot(self.small, px, pz, 2.0):
-                self.put("grass", px, pz, rng.uniform(0, 360), rng.uniform(2.4, 4.8), 0.01, 1)
-        # where it ends
-        rim = self.flat & (life > 0.03) & (life < 0.55)
-        _, _, x, z = self.pick(np.where(rim, 1.6 * ss(0.3, 0.7, patchy), 0))
+                self.put("grass", px, pz, rng.uniform(0, 360), rng.uniform(2.2, 4.8), 0.01, 1)
+        _, _, x, z = self.pick(np.where(self.flat, 0.5 * stand * ss(0.02, 0.22, life) * (1 - ss(0.3, 0.6, life)) * drift, 0))
         for px, pz in zip(x, z):
             self.plant("dry_grass" if rng.random() < 0.8 else "dry_bush", px, pz, rng.uniform(1.6, 3.2), 2.2, lean=1)
-        return trees, life
+        return trees
 
 
 def package(kinds, things):
