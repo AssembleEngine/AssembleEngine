@@ -225,6 +225,9 @@ float fogStripe(float x, float pixel) {
 
 // `color` (premultiplied by `alpha`) at `world` with the fog of war's look:
 // dimVision and the overlays. They lie on the water over what is under it.
+// `color` has its distance fog already: that fog greys the world, not what
+// the player is told of it, or zoomed out it would wash the looks away (and
+// the exposure meter, which divides by fogDim, would not undo the dimming).
 vec3 applyVision(vec3 color, vec3 world, float alpha) {
     if (FOG_LOOK == 0) {
         return dimVision(color, world.xz);
@@ -263,7 +266,11 @@ vec3 applyVision(vec3 color, vec3 world, float alpha) {
         // Radar's outline, and a glow inside it that dies away.
         bool tactical = FOG_LOOK == FOG_TACTICAL;
         float width = max(tactical ? 1.8 : 3.5, pixel * (tactical ? 1.1 : 1.8));
-        float line = 1.0 - smoothstep(width * 0.5, width * 0.5 + max(pixel, 0.5) * (tactical ? 1.0 : 3.0), abs(f.radarD));
+        // It ends short of the field's reach, where all that is further off
+        // measures the same: from afar the line would cover the whole map.
+        float solid = min(width * 0.5, 0.35 * FOG_REACH);
+        float end = min(solid + max(pixel, 0.5) * (tactical ? 1.0 : 3.0), 0.9 * FOG_REACH);
+        float line = 1.0 - smoothstep(solid, end, abs(f.radarD));
         float glow = step(0.0, f.radarD) * exp(-f.radarD / 18.0) * (1.0 - f.sight);
         float strength = tactical ? 0.30 * line + 0.035 * glow : 0.13 * line + 0.05 * glow;
         color += green * (strength * mix(1.0, 0.6, f.sight) * alpha);

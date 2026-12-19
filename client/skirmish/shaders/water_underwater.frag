@@ -80,14 +80,14 @@ void main() {
     vec3 keep = sub ? max(t.rgb, vec3(u.subWater.y)) : t.rgb;
     bool wide = u.photometry.y > 0.5;
     vec3 water = aeToWorking(mix(u.shallowWater.rgb, u.deepWater.rgb, t.a), wide);
-    if ((u.cfg.z & FLAG_VISION) != 0u) {
-        water = applyVision(water, world, 1.0);
-    }
-    // The scene under the water is fogged already (terrain.frag, after its
+    // The scene under the water is fogged already (terrain.frag, before its
     // vision); the light the water scatters toward the eye fogs the same
     // way, or from afar the sea would keep its colour through a haze that
     // greys the land.
     water = mix(water, u.fog.rgb, fogAmount(distance(world, u.camPos.xyz)));
+    if ((u.cfg.z & FLAG_VISION) != 0u) {
+        water = applyVision(water, world, 1.0);
+    }
     vec3 color = scene.rgb * keep + water * (1.0 - keep) * u.photometry.x;
 
     if (u.shallowWater.w > 0.0) {

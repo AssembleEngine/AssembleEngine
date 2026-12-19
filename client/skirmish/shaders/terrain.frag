@@ -826,14 +826,14 @@ void main() {
     vec3 emitted = glow * 19660.8;
     color += emitted;
 
+    float dist = distance(inWorld, TERRAIN_EYE);
+    float fogged = fogAmount(dist);
+    color = mix(color, u.fog.rgb, fogged);
+    // After the distance fog: applyVision says why.
     if ((u.cfg.z & FLAG_VISION) != 0u) {
         color = applyVision(color, inWorld, 1.0);
         emitted = dimVision(emitted, inWorld.xz);
     }
-
-    float dist = distance(inWorld, TERRAIN_EYE);
-    float fogged = fogAmount(dist);
-    color = mix(color, u.fog.rgb, fogged);
     // The scene buffer holds exposed radiance (the tonemap only curves).
     color *= u.photometry.x;
     // The bloom's light sources: only the emission, after the same fog and

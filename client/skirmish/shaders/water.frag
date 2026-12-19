@@ -258,15 +258,16 @@ void main() {
     alpha *= waterline;
     surfaceGlow *= (1.0 - foam) * waterline;
 
-    if ((u.cfg.z & FLAG_VISION) != 0u) {
-        rgb = applyVision(rgb, P, alpha);
-        surfaceGlow = dimVision(surfaceGlow, P.xz);
-    }
     // Distance fog over the surface's share (what lies under it is fogged
     // already): the blend then gives mix(surface over ground, fog, f).
     float fogged = fogAmount(dist);
     rgb = mix(rgb, u.fog.rgb * alpha, fogged);
     surfaceGlow *= 1.0 - fogged;
+    // After the distance fog: applyVision says why.
+    if ((u.cfg.z & FLAG_VISION) != 0u) {
+        rgb = applyVision(rgb, P, alpha);
+        surfaceGlow = dimVision(surfaceGlow, P.xz);
+    }
 #ifdef REFRACT
     // The copy carries a water mask. Require a completely wet filtering
     // footprint and reject colour jumps across foreground silhouettes.
