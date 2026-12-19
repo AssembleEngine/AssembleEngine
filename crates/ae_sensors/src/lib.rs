@@ -2,8 +2,8 @@
 //! detects (radar), as one bit per cell, stamped from unit columns.
 //!
 //! Everything after the position-to-cell step is integer math, so coverage
-//! is the same on every machine and could move into the sim as a native
-//! service unchanged:
+//! is the same on every machine, as the sim needs of it (`host(sensors)`
+//! keeps it in the world):
 //! * a position becomes the cell `floor(x / cell_size)`, clamped to the
 //!   grid (a unit off the map sees from the edge cell);
 //! * a world radius becomes `floor(r / cell_size)` cells;

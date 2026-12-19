@@ -15,7 +15,7 @@
 //! | `ae_children(entity: u64, out: u32, cap: u32) -> u32` | its children in link order: up to `cap` ids written to `out`, the count returned |
 //! | `ae_spatial_radius(x: f32, y: f32, r: f32, out: u32, cap: u32) -> u32` | entities near a point, from the host's spatial index |
 //! | `ae_lookup(scope: u64, name: u64) -> u32` | a name host plugins published (`HostPlugin::names`), `u32::MAX` when missing |
-//! | `ae_query(op: u64, input: u32, input_len: u32, out: u32, out_len: u32) -> u32` | a pure function a host plugin answers (`HostPlugin::query`), or, for a stream system, a stream host system's answer (`StreamAnswers`): bytes written, `u32::MAX` for an unknown op |
+//! | `ae_query(op: u64, input: u32, input_len: u32, out: u32, out_len: u32) -> u32` | a pure function a host plugin answers (`HostPlugin::query`), or an answer that depends on the tick (`StreamAnswers`): bytes written, `u32::MAX` for an unknown op |
 //! | `ae_stream_observer() -> u32` | a stream system's observer |
 //! | `ae_stream_submit(record: u32, len: u32)` | a stream system: rows for the render world, copied from guest memory (`ae_abi::stream`, [`crate::stream`]): the system's own values at once, the sim's columns once every range ran; the range's archetype table is at `RunDesc::stream_table` |
 //! | `ae_stream_row(record: u32, len: u32)` | a stream system: a row it made (`u64` entity, then a spawn record) |
@@ -64,8 +64,7 @@ impl std::fmt::Debug for Queries {
     }
 }
 
-/// A tick's stream answers by op (stream host systems',
-/// `HostCtx::answer_streams`).
+/// What only a tick's stream systems may ask, by op.
 #[derive(Clone, Default)]
 pub struct StreamQueries(pub BTreeMap<u64, Arc<dyn StreamAnswers>>);
 

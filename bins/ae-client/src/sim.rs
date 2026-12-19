@@ -4,8 +4,8 @@
 //! systems fill the render world the client module reads, for the player's
 //! allyteam (`--observer`) or a spectator (everything): the link's writer
 //! ([`ae_render::units::RenderLink`]), which each module load replaces. The
-//! allyteam's line of sight and explored cells go to the terrain's fog of
-//! war from the same tick's coverage (`host(sensors)`).
+//! allyteam's line of sight, radar and explored cells go to the terrain's
+//! fog of war from the same tick's `Visibility` (`host(sensors)`).
 //!
 //! The player's orders name sim entities (the module's selection): an
 //! order moves only the observer's own units.
@@ -28,9 +28,10 @@ use ae_render::terrain::info::VisionGrid;
 use ae_render::terrain::view::{VisionFeed, VisionFrame};
 use ae_render::units::{RenderLink, UnitClass};
 use ae_replay::Header;
+use ae_sdk::vision::{IN_LOS, IN_RADAR, PREV_LOS};
 use ae_sensors::{Bits, SensorGrid};
 use ae_services::nav::{Map, NavPlugin};
-use ae_services::sensors::{CoverageFeed, SENSOR_CELL, SensorsPlugin};
+use ae_services::sensors::{SENSOR_CELL, SensorsPlugin, Visibility};
 use ae_services::spatial::SpatialPlugin;
 use ae_sim::input::{Command, TickBundle};
 use ae_sim::runtime::snapshot::Origin;
@@ -524,10 +525,7 @@ pub struct Sim {
     allies: u32,
     /// Observer changes so far: a selection names the epoch it was made in.
     epoch: u64,
-    /// The coverage the last stream stamped, the cells the observer has
-    /// seen, and where its vision goes.
-    coverage: CoverageFeed,
-    explored: Option<Bits>,
+    /// Where the observer's vision goes.
     vision: Option<Arc<VisionFeed>>,
     /// Skirmish: the bots of the allyteams no player plays, and the game's
     /// unit command stream.
@@ -547,7 +545,6 @@ impl Sim {
         let nav = NavPlugin { ground, ..o.plugin() };
         let spatial = SpatialPlugin::square(nav.extent(), 64.0);
         let sensors = SensorsPlugin::new(nav.extent());
-        let coverage = sensors.latest();
         let cfg = RuntimeConfig {
             max_workers: o.workers,
             ..RuntimeConfig::default()
@@ -577,7 +574,6 @@ impl Sim {
             }
             None => SPECTATOR,
         };
-        let grid = SensorGrid::new(o.plugin().extent(), o.plugin().extent(), SENSOR_CELL);
         let (bots, unit_command) = if o.skirmish() {
             let bots = ae_bot::SkirmishBot::pair(&rt)?
                 .into_iter()
@@ -601,8 +597,6 @@ impl Sim {
             observer,
             allies: o.observer.map_or(0, |_| o.allies()),
             epoch: 0,
-            coverage,
-            explored: o.observer.map(|_| Bits::new(grid.width, grid.height)),
             vision: None,
             bots,
             unit_command,
@@ -625,17 +619,8 @@ impl Sim {
 
     /// Publish the observer's vision here (with an observer).
     pub fn with_vision(mut self, feed: Arc<VisionFeed>) -> Self {
-        if self.explored.is_some() {
-            self.vision = Some(feed);
-        }
+        self.vision = Some(feed);
         self
-    }
-
-    /// The observer's line of sight at the last stream, and its grid.
-    #[cfg(test)]
-    pub fn sight(&self) -> Option<(Bits, SensorGrid)> {
-        let coverage = self.coverage.lock().unwrap().clone()?;
-        Some((coverage.los.get(self.observer as usize)?.clone(), coverage.grid))
     }
 
     /// The observer the UI shows ([`SPECTATOR`] for a spectator), its
@@ -651,6 +636,13 @@ impl Sim {
 
     pub fn tick(&mut self) -> Result<()> {
         self.tick_with(&[])
+    }
+
+    /// The bitmap of `flag` (`ae_sdk::vision`) of allyteam `ally` (tests).
+    #[cfg(test)]
+    pub fn plane(&self, ally: usize, flag: u8) -> Vec<u64> {
+        let v = Visibility::of(&self.rt, &self.world).expect("the sim's visibility");
+        v.sides[ally].plane(&v.grid, flag).to_vec()
     }
 
     /// The entities of allyteam `ally` (tests).
@@ -798,17 +790,18 @@ impl Sim {
     fn watch(&mut self) {
         self.observer = SPECTATOR;
         self.epoch += 1;
-        let (Some(feed), Some(explored)) = (&self.vision, &mut self.explored) else {
+        let Some(feed) = &self.vision else {
             return;
         };
-        for y in 0..explored.height {
-            explored.set_span(y, 0, explored.width - 1);
+        let mut all = Bits::new(feed.grid.width, feed.grid.height);
+        for y in 0..all.height {
+            all.set_span(y, 0, all.width - 1);
         }
         feed.publish(Arc::new(VisionFrame {
             tick: self.world.tick,
-            los: explored.words.clone(),
-            explored: explored.words.clone(),
-            radar: vec![0; explored.words.len()],
+            radar: vec![0; all.words.len()],
+            explored: all.words.clone(),
+            los: all.words,
         }));
     }
 
@@ -820,9 +813,6 @@ impl Sim {
         }
         self.observer = ally;
         self.epoch += 1;
-        if let Some(explored) = &mut self.explored {
-            explored.clear();
-        }
         Ok(())
     }
 
@@ -844,28 +834,27 @@ impl Sim {
         Ok(())
     }
 
-    /// The observer's line of sight, explored cells and radar, from the coverage
-    /// the last stream stamped.
-    fn publish_vision(&mut self) {
-        let (Some(feed), Some(explored)) = (&self.vision, &mut self.explored) else {
+    /// The observer's side of the sim's `Visibility` (a spectator has none:
+    /// [`Self::watch`] published its).
+    fn publish_vision(&self) {
+        let Some(feed) = &self.vision else {
             return;
         };
-        let Some(coverage) = self.coverage.lock().unwrap_or_else(|p| p.into_inner()).clone() else {
+        let Some(visibility) = Visibility::of(&self.rt, &self.world) else {
             return;
         };
-        let ally = self.observer as usize;
-        let (Some(los), Some(radar)) = (coverage.los.get(ally), coverage.radar.get(ally)) else {
+        let (grid, Some(side)) = (visibility.grid, visibility.sides.get(self.observer as usize)) else {
             return;
         };
-        if explored.width != los.width || explored.height != los.height {
+        if (feed.grid.width, feed.grid.height) != (grid.width, grid.height) {
             return;
         }
-        explored.or(los);
+        let plane = |flag| side.plane(&grid, flag).to_vec();
         feed.publish(Arc::new(VisionFrame {
             tick: self.world.tick,
-            los: los.words.clone(),
-            explored: explored.words.clone(),
-            radar: radar.words.clone(),
+            los: plane(IN_LOS),
+            explored: plane(PREV_LOS),
+            radar: plane(IN_RADAR),
         }));
     }
 }
@@ -994,10 +983,6 @@ impl Show<'_> {
     fn restored(&mut self, sim: &mut Sim, ui: &UiQueue) {
         sim.epoch = sim.epoch.wrapping_add(1);
         sim.streamed = StreamStats::default();
-        if let Some(bits) = &mut sim.explored {
-            bits.words.fill(0);
-        }
-        *sim.coverage.lock().unwrap_or_else(|p| p.into_inner()) = None;
         ui.lock().unwrap_or_else(|p| p.into_inner()).clear();
         if let Some(feed) = self.ui_view {
             *feed.lock().unwrap_or_else(|p| p.into_inner()) = None;

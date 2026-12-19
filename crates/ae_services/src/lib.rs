@@ -20,9 +20,9 @@
 //! * [`model::ModelPlugin`]: no systems; publishes the content models'
 //!   clip and bone names for lookups and answers the model queries
 //!   (`ae_abi::query::MODEL_*`) `ae_sdk::anim` builds on.
-//! * [`sensors::SensorsPlugin`]: `sensors`, a stream host system, stamps
-//!   every allyteam's sensor coverage once a tick when the frame is first
-//!   streamed, for stream systems' `ae_sdk::nav::cover` queries.
+//! * [`sensors::SensorsPlugin`]: `sensors` keeps what every allyteam sees
+//!   and has seen in the module's `Visibility` singleton
+//!   (`ae_sdk::vision`), at the end of each tick.
 
 pub mod catalog;
 pub mod ground;

@@ -36,6 +36,9 @@ pub struct HostDecl {
     /// Components the system only creates (spawn or add commands), for
     /// ordering: they count as writes.
     pub creates: Vec<u64>,
+    /// Singletons it writes in place ([`HostCtx::single_mut`]) or sets
+    /// ([`HostCtx::set_single`]).
+    pub singles: Vec<u64>,
     /// Components read on the query's rows where their table has them
     /// ([`Chunk::optional`]): reads for ordering, not query terms (a row
     /// without one still matches). One the module does not declare is
@@ -50,14 +53,13 @@ pub struct HostDecl {
     /// leaves out ([`HostDecl::after_edges`]). For an order a host system
     /// needs only beside another that a module may not have.
     pub after_scheduled: Vec<String>,
+    /// Run after every system the module lists before this one, in a later
+    /// layer: it sees the world as those left it, their spawns and despawns
+    /// done.
+    pub after_listed: bool,
     /// `EveryTick`, `Every` or `Once` (a host system sees whole tables, so
     /// `Staggered` is rejected).
     pub cadence: Cadence,
-    /// A stream host system: outside the tick, it runs once a tick when
-    /// the frame is first streamed (`Runtime::stream`), before the
-    /// module's stream systems, and only reads. What it computes reaches
-    /// them as answers to their queries ([`HostCtx::answer_streams`]).
-    pub stream: bool,
 }
 
 impl HostDecl {
@@ -79,24 +81,23 @@ impl HostDecl {
             name: name.into(),
             query: Vec::new(),
             creates: Vec::new(),
+            singles: Vec::new(),
             optional: Vec::new(),
             emits: Vec::new(),
             reads_events: Vec::new(),
             after: Vec::new(),
             after_scheduled: Vec::new(),
+            after_listed: false,
             cadence: Cadence::EveryTick,
-            stream: false,
         }
     }
 }
 
-/// Answers to `ae_query` ops computed by a host system. A stream host
-/// system hands them to the module's stream systems for one tick
-/// ([`HostCtx::answer_streams`]: ops that only a stream system may ask; any
-/// other system gets `ae_abi::query::MISSING`, so nothing in the tick can
-/// depend on them). A [`SpatialIndex`] carries them for every system that
-/// sees that index (`spatial:rays`). Must not panic on bad input: return
-/// an error (the module traps).
+/// Answers to `ae_query` ops that depend on the tick. A [`SpatialIndex`]
+/// carries a host system's for every system that sees that index
+/// (`spatial:rays`); the runtime has its own for stream systems
+/// (`stream:spare`: any other system gets `ae_abi::query::MISSING`). Must
+/// not panic on bad input: return an error (the module traps).
 pub trait StreamAnswers: Send + Sync {
     /// The ops answered.
     fn ops(&self) -> Vec<u64>;
@@ -292,8 +293,7 @@ pub struct HostCtx<'a> {
     pub(crate) commands: &'a mut CommandBuffer,
     pub(crate) ids: &'a SchemaTables,
     pub(crate) spatial: &'a mut Option<Arc<SpatialIndex>>,
-    /// A stream host system's answers (`None`: a tick's host system).
-    pub(crate) answers: Option<&'a mut Vec<Arc<dyn StreamAnswers>>>,
+    pub(crate) singles: &'a [u64],
     pub(crate) world: WorldPtr,
     pub(crate) optional: &'a [u64],
     pub(crate) shared: &'a mut Shared,
@@ -348,14 +348,42 @@ impl HostCtx<'_> {
         Ok(out)
     }
 
-    /// From a stream host system: answer the module's stream systems'
-    /// queries with `answers` until the next tick's stream.
-    pub fn answer_streams(&mut self, answers: Arc<dyn StreamAnswers>) -> Result<()> {
-        self.answers
-            .as_mut()
-            .context("only a stream host system answers stream queries")?
-            .push(answers);
-        Ok(())
+    /// The bytes of singleton `id`, to write in place; `None` until it is
+    /// set ([`Self::set_single`]). It must be in the system's `singles`.
+    pub fn single_mut(&mut self, id: u64) -> Result<Option<&mut [u8]>> {
+        let size = self.own_single(id)?;
+        // SAFETY: the world the job was made from, which nothing changes
+        // structurally while host systems run.
+        let at = unsafe { self.world.get() }.single(ComponentId(id));
+        // SAFETY: the singleton's `size` bytes; the system declared the
+        // write, so no system of its layer reads or writes them, and the
+        // borrow of `self` keeps this view the only one.
+        Ok(at.map(|p| unsafe { std::slice::from_raw_parts_mut(p.cast_mut(), size) }))
+    }
+
+    /// Set singleton `id` (in the system's `singles`) to `value` when the
+    /// system's layer is done.
+    pub fn set_single(&mut self, id: u64, value: Vec<u8>) -> Result<()> {
+        let size = self.own_single(id)?;
+        ensure!(
+            value.len() == size,
+            "singleton {id:#x} is {size} bytes, got {}",
+            value.len()
+        );
+        self.commands.push(Command::SetSingle(ComponentId(id), value))
+    }
+
+    /// The size of singleton `id`, which the system must declare.
+    fn own_single(&self, id: u64) -> Result<usize> {
+        ensure!(
+            self.singles.contains(&id),
+            "host system writes singleton {id:#x} without declaring it"
+        );
+        self.ids
+            .singles
+            .get(&id)
+            .copied()
+            .with_context(|| format!("no singleton {id:#x}"))
     }
 
     /// Spawn an entity with these components (stable id, value bytes).

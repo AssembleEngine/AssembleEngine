@@ -3538,6 +3538,7 @@ mod tests {
     /// water pixels are pinned by `ae_render`'s observer baseline).
     #[test]
     fn the_observer_vision_hand_off_publishes_frames() {
+        use ae_sdk::vision::{IN_LOS, PREV_LOS};
         let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
         let o = sim::SimOptions {
             map: Map::LandCrossing,
@@ -3575,13 +3576,28 @@ mod tests {
         s.tick().expect("a tick");
         s.stream(&link, Duration::from_secs_f32(1.0 / 30.0)).expect("a stream");
         let frame = vision.latest().expect("the sim published a vision frame");
-        let (los, grid) = s.sight().expect("an observer has sight");
-        assert_eq!(frame.los, los.words, "the frame is the observer's line of sight");
         assert_eq!(
-            frame.explored.len(),
-            (grid.width as usize).div_ceil(64) * grid.height as usize
+            frame.los,
+            s.plane(0, IN_LOS),
+            "the frame is the observer's line of sight"
         );
+        assert_eq!(frame.explored.len(), o.vision_grid().words());
         assert!(frame.los.iter().any(|&w| w != 0), "the observer sees some cells");
+
+        // What a side has explored is the sim's: it grew while nobody
+        // watched, and is there after a switch away and back.
+        s.switch_observer(1).expect("the other side");
+        for _ in 0..60 {
+            s.tick().expect("a tick");
+        }
+        s.switch_observer(0).expect("the first side");
+        s.stream(&link, Duration::from_secs_f32(1.0 / 30.0)).expect("a stream");
+        let later = vision.latest().expect("a vision frame");
+        assert_eq!(later.explored, s.plane(0, PREV_LOS));
+        assert!(
+            frame.explored.iter().zip(&later.explored).all(|(a, b)| a & !b == 0),
+            "nothing is forgotten"
+        );
 
         // The renderer's half: the same feed turns vision shading on.
         let terrain = ae_nav::scenario::coast_terrain(256);

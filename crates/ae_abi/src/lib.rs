@@ -466,6 +466,9 @@ pub mod engine {
     pub const NAV_AGENT: u64 = super::name_id("NavAgent");
     /// `Position { x, y: f32 }`: where a body is.
     pub const POSITION: u64 = super::name_id("Position");
+    /// Singleton `Visibility { grid, sides }` (`ae_sdk::vision`): what each
+    /// side sees and has seen.
+    pub const VISIBILITY: u64 = super::name_id("Visibility");
     /// `Ground { y, nx, nz: f32 }`: the height and normal of the ground
     /// under a body.
     pub const GROUND: u64 = super::name_id("Ground");
@@ -747,16 +750,6 @@ pub mod query {
     /// no sim entity) take their ids' indices from it: the render world
     /// holds one row an index.
     pub const STREAM_SPARE: &str = "stream:spare";
-    /// Sensor coverage as the tick left it (`ae_services::sensors`, a
-    /// stream host system: stream systems only). Input: the allyteam
-    /// (`u32`), then points (x, y: 2 × `f32` each); output: a byte per
-    /// point, [`COVER_LOS`] | [`COVER_RADAR`] | [`COVER_SONAR`] of the
-    /// allyteam's coverage of the point's cell (clamped to the map; 0 for
-    /// an unknown allyteam).
-    pub const SENSORS_COVER: &str = "sensors:cover";
-    pub const COVER_LOS: u8 = 1;
-    pub const COVER_RADAR: u8 = 2;
-    pub const COVER_SONAR: u8 = 4;
     /// Segments against the units' volumes, the ground and the water
     /// (`ae_services::spatial`, built by `host(spatial)` each time it runs:
     /// a system in a later layer of the tick sees this tick's positions,

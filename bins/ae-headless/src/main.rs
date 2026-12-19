@@ -21,8 +21,8 @@
 //! the nav service shares the run's sim workers.
 //! `--teams N` gives the map's units allyteams and sensors
 //! (`NavPlugin::teams`); `--observers K` then streams K allyteams' render
-//! worlds after every tick (`Runtime::stream`: the game's stream systems
-//! and `host(sensors)`'s coverage) and prints the median stream time (all K
+//! worlds after every tick (`Runtime::stream`: the game's stream systems)
+//! and prints the median stream time (all K
 //! together and per observer) and the rows each got on the last tick.
 //!
 //! `--record FILE` writes a replay of one run (with `--script orders`,

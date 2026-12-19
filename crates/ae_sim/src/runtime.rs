@@ -239,7 +239,7 @@ pub struct World {
     spatial: Option<Arc<SpatialIndex>>,
     /// What the host systems hand each other (`HostCtx::share`).
     shared: crate::host::Shared,
-    /// The tick whose stream host systems last ran, and their answers.
+    /// The tick last streamed, and what its stream systems may ask.
     streamed: Option<u64>,
     answers: Arc<StreamQueries>,
     /// View class the module declared for every component and shadow (a
@@ -368,14 +368,6 @@ impl Runtime {
                         .check(name, &schema)
                         .with_context(|| format!("host system `{name}`"))?;
                     decl.cadence.validate()?;
-                    ensure!(
-                        !decl.stream
-                            || (decl.creates.is_empty()
-                                && decl.emits.is_empty()
-                                && decl.reads_events.is_empty()
-                                && matches!(decl.cadence, Cadence::EveryTick)),
-                        "stream host system `{name}` creates, emits, reads events or has a cadence; it only reads"
-                    );
                     // The row filter is the SDK's (`run.rows()`); a host system sees whole tables.
                     ensure!(
                         !matches!(decl.cadence, Cadence::Staggered { .. }),
@@ -398,6 +390,12 @@ impl Runtime {
                         ensure!(
                             schema.component(id).is_some_and(|c| !c.event && !c.singleton),
                             "host system `{name}` queries component {id:#x}, which the module does not declare"
+                        );
+                    }
+                    for &id in &decl.singles {
+                        ensure!(
+                            schema.component(id).is_some_and(|c| c.singleton),
+                            "host system `{name}` writes singleton {id:#x}, which the module does not declare"
                         );
                     }
                     for &id in &decl.optional {
@@ -438,6 +436,17 @@ impl Runtime {
                                 access: Access::Write,
                             }),
                     );
+                    terms.extend(decl.singles.iter().map(|&id| Term {
+                        component: ComponentId(id),
+                        access: Access::Write,
+                    }));
+                    let mut after = decl.after_edges(|n| scheduled.contains(n));
+                    if decl.after_listed {
+                        let before = systems.iter().filter(|s| !s.decl.mode.is_stream());
+                        after.extend(before.map(|s| s.decl.name.clone()));
+                        after.sort_unstable();
+                        after.dedup();
+                    }
                     let sd = SystemDecl {
                         name: name.clone(),
                         terms,
@@ -446,8 +455,8 @@ impl Runtime {
                         // Optional components are read like `get`s: reads
                         // for ordering, not terms.
                         gets: optional_reads,
-                        after: decl.after_edges(|n| scheduled.contains(n)),
-                        mode: if decl.stream { Mode::Stream } else { Mode::Serial },
+                        after,
+                        mode: Mode::Serial,
                         cadence: decl.cadence,
                     };
                     let readable: Vec<(u64, Access)> =
@@ -1280,10 +1289,6 @@ impl Runtime {
     /// and range ([`crate::stream`]), so it does not depend on the worker
     /// count. Nothing of the sim changes: a stream system that issues
     /// commands or events is an error.
-    ///
-    /// The stream host systems run first, once a tick (on the tick's first
-    /// stream, whatever the observer), and their answers serve every
-    /// observer's stream systems until the next tick.
     pub fn stream(
         &mut self,
         w: &mut World,
@@ -1304,7 +1309,12 @@ impl Runtime {
     ) -> Result<StreamStats> {
         ae_profile::zone!("sim_stream");
         if w.streamed != Some(w.tick) {
-            self.stream_hosts(w)?;
+            // What they may ask of the runtime: where made-up rows'
+            // indices start.
+            let spare: Arc<dyn StreamAnswers> = Arc::new(Spare(w.world.spare_index()));
+            let op = ae_abi::name_id(ae_abi::query::STREAM_SPARE);
+            w.answers = Arc::new(StreamQueries([(op, spare)].into()));
+            w.streamed = Some(w.tick);
         }
         let w = &*w;
         let mut stats = StreamStats::default();
@@ -1520,68 +1530,6 @@ impl Runtime {
         Ok(table)
     }
 
-    /// Run the stream host systems on the world as the tick left it; their
-    /// answers replace the last tick's.
-    fn stream_hosts(&mut self, w: &mut World) -> Result<()> {
-        let mut answers = Vec::new();
-        for i in 0..self.systems.len() {
-            if !(matches!(self.systems[i].kind, Kind::Host(_)) && self.systems[i].decl.mode.is_stream()) {
-                continue;
-            }
-            let job = self.host_job(w, i)?;
-            let _zone = ae_profile::zone_dyn(&job.name);
-            let mut buffer = crate::command::CommandBuffer::default();
-            buffer.begin(job.position, 0);
-            let mut ctx = HostCtx {
-                tick: w.tick,
-                param: w.param,
-                ranges: &job.ranges,
-                sizes: &job.sizes,
-                memory: self.memory,
-                events: &mut w.events,
-                reader: job.index,
-                reads: &[],
-                emits: &[],
-                commands: &mut buffer,
-                ids: &w.tables,
-                spatial: &mut w.spatial,
-                answers: Some(&mut answers),
-                world: WorldPtr(&*w.world),
-                optional: &job.optional,
-                shared: &mut w.shared,
-            };
-            w.hosts[job.slot]
-                .run(&mut ctx)
-                .with_context(|| format!("stream host system `{}`", job.name))?;
-            ensure!(
-                buffer.take().is_empty() && buffer.take_events().is_empty(),
-                "stream host system `{}` issued commands or events; it only reads",
-                job.name
-            );
-        }
-        let mut by_op = std::collections::BTreeMap::new();
-        for a in answers {
-            for op in a.ops() {
-                ensure!(
-                    by_op.insert(op, a.clone()).is_none(),
-                    "two stream host systems answer op {op:#x}"
-                );
-            }
-        }
-        // The runtime's own: where made-up rows' indices start.
-        let spare: Arc<dyn StreamAnswers> = Arc::new(Spare(w.world.spare_index()));
-        ensure!(
-            by_op
-                .insert(ae_abi::name_id(ae_abi::query::STREAM_SPARE), spare)
-                .is_none(),
-            "a stream host system answers `{}`, the runtime's",
-            ae_abi::query::STREAM_SPARE
-        );
-        w.answers = Arc::new(StreamQueries(by_op));
-        w.streamed = Some(w.tick);
-        Ok(())
-    }
-
     /// Host system `i`'s (runtime order) inputs for this run.
     fn host_job(&self, w: &World, i: usize) -> Result<HostJob> {
         let s = &self.systems[i];
@@ -1608,6 +1556,7 @@ impl Runtime {
             reads: decl.reads_events.clone(),
             emits: decl.emits.clone(),
             optional: decl.optional.clone(),
+            singles: decl.singles.clone(),
         })
     }
 
@@ -1677,10 +1626,6 @@ impl Runtime {
         parts.push(("(events)".into(), events.finish(), w.events.held() as u64));
         for (i, s) in self.systems.iter().enumerate() {
             let Kind::Host(h) = s.kind else { continue };
-            // A stream host system's state is the observers', not the sim's.
-            if s.decl.mode.is_stream() {
-                continue;
-            }
             if let Some(hash) = w.hosts[h].digest() {
                 let mut part = StateHash::new();
                 part.add_row(u64::MAX - 1, ae_abi::name_id(&s.name), &hash.to_le_bytes());
@@ -1920,6 +1865,7 @@ struct HostJob {
     reads: Vec<u64>,
     emits: Vec<u64>,
     optional: Vec<u64>,
+    singles: Vec<u64>,
 }
 
 /// Run a layer's host systems in schedule order: per system, its runtime
@@ -1956,7 +1902,7 @@ fn run_hosts(
             commands: &mut buffer,
             ids,
             spatial,
-            answers: None,
+            singles: &job.singles,
             world,
             optional: &job.optional,
             shared,

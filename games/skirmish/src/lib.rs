@@ -137,8 +137,10 @@
 //!   left, the other wins (`Match.winner`, `Match.ended_at`); when both lose
 //!   their last in the same tick it is a draw (`DRAW`).
 //! * `expire`: lasting effects' entities whose time is up are despawned.
-//! * `host(sensors)`, `view_rows`, `view_bones`, `view_shots`,
-//!   `view_beams`, `view_fx`, `view_fx_lasting`, `view_singles`: outside the tick, when a player's frame is
+//! * `host(sensors)`: what each allyteam sees now and has seen
+//!   ([`Visibility`]), from where the tick left everyone.
+//! * `view_rows`, `view_bones`, `view_shots`, `view_beams`, `view_fx`,
+//!   `view_fx_lasting`, `view_singles`: outside the tick, when a player's frame is
 //!   streamed: what each player sees ([`view`]), effects included (on the
 //!   `fx` channel).
 //!

@@ -8,6 +8,7 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
+use ae_sdk::vision::{Grid, Side};
 use ae_sdk::{Component, Entity};
 
 /// Hit points.
@@ -588,3 +589,24 @@ pub struct FactoryCount {
 }
 
 pub const ALLIES: u32 = 2;
+
+/// What each allyteam sees now and has seen, filled by `host(sensors)` at
+/// the end of every tick (`ae_sdk::vision`). The client gets the bitmaps of
+/// the side it shows, not this.
+#[repr(C)]
+#[derive(Clone, Copy, Component)]
+#[component(singleton)]
+pub struct Visibility {
+    #[field(bytes)]
+    pub grid: Grid,
+    #[field(bytes)]
+    pub sides: [Side; ALLIES as usize],
+}
+
+impl Visibility {
+    /// The flags (`ae_sdk::vision`) allyteam `ally` has at a world position;
+    /// none for a side the game does not have.
+    pub fn at(&self, ally: u32, x: f32, y: f32) -> u8 {
+        self.sides.get(ally as usize).map_or(0, |s| s.at(&self.grid, x, y))
+    }
+}

@@ -14,8 +14,8 @@
 //! * [`NavAgent`]: a unit the nav service moves. [`NavMode`] is written
 //!   back each tick ([`mode`] values); every nav agent needs one.
 //! * [`Team`] and [`Sensor`]: who owns a unit and what it sees (line of
-//!   sight and radar radii), read by the engine's `host(sensors)` to stamp
-//!   each allyteam's coverage, which stream systems ask through [`cover`].
+//!   sight and radar radii), from which the engine's `host(sensors)` fills
+//!   each side's visibility bitmaps (`ae_sdk::vision`).
 //!   `nav_spawn` gives them to the map's units when the nav plugin has
 //!   teams.
 //!
@@ -450,45 +450,6 @@ pub fn start_water(x: i32, y: i32) -> i32 {
     assert!(n == 4, "the engine has no nav service (`ae_query` {n})");
     i32::from_le_bytes(out)
 }
-
-/// From a stream system: allyteam `ally`'s sensor coverage of each point
-/// (x, y) as the tick left it, a byte per point in `out` (`COVER_LOS` |
-/// `COVER_RADAR` | `COVER_SONAR` of `ae_sdk::abi::query`), from the
-/// engine's `host(sensors)` (schedule it before the stream systems). At
-/// most [`COVER_POINTS`] points a call. Only a stream system may ask: the
-/// coverage is the observers', not the sim's.
-pub fn cover(ally: u32, points: &[[f32; 2]], out: &mut [u8]) {
-    assert!(
-        points.len() <= COVER_POINTS && out.len() == points.len(),
-        "at most {COVER_POINTS} points, a byte each"
-    );
-    let mut input = [0u8; 4 + 8 * COVER_POINTS];
-    input[..4].copy_from_slice(&ally.to_le_bytes());
-    for (k, p) in points.iter().enumerate() {
-        input[4 + 8 * k..8 + 8 * k].copy_from_slice(&p[0].to_le_bytes());
-        input[8 + 8 * k..12 + 8 * k].copy_from_slice(&p[1].to_le_bytes());
-    }
-    if points.is_empty() {
-        return;
-    }
-    let op = crate::abi::name_id(crate::abi::query::SENSORS_COVER);
-    let n = unsafe {
-        crate::host::ae_query(
-            op,
-            input.as_ptr() as usize as u32,
-            (4 + 8 * points.len()) as u32,
-            out.as_mut_ptr() as usize as u32,
-            out.len() as u32,
-        )
-    };
-    assert!(
-        n as usize == points.len(),
-        "no sensor coverage (`ae_query` {n}): schedule `host(sensors)` and ask from a stream system"
-    );
-}
-
-/// Points a [`cover`] call takes (its input fits a query's 4 KiB).
-pub const COVER_POINTS: usize = 500;
 
 /// A movement class: where units of the class may go. A game declares its
 /// classes once with [`movement_classes!`](crate::movement_classes); a

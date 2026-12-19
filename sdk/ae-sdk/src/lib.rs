@@ -74,6 +74,9 @@ pub mod shots;
 pub mod channel;
 pub mod content;
 
+#[cfg(feature = "nav")]
+pub mod vision;
+
 #[cfg(feature = "script")]
 pub mod script;
 

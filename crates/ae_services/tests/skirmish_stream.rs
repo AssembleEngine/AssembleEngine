@@ -1,11 +1,12 @@
 //! Skirmish's stream system (`games/skirmish/src/view.rs`) on one live
 //! match seen by both allyteams, against the sim's rows and the coverage
-//! `host(sensors)` stamped for the frame.
+//! stamped here from them.
 //!
 //! * Streaming changes nothing: the digest is the same with streaming off,
 //!   for one observer and for two, and at 1 and 2 workers.
-//! * The coverage `host(sensors)` stamps equals one stamped here from the
-//!   sim's `Position`, `Team` and `Sensor` rows.
+//! * After each tick the sim's `Visibility` (`host(sensors)`) holds, per
+//!   allyteam, the coverage stamped here from the `Position`, `Team` and
+//!   `Sensor` rows the tick left, and every cell any tick covered before.
 //! * Each tick, per observer, the render world holds exactly what the
 //!   view classes show: the allyteam's own units and buildings with their
 //!   values (and previous tick's positions) as the sim has them, `owner`
@@ -34,11 +35,12 @@
 //!   later streams. The spectator's buffer holds every effect, in full.
 
 use ae_sdk::shots::Shot;
+use ae_sdk::vision::{IN_LOS, IN_RADAR, IN_SONAR, PREV_LOS, PREV_RADAR, PREV_SONAR};
 use ae_sensors::{Coverage, SensorGrid, Sensors};
 use ae_services::catalog::CatalogPlugin;
 use ae_services::model::ModelPlugin;
 use ae_services::nav::{Map, NavPlugin};
-use ae_services::sensors::{CoverageFeed, SENSOR_CELL, SensorsPlugin};
+use ae_services::sensors::{SENSOR_CELL, SensorsPlugin, Visibility};
 use ae_services::spatial::SpatialPlugin;
 use ae_sim::runtime::{Runtime, RuntimeConfig, World};
 use ae_store::ComponentId;
@@ -195,23 +197,21 @@ fn setup_with(overlay: Option<&std::path::Path>) -> Result<Setup> {
     })
 }
 
-/// The runtime, its world and the coverage its `host(sensors)` stamps.
-fn runtime(s: &Setup, workers: usize) -> Result<(Runtime, World, CoverageFeed)> {
+/// The runtime and its world.
+fn runtime(s: &Setup, workers: usize) -> Result<(Runtime, World)> {
     runtime_for(s, workers, PARAM)
 }
 
-fn runtime_for(s: &Setup, workers: usize, param: u64) -> Result<(Runtime, World, CoverageFeed)> {
+fn runtime_for(s: &Setup, workers: usize, param: u64) -> Result<(Runtime, World)> {
     let cfg = RuntimeConfig {
         max_workers: workers,
         range_rows: 128,
         parallel_min_rows: 256,
         ..RuntimeConfig::default()
     };
-    let sensors = SensorsPlugin::new(s.extent);
-    let coverage = sensors.latest();
-    let rt = Runtime::with_hosts(&s.wasm, cfg, (s.hosts)(sensors))?;
+    let rt = Runtime::with_hosts(&s.wasm, cfg, (s.hosts)(SensorsPlugin::new(s.extent)))?;
     let world = rt.world_for(param, workers)?;
-    Ok((rt, world, coverage))
+    Ok((rt, world))
 }
 
 fn render_world(rt: &Runtime) -> Result<Arc<RenderWorld>> {
@@ -219,6 +219,78 @@ fn render_world(rt: &Runtime) -> Result<Arc<RenderWorld>> {
         Box::new(Arc::new(PagePool::reserved(256 << 20))),
         &rt.render_components(),
     )?))
+}
+
+/// What each allyteam covers, from the sim's rows.
+fn coverage_of(rt: &Runtime, world: &World, s: &Setup) -> Result<Coverage> {
+    let rows = |c: &str| -> Result<BTreeMap<u64, Vec<u8>>> { Ok(rt.rows(world, c)?.into_iter().collect()) };
+    let (sim_pos, sim_team) = (rows("Position")?, rows("Team")?);
+    let (mut x, mut y, mut ally_of, mut los, mut radar) = (vec![], vec![], vec![], vec![], vec![]);
+    for (e, b) in &rows("Sensor")? {
+        let (Some(p), Some(t)) = (sim_pos.get(e), sim_team.get(e)) else {
+            continue;
+        };
+        let ((px, py), (l, r)) = (xy(p), xy(b));
+        x.push(px);
+        y.push(py);
+        ally_of.push(ally(t));
+        los.push(l);
+        radar.push(r);
+    }
+    let mut cover = Coverage::new(SensorGrid::new(s.extent, s.extent, SENSOR_CELL), 2);
+    let units = Sensors {
+        x: &x,
+        y: &y,
+        ally: &ally_of,
+        los: &los,
+        radar: &radar,
+        sonar: None,
+    };
+    cover.stamp(&units, false);
+    Ok(cover)
+}
+
+/// The sim's `Visibility` is `cover` now, and with it every cell of `ever`,
+/// the coverages of the ticks before; `cover` joins `ever`.
+fn check_visibility(rt: &Runtime, world: &World, cover: &Coverage, ever: &mut Option<Coverage>) -> Result<()> {
+    let v = Visibility::of(rt, world).context("the sim has no `Visibility`")?;
+    let grid = cover.grid;
+    ensure!(
+        (v.grid.width, v.grid.height, v.grid.cell, v.sides.len()) == (grid.width, grid.height, grid.cell_size, 2),
+        "{:?}, {} sides",
+        v.grid,
+        v.sides.len()
+    );
+    let ever = ever.get_or_insert_with(|| cover.clone());
+    for (a, side) in v.sides.iter().enumerate() {
+        ever.los[a].or(&cover.los[a]);
+        ever.radar[a].or(&cover.radar[a]);
+        for (flag, bits) in [
+            (IN_LOS, &cover.los),
+            (IN_RADAR, &cover.radar),
+            (IN_SONAR, &cover.sonar),
+            (PREV_LOS, &ever.los),
+            (PREV_RADAR, &ever.radar),
+            (PREV_SONAR, &ever.sonar),
+        ] {
+            ensure!(
+                side.plane(&v.grid, flag) == bits[a].words,
+                "tick {}: allyteam {a}'s bitmap of flag {flag} differs from the sim's sensors",
+                world.tick
+            );
+        }
+        // Point by point, off the map too.
+        for k in 0..40 {
+            let (x, y) = (k as f32 * 97.3 - 100.0, 3700.0 - k as f32 * 111.7);
+            let flags = side.at(&v.grid, x, y);
+            ensure!(
+                (flags & IN_LOS != 0, flags & IN_RADAR != 0) == cover.sees(a, x, y),
+                "tick {}: allyteam {a} at ({x}, {y}): flags {flags}",
+                world.tick
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The constants this file copies from Skirmish's source are the ones
@@ -250,7 +322,7 @@ fn the_copied_constants_are_the_games() -> Result<()> {
 fn streaming_leaves_the_match_alone() -> Result<()> {
     let s = setup()?;
     let run = |workers: usize, observers: u32| -> Result<u128> {
-        let (mut rt, mut world, _) = runtime(&s, workers)?;
+        let (mut rt, mut world) = runtime(&s, workers)?;
         let worlds: Vec<_> = (0..observers).map(|_| render_world(&rt)).collect::<Result<_>>()?;
         let mut writers: Vec<_> = worlds.iter().map(|w| w.writer().unwrap()).collect();
         for _ in 0..TICKS {
@@ -278,7 +350,7 @@ fn streaming_leaves_the_match_alone() -> Result<()> {
 #[test]
 fn every_observer_learns_who_won() -> Result<()> {
     let s = setup()?;
-    let (mut rt, mut world, _) = runtime(&s, 1)?;
+    let (mut rt, mut world) = runtime(&s, 1)?;
     let render = render_world(&rt)?;
     let (mut writer, mut reader) = (render.writer().unwrap(), render.reader().unwrap());
     let mut seen = |rt: &mut Runtime, world: &mut World, observer: u32| -> Result<(u32, u64)> {
@@ -316,11 +388,12 @@ fn every_observer_learns_who_won() -> Result<()> {
 #[test]
 fn each_allyteam_sees_its_own_what_is_in_sight_and_blips_on_radar() -> Result<()> {
     let s = setup()?;
-    let (mut rt, mut world, coverage) = runtime(&s, 2)?;
+    let (mut rt, mut world) = runtime(&s, 2)?;
     let worlds = [render_world(&rt)?, render_world(&rt)?];
     let mut writers: Vec<_> = worlds.iter().map(|w| w.writer().unwrap()).collect();
     let mut readers: Vec<_> = worlds.iter().map(|w| w.reader().unwrap()).collect();
     let mut totals = [[0usize; 3]; 2];
+    let mut ever = None;
     let mut bones = 0;
     let mut placings = 0;
     for _ in 0..TICKS {
@@ -330,39 +403,11 @@ fn each_allyteam_sees_its_own_what_is_in_sight_and_blips_on_radar() -> Result<()
             rt.stream(&mut world, o as u32, 2, &mut frame)?;
             frame.publish(world.tick);
         }
-        let stamped = coverage.lock().unwrap().clone().expect("the frame's coverage");
         let rows = |c: &str| -> Result<BTreeMap<u64, Vec<u8>>> { Ok(rt.rows(&world, c)?.into_iter().collect()) };
         let (sim_pos, sim_hp, sim_anim, sim_team) =
             (rows("Position")?, rows("Health")?, rows("Layers")?, rows("Team")?);
-        // The coverage, stamped here from the sim's rows.
-        let sensors = rows("Sensor")?;
-        let (mut x, mut y, mut ally_of, mut los, mut radar) = (vec![], vec![], vec![], vec![], vec![]);
-        for (e, b) in &sensors {
-            let (Some(p), Some(t)) = (sim_pos.get(e), sim_team.get(e)) else {
-                continue;
-            };
-            let ((px, py), (l, r)) = (xy(p), xy(b));
-            x.push(px);
-            y.push(py);
-            ally_of.push(ally(t));
-            los.push(l);
-            radar.push(r);
-        }
-        let mut cover = Coverage::new(SensorGrid::new(s.extent, s.extent, SENSOR_CELL), 2);
-        let units = Sensors {
-            x: &x,
-            y: &y,
-            ally: &ally_of,
-            los: &los,
-            radar: &radar,
-            sonar: None,
-        };
-        cover.stamp(&units, false);
-        ensure!(
-            cover.los == stamped.los && cover.radar == stamped.radar,
-            "tick {}: host(sensors)' coverage differs from the sim's sensors",
-            world.tick
-        );
+        let cover = coverage_of(&rt, &world, &s)?;
+        check_visibility(&rt, &world, &cover, &mut ever)?;
         let sim_prev: BTreeMap<u64, Vec<u8>> = rt.shadow_rows(&world, "Position")?.into_iter().collect();
         let owner_only = ["Goal", "Factory", "Queue", "Sensor"];
         let sim_owner = owner_only.iter().map(|c| rows(c)).collect::<Result<Vec<_>>>()?;
@@ -519,7 +564,7 @@ fn shells_come_out_of_the_fog() -> Result<()> {
     }
     weapons["weapons"]["gunner_gun"]["range"] = serde_json::json!(2500.0);
     let s = setup_with(Some(&weapons_overlay(&weapons)?))?;
-    let (mut rt, mut world, coverage) = runtime(&s, 2)?;
+    let (mut rt, mut world) = runtime(&s, 2)?;
     let worlds = [render_world(&rt)?, render_world(&rt)?];
     let mut writers: Vec<_> = worlds.iter().map(|w| w.writer().unwrap()).collect();
     let mut readers: Vec<_> = worlds.iter().map(|w| w.reader().unwrap()).collect();
@@ -531,7 +576,7 @@ fn shells_come_out_of_the_fog() -> Result<()> {
             rt.stream(&mut world, o as u32, 2, &mut frame)?;
             frame.publish(world.tick);
         }
-        let stamped = coverage.lock().unwrap().clone().expect("the frame's coverage");
+        let stamped = coverage_of(&rt, &world, &s)?;
         for (o, reader) in readers.iter_mut().enumerate() {
             let view = reader.acquire().unwrap();
             let sees = |x: f32, y: f32| {
@@ -650,13 +695,13 @@ fn streaming_through_removals_and_recycled_indices() -> Result<()> {
     const TICKS: u64 = 2000;
     let s = setup()?;
     let plain = {
-        let (mut rt, mut world, _) = runtime_for(&s, 2, PARAM)?;
+        let (mut rt, mut world) = runtime_for(&s, 2, PARAM)?;
         for _ in 0..TICKS {
             rt.tick(&mut world, 2)?;
         }
         rt.digest(&world)?.total
     };
-    let (mut rt, mut world, coverage) = runtime_for(&s, 2, PARAM)?;
+    let (mut rt, mut world) = runtime_for(&s, 2, PARAM)?;
     let worlds = [render_world(&rt)?, render_world(&rt)?, render_world(&rt)?];
     // An `fx` channel each observer (the two allyteams, then the
     // spectator): the tick sends on the first, and what it sent goes to
@@ -669,6 +714,7 @@ fn streaming_through_removals_and_recycled_indices() -> Result<()> {
     let mut readers: Vec<_> = worlds.iter().map(|w| w.reader().unwrap()).collect();
     let (mut recycled, mut removed) = (BTreeSet::new(), BTreeSet::new());
     let mut shells = [0usize; 3];
+    let mut ever = None;
     let mut live_before: BTreeSet<u64> = BTreeSet::new();
     let mut bones = 0;
     for _ in 0..TICKS {
@@ -687,7 +733,8 @@ fn streaming_through_removals_and_recycled_indices() -> Result<()> {
         let live: BTreeSet<u64> = rt.rows(&world, "Position")?.into_iter().map(|(e, _)| e).collect();
         let effects: BTreeMap<u64, Vec<u8>> = rt.rows(&world, "Fx")?.into_iter().collect();
         let t = world.tick;
-        let stamped = coverage.lock().unwrap().clone().expect("the frame's coverage");
+        let stamped = coverage_of(&rt, &world, &s)?;
+        check_visibility(&rt, &world, &stamped, &mut ever)?;
         removed.extend(live_before.difference(&live).copied());
         fx_check.spectator(t, &sent, &shared(&fx[2].shared()).1, &effects)?;
         for (o, reader) in readers.iter_mut().take(2).enumerate() {
@@ -808,14 +855,14 @@ fn radar_fight(side: u64, life: &str, los: &str) -> Result<FxCheck> {
     std::fs::write(overlay.join("defs/units.json"), units)?;
     std::fs::write(overlay.join("data/effects.json"), effects)?;
     let s = setup_with(Some(&overlay))?;
-    let (mut rt, mut world, coverage) = runtime_for(&s, 2, param)?;
+    let (mut rt, mut world) = runtime_for(&s, 2, param)?;
     let worlds = [render_world(&rt)?, render_world(&rt)?, render_world(&rt)?];
     let mut writers: Vec<_> = worlds.iter().map(|w| w.writer().unwrap()).collect();
     let hubs = [Channels::new(), Channels::new(), Channels::new()];
     let observers = [0, 1, SPECTATOR];
     let fx: Vec<Arc<Channel>> = hubs.iter().map(|h| h.get(ae_abi::name_id("fx")).unwrap()).collect();
     let mut fx_check = FxCheck::default();
-    let mut last: Option<Arc<ae_sensors::Coverage>> = None;
+    let mut last: Option<Coverage> = None;
     let mut added = 0;
     for _ in 0..TICKS {
         rt.set_channels(hubs[0].clone());
@@ -854,7 +901,7 @@ fn radar_fight(side: u64, life: &str, los: &str) -> Result<FxCheck> {
         }
         let effects: BTreeMap<u64, Vec<u8>> = rt.rows(&world, "Fx")?.into_iter().collect();
         let t = world.tick;
-        let stamped = coverage.lock().unwrap().clone().expect("the frame's coverage");
+        let stamped = coverage_of(&rt, &world, &s)?;
         fx_check.spectator(t, &sent, &shared(&fx[2].shared()).1, &effects)?;
         for (o, c) in fx.iter().take(2).enumerate() {
             fx_check.observer(o, t, &sent, own, c, &effects, &stamped)?;
@@ -961,7 +1008,7 @@ impl FxCheck {
         own: usize,
         fx: &Channel,
         effects: &BTreeMap<u64, Vec<u8>>,
-        stamped: &ae_sensors::Coverage,
+        stamped: &Coverage,
     ) -> Result<()> {
         // Line of sight, radar.
         let sees = |x: f32, y: f32| stamped.sees(o, x, y);
@@ -1111,7 +1158,7 @@ fn a_new_observer_starts_the_fx_buffer_over() -> Result<()> {
     const UNITS: u64 = 200;
     const PARAM: u64 = 500 << 24 | UNITS << 40;
     let s = setup()?;
-    let (mut rt, mut world, coverage) = runtime_for(&s, 2, PARAM)?;
+    let (mut rt, mut world) = runtime_for(&s, 2, PARAM)?;
     let world_r = render_world(&rt)?;
     let mut writer = world_r.writer().unwrap();
     let hub = Channels::new();
@@ -1143,7 +1190,7 @@ fn a_new_observer_starts_the_fx_buffer_over() -> Result<()> {
     // Observer 1, on the same channel, the next tick.
     rt.tick(&mut world, 2)?;
     stream(&mut rt, &mut world, 1)?;
-    let stamped = coverage.lock().unwrap().clone().expect("the frame's coverage");
+    let stamped = coverage_of(&rt, &world, &s)?;
     let (observer, records) = shared(&fx.shared());
     ensure!(observer == 2, "the buffer is observer 1's: {observer}");
     for r in &records {

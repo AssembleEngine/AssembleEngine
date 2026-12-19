@@ -12,4 +12,4 @@ publish = false
 [dependencies]
 # Types only: the game module turns on the sim's heap, a client module
 # keeps its own.
-ae-sdk = { path = "../../../sdk/ae-sdk", default-features = false, features = ["spatial"] }
+ae-sdk = { path = "../../../sdk/ae-sdk", default-features = false, features = ["nav", "spatial"] }

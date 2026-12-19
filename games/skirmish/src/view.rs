@@ -8,7 +8,7 @@
 //! * **own** when it is the allyteam's: every component but `never` ones
 //!   (`owner` ones too: `Goal`, `Factory`, `Queue`);
 //! * **in sight** when the allyteam has line of sight to its cell
-//!   (`ae_sdk::nav::cover`, the engine's `host(sensors)`): `always`, `los`
+//!   (the [`Visibility`] the engine's `host(sensors)` keeps): `always`, `los`
 //!   and `radar` components (`Team`, `Position`, `Body`, `Look`, `Health`,
 //!   `Orientation`, `Layers`, ...);
 //! * a **blip** when the allyteam only has radar there: `always` ones
@@ -47,17 +47,17 @@
 //! blips drift instead of jittering. One this puts past the edge of sight or
 //! of radar the client draws on the near side of it (`radar_dots.vert`).
 
-use crate::ShotLook;
 use crate::{Beam, BeamLine, FX_CHANNEL, FX_LINE, FX_MISSED, FX_WATER, Fx, FxHeld, FxRecord, fx_read, fx_write};
-use ae_sdk::abi::query::{COVER_LOS, COVER_RADAR};
+use crate::{ShotLook, Visibility};
 use ae_sdk::anim::BoneId;
 use ae_sdk::channel;
 use ae_sdk::expire::Expires;
 use ae_sdk::level::{HIDDEN, OWN, RADAR, SIGHT};
 use ae_sdk::math::sqrt;
-use ae_sdk::nav::{CELL_SIZE, COVER_POINTS, Position, Team, cover, start_water};
+use ae_sdk::nav::{CELL_SIZE, Position, Team, start_water};
 use ae_sdk::shots::{Shot, ShotMotion};
 use ae_sdk::spatial::HIT_NONE;
+use ae_sdk::vision::{IN_LOS, IN_RADAR};
 use ae_sdk::{Degraded, Entity, Run, parent, system};
 
 /// The observer that sees everything (no allyteam).
@@ -113,7 +113,7 @@ pub fn wobble(seed: u64, id: u64, tick: u64) -> (f32, f32) {
 /// Every entity with a place and an owner (units, buildings): its level
 /// for the observer; the host copies what each component's view class
 /// shows at that level, and the wobbled positions of the radar-only rows.
-#[system(stream, read(Position, Team))]
+#[system(stream, read(Position, Team), single(Visibility))]
 pub fn view_rows(run: &Run) {
     let ally = run.observer();
     let n = run.len();
@@ -123,29 +123,17 @@ pub fn view_rows(run: &Run) {
         run.read_prev::<Position>(),
         run.read::<Team>(),
     );
-    let mut levels = vec![OWN; n];
-    let mut others = (0..n).filter(|&i| ally != SPECTATOR && team[i].ally != ally);
-    // On the stack: the workers share one heap.
-    let (mut rows, mut points) = ([0usize; COVER_POINTS], [[0f32; 2]; COVER_POINTS]);
-    let mut bits = [0u8; COVER_POINTS];
-    loop {
-        let mut count = 0;
-        for i in others.by_ref().take(COVER_POINTS) {
-            (rows[count], points[count]) = (i, [pos[i].x, pos[i].y]);
-            count += 1;
-        }
-        if count == 0 {
-            break;
-        }
-        cover(ally, &points[..count], &mut bits[..count]);
-        for (k, &i) in rows[..count].iter().enumerate() {
-            levels[i] = match bits[k] {
-                b if b & COVER_LOS != 0 => SIGHT,
-                b if b & COVER_RADAR != 0 => RADAR,
-                _ => HIDDEN,
-            };
-        }
-    }
+    let vision = run.single::<Visibility>();
+    let levels: Vec<u8> = (0..n)
+        .map(|i| match ally {
+            _ if ally == SPECTATOR || team[i].ally == ally => OWN,
+            _ => match sight(vision, ally, [pos[i].x, pos[i].y]) {
+                Sight::Seen => SIGHT,
+                Sight::Radar => RADAR,
+                Sight::None => HIDDEN,
+            },
+        })
+        .collect();
     // The radar-only rows' positions, now and a tick ago, wobbled.
     let seed = seed(ally);
     let blips = levels.iter().filter(|&&l| l == RADAR).count();
@@ -169,7 +157,7 @@ pub fn view_rows(run: &Run) {
 /// Every custom bone at its unit's level for the observer: own, in sight
 /// (line of sight to the unit's cell), else absent. Bones of the same unit
 /// are near in rows, so a unit's level is asked once per run of them.
-#[system(stream, read(BoneId), get(Position, Team))]
+#[system(stream, read(BoneId), get(Position, Team), single(Visibility))]
 pub fn view_bones(run: &Run) {
     let ally = run.observer();
     let ids = run.entities();
@@ -197,22 +185,21 @@ fn unit_level(run: &Run, ally: u32, unit: Entity) -> u8 {
     if ally == SPECTATOR || team.ally == ally {
         return OWN;
     }
-    let mut bits = [0u8; 1];
-    cover(ally, &[[pos.x, pos.y]], &mut bits);
-    if bits[0] & COVER_LOS != 0 { SIGHT } else { HIDDEN }
+    match sight(run.single(), ally, [pos.x, pos.y]) {
+        Sight::Seen => SIGHT,
+        _ => HIDDEN,
+    }
 }
 
 /// Every shot in flight: its own side's, and those in the observer's line of
 /// sight where they are now (a shell comes into view and goes out of it).
 /// Radar shows none. Its `Shot` stays here: it names its owner and target.
-#[system(stream, read(Shot, ShotMotion, ShotLook))]
+#[system(stream, read(Shot, ShotMotion, ShotLook), single(Visibility))]
 pub fn view_shots(run: &Run) {
     let (ally, shots, motions) = (run.observer(), run.read::<Shot>(), run.read::<ShotMotion>());
-    let points: Vec<[f32; 2]> = motions.iter().map(|m| [m.pos[0], m.pos[2]]).collect();
-    let levels: Vec<u8> = sight(ally, &points)
-        .into_iter()
-        .zip(shots)
-        .map(|(how, shot)| match how {
+    let vision = run.single::<Visibility>();
+    let levels: Vec<u8> = (motions.iter().zip(shots))
+        .map(|(m, shot)| match sight(vision, ally, [m.pos[0], m.pos[2]]) {
             _ if ally == SPECTATOR || shot.ally == ally => OWN,
             Sight::Seen => SIGHT,
             _ => HIDDEN,
@@ -225,56 +212,44 @@ pub fn view_shots(run: &Run) {
 /// sight to either end of, whole (so one burning in sight shows where it comes
 /// from). The far end of one that meets nothing is only a point in the air: it
 /// does not count. Its `Beam` stays here.
-#[system(stream, read(Beam, BeamLine))]
+#[system(stream, read(Beam, BeamLine), single(Visibility))]
 pub fn view_beams(run: &Run) {
     let (ally, beams, lines) = (run.observer(), run.read::<Beam>(), run.read::<BeamLine>());
-    let ends = |f: fn(&BeamLine) -> [f32; 3]| -> Vec<[f32; 2]> { lines.iter().map(|l| [f(l)[0], f(l)[2]]).collect() };
-    let levels: Vec<u8> = sight(ally, &ends(|l| l.from))
-        .into_iter()
-        .zip(sight(ally, &ends(|l| l.to)))
-        .zip(beams)
-        .map(
-            |((from, to), b)| match from == Sight::Seen || (to == Sight::Seen && b.hit != HIT_NONE) {
-                _ if ally == SPECTATOR || b.ally == ally => OWN,
-                true => SIGHT,
-                false => HIDDEN,
-            },
-        )
+    let vision = run.single::<Visibility>();
+    let seen = |at: [f32; 3]| sight(vision, ally, [at[0], at[2]]) == Sight::Seen;
+    let levels: Vec<u8> = (lines.iter().zip(beams))
+        .map(|(l, b)| match ally {
+            _ if ally == SPECTATOR || b.ally == ally => OWN,
+            _ if seen(l.from) || (b.hit != HIT_NONE && seen(l.to)) => SIGHT,
+            _ => HIDDEN,
+        })
         .collect();
     run.stream_view(&levels, &[]);
 }
 
-/// How the observer has an effect's point.
+/// How the observer has a point.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sight {
     /// Neither line of sight nor radar: nothing reaches the client.
     None,
-    /// Radar and not line of sight: a radar record.
+    /// Radar and not line of sight: a blip, a radar record.
     Radar,
-    /// Line of sight: the full record.
+    /// Line of sight: everything.
     Seen,
 }
 
-/// How the observer has each point (x, nav y): line of sight to its cell,
-/// else radar there (every one seen for the spectator; sonar does not
-/// count).
-fn sight(ally: u32, points: &[[f32; 2]]) -> Vec<Sight> {
-    let mut out = vec![Sight::Seen; points.len()];
+/// How observer `ally` has a point (x, nav y): line of sight to its cell,
+/// else radar there (the spectator sees every one; sonar does not count).
+/// Nothing is in sight before the first tick's [`Visibility`].
+fn sight(vision: Option<&Visibility>, ally: u32, [x, y]: [f32; 2]) -> Sight {
     if ally == SPECTATOR {
-        return out;
+        return Sight::Seen;
     }
-    let mut bits = [0u8; COVER_POINTS];
-    for (batch, out) in points.chunks(COVER_POINTS).zip(out.chunks_mut(COVER_POINTS)) {
-        cover(ally, batch, &mut bits[..batch.len()]);
-        for (o, &b) in out.iter_mut().zip(&bits) {
-            *o = match b {
-                b if b & COVER_LOS != 0 => Sight::Seen,
-                b if b & COVER_RADAR != 0 => Sight::Radar,
-                _ => Sight::None,
-            };
-        }
+    match vision.map_or(0, |v| v.at(ally, x, y)) {
+        b if b & IN_LOS != 0 => Sight::Seen,
+        b if b & IN_RADAR != 0 => Sight::Radar,
+        _ => Sight::None,
     }
-    out
 }
 
 /// [`FX_WATER`] when the map's water covers `pos`'s cell as it starts.
@@ -293,7 +268,7 @@ fn water_flag(pos: [f32; 3]) -> u32 {
 /// and what has expired leaves it (an effect of no lifetime stays one
 /// stream). A new observer empties it: [`view_fx_lasting`] adds what it
 /// sees again, and the client starts those part way.
-#[system(stream, serial)]
+#[system(stream, serial, single(Visibility))]
 pub fn view_fx(run: &Run) {
     let Some(mut turn) = channel::begin(FX_CHANNEL) else {
         return;
@@ -308,23 +283,17 @@ pub fn view_fx(run: &Run) {
     records.retain(|r| r.expires >= now);
     // Sends of ticks no stream took (a sim that ran ahead) are past.
     let sent: Vec<FxRecord> = turn.sent_values::<FxRecord>().filter(|r| r.expires >= now).collect();
-    let points: Vec<[f32; 2]> = sent.iter().map(|r| [r.pos[0], r.pos[2]]).collect();
-    // A shot's line is seen from its far end too, as a beam is.
-    let lines = |r: &FxRecord| r.flags & (FX_LINE | FX_MISSED) == FX_LINE;
-    let ends: Vec<[f32; 2]> = sent
-        .iter()
-        .filter(|r| lines(r))
-        .map(|r| [r.local[0], r.local[2]])
-        .collect();
-    let mut ends = sight(ally, &ends).into_iter();
+    let vision = run.single::<Visibility>();
+    let at = |p: [f32; 3]| sight(vision, ally, [p[0], p[2]]);
     let mut radar = 0;
-    for (r, near) in sent.iter().zip(sight(ally, &points)) {
-        let far = lines(r) && ends.next() == Some(Sight::Seen);
+    for r in &sent {
+        // A shot's line is seen from its far end too, as a beam is.
+        let far = r.flags & (FX_LINE | FX_MISSED) == FX_LINE && at(r.local) == Sight::Seen;
         let full = || FxRecord {
             flags: r.flags | water_flag(r.pos),
             ..*r
         };
-        match near {
+        match at(r.pos) {
             Sight::Seen => records.push(full()),
             // Seeing only the contact should not identify the shooter.
             _ if far => records.push(FxRecord { from: 0, ..full() }),
@@ -346,16 +315,14 @@ pub fn view_fx(run: &Run) {
 /// is replaced in place by its full record, unacknowledged, when it comes
 /// into sight. Runs after [`view_fx`] (which keeps the buffer's
 /// observer).
-#[system(stream, serial, read(Fx, Expires))]
+#[system(stream, serial, read(Fx, Expires), single(Visibility))]
 pub fn view_fx_lasting(run: &Run) {
     let (effects, expires, ids) = (run.read::<Fx>(), run.read::<Expires>(), run.entities());
-    let rows: Vec<usize> = run.rows().collect();
-    let points: Vec<[f32; 2]> = rows.iter().map(|&i| [effects[i].pos[0], effects[i].pos[2]]).collect();
-    let covered: Vec<(usize, Sight)> = rows
-        .iter()
-        .zip(sight(run.observer(), &points))
+    let (vision, ally) = (run.single::<Visibility>(), run.observer());
+    let covered: Vec<(usize, Sight)> = run
+        .rows()
+        .map(|i| (i, sight(vision, ally, [effects[i].pos[0], effects[i].pos[2]])))
         .filter(|(_, s)| *s != Sight::None)
-        .map(|(&i, s)| (i, s))
         .collect();
     if covered.is_empty() {
         return;
