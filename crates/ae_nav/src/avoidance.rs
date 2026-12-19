@@ -1,5 +1,12 @@
 //! Reciprocal velocity-obstacle avoidance (ORCA, van den Berg et al. 2011),
-//! ported from the RVO2 reference algorithm for agent-agent constraints.
+//! ported from the RVO2 Library (<https://github.com/snape/RVO2>) for
+//! agent-agent constraints.
+//!
+//! RVO2 Library: Copyright 2008 University of North Carolina at Chapel Hill,
+//! Apache License 2.0 (<https://www.apache.org/licenses/LICENSE-2.0>).
+//! Changed: translated from C++ to Rust (`agent_velocity` and the three
+//! `linear_program` functions), with the neighbour search, the share of each
+//! correction, the per-agent horizon and `make_way` our own.
 //!
 //! Each tick, every avoiding agent turns its preferred velocity (from
 //! navigation) into the closest velocity that keeps it collision-free with
