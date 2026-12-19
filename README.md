@@ -266,7 +266,7 @@ enters the sim; orders carry the unit ids. See [Writing a game's UI](#writing-a-
 | `crates/ae_bench` | Benchmark records, regression diff, standalone subsystem suites | new |
 | `bins/ae-tool` | `bench`, `bench-diff`, `navbench` (runs `ae_nav`'s binary), `catalog-fmt`, `pack [--module GAME] [--client-module NAME|FILE.wasm]`, `unpack-list`, `map-export`, `capture-diff`, `render-graph` (a render module's baked plan as `.dot`, no GPU), `hrir` (SADIE II's SOFA file to the HRIR set `ae_audio` embeds), `sounds` (each sound's level at a range of camera distances), `hooks install` | new |
 | `spikes/parallel_guest` | M0 risk spikes (three binaries) | new |
-| `vendor/` | Flecs and its build crate, RmlUi source archive | ecs_sim `vendor/` |
+| `vendor/` | RmlUi source archive | ecs_sim `vendor/` |
 
 ## Requirements
 
