@@ -2389,7 +2389,7 @@ until 2026-12-16):
   (30 s for 16 MB; it now holds its ticks while chunks arrive), and nothing made the replay give
   way to the game's world (it now waits while that world is late).
 - The donor's stall, taken apart and cut (2026-12-19; the guide's "What the capture costs" has the
-  table and its conditions: loopback, one reading each, machine not reserved). Of a 304 ms capture
+  tables and their conditions; another build ran on the PC during part of the runs). Of a 304 ms capture
   the memory copy was 17 ms; `host(nav)`'s save was 188 ms for 77 MB and the metadata step 93 ms.
   - Nav wrote a flow field or a context at every stage and slot that holds it (57.6 MB of slots
     for a 17.1 MB cache). It now writes each once, with indices that follow who holds the same
@@ -2398,8 +2398,12 @@ until 2026-12-16):
     takes hold of what does not, and the image's thread encodes the rest. A capture leaves the
     metadata's encoding there too, and host states are raw bytes after the metadata (AESNAP 3,
     AEDIFF 2).
-  - After: capture 40 ms (copy 25 ms, nav 8.7 ms), image 8.7 MB (was 19.7 MB), restore 178 ms
-    (was 641 ms). The two-machine numbers above are from before this and were not taken again.
+  - After, three loopback matches of each build in alternation: capture 40 ms (was 294 to
+    359 ms; copy 25 to 26 ms, nav 9 ms), image 8.3 to 8.9 MB (was 19.7 to 19.9 MB), restore 190
+    to 208 ms (was 625 to 663 ms), joiner playing 1.4 to 1.5 s after connecting (was 3.0 to
+    3.1 s). Between the two machines, two joins a direction: capture 33 to 45 ms, image 8.5 to
+    12.1 MB, restore 160 to 195 ms, live 2.5 to 5.1 s after connecting; three matches, every
+    digest round compared, in sync. The two-machine numbers above are from before this.
   - Not built: a copy that does not stop the sim (copy-on-write pages, or only what changed since
     the last image); ground versions and hierarchies written once (under 3 MB in that battle).
 - Not built: a place for the replay's pool on a machine with fast and efficient cores. On the

@@ -104,7 +104,7 @@ On 2026-12-19, release builds, Skirmish with 10,000 units a side and both bots, 
 - **Sync.** Five matches of 10,800 ticks (three with both players on the PC and the Spark joining twice, one the other way round, one with a player on each machine whose clients were each killed and started again): every one compared 360 of 360 digest rounds, in sync, with equal final digests. The image came from an x86 world to an ARM one and back, between different worker counts (6, 8 and 12).
 - **Resume.** The save a rejoined Spark client wrote at tick 10,800 (14.1 MB) began a match of 3,600 more ticks with a player on each machine and a spectator that came 1,800 ticks later: 121 of 121 rounds, in sync, equal final digests. Receiving and restoring took 1.7 s and 0.5 s on the PC, 0.16 s and 0.35 s on the Spark.
 - **Time to play.** The image's world was at the game's present 4.9 to 9.5 s after the client connected. Most of it is waiting: up to a second for the donor's next checkpoint, then capture, encode and the two hops.
-- **The donor's stall.** The capture stopped the donor's sim for 0.24 to 0.67 s (7 to 20 ticks), about 20 ms per MB of image. The other players go on; the donor catches up. These matches ran before the capture was changed (next section); the table's image sizes, capture, encode and restore times are of that code and were not measured again between the two machines.
+- **The donor's stall.** The capture stopped the donor's sim for 0.24 to 0.67 s (7 to 20 ticks), about 20 ms per MB of image. The other players go on; the donor catches up. These matches ran before the capture was changed; the table's image sizes, capture, encode and restore times are of that code. The next section has the same joins with the new one: 33 to 45 ms.
 - **The swap** to the replayed world took 13 to 34 ms on the sim thread.
 - **The replay's rate.** Alone on a machine it ran at 95 to 110 ticks a second, so a join is checked before the match ends if it comes in the first 70% of it. On the Spark with the default placement it ran at 23 ticks a second, below real time, and no join was ever checked: sim pools of any width go to the ten fast cores there, so the game's eight threads and the replay's four share them. With `AE_PLACE=off` it ran at 110.
 - **A worker count above the fast cores** is far worse on the Spark, with or without snapshots: the same bot battle offline ran 2,400 ticks in 24 s with 8 workers and in 223 s with 12.
@@ -112,27 +112,40 @@ On 2026-12-19, release builds, Skirmish with 10,000 units a side and both bots, 
 
 ## What the capture costs
 
-The donor's stall above was not the memory copy. A breakdown of the capture (the donor's log prints it) on 2026-12-19, in a loopback match on the x86 machine: release, 10,000 units a side with both bots at six workers and `AE_PLACE=off`, a spectator joining at tick 1,830. Each column is one match and one reading, and the machine was not reserved for them (the second ran at a load average of 2.5), so read the sizes as exact and the times as indicative. The two matches are not tick for tick the same, as the bots' orders arrive over the network.
+The donor's stall above was not the memory copy. A breakdown of the capture (the donor's log prints it) on 2026-12-19, in loopback matches on the x86 machine: release, 10,000 units a side with both bots at six workers and `AE_PLACE=off`, a spectator joining at tick 1,830. Three matches of each build, alternating, each value one reading (the three are listed in order). The machine was meant to be idle, but another build was found running on it later in the same half hour, and the third "before" match (its relay ran at 28.1 Hz, not 29.7) was probably disturbed. The matches are not tick for tick the same, as the bots' orders arrive over the network.
 
 | | Before | After |
 |---|---|---|
-| Capture, on the donor's sim thread | 304 ms | 40 ms |
-| of it: copy of 95.4 MB of occupied memory | 17 ms | 25 ms |
-| of it: `host(nav)` | 188 ms (its whole save, 77.0 MB) | 8.7 ms (first step) |
-| of it: metadata | 93 ms (with the host states inside its encoding) | 1.0 ms (layout and range check; encoded later) |
-| Encode, on the worker | 127 ms | 97 ms (compression 76 ms, `host(nav)`'s second step 19 ms for 13.3 MB, metadata 0.9 ms for 0.4 MB) |
-| Image | 19.7 MB | 8.7 MB |
-| Restore on the joiner | 641 ms | 178 ms |
-| Joiner at the game's present, after connecting | 2.9 s | 1.3 s |
+| Capture, on the donor's sim thread | 337, 294, 359 ms | 40.3, 40.6, 39.9 ms |
+| of it: copy of 95.4 MB of occupied memory | 30.8, 11.5, 42.3 ms | 25.9, 26.2, 24.9 ms |
+| of it: `host(nav)` | 212, 187, 217 ms (its whole save, 75.5 to 77.0 MB) | 8.8, 8.6, 9.4 ms (first step) |
+| of it: metadata | 87, 90, 90 ms (with the host states inside its encoding) | 1.2, 0.9, 0.9 ms (layout and range check; encoded later) |
+| Encode, on the worker | 133, 136, 137 ms | 100, 91, 87 ms (compression 68 to 80 ms, `host(nav)`'s second step 17 ms for 12.4 to 13.5 MB, metadata 0.9 to 1.2 ms for 0.4 MB) |
+| Image | 19.7, 19.7, 19.9 MB | 8.9, 8.7, 8.3 MB |
+| Restore on the joiner | 625, 663, 649 ms | 208, 208, 190 ms |
+| Joiner at the game's present, after connecting | 3.0, 3.0, 3.1 s | 1.5, 1.4, 1.5 s |
 
-Both matches compared 90 of 90 digest rounds in sync, and the joiner ended on the players' digest after 870 ticks on the image's world.
+All six matches compared 90 of 90 digest rounds in sync, and each joiner ended on the players' digest after 870 ticks on the image's world. By the game's end the join's replay had reached ticks 1,992, 2,041 and 1,356 before and 2,067, 1,913 and 1,650 after: the change does not touch its rate.
+
+Between the two machines again, with the new build (same conditions as the table of the section above, relay on the Spark, one match a direction with two joins, single readings):
+
+| Donor to joiner | Image tick | Image | Capture on the donor's sim thread | Encode | Donor to relay | Relay to joiner | Restore | Live after connecting | Replay adopted |
+|---|---|---|---|---|---|---|---|---|---|
+| PC to Spark | 1,830 | 8.9 MB | 42 ms | 90 ms | 2.8 s | 0.08 s | 179 ms | 5.1 s | no (the Spark's placement, as above) |
+| PC to Spark | 7,230 | 12.1 MB | 39 ms | 122 ms | 1.0 s | 0.09 s | 179 ms | 2.5 s | no |
+| Spark to PC | 1,830 | 8.5 MB | 45 ms | 81 ms | 0.15 s | 1.1 s | 160 ms | 2.6 s | tick 2,789, 32.4 s after connecting |
+| Spark to PC | 7,230 | 11.5 MB | 33 ms | 95 ms | 0.17 s | 1.4 s | 195 ms | 3.0 s | tick 10,267, 101.6 s |
+
+- Both matches, and a third below: 360 of 360 digest rounds, in sync, equal final digests.
+- The first PC-to-Spark upload took 2.8 s for 8.9 MB where the second took 1.0 s for 12.1 MB: the Wi-Fi link, not the image.
+- The Spark-to-PC match was run twice. In the first run the PC's replay was adopted at tick 6,072, 141.9 s after connecting, having waited 44.1 s for the game's world (0.3 s in the run of the table, whose times match the earlier table's 33.5 s and 101.3 s). Another build was running on the PC that half hour; a sample of the PC's processes during the second run shows it (compilers and another client), though lighter. So a busy joiner delays the check, as designed: the game's world comes first.
 
 Two things were wrong, and neither was the copy:
 
 - **Nav wrote each shared value at every holder.** The same battle recorded offline (deterministic, tick 1,830) had 57.6 MB of slots repeating fields whose cache was 17.1 MB. Written once, nav's save there went from about 78.7 MB to 21.7 MB, and the recording with one keyframe from 25.3 MB to 14.7 MB, with the same final digest. (That battle is not the network match of the table: its bots order without a network between them, and it held more fields at that tick, so its 21.7 MB and the table's 13.3 MB are two different worlds.)
 - **Encoding ran on the sim thread, and nav's bytes went through it three times.** They were encoded, wrapped in a second postcard value by its host system, then placed inside the metadata's postcard value, which writes a byte string one byte at a time. Host states are now raw bytes after the metadata, and every encoding runs on the worker.
 
-What is left on the sim thread is the copy (about 0.2 to 0.3 ms per MB here) and nav's changing state. Not built: a copy that does not stop the sim (copy-on-write pages, or copying only what changed since the last image).
+What is left on the sim thread is the copy (20 to 28 ms for 95 MB with the new build, on either machine) and nav's changing state (9 to 15 ms): 33 to 46 ms in all, so still about one 33 ms tick or a little more. Not built: a copy that does not stop the sim (copy-on-write pages, or copying only what changed since the last image).
 
 ```sh
 systemd-run --user --scope -p MemoryMax=10G env CARGO_BUILD_JOBS=8 cargo test --release -p ae_services --test skirmish -- --ignored --exact snapshot_large_bot_battle
