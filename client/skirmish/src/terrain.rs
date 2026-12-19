@@ -164,6 +164,9 @@ pub struct GroundInputs {
     pub sky: crate::sky::SkyInputs,
     /// The ground's slopes (`slopes.rs`; its normal).
     pub slopes: ImageId,
+    /// The fog of war's field and its cloud bank (`vision.rs`; none without
+    /// an observer).
+    pub fog: Option<[ImageId; 2]>,
     pub albedo: ImageId,
     pub normals: ImageId,
     pub noise: ImageId,
@@ -192,6 +195,7 @@ impl GroundInputs {
     /// The engine's ground images, with `heights` declared already and the
     /// hills' shadows, the slopes and the error pyramid the module's
     /// (`hills.rs`, `slopes.rs`, `pyramid.rs`).
+    #[allow(clippy::too_many_arguments)]
     pub fn declare<M>(
         g: &mut Graph<M>,
         heights: ImageId,
@@ -200,6 +204,7 @@ impl GroundInputs {
         clouds: Option<ImageId>,
         sky: crate::sky::SkyInputs,
         pyramid: &crate::pyramid::Pyramid,
+        fog: Option<[ImageId; 2]>,
     ) -> Self {
         Self {
             heights,
@@ -210,6 +215,7 @@ impl GroundInputs {
             clouds,
             sky,
             slopes,
+            fog,
             albedo: g.engine_image("engine.tileset.albedo"),
             normals: g.engine_image("engine.tileset.normals"),
             noise: g.engine_image("engine.tileset.noise"),
@@ -218,6 +224,10 @@ impl GroundInputs {
     }
 
     fn sampled<M>(&self, pass: Pass<M>, stage: ShaderStage) -> Pass<M> {
+        let pass = match self.fog {
+            Some([field, bank]) => pass.sampled(field, stage).sampled(bank, stage),
+            None => pass,
+        };
         self.sampled_clouds(self.sky.reads(pass, stage), stage)
             .sampled(self.heights, stage)
             .sampled(self.pyramid, stage)
@@ -732,6 +742,8 @@ impl Terrain {
         // slots are taken; `terrain_common.glsl`'s slopeTex).
         debug_assert_eq!(handles.len(), 13);
         handles.push(ix.sampled(self.ground.slopes));
+        // The fog of war's field and cloud bank, two more.
+        handles.extend(self.ground.fog.map_or([0; 2], |fog| fog.map(|i| ix.sampled(i))));
         up.write_pod(self.table, 0, &handles);
         let gi = &self.ground;
         let mut push = Push::default();

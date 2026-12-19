@@ -336,13 +336,15 @@ pub fn clear_of_waves(y: f32, level: f32, floor: f32) -> f32 {
     }
 }
 
-/// One observer's vision for the terrain: line of sight now and cells ever
-/// seen, one bit per cell of `grid` (rows of [`VisionGrid::stride`] words).
+/// One observer's vision for the terrain: line of sight now, cells ever
+/// seen and radar coverage now, one bit per cell of `grid` (rows of [`VisionGrid::stride`] words).
 #[derive(Clone, Debug)]
 pub struct VisionFrame {
     pub tick: u64,
     pub los: Vec<u64>,
     pub explored: Vec<u64>,
+    /// Radar coverage now (with or without line of sight).
+    pub radar: Vec<u64>,
 }
 
 /// Where the sim side publishes vision frames (newest wins) for a grid

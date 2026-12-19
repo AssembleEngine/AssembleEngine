@@ -259,8 +259,8 @@ void main() {
     surfaceGlow *= (1.0 - foam) * waterline;
 
     if ((u.cfg.z & FLAG_VISION) != 0u) {
-        rgb = applyVision(rgb, P.xz);
-        surfaceGlow = applyVision(surfaceGlow, P.xz);
+        rgb = applyVision(rgb, P, alpha);
+        surfaceGlow = dimVision(surfaceGlow, P.xz);
     }
     // Distance fog over the surface's share (what lies under it is fogged
     // already): the blend then gives mix(surface over ground, fog, f).

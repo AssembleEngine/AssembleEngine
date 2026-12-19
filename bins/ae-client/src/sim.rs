@@ -808,6 +808,7 @@ impl Sim {
             tick: self.world.tick,
             los: explored.words.clone(),
             explored: explored.words.clone(),
+            radar: vec![0; explored.words.len()],
         }));
     }
 
@@ -843,7 +844,7 @@ impl Sim {
         Ok(())
     }
 
-    /// The observer's line of sight and explored cells, from the coverage
+    /// The observer's line of sight, explored cells and radar, from the coverage
     /// the last stream stamped.
     fn publish_vision(&mut self) {
         let (Some(feed), Some(explored)) = (&self.vision, &mut self.explored) else {
@@ -852,7 +853,8 @@ impl Sim {
         let Some(coverage) = self.coverage.lock().unwrap_or_else(|p| p.into_inner()).clone() else {
             return;
         };
-        let Some(los) = coverage.los.get(self.observer as usize) else {
+        let ally = self.observer as usize;
+        let (Some(los), Some(radar)) = (coverage.los.get(ally), coverage.radar.get(ally)) else {
             return;
         };
         if explored.width != los.width || explored.height != los.height {
@@ -863,6 +865,7 @@ impl Sim {
             tick: self.world.tick,
             los: los.words.clone(),
             explored: explored.words.clone(),
+            radar: radar.words.clone(),
         }));
     }
 }

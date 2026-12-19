@@ -40,6 +40,7 @@ mod pose_tests;
 mod post;
 mod program;
 mod pyramid;
+mod radar;
 mod rays;
 mod reflect;
 mod settings;
@@ -54,6 +55,7 @@ mod terrain;
 mod ui;
 mod units;
 mod visibility;
+mod vision;
 mod water;
 mod wave_sources;
 mod waves;
@@ -159,6 +161,17 @@ fn selected_bits(entities: &[u64], shown: &[feed::Shown]) -> Vec<u32> {
     }
 }
 
+/// Whether the player picked `entity`. Never on the host.
+fn is_selected(entity: u64) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return ui::is_selected(entity);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = entity;
+        false
+    }
+}
+
 mod ae_render_abi_flags {
     pub use ae_render_sdk::abi::module::debug;
 }
@@ -176,6 +189,10 @@ struct Scene {
     sky: sky::Sky,
     slopes: slopes::Slopes,
     pyramid: pyramid::Pyramid,
+    /// The fog of war's looks (with an observer).
+    vision: Option<vision::Vision>,
+    /// The units only radar shows.
+    radar: Option<radar::RadarDots>,
     lights: lights::Lights,
     terrain: terrain::Terrain,
     waves: Option<waves::Waves>,
@@ -227,6 +244,10 @@ fn sky_of(s: &mut Scene) -> &mut sky::Sky {
 
 fn slopes_of(s: &mut Scene) -> &mut slopes::Slopes {
     &mut s.slopes
+}
+
+fn vision_of(s: &mut Scene) -> &mut vision::Vision {
+    s.vision.as_mut().expect("vision")
 }
 
 fn pyramid_of(s: &mut Scene) -> &mut pyramid::Pyramid {
@@ -305,6 +326,11 @@ impl SceneModule for Scene {
         let slopes = slopes::Slopes::declare(g, &c, heights, samplers, slopes_of);
         // And the LOD's error pyramid.
         let pyramid = pyramid::Pyramid::declare(g, &c, heights, samplers, pyramid_of);
+        let maps = c.shadows.then(|| shadows::Maps::declare(g, c.particles));
+        let mut received = terrain::Received::stand_ins(g, c.vision.is_some(), maps);
+        let vision = c
+            .vision
+            .map(|grid| vision::Vision::declare(g, &c, grid, received.vision, vision_of));
         let ground = terrain::GroundInputs::declare(
             g,
             heights,
@@ -313,9 +339,8 @@ impl SceneModule for Scene {
             clouds.image,
             sky_light.inputs,
             &pyramid,
+            vision.as_ref().map(|v| [v.field, v.bank]),
         );
-        let maps = c.shadows.then(|| shadows::Maps::declare(g, c.particles));
-        let mut received = terrain::Received::stand_ins(g, c.vision.is_some(), maps);
         let decals = c.decals.then(|| decals::Decals::declare(g, env)).flatten();
         if let Some(d) = &decals {
             received = received.with_decals(g, d.list);
@@ -540,6 +565,18 @@ impl SceneModule for Scene {
         if units.is_some() && capture.is_none() {
             beams = Some(draw_beams(g));
         }
+        // The radar contacts, over all of the scene.
+        let radar = units.as_ref().map(|_| {
+            radar::RadarDots::declare(
+                g,
+                targets,
+                heights,
+                vision.as_ref().map(|v| v.field),
+                units::feed_shape(env).capacity,
+                (w, h),
+                |s: &mut Scene| s.radar.as_ref().expect("radar dots"),
+            )
+        });
         let volume = match (water.as_mut(), c.tiers.volume) {
             (Some(wt), true) => wt.declare_volume(g, &terrain, w, h, water_of),
             _ => None,
@@ -551,6 +588,7 @@ impl SceneModule for Scene {
             depth,
             glow,
             vision: c.vision.map(|_| received.vision),
+            fog: vision.as_ref().map(|v| v.field),
         };
         let post = post::Post::declare(g, &c, post_inputs, exposure, display, |s: &mut Scene| &mut s.post);
         let feed = units.as_ref().map(|_| feed::Feed::new(units::feed_shape(env)));
@@ -566,6 +604,8 @@ impl SceneModule for Scene {
             sky: sky_light,
             slopes,
             pyramid,
+            vision,
+            radar,
             lights,
             terrain,
             waves,
@@ -798,6 +838,13 @@ impl SceneModule for Scene {
             s.update(casting, unit_shadow.axes[2][3] > 0.0);
         }
         let water_drawn = self.water.is_some() && f.flags & debug::WATER != 0;
+        let fog_look = match self.vision.as_mut() {
+            Some(v) => {
+                v.update(f, self.feed.as_ref(), is_selected, ix, up);
+                v.uniforms(f)
+            }
+            None => [[0.0; 4]; 2],
+        };
         let ubo = frame::build(
             c,
             f,
@@ -809,6 +856,7 @@ impl SceneModule for Scene {
                 relief: c.relief,
                 clouds,
                 sky,
+                fog_look,
             },
         );
         let mut tail = Vec::new();
@@ -832,6 +880,10 @@ impl SceneModule for Scene {
             u.ride = ride.filter(|_| u.waves.is_some());
             u.update(c, f, feed, ix, unit_shadow, clouds, sky, up);
             (self.lights.unit_rows, self.lights.unit_lights) = u.light_rows();
+        }
+        if let (Some(r), Some(feed)) = (self.radar.as_mut(), self.feed.as_ref()) {
+            let field = self.vision.as_ref().is_some_and(vision::Vision::live);
+            r.update(c, f, feed, field, ix, up);
         }
         if let Some(wt) = self.water.as_mut() {
             wt.ride = ride;

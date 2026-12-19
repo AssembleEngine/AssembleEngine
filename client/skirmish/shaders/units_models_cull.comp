@@ -125,7 +125,7 @@ void cull(uint i) {
         }
     }
 #endif
-    if (mc.cmd.y == 0u) {
+    if (mc.cmd.y == 0u || attru(ATTR_VIEW, i) == VIEW_BLIP) {
         return;
     }
     vec4 sphere = mc.sphere;

@@ -315,10 +315,10 @@ pub struct Units {
     /// The water is drawn this frame: the reflection's lists are filled only
     /// then (its draw runs only then).
     water_drawn: bool,
-    /// Rows neither own nor seen ([`crate::feed::Feed::overlay_rows`]):
+    /// The ghosts ([`crate::feed::Feed::overlay_rows`]):
     /// without any, a refraction frame's water overlay has nothing to draw.
     overlay_rows: u32,
-    /// Rows the SUB variants treat apart (blips, ghosts and submerged
+    /// Rows the SUB variants treat apart (ghosts and submerged
     /// rows): without any, a refraction frame binds the plain variants,
     /// which draw the same (the SUB fragment's alpha is 1 for a dry row).
     sub_rows: u32,

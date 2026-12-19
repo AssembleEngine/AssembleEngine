@@ -30,7 +30,7 @@ float waterEntry(vec3 nearPoint) {
 
 vec3 volumeLight(vec3 color, vec2 xz) {
     vec3 light = aeToWorking(color, u.photometry.y > 0.5);
-    if ((u.cfg.z & FLAG_VISION) != 0u) light = applyVision(light, xz);
+    if ((u.cfg.z & FLAG_VISION) != 0u) light = dimVision(light, xz);
     return light * u.photometry.x;
 }
 

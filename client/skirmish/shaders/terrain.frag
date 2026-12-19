@@ -827,8 +827,8 @@ void main() {
     color += emitted;
 
     if ((u.cfg.z & FLAG_VISION) != 0u) {
-        color = applyVision(color, inWorld.xz);
-        emitted = applyVision(emitted, inWorld.xz);
+        color = applyVision(color, inWorld, 1.0);
+        emitted = dimVision(emitted, inWorld.xz);
     }
 
     float dist = distance(inWorld, TERRAIN_EYE);

@@ -1541,6 +1541,7 @@ fn vision_shades_the_terrain() {
             tick: 1,
             los: plane(los),
             explored: plane(explored),
+            radar: vec![0; grid.words()],
         }));
         Some(f)
     };
@@ -1727,6 +1728,7 @@ fn water_covers_the_low_ground_only() {
                 tick: 1,
                 los,
                 explored: vec![0; grid.words()],
+                radar: vec![0; grid.words()],
             }));
             app = app.with_vision(feed);
         }
@@ -2224,6 +2226,8 @@ fn tileset_scene(
     }
     if let Some(v) = vision {
         app = app.with_vision(v);
+        // The bit planes as they are: what the callers' brightness is of.
+        app.settings += "fog.look=today\n";
     }
     let camera = {
         let view = app.view();
@@ -3395,6 +3399,9 @@ fn auto_exposure_holds_the_key_across_sunlight() {
         app.settings += settings;
         if fog {
             app = app.with_vision(Arc::new(ae_render::terrain::view::VisionFeed::new(grid)));
+            // Dimmed ground only: the cloud looks are metered as brighter
+            // than they are, so a view full of cloud is exposed up.
+            app.settings += "fog.look=today\n";
         }
         {
             // Straight down at the flat map: the ground fills the frame, no
@@ -13024,7 +13031,7 @@ fn refractive_water_masks_above_water_hulls_and_shadows_caustics() {
 
 #[test]
 #[ignore = "needs a Vulkan 1.3 GPU"]
-fn refraction_frames_draw_blips_and_ghosts_over_the_water_only() {
+fn refraction_frames_draw_ghosts_and_radar_dots_over_the_water_only() {
     use ae_render::water::WaterParams;
     let gpu = gpu();
     let plain = WaterParams {
@@ -13047,15 +13054,14 @@ fn refraction_frames_draw_blips_and_ghosts_over_the_water_only() {
             .count()
     };
     assert_eq!(red(&absent), 0);
-    // The SUB cull puts an Own row in the scene's list and a blip or ghost
-    // in the water overlay's (the darts' and the models' commands): each
-    // draws once, on the surface, and the count report has it either way.
+    // The SUB cull puts an Own row in the scene's list and a ghost in the
+    // water overlay's (the darts' and the models' commands): each draws
+    // once, on the surface, and the count report has it either way. A blip
+    // has no model: the dots' pass draws it, the same for every class.
     for (view, model, what) in [
         (0, false, "own dart"),
-        (2, false, "blip dart"),
         (3, false, "ghost dart"),
         (0, true, "own model"),
-        (2, true, "blip model"),
         (3, true, "ghost model"),
     ] {
         let probe = refraction_probe(&gpu, 4.0, plain, hull(view, model), false);
@@ -13064,6 +13070,14 @@ fn refraction_frames_draw_blips_and_ghosts_over_the_water_only() {
             assert!(probe.color == absent.color, "{what} enters the refraction copy");
         }
     }
+    let dots = [false, true].map(|model| refraction_probe(&gpu, 4.0, plain, hull(2, model), false));
+    for dot in &dots {
+        let pairs = dot.surface.chunks(4).zip(absent.surface.chunks(4));
+        let changed = pairs.filter(|(a, b)| a != b).count();
+        assert!((4..200).contains(&changed), "a dot on the surface: {changed} pixels");
+        assert!(dot.color == absent.color, "a dot enters the refraction copy");
+    }
+    assert!(dots[0].surface == dots[1].surface, "a dot tells its class");
     assert_eq!(gpu.instance.counters.errors(), 0);
     assert_eq!(gpu.instance.counters.warnings(), 0);
 }

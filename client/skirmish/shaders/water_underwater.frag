@@ -81,7 +81,7 @@ void main() {
     bool wide = u.photometry.y > 0.5;
     vec3 water = aeToWorking(mix(u.shallowWater.rgb, u.deepWater.rgb, t.a), wide);
     if ((u.cfg.z & FLAG_VISION) != 0u) {
-        water = applyVision(water, world.xz);
+        water = applyVision(water, world, 1.0);
     }
     // The scene under the water is fogged already (terrain.frag, after its
     // vision); the light the water scatters toward the eye fogs the same

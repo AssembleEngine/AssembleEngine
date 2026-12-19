@@ -1,0 +1,152 @@
+#version 460
+// The fog of war's field (src/vision.rs): signed distances to the edge of
+// what the observer sees, has explored and has on radar, over the whole
+// map, RGBA16F (x: sight, y: explored, z: radar; metres, inside positive,
+// within FOG_REACH). The looks shade by it (fog_field.glsl).
+//
+// Sight and radar come from one of two sources:
+// * circles: the exact distance to the union of the units' circles at
+//   their drawn positions. The CPU bins the circles that matter by tile
+//   (vision.rs); a tile wholly inside one is marked so.
+// * the grid: the engine's bit planes, blurred (a Gaussian over 7x7
+//   cells); a straight edge's blur is the normal distribution of its
+//   distance, which its inverse gives back.
+// Explored ground has no circles: always the grid, with the sight.
+//
+// The field eases toward this frame's in distance, not in brightness, so
+// an edge slides and stays as crisp.
+#include "bindless.glsl"
+#include "fog_field.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(rgba16f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform image2D ae_fog_images[];
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Planes { uint words[]; } ae_Planes[];
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Circles { vec4 circles[]; } ae_Circles[];
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Lists { uint list[]; } ae_Lists[];
+
+// Push: the field's image, the planes, the circles, the tiles' lists; the
+// flags, the share eased this frame for sight and radar and for explored
+// ground. The image slots carry numbers: the grid's width, height, words
+// a row and cell size, then the texel's size and the tiles a row.
+#define FIELD ae_fog_images[ae.words.x]
+#define PLANES ae_Planes[ae.words.y].words
+#define CIRCLES ae_Circles[ae.words.z].circles
+#define LIST ae_Lists[ae.words.w].list
+#define RESET ((ae.words2.x & 1u) != 0u)
+#define FROM_CIRCLES ((ae.words2.x & 2u) != 0u)
+#define SEES_ALL ((ae.words2.x & 4u) != 0u)
+#define GRID ivec2(AE_IMAGE(0), AE_IMAGE(1))
+#define STRIDE AE_IMAGE(2)
+#define CELL uintBitsToFloat(AE_IMAGE(3))
+#define TEXEL uintBitsToFloat(AE_IMAGE(4))
+#define TILES AE_IMAGE(5)
+
+const uint TILE = 8u;
+const uint FULL = 0xffffffffu;
+const float SIGMA = 1.25; // cells
+
+bool cellOf(uint plane, ivec2 c) {
+    c = clamp(c, ivec2(0), GRID - 1);
+    uint at = (plane * uint(GRID.y) + uint(c.y)) * STRIDE + (uint(c.x) >> 5);
+    return (PLANES[at] >> (uint(c.x) & 31u) & 1u) != 0u;
+}
+
+// The 7 cells of row `y` from `x` on, a bit each.
+uint rowOf(uint plane, int x, int y) {
+    if (x < 0 || x + 7 > GRID.x) {
+        uint bits = 0u;
+        for (int k = 0; k < 7; k++) {
+            bits |= uint(cellOf(plane, ivec2(x + k, y))) << k;
+        }
+        return bits;
+    }
+    uint at = (plane * uint(GRID.y) + uint(clamp(y, 0, GRID.y - 1))) * STRIDE + (uint(x) >> 5);
+    uint shift = uint(x) & 31u;
+    uint bits = PLANES[at] >> shift;
+    if (shift > 25u) {
+        bits |= PLANES[at + 1u] << (32u - shift);
+    }
+    return bits & 0x7fu;
+}
+
+// The signed distance (metres) to the blurred edge of a plane. Away from
+// any edge all 49 cells are alike, and there is nothing to blur.
+float gridDistance(uint plane, vec2 world) {
+    vec2 p = world / CELL - 0.5;
+    ivec2 base = ivec2(floor(p + 0.5));
+    uint rows[7];
+    uint any_ = 0u, all_ = 0x7fu;
+    for (int k = 0; k < 7; k++) {
+        rows[k] = rowOf(plane, base.x - 3, base.y + k - 3);
+        any_ |= rows[k];
+        all_ &= rows[k];
+    }
+    if (any_ == 0u || all_ == 0x7fu) {
+        return any_ == 0u ? -FOG_REACH : FOG_REACH;
+    }
+    // The Gaussian is a product of one across and one down.
+    float across[7];
+    float weights = 0.0;
+    for (int k = 0; k < 7; k++) {
+        float d = float(base.x + k - 3) - p.x;
+        across[k] = exp(-d * d / (2.0 * SIGMA * SIGMA));
+        weights += across[k];
+    }
+    float sum = 0.0, down = 0.0;
+    for (int y = 0; y < 7; y++) {
+        float d = float(base.y + y - 3) - p.y;
+        float w = exp(-d * d / (2.0 * SIGMA * SIGMA));
+        float row = 0.0;
+        for (int x = 0; x < 7; x++) {
+            row += (rows[y] >> x & 1u) != 0u ? across[x] : 0.0;
+        }
+        sum += w * row;
+        down += w;
+    }
+    float b = clamp(sum / (weights * down), 0.002, 0.998);
+    return clamp(log(b / (1.0 - b)) / 1.702 * SIGMA * CELL, -FOG_REACH, FOG_REACH);
+}
+
+// The signed distance to the union of the circles of `kind` (0 sight, 1
+// radar) near this tile.
+float circleDistance(uint kind, vec2 world) {
+    uvec2 tile = gl_GlobalInvocationID.xy / TILE;
+    uint at = 2u * (2u * (tile.y * TILES + tile.x) + kind);
+    uint first = LIST[at], count = LIST[at + 1u];
+    if (count == FULL) {
+        return FOG_REACH;
+    }
+    float d = -FOG_REACH;
+    for (uint i = first; i < first + count; i++) {
+        vec4 c = CIRCLES[LIST[i]];
+        d = max(d, c.z - distance(c.xy, world));
+    }
+    return clamp(d, -FOG_REACH, FOG_REACH);
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, imageSize(FIELD)))) {
+        return;
+    }
+    vec2 world = (vec2(p) + 0.5) * TEXEL;
+    vec3 now;
+    if (SEES_ALL) {
+        now = vec3(FOG_REACH, FOG_REACH, -FOG_REACH);
+    } else {
+        if (FROM_CIRCLES) {
+            now.x = circleDistance(0u, world);
+            now.z = circleDistance(1u, world);
+        } else {
+            now.x = gridDistance(0u, world);
+            now.z = gridDistance(2u, world);
+        }
+        now.y = max(now.x, gridDistance(1u, world));
+    }
+    if (!RESET) {
+        vec3 share = vec3(uintBitsToFloat(ae.words2.y), uintBitsToFloat(ae.words2.z), uintBitsToFloat(ae.words2.y));
+        now = mix(imageLoad(FIELD, p).xyz, now, share);
+    }
+    imageStore(FIELD, p, vec4(now, 0.0));
+}

@@ -15,7 +15,7 @@
 
 use crate::feed::Shown as RowState;
 use crate::outcome::Outcome;
-use crate::{View, ViewRow};
+use crate::{View, ViewRow, vision};
 use ae_ui_sdk::{Command, Connection, Declaration, Event, Model, MouseButton, Player, Seat, Type, json, key, mods};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -24,6 +24,8 @@ const MODEL: &str = "hud";
 const HUD: &str = "ui/hud.rml";
 const INTEL: &str = "ui/intel.rml";
 const SELECT: &str = "ui/select.rml";
+/// The fog of war's looks to compare.
+const FOG: &str = "ui/fog.rml";
 /// How everyone in a network game does; open during one.
 const PLAYERS: &str = "ui/players.rml";
 /// How the match ended; open once it has.
@@ -133,6 +135,8 @@ fn init() -> Declaration {
         ("page_label", Type::String),
         ("paged", Type::Bool),
         ("selected", Type::Int),
+        ("fog_look", Type::String),
+        ("fog_circles", Type::Bool),
         ("dragging", Type::Bool),
         ("box_left", Type::Int),
         ("box_top", Type::Int),
@@ -164,6 +168,8 @@ fn init() -> Declaration {
                 "show_tab",
                 "cycle_filter",
                 "page",
+                "set_fog_look",
+                "set_fog_edge",
                 "beams",
                 "beam_layer",
                 "burst_part",
@@ -231,6 +237,7 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                     commands.push(Command::open(SELECT));
                     commands.push(Command::open(HUD));
                     commands.push(Command::open(INTEL));
+                    commands.push(Command::open(FOG));
                     // The left button picks units; the world keeps the right
                     // button (orders, camera) and the wheel.
                     commands.push(Command::claim(&[MouseButton::Left], false));
@@ -326,6 +333,22 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                 } if Some(pressed) == key::letter('i') && held & (mods::CTRL | mods::ALT | mods::META) == 0 => {
                     toggle_intel(state, &mut commands);
                 }
+                // K goes through the fog of war's looks, J switches where its
+                // edge comes from.
+                Event::Key {
+                    key: pressed,
+                    down: true,
+                    repeat: false,
+                    mods: held,
+                } if (Some(pressed) == key::letter('k') || Some(pressed) == key::letter('j'))
+                    && held & (mods::CTRL | mods::ALT | mods::META) == 0 =>
+                {
+                    let (look, edge) = vision::choice();
+                    match Some(pressed) == key::letter('k') {
+                        true => vision::choose(look.next(), edge),
+                        false => vision::choose(look, edge.toggled(look)),
+                    }
+                }
                 // A HUD button was pressed: every markup event is one.
                 Event::Ui { name, args, .. } => {
                     crate::sound::hud("click");
@@ -345,6 +368,18 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                         "page" => {
                             let step = args.first().and_then(|step| step.as_i64()).unwrap_or(0);
                             state.page = state.page.saturating_add_signed(step as isize);
+                        }
+                        "set_fog_look" => {
+                            let look = args.first().and_then(|v| v.as_str()).and_then(vision::Look::parse);
+                            if let Some(look) = look {
+                                vision::choose(look, vision::choice().1);
+                            }
+                        }
+                        "set_fog_edge" => {
+                            let edge = args.first().and_then(|v| v.as_str()).and_then(vision::Edge::parse);
+                            if let Some(edge) = edge {
+                                vision::choose(vision::choice().0, edge);
+                            }
                         }
                         "leave" => commands.push(Command::Leave),
                         "rematch" if !state.asked => {
@@ -509,7 +544,10 @@ fn values(state: &mut State, view: Option<&View>) -> Vec<Command> {
     let set = |field, value| Command::set(MODEL, field, value);
     let drag = state.dragging();
     let [left, top, right, bottom] = drag.unwrap_or_default().map(|side| side as i64);
+    let (look, edge) = vision::choice();
     let mut commands = vec![
+        set("fog_look", json!(look.key())),
+        set("fog_circles", json!(edge.circles(look))),
         set("dragging", json!(drag.is_some())),
         set("box_left", json!(left)),
         set("box_top", json!(top)),
@@ -584,6 +622,11 @@ fn values(state: &mut State, view: Option<&View>) -> Vec<Command> {
         set("paged", json!(pages > 1)),
     ]);
     commands
+}
+
+/// Whether `entity` is picked.
+pub fn is_selected(entity: u64) -> bool {
+    STATE.with_borrow(|state| state.selected.contains(&entity))
 }
 
 /// The selection as one bit per row (`entities`, what the observer sees

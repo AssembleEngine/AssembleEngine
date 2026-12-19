@@ -29,7 +29,8 @@
 // (terrain.frag), the vision (terrain_shading.glsl), the decal list and
 // materials (terrain_decals.glsl), then the lights (AE_LIGHT_BASE 10),
 // then the ground's slopes, a sampled image (slopeTex; the push block's
-// image slots are taken).
+// image slots are taken), then the fog of war's field and its
+// cloud bank, two more (terrain_shading.glsl).
 layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform FrameUBO {
     mat4 viewProj;
     vec4 camPos;         // render camera
@@ -57,6 +58,8 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame
     vec4 clouds;         // the clouds (clouds.glsl): cover, shadow, the base's height
     uvec4 cloudMap;      // their noise's and sampler's indices, the wind's offset (float bits)
     uvec4 sky;           // the sky's map, its sampler, its diffuse light, 1 = reflected (sky_map.glsl)
+    vec4 fogLook;        // the fog of war (src/vision.rs): look, radar's fill, time (s), the clouds' time
+    vec4 fogPulse;       // the selected radar: x, z, its range
 #if defined(MIRROR) || defined(UNDERWATER) || defined(RESOLVE)
     mat4 mirrorProj;
     vec4 mirrorCamera;

@@ -98,6 +98,14 @@ pub struct Config {
     /// The fog of war's grid as the shaders read it (cells wide, high,
     /// cell size, u32 words per row): the engine gives `engine.vision`.
     pub vision: Option<[f32; 4]>,
+    /// The fog of war's look and edge at the start (`fog.look=today|a|b|c|d`,
+    /// `fog.edge=auto|grid|circles`; the keys and the HUD switch them).
+    pub fog_look: crate::vision::Look,
+    pub fog_edge: crate::vision::Edge,
+    /// Radar's fill shows without a radar selected (`fog.fill=1`; captures).
+    pub fog_fill: bool,
+    /// How fast look D's clouds move and change (`fog.speed`; 1: the drift of C's).
+    pub fog_speed: f32,
     pub tiers: crate::water::Tiers,
     /// The reflection's divisor (2: half resolution).
     pub reflection_scale: u32,
@@ -200,6 +208,14 @@ impl Config {
             reflection_scale: env.setting_or("water.reflection_scale", 2),
             water_params: crate::params::WaterParams::new(env),
             msaa: msaa(env),
+            fog_look: env.setting("fog.look").map_or(Default::default(), |v| {
+                crate::vision::Look::parse(v).unwrap_or_else(|| panic!("fog.look={v}: today, a, b, c or d"))
+            }),
+            fog_edge: env.setting("fog.edge").map_or(Default::default(), |v| {
+                crate::vision::Edge::parse(v).unwrap_or_else(|| panic!("fog.edge={v}: auto, grid or circles"))
+            }),
+            fog_fill: env.setting_or("fog.fill", 0u8) != 0,
+            fog_speed: env.setting_or("fog.speed", 5.0f32).clamp(0.0, 50.0),
             vision: env.setting("vision").and_then(|v| {
                 let w: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                 (w.len() == 4).then(|| [w[0], w[1], w[2], w[3]])

@@ -1098,6 +1098,7 @@ fn a_row_that_stops_then_leaves_the_feed_ends_its_hum_through_the_scene_glue() {
     use crate::feed::Row;
     let row = |pos: [f32; 2], prev: [f32; 2]| Row {
         dead: false,
+        sensor: None,
         entity: 11,
         pos,
         prev,
@@ -1235,6 +1236,7 @@ fn movers_are_the_own_and_seen_rows_that_move() {
     use crate::feed::Row;
     let row = |entity: u64, pos: [f32; 2], prev: [f32; 2], ally: u32| Row {
         dead: false,
+        sensor: None,
         entity,
         pos,
         prev,

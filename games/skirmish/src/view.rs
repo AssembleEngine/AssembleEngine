@@ -42,9 +42,10 @@
 //! ones held; a lasting one that comes into sight is replaced in place by
 //! its full record, unacknowledged, so the client draws it.
 //!
-//! **Radar wobble.** A blip is moved by up to [`WOBBLE`] metres in x and y,
-//! by a hash of (observer seed, entity, tick bucket), blended over
-//! [`WOBBLE_TICKS`], so blips drift instead of jittering.
+//! **Radar wobble.** A blip is moved by up to [`WOBBLE`] metres, by a hash of
+//! (observer seed, entity, tick bucket), blended over [`WOBBLE_TICKS`], so
+//! blips drift instead of jittering. One this puts past the edge of sight or
+//! of radar the client draws on the near side of it (`radar_dots.vert`).
 
 use crate::ShotLook;
 use crate::{Beam, BeamLine, FX_CHANNEL, FX_LINE, FX_MISSED, FX_WATER, Fx, FxHeld, FxRecord, fx_read, fx_write};
@@ -53,6 +54,7 @@ use ae_sdk::anim::BoneId;
 use ae_sdk::channel;
 use ae_sdk::expire::Expires;
 use ae_sdk::level::{HIDDEN, OWN, RADAR, SIGHT};
+use ae_sdk::math::sqrt;
 use ae_sdk::nav::{CELL_SIZE, COVER_POINTS, Position, Team, cover, start_water};
 use ae_sdk::shots::{Shot, ShotMotion};
 use ae_sdk::spatial::HIT_NONE;
@@ -61,10 +63,10 @@ use ae_sdk::{Degraded, Entity, Run, parent, system};
 /// The observer that sees everything (no allyteam).
 pub const SPECTATOR: u32 = u32::MAX;
 
-/// Radar wobble amplitude, metres (3 sensor cells), and the ticks it
-/// drifts over.
-pub const WOBBLE: f32 = 96.0;
-pub const WOBBLE_TICKS: u64 = 30;
+/// How far radar may put a blip from its unit, metres (under a sensor cell),
+/// and the ticks it drifts from one such place to the next.
+pub const WOBBLE: f32 = 24.0;
+pub const WOBBLE_TICKS: u64 = 90;
 
 /// The radar records of effects of no lifetime [`view_fx`] adds a tick, at
 /// most (the first sent), and the lasting ones the buffer holds at most
@@ -90,12 +92,22 @@ fn unit(h: u64) -> f32 {
     (h >> 40) as f32 / (1u64 << 23) as f32 - 1.0
 }
 
-/// A blip's wobble at `tick`: (dx, dy) metres.
+/// A blip's wobble at `tick`: (dx, dy) metres, within [`WOBBLE`] of none.
 pub fn wobble(seed: u64, id: u64, tick: u64) -> (f32, f32) {
+    // Each turns at its own ticks, not all at once.
+    let tick = tick.wrapping_add(mix(id) % WOBBLE_TICKS);
     let (bucket, t) = (tick / WOBBLE_TICKS, (tick % WOBBLE_TICKS) as f32 / WOBBLE_TICKS as f32);
-    let at = |b: u64, axis: u64| unit(mix(seed ^ mix(id << 1 | axis) ^ mix(b)));
-    let lerp = |axis| at(bucket, axis) * (1.0 - t) + at(bucket + 1, axis) * t;
-    (lerp(0) * WOBBLE, lerp(1) * WOBBLE)
+    // It slows into a place and out of it.
+    let t = t * t * (3.0 - 2.0 * t);
+    // The square squeezed into the disc.
+    let at = |b: u64| {
+        let axis = |axis: u64| unit(mix(seed ^ mix(id << 1 | axis) ^ mix(b)));
+        let (x, y) = (axis(0), axis(1));
+        (x * sqrt(1.0 - 0.5 * y * y), y * sqrt(1.0 - 0.5 * x * x))
+    };
+    let (a, b) = (at(bucket), at(bucket + 1));
+    let lerp = |a: f32, b: f32| (a * (1.0 - t) + b * t) * WOBBLE;
+    (lerp(a.0, b.0), lerp(a.1, b.1))
 }
 
 /// Every entity with a place and an owner (units, buildings): its level

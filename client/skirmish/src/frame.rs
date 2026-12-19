@@ -54,6 +54,8 @@ pub struct FrameUbo {
     pub decal_relief: [u32; 4],
     pub clouds: crate::clouds::CloudUniforms,
     pub sky: [u32; 4],
+    /// `vision.rs`: `fogLook`, `fogPulse`.
+    pub fog_look: [[f32; 4]; 2],
 }
 
 /// Direction to the sun (unit length), the engine's (`terrain/sun.rs`). The
@@ -96,6 +98,8 @@ pub struct Extras {
     pub clouds: crate::clouds::CloudUniforms,
     /// `sky_map.glsl`'s indices (`sky.rs`).
     pub sky: [u32; 4],
+    /// The fog of war's look (`vision.rs`).
+    pub fog_look: [[f32; 4]; 2],
 }
 
 pub fn build(c: &Config, f: &FrameData, x: &Extras) -> FrameUbo {
@@ -170,5 +174,6 @@ pub fn build(c: &Config, f: &FrameData, x: &Extras) -> FrameUbo {
         decal_relief: x.relief.words(),
         clouds: x.clouds,
         sky: x.sky,
+        fog_look: x.fog_look,
     }
 }

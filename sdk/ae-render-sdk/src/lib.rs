@@ -32,6 +32,7 @@ pub use ae_render_abi::{Class, GraphBuilder, ImageSpec, LoadOp, PassKind, PassWr
 
 /// Raw Vulkan values a module needs to describe images.
 pub mod vk {
+    pub const FORMAT_R8G8_UNORM: u32 = 16;
     pub const FORMAT_R8G8B8A8_UNORM: u32 = 37;
     pub const FORMAT_R8G8B8A8_SRGB: u32 = 43;
     pub const FORMAT_B8G8R8A8_SRGB: u32 = 50;

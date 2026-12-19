@@ -35,6 +35,8 @@
 // 1 - it (the sim tilts the unit on the ground by it).
 #define ATTR_UPRIGHT 17u
 #define VIEW_SEEN 1u
+// On radar only: no model, a dot (radar_dots.vert).
+#define VIEW_BLIP 2u
 #define NO_POSE 0xffffffffu
 #define POSE_ALWAYS 0x80000000u
 #define MAX_CLASSES 32u

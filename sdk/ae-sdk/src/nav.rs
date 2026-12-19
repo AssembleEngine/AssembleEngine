@@ -22,8 +22,8 @@
 //! Components carry their view class (`#[component(view = ...)]`), one
 //! for all their fields, which decides what a stream copies to a player's
 //! render world: positions show on radar (degraded by the game), bodies in
-//! line of sight, teams always, goals to the owner only. The nav service's
-//! own state (`NavAgent`, `NavMode`) and `Sensor` are `never`.
+//! line of sight, teams always, goals and sensors to the owner only. The nav
+//! service's own state (`NavAgent`, `NavMode`) is `never`.
 //!
 //! * [`Goal`]: where the map or scenario wants the unit to go. The engine
 //!   never acts on it; game systems decide when to order the unit there.
@@ -114,9 +114,10 @@ pub struct Team {
 }
 
 /// What an entity sees: line-of-sight and radar radii, world units (0:
-/// none).
+/// none). Its owner's client draws the coverage from it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[component(view = "owner")]
 pub struct Sensor {
     pub los: f32,
     pub radar: f32,

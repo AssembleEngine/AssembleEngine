@@ -180,7 +180,7 @@ impl EngineSide for GameInputs {
                     self.vision_bufs.push(crate::memory::OwnedBuffer::new(
                         gpu,
                         ae_framegraph::BufferDesc {
-                            size: 2 * feed.grid.words() as u64 * 8,
+                            size: 3 * feed.grid.words() as u64 * 8,
                             usage: vk::BufferUsageFlags::STORAGE_BUFFER,
                         },
                         gpu_allocator::MemoryLocation::CpuToGpu,
@@ -280,19 +280,20 @@ impl EngineSide for GameInputs {
         if let Some(feed) = &self.vision
             && let Some(buffer) = self.vision_bufs.get_mut(slot)
         {
-            let half = feed.grid.words() * 8;
+            let plane = feed.grid.words() * 8;
             match feed.latest() {
                 Some(frame) if self.vision_written[slot] != Some(frame.tick) => {
                     if let Some(bytes) = buffer.mapped() {
-                        bytes[..half].copy_from_slice(crate::pipeline::slice_bytes(&frame.los));
-                        bytes[half..2 * half].copy_from_slice(crate::pipeline::slice_bytes(&frame.explored));
+                        bytes[..plane].copy_from_slice(crate::pipeline::slice_bytes(&frame.los));
+                        bytes[plane..2 * plane].copy_from_slice(crate::pipeline::slice_bytes(&frame.explored));
+                        bytes[2 * plane..3 * plane].copy_from_slice(crate::pipeline::slice_bytes(&frame.radar));
                     }
                     self.vision_written[slot] = Some(frame.tick);
                 }
                 Some(_) => {}
                 None if self.vision_written[slot].is_none() => {
                     if let Some(bytes) = buffer.mapped() {
-                        bytes[..2 * half].fill(0);
+                        bytes[..3 * plane].fill(0);
                     }
                     self.vision_written[slot] = Some(u64::MAX);
                 }

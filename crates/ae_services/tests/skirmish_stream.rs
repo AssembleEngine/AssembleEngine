@@ -57,7 +57,7 @@ const MAP_CELLS: i32 = 256;
 const TICKS: u64 = 120;
 /// `games/skirmish/src/view.rs`'s (the guest does not build natively):
 /// [`the_copied_constants_are_the_games`] checks them against its source.
-const WOBBLE: f32 = 96.0;
+const WOBBLE: f32 = 24.0;
 const RADAR_FX_TICK: usize = 64;
 const RADAR_FX_HELD: usize = 64;
 /// `games/skirmish/components/src/lib.rs`'s, checked the same way.
@@ -364,7 +364,7 @@ fn each_allyteam_sees_its_own_what_is_in_sight_and_blips_on_radar() -> Result<()
             world.tick
         );
         let sim_prev: BTreeMap<u64, Vec<u8>> = rt.shadow_rows(&world, "Position")?.into_iter().collect();
-        let owner_only = ["Goal", "Factory", "Queue"];
+        let owner_only = ["Goal", "Factory", "Queue", "Sensor"];
         let sim_owner = owner_only.iter().map(|c| rows(c)).collect::<Result<Vec<_>>>()?;
         // What the module stands, tilts and picks a unit by (`los`).
         let placing = ["Ground", "Upright", "Volume"];
@@ -391,8 +391,8 @@ fn each_allyteam_sees_its_own_what_is_in_sight_and_blips_on_radar() -> Result<()
                 .map(|c| frame_rows(&view, w, c))
                 .collect::<Result<Vec<_>>>()?;
             for never in [
-                "NavAgent", "NavMode", "Sensor", "Def", "Armor", "Loadout", "Arms", "Stance", "Engage", "Seek",
-                "Attacked", "Shot", "Beam",
+                "NavAgent", "NavMode", "Def", "Armor", "Loadout", "Arms", "Stance", "Engage", "Seek", "Attacked",
+                "Shot", "Beam",
             ] {
                 ensure!(
                     frame_rows(&view, w, never)?.is_empty(),
@@ -449,7 +449,7 @@ fn each_allyteam_sees_its_own_what_is_in_sight_and_blips_on_radar() -> Result<()
                     );
                     let ((x, y), (tx, ty)) = (xy(p), xy(&sim_pos[&e]));
                     ensure!(
-                        (x - tx).abs() <= WOBBLE && (y - ty).abs() <= WOBBLE,
+                        (x - tx) * (x - tx) + (y - ty) * (y - ty) <= (WOBBLE + 1e-2) * (WOBBLE + 1e-2),
                         "blip {e:#x} at ({x}, {y}), the unit at ({tx}, {ty})"
                     );
                 }

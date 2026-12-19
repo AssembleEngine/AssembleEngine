@@ -52,6 +52,8 @@ pub struct Inputs {
     pub glow: ImageId,
     /// The fog of war's planes: the meter undoes its dimming.
     pub vision: Option<BufferId>,
+    /// And its looks' field (`vision.rs`).
+    pub fog: Option<ImageId>,
 }
 
 impl Inputs {
@@ -181,6 +183,9 @@ impl Post {
         if let Some(v) = inputs.vision {
             meter_pass = meter_pass.read(v, cs);
         }
+        if let Some(fog) = inputs.fog {
+            meter_pass = meter_pass.sampled(fog, cs);
+        }
         g.add_pass(meter_pass.executes(move |m: &mut M, r| get(m).record_meter(r)));
         g.add_pass(
             Pass::compute("exposure adapt")
@@ -301,7 +306,12 @@ impl Post {
                 0.0,
             ],
             vision: vision.unwrap_or([1.0; 4]),
-            flags: [if vision.is_some() { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+            flags: [
+                if vision.is_some() { 1.0 } else { 0.0 },
+                crate::vision::choice().0 as u32 as f32,
+                0.0,
+                0.0,
+            ],
             meter: [
                 bloom.max(0.0),
                 crate::lighting::METER_CENTER_WEIGHT,
@@ -364,6 +374,7 @@ impl Post {
             (true, Some(v)) => r.storage_buffer(v),
             _ => 0,
         };
+        push.words[3] = self.inputs.fog.map_or(0, |fog| r.sampled(fog));
         push.image(0, r.sampled(self.inputs.shown(self.volume_drawn)))
             .image(1, r.sampled(self.inputs.depth))
             .image(2, r.sampled(self.inputs.glow))

@@ -102,9 +102,9 @@
 //! distance the zoom settles at), V v-sync (on by default;
 //! `--mailbox` starts it off), N toggle render module flag bit 0, M tileset,
 //! B blend weights, O water surface, H shadows, Z bloom, X explosion,
-//! U HDR/SDR, F8 GPU profiling, Esc quits. Skirmish's HUD has I (intelligence)
-//! and K (how its beams and the ends of its lasers are drawn; the same by
-//! `--set beams.KEY=VALUE` and `--set bursts.KEY=VALUE`).
+//! U HDR/SDR, F8 GPU profiling, Esc quits. Skirmish's HUD has I (intelligence),
+//! K and J (the fog of war's look and edge). How its beams and the ends of its
+//! lasers are drawn: `--set beams.KEY=VALUE` and `--set bursts.KEY=VALUE`.
 //!
 //! F8 (`--gpu-profile` starts with it on; off by default, and off creates
 //! no query pool and records no query) times every pass and every draw and

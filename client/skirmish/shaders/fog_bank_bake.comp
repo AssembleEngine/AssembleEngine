@@ -1,0 +1,78 @@
+#version 460
+// The fog of war's cloud bank (src/vision.rs; looks C and D), once: the billows it
+// is made of, a repeating texture, so that the scene samples it instead of
+// making 13 octaves of noise a layer and pixel. Red is the billows' height
+// (0..1), green how much higher they are than a step toward the sun
+// (fog_field.glsl's FOG_BANK_LIT), which lights them.
+// Mode 0 makes mip 0; mode 1 a mip from the one above it.
+//
+// Push words: the mode, the texels a side of the mip written; then global
+// storage indices: the mip written, the mip read (mode 1). Then the
+// direction toward the sun on the map.
+#include "bindless.glsl"
+#include "fog_field.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rg8, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform image2D ae_bank_images[];
+#define OUT ae_bank_images[ae.words.z]
+#define ABOVE ae_bank_images[ae.words.w]
+
+uvec3 scramble(uvec3 v) {
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return v;
+}
+
+// 0..1 for lattice point `c`, repeating every FOG_BANK_PERIOD.
+float lattice(ivec2 c, uint seed) {
+    uvec2 w = uvec2(c & (FOG_BANK_PERIOD - 1));
+    return float(scramble(uvec3(w, seed)).x >> 8u) / 16777215.0;
+}
+
+float valueNoise(vec2 p, uint seed) {
+    ivec2 i = ivec2(floor(p));
+    vec2 f = p - vec2(i);
+    vec2 t = f * f * (3.0 - 2.0 * f);
+    return mix(mix(lattice(i, seed), lattice(i + ivec2(1, 0), seed), t.x),
+               mix(lattice(i + ivec2(0, 1), seed), lattice(i + ivec2(1, 1), seed), t.x), t.y);
+}
+
+// Octaves turned against each other. The turn is of whole numbers (and
+// 2.24 times finer), so each octave repeats with the period too.
+float billows(vec2 p, int octaves, uint seed) {
+    float sum = 0.0, amplitude = 0.5, total = 0.0;
+    for (int i = 0; i < octaves; i++) {
+        sum += amplitude * valueNoise(p, seed + uint(i));
+        total += amplitude;
+        amplitude *= 0.5;
+        p = mat2(2.0, 1.0, -1.0, 2.0) * p;
+    }
+    return sum / total;
+}
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    int side = int(ae.words.y);
+    if (any(greaterThanEqual(at, ivec2(side)))) {
+        return;
+    }
+    if (ae.words.x == 1u) {
+        vec4 sum = vec4(0.0);
+        for (int k = 0; k < 4; ++k) {
+            sum += imageLoad(ABOVE, at * 2 + ivec2(k & 1, k >> 1));
+        }
+        imageStore(OUT, at, sum * 0.25);
+        return;
+    }
+    vec2 q = (vec2(at) + 0.5) / float(side) * float(FOG_BANK_PERIOD);
+    // Folded by itself, so it curls instead of speckling.
+    q += (vec2(billows(q, 2, 20u), billows(q, 2, 30u)) - 0.5) * 0.5;
+    float n = billows(q, 5, 0u);
+    float toward = billows(q + uintBitsToFloat(ae.words2.xy) * 0.10, 4, 0u);
+    imageStore(OUT, at, vec4(n, 0.5 + (n - toward) / FOG_BANK_LIT, 0.0, 0.0));
+}

@@ -79,12 +79,29 @@ float visionAt(vec2 world) {
     return mix(a, b, f.y);
 }
 
+#include "fog_field.glsl"
+#define FOG_LOOK int(u.fogLook.x)
+#define fogFieldTex sampler2D(ae_images[AE_BUF(14)], ae_samplers[AE_SAMPLER(1)])
+
+vec3 fogFieldAt(vec2 world) {
+    return textureLod(fogFieldTex, world / (u.vision.xy * u.vision.z), 0.0).xyz;
+}
+
 // Dimmed by the vision at `world`; out of sight also loses colour, so it
-// reads as remembered, not dark. Exactly `color` in line of sight.
-vec3 applyVision(vec3 color, vec2 world) {
-    float v = visionAt(world);
-    color *= v;
-    return mix(vec3(dot(color, vec3(0.3, 0.59, 0.11))), color, 0.4 + 0.6 * v);
+// reads as remembered, not dark. Exactly `color` in line of sight. Light
+// only: no overlay (applyVision draws those).
+vec3 dimVision(vec3 color, vec2 world) {
+    const vec3 LUMA = vec3(0.3, 0.59, 0.11);
+    if (FOG_LOOK == 0) {
+        float v = visionAt(world);
+        color *= v;
+        return mix(vec3(dot(color, LUMA)), color, 0.4 + 0.6 * v);
+    }
+    FogOfWar f = fogOfWar(fogFieldAt(world), FOG_LOOK, 0.0);
+    color *= fogDim(f, FOG_LOOK);
+    float keep = FOG_LOOK == FOG_SOFT ? 0.45 : FOG_LOOK == FOG_TACTICAL ? 0.15 : 0.40;
+    vec3 coolness = FOG_LOOK == FOG_SOFT ? vec3(1.0) : FOG_LOOK == FOG_TACTICAL ? vec3(0.82, 1.0, 1.17) : vec3(0.88, 1.0, 1.12);
+    return mix(mix(vec3(dot(color, LUMA)), color, keep) * coolness, color, f.sight);
 }
 
 // Share of the fog colour at distance `dist`.
@@ -130,3 +147,134 @@ vec3 valueNoise3(vec2 p) {
          d = hash32(vec2(k + ivec2(1, 1)));
     return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
 }
+
+#ifdef PHOTOMETRY_GLSL
+// ---------------------------------------------------------------------------
+// The fog of war's overlays (looks B to D; radar's fill in every look)
+// ---------------------------------------------------------------------------
+
+#define fogBankTex sampler2D(ae_images[AE_BUF(15)], ae_samplers[AE_SAMPLER(2)])
+
+// The bank's billows at `q` (lattice cells) and mip `lod`: their height, and
+// how much higher than a step toward the sun.
+vec2 fogBankAt(vec2 q, float lod) {
+    vec2 bank = textureLod(fogBankTex, q / float(FOG_BANK_PERIOD), lod).xy;
+    return vec2(bank.x, (bank.y - 0.5) * FOG_BANK_LIT);
+}
+
+// The bank of cloud over ground never seen (premultiplied): two layers over
+// the ground, each where the eye's ray crosses it, so they part as the
+// camera moves. The field at the layer's own point lets its edge billow.
+// It lies in the lows: high ground stands out of it, darkly. The billows are
+// baked (fog_bank_bake.comp); `pixel`: metres a pixel covers.
+vec4 fogClouds(vec3 world, vec3 toEye, FogOfWar f, float pixel, bool wide) {
+    vec2 lean = toEye.xz / max(toEye.y, 0.35);
+    vec3 sun = aeUnitTint(AE_SUN_TINT, wide) * (u.photometry.z * max(normalize(u.sun.xyz).y, 0.1) / AE_PI);
+    vec3 sky = aeUnitTint(AE_SKY_TINT, wide) * (u.photometry.w / AE_PI);
+    float high = clamp((world.y - u.height.y) / max(u.height.x, 1.0), 0.0, 1.0);
+    vec4 over = vec4(0.0);
+    for (int i = 0; i < 2; i++) {
+        float height = i == 0 ? 20.0 : 75.0;
+        vec2 p = world.xz + lean * height;
+        float beyond = -fogFieldAt(p).y;
+        // Explored ground, further in than the tears below reach (their
+        // noise adds at most 65 m): no cloud.
+        if (beyond < -61.0) {
+            continue;
+        }
+        float across = i == 0 ? 300.0 : 520.0;
+        float lod = log2(max(pixel * FOG_BANK_TEXELS / across, 1.0));
+        // Lattice cells a second. vision.rs's CLOCK_WRAP is a whole number
+        // of repeats of each (a multiple of 0.001).
+        vec2 drift = i == 0 ? vec2(0.006, 0.003) : vec2(0.010, 0.002);
+        vec2 q = p / across + float(i) * 31.7;
+        float time = u.fogLook.w;
+        vec2 bank;
+        if (FOG_LOOK == FOG_LIVING) {
+            // Two copies sliding through each other: where heads meet a
+            // cloud swells, where they part it sinks. Their mean drifts as
+            // the still bank; its spread is brought back to one copy's.
+            vec2 apart = i == 0 ? vec2(0.004, -0.006) : vec2(-0.005, 0.007);
+            bank = fogBankAt(q + time * (drift + apart), lod) + fogBankAt(q + time * (drift - apart) + vec2(5.3, 9.7), lod);
+            bank = (bank - vec2(1.0, 0.0)) * 0.707 + vec2(0.5, 0.0);
+            bank.x = clamp(bank.x, 0.0, 1.0);
+        } else {
+            bank = fogBankAt(q + time * drift, lod);
+        }
+        float n = bank.x;
+        // Torn at its edge, whole further in.
+        float outside = beyond - 22.0 + (n - 0.5) * 130.0 * (1.0 - 0.75 * smoothstep(36.0, FOG_REACH, beyond));
+        float a = smoothstep(-18.0, 26.0, outside);
+        a *= i == 0 ? mix(0.94, 0.62, smoothstep(0.25, 0.8, high)) : 0.85 * smoothstep(0.44, 0.64, n);
+        float lit = clamp(0.45 + bank.y * 5.5, 0.04, 1.3);
+        vec3 c = aeToWorking(i == 0 ? vec3(0.085, 0.097, 0.12) : vec3(0.21, 0.225, 0.25), wide)
+               * (sun * lit + sky * (0.35 + 0.8 * n));
+        over = vec4(c * a, a) + over * (1.0 - a);
+    }
+    // Radar sees through it: the bank thins to a haze there.
+    return over * mix(1.0, 0.5, f.radar);
+}
+
+// Stripes one apart at `x`, `pixel` a pixel's share of one: they fade to
+// their mean before they would alias.
+float fogStripe(float x, float pixel) {
+    float phase = abs(fract(x) * 2.0 - 1.0);
+    float blur = max(2.0 * pixel, 0.06);
+    return mix(1.0 - smoothstep(0.36 - blur, 0.36 + blur, phase), 0.36, smoothstep(0.5, 1.2, blur));
+}
+
+// `color` (premultiplied by `alpha`) at `world` with the fog of war's look:
+// dimVision and the overlays. They lie on the water over what is under it.
+vec3 applyVision(vec3 color, vec3 world, float alpha) {
+    if (FOG_LOOK == 0) {
+        return dimVision(color, world.xz);
+    }
+    vec3 eye = u.camPos.xyz;
+    vec3 toEye = eye - world;
+    if (u.water.y > 0.5 && world.y < u.water.x && eye.y > u.water.x) {
+        world += toEye * ((u.water.x - world.y) / toEye.y);
+    }
+    color = dimVision(color, world.xz);
+    float dist = length(toEye);
+    toEye /= max(dist, 1e-3);
+    // Metres a pixel covers on level ground: the mean of along and across
+    // the view.
+    float pixel = dist / max(u.lod.y, 1.0) / sqrt(max(abs(toEye.y), 0.1));
+    FogOfWar f = fogOfWar(fogFieldAt(world.xz), FOG_LOOK, pixel);
+    bool wide = u.photometry.y > 0.5;
+    // White paper in the sun, the overlays' unit.
+    float white = u.photometry.z / AE_PI;
+    vec3 green = aeToWorking(vec3(0.16, 1.0, 0.56), wide) * white;
+
+    if (FOG_LOOK == FOG_TACTICAL) {
+        // Neither seen nor on radar: stripes fixed to the ground. Closer by,
+        // new ones grow between them, so they stay fine on the screen.
+        float octave = clamp(log2(dist / 2200.0), -3.0, 1.0);
+        float along = dot(world.xz, vec2(0.809, 0.588)) / (46.0 * exp2(floor(octave)));
+        float stripe = mix(fogStripe(along, pixel / (46.0 * exp2(floor(octave)))),
+                           fogStripe(along * 0.5, pixel / (92.0 * exp2(floor(octave)))), fract(octave));
+        color *= 1.0 - 0.42 * stripe * (1.0 - f.sight) * (1.0 - f.radar);
+    }
+    if (FOG_LOOK >= FOG_CLOUDS && f.sight < 1.0) {
+        vec4 over = fogClouds(world, toEye, f, pixel, wide) * (1.0 - f.sight);
+        color = color * (1.0 - over.a) + over.rgb * alpha;
+    }
+    if (FOG_LOOK != FOG_SOFT) {
+        // Radar's outline, and a glow inside it that dies away.
+        bool tactical = FOG_LOOK == FOG_TACTICAL;
+        float width = max(tactical ? 1.8 : 3.5, pixel * (tactical ? 1.1 : 1.8));
+        float line = 1.0 - smoothstep(width * 0.5, width * 0.5 + max(pixel, 0.5) * (tactical ? 1.0 : 3.0), abs(f.radarD));
+        float glow = step(0.0, f.radarD) * exp(-f.radarD / 18.0) * (1.0 - f.sight);
+        float strength = tactical ? 0.30 * line + 0.035 * glow : 0.13 * line + 0.05 * glow;
+        color += green * (strength * mix(1.0, 0.6, f.sight) * alpha);
+    }
+    if (u.fogLook.y > 0.0) {
+        // A radar is selected: its coverage fills, with rings going out.
+        float from = distance(world.xz, u.fogPulse.xy);
+        float ring = pow(0.5 + 0.5 * cos((from / 220.0 - u.fogLook.z * 0.45) * 2.0 * AE_PI), 7.0);
+        ring *= smoothstep(u.fogPulse.z, u.fogPulse.z * 0.7, from);
+        color += green * (u.fogLook.y * f.radar * (0.022 + 0.05 * ring) * alpha);
+    }
+    return color;
+}
+#endif

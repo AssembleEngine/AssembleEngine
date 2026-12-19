@@ -44,7 +44,7 @@ vec3 waterOverBed(vec2 xz, float depth, float dist) {
     vec3 light = aeUnitTint(AE_SUN_TINT, wide) * (u.photometry.z * max(normalize(u.sun.xyz).y, 0.0))
                + aeUnitTint(AE_SKY_TINT, wide) * u.photometry.w;
     vec3 ground = aeToWorking(BED, wide) * light / AE_PI;
-    if ((u.cfg.z & FLAG_VISION) != 0u) ground = applyVision(ground, xz);
+    if ((u.cfg.z & FLAG_VISION) != 0u) ground = dimVision(ground, xz);
     vec3 color = ground * u.photometry.x * t.rgb
                + volumeLight(mix(u.shallowWater.rgb, u.deepWater.rgb, t.a), xz) * (1.0 - t.rgb);
     return mix(color, u.fog.rgb * u.photometry.x, fogAmount(dist));

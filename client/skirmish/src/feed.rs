@@ -95,6 +95,19 @@ pub struct Row<'a> {
     pub ghost: bool,
     /// Its `Health` is 0: it lies there, dying.
     pub dead: bool,
+    /// `Sensor`'s line of sight and radar radii (own units').
+    pub sensor: Option<[f32; 2]>,
+}
+
+/// What an own unit senses (`Sensor`), and where it is now and was a tick
+/// ago.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sight {
+    pub entity: u64,
+    pub pos: [f32; 2],
+    pub prev: [f32; 2],
+    pub los: f32,
+    pub radar: f32,
 }
 
 /// A custom bone row of R: its unit (its parent), its bone, its channels.
@@ -187,6 +200,8 @@ pub struct Feed {
     pub shown: Vec<Shown>,
     /// Per row: it is dying.
     pub dying: Vec<bool>,
+    /// The own units that sense (every row, not only those drawn).
+    pub sights: Vec<Sight>,
     pub columns: [Vec<u32>; ATTRIBUTE_COUNT],
     /// The animation table cells this tick wrote (place, value).
     pub at: Vec<u32>,
@@ -198,7 +213,7 @@ pub struct Feed {
     /// Posed rows.
     pub jobs: u32,
     pub lights: u32,
-    /// [`Self::rows`]: rows neither own nor seen (blips and ghosts), the
+    /// [`Self::rows`]: the ghosts, the
     /// only ones a refraction frame's water overlay draws, and rows under
     /// the water (`ATTR_WATER` above 0). Without either, the units' SUB
     /// variants draw what the plain ones do.
@@ -240,6 +255,17 @@ impl Feed {
     /// the capacity. `whole`: the table was made again (it holds zeros):
     /// every posed cell is written.
     pub fn build(&mut self, tick: u64, observer: u32, rows: &[Row<'_>], bones: &[BoneRow<'_>], whole: bool) {
+        self.sights.clear();
+        self.sights.extend(rows.iter().filter_map(|r| {
+            let [los, radar] = r.sensor.filter(|_| shown(observer, r) == Shown::Own)?;
+            Some(Sight {
+                entity: r.entity,
+                pos: r.pos,
+                prev: r.prev,
+                los,
+                radar,
+            })
+        }));
         let rows = &rows[..rows.len().min(self.shape.capacity as usize)];
         let looks = self.shape.looks;
         self.revision += 1;
@@ -360,7 +386,7 @@ impl Feed {
         (self.overlay_rows, self.submerged_rows) = (0, 0);
         for r in 0..rows {
             if r < capacity {
-                self.overlay_rows += u32::from(self.columns[ATTR_VIEW][r] > VIEW_SEEN);
+                self.overlay_rows += u32::from(self.columns[ATTR_VIEW][r] == Shown::Ghost as u32);
                 self.submerged_rows += u32::from(f32::from_bits(self.columns[ATTR_WATER][r]) > 0.0);
             }
             let class = (self.columns[ATTR_CLASS][r] as usize).min(MAX_CLASSES - 1);
@@ -708,7 +734,7 @@ pub fn read() -> (Vec<Row<'static>>, Vec<BoneRow<'static>>) {
     use ae_render_sdk::world::Query;
     use ae_sdk::Component;
     use ae_sdk::nav::Ground;
-    use ae_sdk::nav::{Body, Team};
+    use ae_sdk::nav::{Body, Sensor, Team};
     use ae_sdk::water::Dive;
     use ae_skirmish_components::{Ghost, Health, Look, Upright, Volume};
 
@@ -746,6 +772,7 @@ pub fn read() -> (Vec<Row<'static>>, Vec<BoneRow<'static>>) {
                 volume: None,
                 ghost: false,
                 dead: false,
+                sensor: None,
             });
         }
     }
@@ -768,6 +795,10 @@ pub fn read() -> (Vec<Row<'static>>, Vec<BoneRow<'static>>) {
     // components, which live in R until the next acquire.
     each(&[Body::ID], &mut |r, c, k| {
         r.radius = Some(unsafe { c.column::<Body>(0) }[k].radius)
+    });
+    each(&[Sensor::ID], &mut |r, c, k| {
+        let s = unsafe { c.column::<Sensor>(0) }[k];
+        r.sensor = Some([s.los, s.radar]);
     });
     each(&[Look::ID], &mut |r, c, k| {
         r.look = Some(unsafe { c.column::<Look>(0) }[k].class)
@@ -883,6 +914,7 @@ mod tests {
             volume: None,
             ghost: false,
             dead: false,
+            sensor: None,
         }
     }
 
@@ -900,7 +932,11 @@ mod tests {
         assert_eq!(f.columns[ATTR_RADIUS][2], BLIP_RADIUS.to_bits());
         assert_eq!(f.columns[ATTR_PREV_X][0], 0.5f32.to_bits());
         f.rows(true);
-        assert_eq!((f.overlay_rows, f.submerged_rows), (1, 0), "the blip is the overlay's");
+        assert_eq!(
+            (f.overlay_rows, f.submerged_rows),
+            (0, 0),
+            "the blip is a dot (`radar.rs`)"
+        );
         f.columns[ATTR_WATER][0] = 2.5f32.to_bits();
         f.rows(true);
         assert_eq!(f.submerged_rows, 1, "a row under the water");

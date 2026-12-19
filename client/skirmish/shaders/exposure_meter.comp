@@ -37,7 +37,7 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Expos
     vec4 rates;   // x: 1 when auto, y: the key luminance, z/w: rates per second
     vec4 trim;    // x: low percentile, y: high percentile, z: bins
     vec4 vision;  // the terrain's u.vision: cells wide, high, cell size, u32 words per row
-    vec4 flags;   // x: 1 when the vision planes apply
+    vec4 flags;   // x: 1 when the vision planes apply, y: the fog of war's look
     vec4 meter;   // x: the bloom's strength, y: centre weight, z: centre sigma (of the height)
     mat4 invViewProj;
     vec4 luma;    // xyz: the working space's luminance row
@@ -49,7 +49,8 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer Histogram { u
 #define h ae_Histogram[AE_BUF(1)]
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer VisionBuf { uint planes[]; } ae_VisionBuf[];
 #define planes ae_VisionBuf[ae.words.z].planes
-// Bindless handles: scene 0, depth 1, glow 2; sampler 0. `ae.words.x`
+// Bindless handles: scene 0, depth 1, glow 2; sampler 0. The fog of war's field is
+// push word 3. `ae.words.x`
 // says the depth (and vision) are bound, `ae.words.y` the glow.
 #define scene AE_S2D(0, 0)
 #define depthTex AE_S2D(1, 0)
@@ -89,6 +90,9 @@ float visionAt(vec2 world) {
     return mix(a, b, f.y);
 }
 
+#include "fog_field.glsl"
+#define fogFieldTex sampler2D(ae_images[ae.words.w], ae_samplers[AE_SAMPLER(0)])
+
 // The vision the scene was dimmed by at texel `q` (1 where nothing was
 // drawn: reverse-Z clears to 0).
 float dimmedBy(ivec2 q, ivec2 size) {
@@ -98,7 +102,16 @@ float dimmedBy(ivec2 q, ivec2 size) {
     }
     vec2 ndc = (vec2(q) + 0.5) / vec2(size) * 2.0 - 1.0;
     vec4 w = e.invViewProj * vec4(ndc, d, 1.0);
-    return max(visionAt(w.xz / w.w), 0.2);
+    int look = int(e.flags.y);
+    if (look == 0) {
+        return max(visionAt(w.xz / w.w), 0.2);
+    }
+    vec3 field = textureLod(fogFieldTex, w.xz / w.w / (e.vision.xy * e.vision.z), 0.0).xyz;
+    FogOfWar f = fogOfWar(field, look, 0.0);
+    float dim = fogDim(f, look);
+    // The cloud bank's share of the ground's light, set by eye: it is nearer
+    // 0.21, and the more of it a view holds the brighter it is exposed.
+    return look >= FOG_CLOUDS ? mix(dim, 0.4, (1.0 - f.seen) * (1.0 - f.sight)) : dim;
 }
 
 void main() {
