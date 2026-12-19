@@ -567,6 +567,9 @@ struct FieldSlot {
     key: FieldKey,
     offset: u64,
     next_node: Option<u32>,
+    /// Shared with the cache and other slots: a save writes it once
+    /// (`Links`).
+    #[serde(skip)]
     field: Option<Arc<FlowField>>,
     /// The regions ahead of this one on the route (`regions_ahead`) were all
     /// found to have their slot. Steering notes it, so that one unit of those
@@ -583,6 +586,9 @@ struct Stage {
     ctx_key: ContextKey,
     /// Context in use. It may belong to an older navigation version during a
     /// terrain repair; then only fields of unchanged sectors are used.
+    /// Shared with the cache and other stages: a save writes it once
+    /// (`Links`).
+    #[serde(skip)]
     ctx: Option<Arc<DestContext>>,
     /// `None` = no route from that region to this stage's target.
     slots: BTreeMap<(u32, u16), Option<FieldSlot>>,
@@ -5385,29 +5391,43 @@ macro_rules! nav_image {
         #[derive(Serialize)]
         struct Borrowed<'a> {
             jobs: JobInputs,
+            links: Links,
             $( $field: &'a $ty, )*
         }
         #[derive(Deserialize)]
         struct Saved {
             jobs: JobInputs,
+            links: Links,
             $( $field: $ty, )*
         }
         impl NavService {
-            pub fn save_state(&self) -> anyhow::Result<Vec<u8>> {
+            /// The first half of a save, for the sim thread: everything
+            /// that changes is encoded here, and the fields and contexts,
+            /// which never change once built, are only taken hold of.
+            /// [`Frozen::encode`] writes those, on any thread.
+            pub fn freeze(&self) -> anyhow::Result<Frozen> {
                 // A standalone ground store is rebuilt lazily from latest_ground.
                 let jobs = self.freeze_jobs()?;
-                Ok(postcard::to_allocvec(&Borrowed { jobs, $( $field: &self.$field, )* })?)
+                let (links, fields, contexts) = self.links();
+                let state = postcard::to_allocvec(&Borrowed { jobs, links, $( $field: &self.$field, )* })?;
+                Ok(Frozen { state, fields, contexts })
+            }
+            pub fn save_state(&self) -> anyhow::Result<Vec<u8>> {
+                self.freeze()?.encode()
             }
             /// Install only on a freshly instantiated service, before any jobs are submitted.
             pub fn load_state(&mut self, bytes: &[u8]) -> anyhow::Result<()> {
                 self.load_with_ground(bytes,None)
             }
             pub fn load_with_ground(&mut self,bytes:&[u8],current:Option<Arc<GroundVersion>>)->anyhow::Result<()> {
-                let mut saved: Saved = postcard::from_bytes(bytes)?;
+                let (shared, state) = postcard::take_from_bytes::<SharedValues>(bytes)?;
+                let mut saved: Saved = postcard::from_bytes(state)?;
                 anyhow::ensure!(self.pending.is_empty() && self.tick == 0, "expected fresh nav service");
+                let contexts = saved.relink(shared)?;
                 let mut ground=saved.reconnect(current)?;
                 saved.validate_and_load_jobs(self,&mut ground)?;
                 self.own_ground=None;
+                self.contexts = contexts;
                 $( self.$field = saved.$field; )*
                 self.terrain = Arc::clone(&self.hierarchy.terrain);
                 for job in self.pending.values_mut() {
@@ -5432,7 +5452,6 @@ nav_image! {
     pending: BTreeMap<u64, PendingJob>,
     pending_fields: BTreeMap<FieldKey, u64>,
     field_cache: FieldCache,
-    contexts: BTreeMap<ContextKey, (Arc<DestContext>, u64)>,
     field_needs: BTreeSet<(u64, FieldKey)>,
     field_clock_us: u64,
     contacts: Vec<ContactView>,
@@ -5461,6 +5480,73 @@ nav_image! {
     cost_overlays: CostOverlays,
 }
 
+/// A save's fields and contexts, each once.
+type SharedValues = (Vec<Arc<FlowField>>, Vec<Arc<DestContext>>);
+
+/// Who holds which of a save's fields and contexts, as indices into its
+/// [`SharedValues`]. The cache and every stage or slot on the same route
+/// hold one value between them, and a save that wrote the value at each
+/// holder came to several times the cache's size (57 MB of slots for 17 MB
+/// of fields, in a battle of 20,000 units). The indices follow who holds
+/// the same allocation, not who holds an equal key: a stage may still use a
+/// value its cache has dropped and built again.
+#[derive(Serialize, Deserialize, Default)]
+struct Links {
+    /// The field cache's entries in key order: the field and its last use.
+    cache: Vec<(u32, u64)>,
+    /// The context cache's entries, likewise.
+    contexts: Vec<(u32, u64)>,
+    /// Each stage's context, cohorts and their stages in order; `NO_LINK`
+    /// for none.
+    stages: Vec<u32>,
+    /// Each slot's field in the same order, a stage's slots in key order.
+    slots: Vec<u32>,
+}
+
+const NO_LINK: u32 = u32::MAX;
+
+/// The values a save has met, in the order it met them.
+struct Met<T> {
+    values: Vec<Arc<T>>,
+    // Looked up only, never walked: the order above is the walk's.
+    index: std::collections::HashMap<*const T, u32>,
+}
+
+impl<T> Met<T> {
+    fn new() -> Self {
+        Self {
+            values: Vec::new(),
+            index: Default::default(),
+        }
+    }
+
+    fn link(&mut self, value: &Arc<T>) -> u32 {
+        *self.index.entry(Arc::as_ptr(value)).or_insert_with(|| {
+            self.values.push(Arc::clone(value));
+            self.values.len() as u32 - 1
+        })
+    }
+}
+
+/// A save taken and not yet whole: the encoded state, and the fields and
+/// contexts it refers to. Nothing writes to those once they are built, so
+/// another thread may encode them while the sim ticks on.
+pub struct Frozen {
+    state: Vec<u8>,
+    fields: Vec<Arc<FlowField>>,
+    contexts: Vec<Arc<DestContext>>,
+}
+
+impl Frozen {
+    /// The save: the shared values, then the state.
+    pub fn encode(self) -> anyhow::Result<Vec<u8>> {
+        let mut out =
+            postcard::to_allocvec::<(&[Arc<FlowField>], &[Arc<DestContext>])>(&(&self.fields, &self.contexts))?;
+        out.extend_from_slice(&self.state);
+        Ok(out)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct JobInputs {
     next: u64,
@@ -5477,6 +5563,34 @@ struct RepairInput {
 }
 
 impl NavService {
+    fn links(&self) -> (Links, Vec<Arc<FlowField>>, Vec<Arc<DestContext>>) {
+        let (mut fields, mut contexts) = (Met::new(), Met::new());
+        let mut links = Links {
+            cache: self
+                .field_cache
+                .entries()
+                .map(|(f, used)| (fields.link(f), used))
+                .collect(),
+            contexts: self
+                .contexts
+                .values()
+                .map(|(c, used)| (contexts.link(c), *used))
+                .collect(),
+            ..Default::default()
+        };
+        for stage in self.cohorts.values().flat_map(|c| &c.stages) {
+            links
+                .stages
+                .push(stage.ctx.as_ref().map_or(NO_LINK, |c| contexts.link(c)));
+            for slot in stage.slots.values().flatten() {
+                links
+                    .slots
+                    .push(slot.field.as_ref().map_or(NO_LINK, |f| fields.link(f)));
+            }
+        }
+        (links, fields.values, contexts.values)
+    }
+
     fn freeze_jobs(&self) -> anyhow::Result<JobInputs> {
         let mut inputs = JobInputs {
             next: self.pool.next_id(),
@@ -5519,15 +5633,6 @@ impl NavService {
     }
 }
 
-// A version number or field key alone is insufficient. Only fold exact
-// value matches, including when the cache has since evicted a running field.
-pub(crate) fn intern<K: Ord, T: PartialEq>(known: &mut BTreeMap<K, Arc<T>>, key: K, value: &mut Arc<T>) {
-    let first = known.entry(key).or_insert_with(|| Arc::clone(value));
-    if **first == **value {
-        *value = Arc::clone(first);
-    }
-}
-
 #[derive(Default)]
 struct GroundVersions(BTreeMap<u32, Arc<GroundVersion>>);
 
@@ -5560,30 +5665,48 @@ impl Saved {
         for (_, version) in &mut self.queued_terrain {
             ground.share(version);
         }
-        let mut fields: BTreeMap<_, _> = self
-            .field_cache
-            .shared_fields()
-            .map(|f| (f.key.clone(), Arc::clone(f)))
-            .collect();
-        let mut contexts: BTreeMap<_, _> = self
-            .contexts
-            .iter()
-            .map(|(k, (c, _))| (k.clone(), Arc::clone(c)))
-            .collect();
-        for cohort in self.cohorts.values_mut() {
-            for stage in &mut cohort.stages {
-                if let Some(ctx) = &mut stage.ctx {
-                    intern(&mut contexts, ctx.key.clone(), ctx);
-                }
-                for slot in stage.slots.values_mut().flatten() {
-                    if let Some(field) = &mut slot.field {
-                        anyhow::ensure!(field.key == slot.key, "wrong field in nav slot");
-                        intern(&mut fields, field.key.clone(), field);
-                    }
+        Ok(ground)
+    }
+
+    /// Hand every holder its field or context again ([`Links`]); returns
+    /// the context cache.
+    fn relink(
+        &mut self,
+        (fields, contexts): SharedValues,
+    ) -> anyhow::Result<BTreeMap<ContextKey, (Arc<DestContext>, u64)>> {
+        use anyhow::Context as _;
+        fn get<T>(values: &[Arc<T>], link: u32) -> anyhow::Result<&Arc<T>> {
+            values.get(link as usize).context("nav link outside the save's values")
+        }
+        let links = std::mem::take(&mut self.links);
+        let mut cache = Vec::with_capacity(links.cache.len());
+        for &(link, used) in &links.cache {
+            cache.push((Arc::clone(get(&fields, link)?), used));
+        }
+        anyhow::ensure!(self.field_cache.restore(cache), "a field twice in the nav cache");
+        let mut cached = BTreeMap::new();
+        for &(link, used) in &links.contexts {
+            let ctx = get(&contexts, link)?;
+            let twice = cached.insert(ctx.key.clone(), (Arc::clone(ctx), used)).is_some();
+            anyhow::ensure!(!twice, "a context twice in the nav cache");
+        }
+        let (mut stages, mut slots) = (links.stages.iter(), links.slots.iter());
+        for stage in self.cohorts.values_mut().flat_map(|c| &mut c.stages) {
+            let &link = stages.next().context("a nav stage without its link")?;
+            if link != NO_LINK {
+                stage.ctx = Some(Arc::clone(get(&contexts, link)?));
+            }
+            for slot in stage.slots.values_mut().flatten() {
+                let &link = slots.next().context("a nav slot without its link")?;
+                if link != NO_LINK {
+                    let field = get(&fields, link)?;
+                    anyhow::ensure!(field.key == slot.key, "wrong field in nav slot");
+                    slot.field = Some(Arc::clone(field));
                 }
             }
         }
-        Ok(ground)
+        anyhow::ensure!(stages.next().is_none() && slots.next().is_none(), "nav links left over");
+        Ok(cached)
     }
 
     fn validate_and_load_jobs(&mut self, nav: &mut NavService, ground: &mut GroundVersions) -> anyhow::Result<()> {
@@ -5712,5 +5835,89 @@ fn snapshot_in_flight_and_queued_ground_repairs() -> anyhow::Result<()> {
         assert_eq!(nav.take_repairs(), restored.take_repairs());
     }
     assert_eq!(restored.terrain.ground.seq, ground.current().seq);
+    Ok(())
+}
+
+/// A save writes a field once however many slots hold it, and a load
+/// gives each holder the one it had.
+#[test]
+fn snapshot_shares_fields_and_contexts() -> anyhow::Result<()> {
+    let make = || {
+        NavService::new(NavConfig {
+            map_cells: 256,
+            unit_count: 60,
+            worker_count: 1,
+            nav_worker_count: 1,
+            spawn_center_cell: (40, 40),
+            spawn_radius_cells: 12,
+            ..NavConfig::default()
+        })
+    };
+    let mut nav = make();
+    for (entity, spec) in nav.spawn_plan().into_iter().enumerate() {
+        nav.add_unit(entity as u64 + 1, spec);
+    }
+    let cell = nav.cfg.cell_size;
+    let at = |x: f32, y: f32| WorldPos::new((x + 0.5) * cell, (y + 0.5) * cell);
+    let ids: Vec<u32> = nav.units.iter().map(|u| u.id).collect();
+    for (id, to) in [(1, at(200.0, 60.0)), (2, at(60.0, 200.0))] {
+        nav.queue_command_at(CommandPayload {
+            id,
+            unit_ids: ids.iter().copied().filter(|u| u % 2 == id as u32 % 2).collect(),
+            kind: CommandKind::MoveTo,
+            requested_point: to,
+            corridor_tolerance_world: 48.0,
+        });
+    }
+    // The holders of each field: the cache's entry and the slots.
+    let holders = |nav: &NavService| {
+        let slots = nav
+            .cohorts
+            .values()
+            .flat_map(|c| &c.stages)
+            .flat_map(|s| s.slots.values().flatten());
+        let held = slots.filter_map(|s| s.field.as_ref());
+        let mut count = BTreeMap::new();
+        for field in nav.field_cache.entries().map(|e| e.0).chain(held) {
+            *count.entry(Arc::as_ptr(field) as usize).or_insert(0usize) += 1;
+        }
+        let mut count: Vec<usize> = count.into_values().collect();
+        count.sort_unstable();
+        count
+    };
+    let mut ticks = 0;
+    while holders(&nav).iter().filter(|&&n| n > 1).count() < 2 {
+        nav.advance_tick();
+        ticks += 1;
+        assert!(ticks < 600, "no field shared by a slot and the cache");
+    }
+    let stages = || nav.cohorts.values().flat_map(|c| &c.stages);
+    assert!(stages().any(|s| s.ctx.is_some()));
+    let frozen = nav.freeze()?;
+    let unique = holders(&nav).len();
+    assert_eq!(frozen.fields.len(), unique);
+    assert!(frozen.contexts.len() <= nav.contexts.len() + stages().count());
+    let image = frozen.encode()?;
+    let mut restored = make();
+    restored.load_state(&image)?;
+    assert_eq!(holders(&nav), holders(&restored));
+    for (a, b) in stages().zip(restored.cohorts.values().flat_map(|c| &c.stages)) {
+        assert_eq!(a.ctx, b.ctx);
+        let cached = |nav: &NavService, s: &Stage| {
+            let ctx = s.ctx.as_ref()?;
+            Some(nav.contexts.get(&ctx.key).is_some_and(|c| Arc::ptr_eq(&c.0, ctx)))
+        };
+        assert_eq!(cached(&nav, a), cached(&restored, b));
+    }
+    assert!(
+        restored.save_state()? == image,
+        "the loaded service saves another image"
+    );
+    for _ in 0..60 {
+        assert_eq!(nav.state_hash(), restored.state_hash());
+        nav.advance_tick();
+        restored.advance_tick();
+    }
+    assert_eq!(nav.state_hash(), restored.state_hash());
     Ok(())
 }

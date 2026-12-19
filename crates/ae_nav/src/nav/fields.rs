@@ -439,15 +439,29 @@ pub struct FieldCacheStats {
 /// it, and only at tick boundaries, so hits/evictions are deterministic.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct FieldCache {
+    /// Not in the encoding: the routes hold the same fields, and a save
+    /// writes each once and hands them back with [`Self::restore`].
+    #[serde(skip)]
     fields: BTreeMap<FieldKey, (Arc<FlowField>, u64)>,
     pub max_fields: usize,
     pub stats: FieldCacheStats,
 }
 
 impl FieldCache {
-    /// Preserve LRU ticks and counters when reconnecting restored slots.
-    pub(crate) fn shared_fields(&self) -> impl Iterator<Item = &Arc<FlowField>> {
-        self.fields.values().map(|(field, _)| field)
+    /// The fields in key order, each with the tick of its last use.
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (&Arc<FlowField>, u64)> {
+        self.fields.values().map(|(field, used)| (field, *used))
+    }
+
+    /// Fill a decoded cache with a save's entries; the counters and the
+    /// limit came with the encoding. False if two have one key.
+    pub(crate) fn restore(&mut self, entries: Vec<(Arc<FlowField>, u64)>) -> bool {
+        let count = entries.len();
+        self.fields = entries
+            .into_iter()
+            .map(|(f, used)| (f.key.clone(), (f, used)))
+            .collect();
+        self.fields.len() == count
     }
 
     pub fn new(max_fields: usize) -> Self {
@@ -720,26 +734,6 @@ mod tests {
         let fz = build_flow_field(&t, &grid, key(zero.clone())).unwrap();
         assert_ne!(key(zero), key(seeds));
         assert_eq!(fz.exit_from(CellPos::new(15, 8)), Some(CellPos::new(16, 8)));
-    }
-
-    #[test]
-    fn snapshot_reconnects_equal_fields_only() {
-        let (terrain, grid) = setup();
-        let key = key(vec![GateSeed {
-            cell: CellPos::new(9, 9),
-            exit_dir: NO_EXIT,
-            downstream_cost: 0,
-        }]);
-        let mut cache = FieldCache::new(2);
-        let original = cache.insert(build_flow_field(&terrain, &grid, key.clone()).unwrap(), 1);
-        let mut known: BTreeMap<_, _> = cache.shared_fields().map(|f| (f.key.clone(), Arc::clone(f))).collect();
-        let mut copy: Arc<FlowField> = postcard::from_bytes(&postcard::to_allocvec(&original).unwrap()).unwrap();
-        assert!(!Arc::ptr_eq(&copy, &original));
-        crate::service::intern(&mut known, key.clone(), &mut copy);
-        assert!(Arc::ptr_eq(&copy, &original));
-        Arc::make_mut(&mut copy).cost_to_go[0] ^= 1;
-        crate::service::intern(&mut known, key, &mut copy);
-        assert!(!Arc::ptr_eq(&copy, &original));
     }
 
     #[test]
