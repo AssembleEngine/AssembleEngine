@@ -598,8 +598,12 @@ impl LocalReplay {
             "missing command history at tick {}",
             self.world.tick
         );
-        self.runtime
-            .tick_with(&mut self.world, self.runtime.max_workers(), bundle)?;
+        // A pool admits only one tick leader and is shared by worker
+        // count. Using the foreground width here lets a tight replay loop
+        // repeatedly reacquire that lock and starve the network client.
+        // Use half the local width during replay. One worker runs inline.
+        let workers = self.runtime.max_workers().div_ceil(2);
+        self.runtime.tick_with(&mut self.world, workers, bundle)?;
         Ok(self.world.tick)
     }
 
@@ -784,6 +788,33 @@ mod tests {
                 left.iter().zip(right).position(|(x, y)| x != y)
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_replay_advances_while_foreground_leads() -> Result<()> {
+        let runtime = Runtime::new(
+            &crate::build::game("sandbox")?,
+            RuntimeConfig {
+                max_workers: 4,
+                memory_pages: 256,
+                ..Default::default()
+            },
+        )?;
+        let world = runtime.world(32)?;
+        let mut replay = LocalReplay { world, runtime };
+        // Hold the live team's leadership until the replay tick completes.
+        // Return the timeout before joining so a regression cannot deadlock.
+        let (send, recv) = std::sync::mpsc::channel();
+        let (worker, advanced) = ae_threads::shared(4).lead(move |_| {
+            let worker = std::thread::spawn(move || {
+                let result = replay.advance(&crate::input::TickBundle::new(0));
+                let _ = send.send(result);
+            });
+            (worker, recv.recv_timeout(std::time::Duration::from_secs(10)))
+        });
+        worker.join().expect("replay thread");
+        assert_eq!(advanced.context("replay waited for foreground leadership")??, 1);
         Ok(())
     }
 

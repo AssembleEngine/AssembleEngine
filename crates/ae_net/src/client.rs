@@ -422,7 +422,12 @@ impl Session {
         self.tick += 1;
         let playout = self.playout.as_mut().filter(|_| bundle.tick >= self.live_from);
         let period = playout.map_or(Duration::ZERO, Playout::ran);
-        self.caught_up |= self.joined && self.tick >= self.live_from && self.behind() <= CAUGHT_UP;
+        if !self.caught_up && self.joined && self.tick >= self.live_from && self.behind() <= CAUGHT_UP {
+            self.caught_up = true;
+            if self.audit.is_some() {
+                eprintln!("snapshot reached live play at tick {} during command replay", self.tick);
+            }
+        }
         Some((bundle, period))
     }
 

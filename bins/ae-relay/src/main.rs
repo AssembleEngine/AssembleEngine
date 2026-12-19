@@ -671,7 +671,11 @@ fn play(
                         requested = Some(Instant::now());
                         match incoming.push(chunk) {
                             Ok(Some(image)) => {
-                                eprintln!("received join snapshot at tick {}", image.tick);
+                                eprintln!(
+                                    "received join snapshot at tick {} ({} bytes)",
+                                    image.tick,
+                                    image.bytes.len()
+                                );
                                 latest = Some(image);
                             }
                             Err(_) => failed = true,

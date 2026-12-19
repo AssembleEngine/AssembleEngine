@@ -1,6 +1,7 @@
-"""Run the sandbox snapshot checks from the checkout after building both debug binaries."""
+"""Check snapshots with debug binaries, or use --long with release binaries."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -47,7 +48,33 @@ def check_files(root):
     assert "3 checkpoints match" in run("--replay", replay, "--seek", "24", "--verify")
 
 
-def check_join(root, window=False, large=False, slow=False):
+def wait_for_checkpoint(path, tick, processes):
+    """Follow complete records in the relay log, even across buffered writes."""
+    deadline = time.monotonic() + 600
+    with path.open("rb") as stream:
+        stream.seek(8)  # AEREP magic
+        while time.monotonic() < deadline:
+            if any(p.poll() is not None for p in processes.values()):
+                raise RuntimeError("game ended before the requested join")
+            at = stream.tell()
+            record = stream.read(5)
+            if len(record) == 5:
+                size = int.from_bytes(record[1:], "little")
+                payload = stream.read(size)
+                if len(payload) == size:
+                    if record[0] == 3 and int.from_bytes(payload[:8], "little") >= tick:
+                        return
+                    continue
+            stream.seek(at)
+            time.sleep(0.2)
+    raise TimeoutError(f"no agreed checkpoint at tick {tick}")
+
+
+def check_join(root, window=False, large=False, slow=False, long_match=False):
+    large = large or long_match
+    binaries = BIN.with_name("release") if long_match else BIN
+    end = 10800 if long_match else 600 if large else 210 if slow else 400
+    history = root / "history.aerep"
     processes = {}
 
     def start(name, binary, *args):
@@ -68,8 +95,9 @@ def check_join(root, window=False, large=False, slow=False):
 
     try:
         spectators = 1 if window or large or slow else 3
-        start("relay", BIN / "ae-relay", "--players", "1", "--spectators", str(spectators),
-              "--ticks", "600" if large else "210" if slow else "400", "--bind", "127.0.0.1:0")
+        start("relay", binaries / "ae-relay", "--players", "1", "--spectators", str(spectators),
+              "--ticks", str(end), "--bind", "127.0.0.1:0",
+              *(["--record", history] if long_match else []))
         wait_for(f"spectator {spectators - 1}: --invite")
         addr = re.search(r"relay on ([^ ]+): waiting", log("relay"))[1]
         invites = re.findall(r"--invite (\S+)", log("relay"))
@@ -96,30 +124,50 @@ def check_join(root, window=False, large=False, slow=False):
                       "--map-cells", "256", "--nav", "land", "--units", "0",
                       "--param-hi", str((2048 >> 8) | (10000 << 8)), "--script", "bot",
                       "--connect", addr, "--trust-player-zero"]
-            start("donor", HEADLESS, *common, "--invite", invites[0], "--workers", "4")
+            headless = binaries / "ae-headless"
+            start("donor", headless, *common, "--invite", invites[0], "--workers", "4")
             wait_for("players joined; game")
-            time.sleep(4)
-            start("recipient", HEADLESS, *common, "--invite", invites[1], "--workers", "8")
+            if long_match:
+                wait_for_checkpoint(history, 3600, processes)
+            else:
+                time.sleep(4)
+            start("recipient", headless, *common, "--invite", invites[1], "--workers", "8")
             for name, process in processes.items():
-                if process.wait(timeout=180):
+                if process.wait(timeout=600 if long_match else 180):
                     raise RuntimeError(f"{name} failed")
-            assert "joined from snapshot" in log("recipient")
-            assert "adopted local command replay" in log("recipient")
+            offer = re.search(r"received join snapshot at tick (\d+) \((\d+) bytes\)", log("relay"))
+            assert offer, "no complete snapshot"
+            tick, size = map(int, offer.groups())
+            assert f"joined from snapshot at tick {tick}" in log("recipient")
+            adopted = re.search(r"adopted local command replay at tick (\d+)", log("recipient"))
+            assert adopted, "local replay never caught up"
+            switched = int(adopted[1])
+            print(f"Joined at tick {tick} with {size:,} bytes, adopted local replay at tick {switched}", flush=True)
+            if long_match:
+                live = re.search(r"snapshot reached live play at tick ([0-9]+) during command replay", log("recipient"))
+                assert live, "the foreground never reached live play during replay"
+                assert 3600 <= tick < int(live[1]) < switched < end - 30, "no live handoff before the last checkpoint"
+                print(f"Foreground reached live play at tick {live[1]}")
+            for name in ("donor", "recipient"):
+                assert f"{end} ticks," in log(name)
             assert "in sync" in log("relay")
             assert re.findall(r"digest ([a-f0-9]{16})", log("donor"))[-1] == re.findall(
                 r"digest ([a-f0-9]{16})", log("recipient"))[-1]
             return
 
         if window:
-            common = ["--map-cells", "256", "--connect", addr, "--trust-player-zero"]
-            # The headless upper parameter packs map extent and the per-side count.
-            param_hi = (2048 >> 8) | (32 << 8)
+            # Share the checkout's packaged map across both clients.
+            maps = Path("games/skirmish/maps")
+            package = maps / "mesas"
+            cells = json.loads((package / "map.json").read_text())["cells"]
+            common = ["--package", package, "--content", "games/skirmish/content",
+                      "--connect", addr, "--trust-player-zero"]
+            param_hi = ((cells * 8) >> 8) | (32 << 8)
             start("donor", HEADLESS, *common, "--invite", invites[0], "--game", "skirmish",
-                  "--content", "games/skirmish/content", "--nav", "land", "--units", "0",
-                  "--param-hi", str(param_hi), "--workers", "1", "--script", "bot")
+                  "--units", "0", "--param-hi", str(param_hi), "--workers", "1", "--script", "bot")
             wait_for("players joined; game")
             time.sleep(1)
-            start("window", BIN / "ae-client", *common, "--invite", invites[1], "--map", "land",
+            start("window", BIN / "ae-client", *common, "--invite", invites[1],
                   "--units", "32", "--workers", "2", "--seconds", "7", "--no-audio",
                   "--tileset", "none", "--no-water", "--no-shadows")
             for name, process in processes.items():
@@ -176,8 +224,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--window", action="store_true", help="also run a windowed Skirmish join")
     parser.add_argument("--large", action="store_true", help="also join a 10,000-per-side Skirmish match")
+    parser.add_argument("--long", action="store_true", help="only run the release 20,000-unit late join after tick 3600")
     options = parser.parse_args()
     with TemporaryDirectory() as directory:
+        if options.long:
+            check_join(Path(directory), long_match=True)
+            print("Long-match join and final digests passed")
+            raise SystemExit(0)
         check_files(Path(directory))
         check_join(Path(directory))
         check_join(Path(directory), slow=True)
