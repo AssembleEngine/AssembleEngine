@@ -3,6 +3,7 @@ name = "ae_render_scene_test"
 description = "A tiny scene module for the render contract's GPU tests: State, Upload and Transient resources, a skipped pass, the display."
 version = "0.0.1"
 edition = "2024"
+license = "Apache-2.0"
 publish = false
 
 [lib]

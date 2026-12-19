@@ -188,6 +188,7 @@ members = ["sdk/*", "crates/*"]
 [workspace.package]
 version = "{version()}"
 edition = "{tomllib.loads(workspace)['workspace']['package']['edition']}"
+license = "{tomllib.loads(workspace)['workspace']['package']['license']}"
 
 [workspace.dependencies]
 """
@@ -198,6 +199,7 @@ edition = "{tomllib.loads(workspace)['workspace']['package']['edition']}"
             head += line.group(0) + "\n"
     files["Cargo.toml"] = (head.encode(), False)
     files["README.md"] = (document("SDK.md"), False)
+    files["LICENSE"] = ((ROOT / "LICENSE").read_bytes(), False)
     files[".gitignore"] = (b"target/\n", False)
     top = f"assemble-engine-sdk-{version()}"
     archive(Path(out_dir) / f"{top}.zip", top, files)
@@ -207,7 +209,11 @@ def bundle(platform, bins, game, notice, out_dir):
     assert platform in PLATFORMS, platform
     windows = platform.startswith("windows")
     bins, game = Path(bins), Path(game)
-    files = {"README.md": (document("README.md"), False), "THIRD_PARTY.txt": (Path(notice).read_bytes(), False)}
+    files = {
+        "README.md": (document("README.md"), False),
+        "LICENSE": ((ROOT / "LICENSE").read_bytes(), False),
+        "THIRD_PARTY.txt": (Path(notice).read_bytes(), False),
+    }
     for name in PROGRAMS:
         name += ".exe" if windows else ""
         files[name] = ((bins / name).read_bytes(), True)

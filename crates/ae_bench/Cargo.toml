@@ -3,6 +3,7 @@ name = "ae_bench"
 description = "Benchmark records, regression diffing, synthetic worlds and the standalone subsystem bench suites."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 ae_store.workspace = true

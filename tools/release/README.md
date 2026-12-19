@@ -43,6 +43,7 @@ For a larger or smaller battle, change `UNITS` in the script or add `--units 500
 | `ae-relay` | The server of a network game |
 | `ae-tool` | Packs games and maps, and converts models |
 | `skirmish.aegame`, `mesas.aemap` | The game and a map |
+| `LICENSE` | The licence of AssembleEngine and Skirmish |
 | `THIRD_PARTY.txt` | The licences of the code and data used |
 
 ## Play over a network
@@ -69,5 +70,5 @@ version together: a game packed for another version is refused.
 
 ## Licence
 
-No licence has been granted yet for AssembleEngine or Skirmish. `THIRD_PARTY.txt` covers the
-third-party parts.
+AssembleEngine and Skirmish are under the Apache License 2.0 (`LICENSE`). `THIRD_PARTY.txt` covers
+the third-party parts.

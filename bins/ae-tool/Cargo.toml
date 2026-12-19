@@ -3,6 +3,7 @@ name = "ae-tool"
 description = "Developer tool: subsystem benches, benchmark regression diffing, and asset converters (models, the HRIR set)."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [features]
 tracy = ["ae_profile/tracy"]

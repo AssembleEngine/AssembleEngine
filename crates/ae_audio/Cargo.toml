@@ -3,6 +3,7 @@ name = "ae_audio"
 description = "Sound: SDL3's default playback device, a loader thread that decodes sound files, and the mixer the device's callback runs (voices with pitch and gain fades, the voice limit and stealing, buses with pause, the nearest positioned voices through hrtf or panned, the rest through an ambisonic field, a look-ahead limiter)."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 ae_render_abi.workspace = true

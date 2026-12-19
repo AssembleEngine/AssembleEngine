@@ -3,6 +3,7 @@ name = "ae_threads"
 description = "The engine's threads: which cores each kind runs on, and the thread pools the crates share."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 rayon.workspace = true

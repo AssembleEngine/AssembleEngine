@@ -3282,8 +3282,9 @@ M7 goal (after decals, before the stretch goal): decals that look like Recoil's 
   - the existing decal test is unchanged.
 
 Recoil's scars (results):
-- **Licence.** Recoil is GPL; the scars' rights holder (this repository's owner) allowed their
-  use, so they are in Skirmish's content, `games/skirmish/content/decals/scars` (ten scars: the old `scar2` plus nine more 512²
+- **Licence.** Recoil is GPL, but its `scar2` was painted for this repository's owner, who added it
+  there; it is our `scar1`, and the rest were generated (Recoil's own `scar1` is not used). They are
+  in Skirmish's content, `games/skirmish/content/decals/scars` (ten scars: the old `scar2` plus nine more 512²
   scars, `scar2`–`scar10`; the client discovers every `NAME.tga` with a matching
   `NAME_normal.tga`) and the client uses them by default (`--scars DIR` for another set,
   `--scars generated` for the engine's). The generated scorch and crater gained their own

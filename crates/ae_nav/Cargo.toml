@@ -4,6 +4,7 @@ description = "Deterministic large-scale navigation: sector/portal hierarchy, fl
 version.workspace = true
 # Lifted from the pathsim prototype unchanged; stays on its original edition.
 edition = "2021"
+license.workspace = true
 
 [dependencies]
 # Float functions with the same bits on every platform, and a NaN check.

@@ -400,8 +400,8 @@ as a record).
   gets its own hook.
 - **Toolchain.** Inside the engine's tree it builds with the engine's pinned 1.98.1; on its own it
   has no pin.
-- **Edition and licence.** Edition 2021; the engine is edition 2024 and MIT. Its licence is not
-  decided: its manifests declare none (since 2026-12-03).
+- **Edition.** Edition 2021; the engine is edition 2024. Both are under Apache-2.0 (since
+  2026-12-19).
 - **Its own vendored flecs** (4.2.0, `ae_ecs/vendor/`) serves only its comparison benchmarks.
   The engine no longer has one. Keep or drop.
 - **Docs.** `ae_ecs/docs/assemble-engine-design.md` describes the embedding design; its Context

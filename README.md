@@ -2,8 +2,8 @@
 
 AssembleEngine is a game engine for real-time strategy games, written in Rust. **It is at an early
 stage.** The core systems run and are tested, but there is no editor and no stable SDK, and the
-interfaces still change from week to week. No licence has been granted yet; third-party parts are
-listed in [THIRD_PARTY.md](THIRD_PARTY.md).
+interfaces still change from week to week. It is free software under the Apache License 2.0
+([Licence](#licence)).
 
 The simulation is deterministic lockstep, built on a custom ECS (`ae_ecs`). Game logic is compiled
 to WebAssembly and runs as WASM modules on many CPU cores at once, over one shared memory. The engine
@@ -351,7 +351,7 @@ Not built yet: a GPU runner (`ae_render --test gpu`, `--test skirmish` and `--te
 
 `.github/workflows/release.yml` builds an archive for Linux x86-64, Linux arm64 and Windows x86-64
 (`ae-client`, `ae-headless`, `ae-relay`, `ae-tool`, `skirmish.aegame`, `mesas.aemap`, start
-scripts, the third-party licences), and one SDK archive (the `sdk/` crates with Skirmish's source).
+scripts, the licence and the third-party notices), and one SDK archive (the `sdk/` crates with Skirmish's source).
 
 - **To release:** set `version` in `Cargo.toml` (then refresh the guests' `Cargo.lock` files), wait
   for CI on `master`, and push the tag `vVERSION`. The workflow refuses a tag that is not the
@@ -614,3 +614,13 @@ bench's (not measured).
 
 `--capture` always writes the SDR readback (the offscreen path), so a capture shows neither the HDR
 encoding nor the display's levels.
+
+## Licence
+
+Copyright 2026 the AssembleEngine authors. AssembleEngine and Skirmish are licensed under the Apache
+License, Version 2.0 ([LICENSE](LICENSE)), and so is `ae_ecs`, in its own repository. A contribution
+submitted to either is under the same licence, as its section 5 says, unless the contributor states
+otherwise.
+
+Third-party code and data keep their own licences: [THIRD_PARTY.md](THIRD_PARTY.md) lists what the
+binaries carry, and models, tilesets and sounds have a `LICENSE.md` or `SOURCES.md` with them.

@@ -3,6 +3,7 @@ name = "spike_parallel_guest"
 description = "M0 risk spike: N wasmtime instances of one guest over one shared linear memory."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish = false
 
 [dependencies]

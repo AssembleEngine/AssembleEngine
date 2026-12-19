@@ -3,6 +3,7 @@ name = "ae_map"
 description = "Map packages (.aemap): heights and terrain types as PNG plus map.json, loaded through the VFS into nav terrain, and written back from it."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 ae_ground.workspace = true

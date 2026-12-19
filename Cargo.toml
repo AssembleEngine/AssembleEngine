@@ -6,6 +6,7 @@ exclude = ["vendor", "ae_ecs", "games/sandbox", "games/alloc", "games/coro", "sp
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "Apache-2.0"
 
 [workspace.dependencies]
 ae_framegraph = { path = "crates/ae_framegraph" }

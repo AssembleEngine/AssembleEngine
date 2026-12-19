@@ -1,8 +1,9 @@
 # Scars
 
-Explosion scars from Recoil (`cont/base/bitmaps/bitmaps/scars`), used with the permission of
-their rights holder, who is also this repository's owner. The bundled set contains ten
-512×512 pairs of 32-bit RLE TGAs.
+Explosion scars: ten 512×512 pairs of 32-bit RLE TGAs. `scar1.tga` is the colour of Recoil's
+`scar2`, which this repository's owner added there
+([5b86b6eb](https://github.com/beyond-all-reason/RecoilEngine/commit/5b86b6eb9760a868cb3a6fb03e12e42ad82c290e));
+an artist painted it for them. `scar2` to `scar10` were generated. Recoil's own `scar1` is not used.
 
 - `scarN.tga` stores sRGB colour with straight, linear coverage in alpha.
 - `scarN_mat.tga` stores linear micro-height, metalness, roughness and glow in RGBA.

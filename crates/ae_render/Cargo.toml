@@ -3,6 +3,7 @@ name = "ae_render"
 description = "Vulkan side of the renderer: device, memory, swapchain, frame graph executor, render thread, SDL3 window."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 build = "build.rs"
 
 [dependencies]

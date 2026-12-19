@@ -13,5 +13,5 @@ The engine's programs with Skirmish, the demo game. This is an early prerelease.
 **To make a game:** download the SDK archive too, and see its `README.md`. Use the SDK and the
 programs of one version together.
 
-No licence has been granted yet for AssembleEngine or Skirmish. `THIRD_PARTY.txt` in each archive
-covers the third-party parts.
+AssembleEngine and Skirmish are under the Apache License 2.0. `THIRD_PARTY.txt` in each archive of
+the programs covers the third-party parts.

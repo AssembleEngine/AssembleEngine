@@ -52,4 +52,5 @@ ae-client --package mygame.aegame --battle --units 200
 
 ## Licence
 
-No licence has been granted yet for this SDK or for Skirmish.
+This SDK and Skirmish are under the Apache License 2.0 (`LICENSE`). Third-party models, textures,
+sounds and shader code keep their own licences, stated beside them or in the file.
