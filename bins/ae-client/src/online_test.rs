@@ -18,8 +18,10 @@
 //! * A window whose world differs from the players' is sent away alone: it
 //!   says so, begins again with a new world, which the relay lets start
 //!   from a player's image, and sees the game through.
+//! * A save of `ae-headless` loads into the window's world of the same game,
+//!   and not into one with start points of its own.
 
-use crate::sim::{Online, PlayersFeed, SPECTATOR, SimOptions, SimSpeed, SimThread, UiInput, UiQueue, UiViewFeed};
+use crate::sim::{Online, PlayersFeed, SPECTATOR, Sim, SimOptions, SimSpeed, SimThread, UiInput, UiQueue, UiViewFeed};
 use ae_render::terrain::view::VisionFeed;
 use ae_render::units::RenderLink;
 use ae_services::nav::Map;
@@ -67,6 +69,7 @@ fn options(units: u32) -> SimOptions {
         terrain: None,
         starts: Vec::new(),
         models: Vec::new(),
+        own_models: None,
         channels: ae_store::channel::Channels::new(),
     }
 }
@@ -139,6 +142,34 @@ fn bot(addr: &str, invite: &str, units: u32, more: &[&str]) -> Child {
         .stdout(Stdio::null())
         .spawn()
         .expect("start the bot")
+}
+
+#[test]
+fn a_save_of_the_headless_program_is_of_the_window_s_world() {
+    let _one = crate::ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    let file = std::env::temp_dir().join(format!("ae-client-save-{}.aesnap", std::process::id()));
+    let saved = built("ae-headless")
+        .args(["--game", "skirmish", "--content", CONTENT, "--nav", "land"])
+        .args(["--map-cells", "256", "--units", "0", "--workers", "1", "--ticks", "3"])
+        .args(["--param-hi", &(2048u32 >> 8 | FEW << 8).to_string(), "--save"])
+        .arg(&file)
+        .stdout(Stdio::null())
+        .status()
+        .expect("run ae-headless");
+    assert!(saved.success());
+    let image = ae_sim::runtime::snapshot::read_file(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+
+    let mut o = options(FEW);
+    o.module().unwrap();
+    let mut sim = Sim::new(&o, None).unwrap();
+    o.starts = vec![[100.0, 100.0], [900.0, 900.0]];
+    sim.set_origin(o.origin().unwrap());
+    let error = sim.load(&image).unwrap_err().to_string();
+    assert!(error.contains("starts is set here but not in the save"), "{error}");
+    o.starts.clear();
+    sim.set_origin(o.origin().unwrap());
+    assert_eq!(sim.load(&image).unwrap(), 3);
 }
 
 struct Window {

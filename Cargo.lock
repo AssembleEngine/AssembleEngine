@@ -44,6 +44,7 @@ dependencies = [
  "ae_store",
  "ae_threads",
  "ae_ui",
+ "ae_version",
  "ae_vfs",
  "anyhow",
  "ash",
@@ -72,6 +73,7 @@ dependencies = [
  "ae_sim",
  "ae_store",
  "ae_threads",
+ "ae_version",
  "ae_vfs",
  "ae_wasm",
  "anyhow",
@@ -498,6 +500,13 @@ dependencies = [
  "serde_json",
  "wasmtime",
  "wat",
+]
+
+[[package]]
+name = "ae_version"
+version = "0.1.0"
+dependencies = [
+ "xxhash-rust",
 ]
 
 [[package]]

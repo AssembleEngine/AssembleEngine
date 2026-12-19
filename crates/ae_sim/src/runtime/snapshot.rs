@@ -1,16 +1,47 @@
-//! Same-build simulation saves. The schema and the guest ABI must match.
-//! The checksum detects damage, it does not authenticate a producer.
-//! Only accept snapshots from a trusted source with matching host content.
+//! Same-build simulation saves. The module, its schema, the engine's build
+//! and the content must match ([`Header::check`]). The checksum detects
+//! damage, it does not authenticate a producer. Only accept snapshots from
+//! a trusted source.
 use super::*;
+use anyhow::bail;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use xxhash_rust::xxh3::xxh3_128;
 
-const MAGIC: &[u8; 8] = b"AESNAP\0\x03";
+const MAGIC: &[u8; 8] = b"AESNAP\0\x04";
 const PREFIX: usize = 24;
 pub const MAX_BYTES: usize = 512 << 20;
 
+/// What a world is made of that its module does not say. The program that
+/// makes the runtime knows it ([`Runtime::set_origin`]).
+#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq, Eq)]
+pub struct Origin {
+    /// The engine's build (`ae_version::ENGINE`): an image holds the state
+    /// of its host systems.
+    pub engine: String,
+    /// The content's hash, the map and the host plugins' other settings.
+    pub config: BTreeMap<String, String>,
+}
+
+/// The first setting of `there` that is not the same `here`, said with
+/// where `there` is from ("the save").
+pub fn same_config(there: &BTreeMap<String, String>, here: &BTreeMap<String, String>, from: &str) -> Result<()> {
+    for (k, v) in there {
+        match here.get(k) {
+            Some(here) if here == v => {}
+            Some(here) => bail!("{k} = {v} in {from}, {here} here"),
+            None => bail!("{k} = {v} in {from}, unset here"),
+        }
+    }
+    if let Some(k) = here.keys().find(|k| !there.contains_key(*k)) {
+        bail!("{k} is set here but not in {from}");
+    }
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Header {
+    pub origin: Origin,
     pub module_hash: u128,
     pub schema_hash: u128,
     pub tick: u64,
@@ -284,6 +315,29 @@ impl Header {
     pub fn read(bytes: &[u8]) -> Result<Self> {
         Ok(postcard::take_from_bytes(payload(bytes)?)?.0)
     }
+
+    /// Whether a world of this module, these parameters and this origin is
+    /// the one the image is of, and what differs if not.
+    pub fn check(&self, module_hash: u128, schema_hash: u128, params: [u64; 2], origin: &Origin) -> Result<()> {
+        ensure!(
+            self.origin.engine == origin.engine,
+            "the save was made with engine {}, this is {}",
+            self.origin.engine,
+            origin.engine
+        );
+        ensure!(
+            self.module_hash == module_hash,
+            "the game module differs (save {:032x}, here {module_hash:032x})",
+            self.module_hash
+        );
+        ensure!(self.schema_hash == schema_hash, "the game schema differs");
+        ensure!(
+            self.params == params,
+            "game parameters {:x?} in the save, {params:x?} here",
+            self.params
+        );
+        same_config(&self.origin.config, &origin.config, "the save")
+    }
 }
 
 fn pages(bytes: usize) -> usize {
@@ -431,6 +485,7 @@ impl Runtime {
         self.check_world(w)?;
         ensure!(self.at_boundary, "cannot snapshot a failed tick");
         let h = Header {
+            origin: self.origin.clone(),
             module_hash: self.module_hash,
             schema_hash: self.schema_hash,
             tick: w.tick,
@@ -506,20 +561,16 @@ impl Runtime {
     pub fn restore(&mut self, w: &mut World, bytes: &[u8]) -> Result<()> {
         self.check_world(w)?;
         let (h, rest) = postcard::take_from_bytes::<Header>(payload(bytes)?)?;
-        ensure!(
-            h.module_hash == self.module_hash && h.schema_hash == self.schema_hash,
-            "snapshot module or schema mismatch"
-        );
+        h.check(self.module_hash, self.schema_hash, [w.param, w.param2], &self.origin)?;
         ensure!(
             h.events_at == self.events_at && h.scripts == self.script_layout(),
             "snapshot arena mismatch"
         );
         ensure!(
-            h.params == [w.param, w.param2]
-                && RuntimeConfig {
-                    max_workers: self.cfg.max_workers,
-                    ..h.cfg
-                } == self.cfg,
+            RuntimeConfig {
+                max_workers: self.cfg.max_workers,
+                ..h.cfg
+            } == self.cfg,
             "snapshot configuration mismatch"
         );
         let body = decode_body(rest)?;
@@ -635,6 +686,8 @@ impl Runtime {
     pub fn join_snapshot(&mut self, w: &mut World, bytes: &[u8]) -> Result<()> {
         self.check_world(w)?;
         let header = Header::read(bytes)?;
+        // Before a runtime is built for it.
+        header.check(self.module_hash, self.schema_hash, [w.param, w.param2], &self.origin)?;
         ensure!(header.tick >= w.tick, "snapshot older than the local world");
         ensure!((1..=64).contains(&header.cfg.max_workers), "bad donor capacity");
         let cfg = RuntimeConfig {
@@ -642,6 +695,7 @@ impl Runtime {
             ..self.cfg
         };
         let mut rt = Runtime::with_hosts(&self.module_bytes, cfg, self.plugins.clone())?;
+        rt.set_origin(self.origin.clone());
         let mut staged = rt.world_with([w.param, w.param2], self.cfg.max_workers)?;
         rt.restore(&mut staged, bytes)?;
         rt.set_channels(self.channels.clone());

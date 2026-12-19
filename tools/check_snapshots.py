@@ -24,6 +24,15 @@ def run(*args):
     return result.stdout
 
 
+def refused(*args):
+    """What a run that must fail says."""
+    try:
+        out = run(*args)
+    except RuntimeError as e:
+        return str(e)
+    raise RuntimeError(f"not refused: {args}\n{out[-1000:]}")
+
+
 def digest(output):
     return re.findall(r"digest ([a-f0-9]{32})", output)[-1]
 
@@ -35,6 +44,35 @@ def check_files(root):
     assert digest(run("--load", save, "--ticks", "8")) == digest(run("--ticks", "12"))
     run("--ticks", "33", "--checkpoint-every", "3", "--record", replay)
     assert "11 checkpoints match" in run("--replay", replay, "--verify")
+
+
+def check_another_world(root):
+    """A save loads only into the world it is of: the same content, map and
+    engine. A replay of another build plays when asked to."""
+    content, map_ = root / "content", ("--nav", "land", "--map-cells", "64")
+    (content / "data").mkdir(parents=True)
+    (content / "data/weapons.json").write_text("1")
+    (content / "ui").mkdir()
+    save, replay = root / "content.aesnap", root / "other.aerep"
+    run("--content", content, *map_, "--ticks", "4", "--save", save)
+    (content / "ui/hud.rml").write_text("only drawn")
+    run("--content", content, *map_, "--ticks", "4", "--load", save)
+    (content / "data/weapons.json").write_text("2")
+    said = refused("--content", content, *map_, "--ticks", "4", "--load", save)
+    assert "content = " in said and "in the save" in said, said
+    (content / "data/weapons.json").write_text("1")
+    said = refused("--content", content, "--nav", "land", "--map-cells", "128", "--ticks", "4", "--load", save)
+    assert "map_cells = 64 in the save, 128 here" in said, said
+    said = refused("--ticks", "4", "--load", save)
+    assert "in the save, unset here" in said, said
+
+    run("--ticks", "33", "--checkpoint-every", "3", "--record", replay)
+    recorded = replay.read_bytes()
+    engine = re.search(rb"\d+\.\d+\.\d+\+[!-~]{7,}?(?=[^!-~])", recorded)[0]
+    replay.write_bytes(recorded.replace(engine, b"9" + engine[1:], 1))
+    said = refused("--replay", replay, "--verify")
+    assert "recorded with engine 9" in said and "--other-engine" in said, said
+    assert "11 checkpoints match" in run("--replay", replay, "--verify", "--other-engine")
 
 
 def wait_for_checkpoint(path, tick, processes):
@@ -376,6 +414,13 @@ def check_resume(root):
         game.client("refused", 2)
         game.fails("refused")
         assert "--trust-images" in game.log("refused"), game.log("refused")[-1500:]
+        # Nor with a world the save is not of, though no other player is here
+        # to compare with.
+        (root / "more").mkdir()
+        (root / "more/data.json").write_text("1")
+        game.client("another", 0, "--trust-images", "--content", root / "more")
+        game.fails("another")
+        assert "content is set here but not in the save" in game.log("another"), game.log("another")[-1500:]
         game.client("zero", 0, "--trust-images")
         game.client("one", 1, "--trust-images")
         game.wait_for("relay", "players joined; game")
@@ -553,6 +598,7 @@ if __name__ == "__main__":
             print("Long-match join and final digests passed")
             raise SystemExit(0)
         check_files(Path(directory))
+        check_another_world(Path(directory))
         check_join(Path(directory))
         check_join(Path(directory), slow=True)
         check_rejoin(Path(directory))
@@ -566,4 +612,4 @@ if __name__ == "__main__":
             check_join(Path(directory), large=True)
         if options.window:
             check_join(Path(directory), window=True)
-    print("Save, load, replay, late join, rejoin, an image gone wrong, a player out of sync, an image kept, resume and command log fallback passed")
+    print("Save, load, replay, saves and replays of another world, late join, rejoin, an image gone wrong, a player out of sync, an image kept, resume and command log fallback passed")

@@ -33,9 +33,11 @@ use ae_services::nav::{Map, NavPlugin};
 use ae_services::sensors::{CoverageFeed, SENSOR_CELL, SensorsPlugin};
 use ae_services::spatial::SpatialPlugin;
 use ae_sim::input::{Command, TickBundle};
+use ae_sim::runtime::snapshot::Origin;
 use ae_sim::runtime::{Runtime, RuntimeConfig, StreamStats, World};
 use ae_ui_sdk::{Connection, Player};
 use anyhow::{Context, Result};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -95,6 +97,9 @@ pub struct SimOptions {
     /// `--model`: classes drawn with a model (and the animation service's
     /// models, by name).
     pub models: Vec<crate::models::ClassModel>,
+    /// A hash of the models `--model` gave, which the content does not have
+    /// (`None`: none were given).
+    pub own_models: Option<u128>,
     /// The channels the sim sends on and the client module reads (the
     /// game's effects); the default has none.
     pub channels: ae_store::channel::Channels,
@@ -345,7 +350,32 @@ impl SimOptions {
             self.starts.is_empty(),
             "a network game starts at the map's own start points"
         );
-        let mut config = std::collections::BTreeMap::new();
+        Header::of(
+            ae_version::ENGINE,
+            &self.module()?,
+            [self.param(), self.param2],
+            self.config(packages)?,
+            CHECKPOINT_EVERY,
+        )
+    }
+
+    /// What the world's snapshots say of it, and are checked against: as
+    /// `ae-headless` and a network game say it, and what only a game played
+    /// alone can have besides.
+    pub fn origin(&self) -> Result<Origin> {
+        let mut config = self.config(&[])?;
+        if !self.starts.is_empty() {
+            config.insert("starts".into(), format!("{:?}", self.starts));
+        }
+        if let Some(hash) = self.own_models {
+            config.insert("own_models".into(), format!("{hash:032x}"));
+        }
+        Ok(ae_replay::origin(ae_version::ENGINE, config))
+    }
+
+    /// The content's and the host plugins' configuration.
+    fn config(&self, packages: &[String]) -> Result<BTreeMap<String, String>> {
+        let mut config = BTreeMap::new();
         if !self.mounts.is_empty() {
             let mut vfs = ae_vfs::Vfs::new();
             for m in &self.mounts {
@@ -354,7 +384,7 @@ impl SimOptions {
             config = Header::content(vfs.content_hash()?, packages);
         }
         config.extend(self.plugin().config());
-        Header::of(&self.module()?, [self.param(), self.param2], config, CHECKPOINT_EVERY)
+        Ok(config)
     }
 
     fn plugin(&self) -> NavPlugin {
@@ -578,6 +608,19 @@ impl Sim {
             unit_command,
             streamed: StreamStats::default(),
         })
+    }
+
+    /// What its world is made of ([`SimOptions::origin`]): for the saves it
+    /// makes and loads.
+    pub fn set_origin(&mut self, origin: Origin) {
+        self.rt.set_origin(origin);
+    }
+
+    /// Begin from a save in place of the world, which a refused save leaves
+    /// as it is; the save's tick.
+    pub fn load(&mut self, image: &[u8]) -> Result<u64> {
+        self.rt.join_snapshot(&mut self.world, image)?;
+        Ok(self.world.tick)
     }
 
     /// Publish the observer's vision here (with an observer).
@@ -1039,6 +1082,7 @@ fn run(
 ) -> Result<()> {
     let header = online.as_ref().map(|n| o.header(&n.packages)).transpose()?;
     let online = online.zip(header);
+    let origin = o.origin()?;
     // The map's ground before any match changed it.
     let start = o.terrain.as_ref().map(|t| Arc::clone(&t.ground));
     let mut again = false;
@@ -1047,6 +1091,7 @@ fn run(
     loop {
         let started = Instant::now();
         let mut sim = Sim::new(&o, Some(ground.clone()))?;
+        sim.set_origin(origin.clone());
         if let Some(feed) = &vision {
             sim = sim.with_vision(feed.clone());
         }
@@ -1092,7 +1137,7 @@ fn run(
             None => {
                 if !again && let Some(path) = std::env::var_os("AE_LOAD_SNAPSHOT") {
                     let image = ae_sim::runtime::snapshot::read_file(path)?;
-                    sim.rt.join_snapshot(&mut sim.world, &image)?;
+                    sim.load(&image)?;
                     show.restored(&mut sim, &ui);
                     sim.stream(show.link, Duration::from_secs_f32(TICK_SECONDS))?;
                 }

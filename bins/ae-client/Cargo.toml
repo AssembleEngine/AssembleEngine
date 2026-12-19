@@ -12,6 +12,7 @@ ae_threads.workspace = true
 ae_nav.workspace = true
 ae_net.workspace = true
 ae_replay.workspace = true
+ae_version.workspace = true
 ae_ground.workspace = true
 ae_sensors.workspace = true
 ae_ui.workspace = true

@@ -1,6 +1,6 @@
 //! Replays (`.aerep`): what a game needs to be played again exactly.
 //!
-//! * A [`Header`]: engine version, hashes of the game module and of its
+//! * A [`Header`]: the engine's build, hashes of the game module and of its
 //!   schema, the game parameters, the host plugins' configuration (map,
 //!   size, teams, as `key=value` text), and the checkpoint interval. A
 //!   replay only plays on a world built from the same; [`Header::check`]
@@ -18,6 +18,7 @@
 
 use ae_sim::input::TickBundle;
 use ae_sim::runtime::Digest;
+use ae_sim::runtime::snapshot::{Origin, same_config};
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -32,6 +33,7 @@ const END: u8 = 4;
 /// Everything that shapes the world a replay plays on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Header {
+    /// The engine's build, `ae_version::ENGINE`.
     pub engine: String,
     /// xxh3-128 of the game module's bytes.
     pub module_hash: u128,
@@ -47,9 +49,11 @@ pub struct Header {
 }
 
 impl Header {
-    /// A world of the game module `wasm` with these parameters and host
-    /// plugins' configuration.
+    /// A world of the game module `wasm` on the engine's build `engine`
+    /// (`ae_version::ENGINE`), with these parameters and host plugins'
+    /// configuration.
     pub fn of(
+        engine: &str,
         wasm: &[u8],
         [param, param2]: [u64; 2],
         config: BTreeMap<String, String>,
@@ -57,7 +61,7 @@ impl Header {
     ) -> Result<Self> {
         let schema = ae_sim::schema::custom_sections(wasm, ae_abi::SCHEMA_SECTION)?;
         Ok(Self {
-            engine: env!("CARGO_PKG_VERSION").into(),
+            engine: engine.into(),
             module_hash: hash(wasm),
             schema_hash: hash(&schema),
             param,
@@ -105,17 +109,24 @@ impl Header {
             self.param2,
             world.param2
         );
-        for (k, v) in &self.config {
-            match world.config.get(k) {
-                Some(here) if here == v => {}
-                Some(here) => bail!("{k} = {v} in the replay, {here} here"),
-                None => bail!("{k} = {v} in the replay, unset here"),
-            }
-        }
-        if let Some(k) = world.config.keys().find(|k| !self.config.contains_key(*k)) {
-            bail!("{k} is set here but not in the replay");
-        }
-        Ok(())
+        same_config(&self.config, &world.config, "the replay")
+    }
+
+    /// What a snapshot of this world says of it ([`origin`]).
+    pub fn origin(&self) -> Origin {
+        origin(&self.engine, self.config.clone())
+    }
+}
+
+/// A world's origin for its snapshots, from the engine's build and the host
+/// plugins' configuration. Without the packages' names: the content's hash
+/// is over all they bring, so a map or content mounted by its directory is
+/// the one mounted as a package.
+pub fn origin(engine: &str, mut config: BTreeMap<String, String>) -> Origin {
+    config.remove("packages");
+    Origin {
+        engine: engine.into(),
+        config,
     }
 }
 

@@ -445,6 +445,8 @@ struct Options {
     starts: Vec<[f32; 2]>,
     /// `--model [CLASS=]FILE`, in order.
     models: Vec<models::ClassModel>,
+    /// `SimOptions::own_models`.
+    own_models: Option<u128>,
 }
 
 impl Default for Options {
@@ -518,6 +520,7 @@ impl Default for Options {
             loaded_map: None,
             starts: Vec::new(),
             models: Vec::new(),
+            own_models: None,
             probe_display: false,
             no_audio: false,
             speakers: false,
@@ -1008,6 +1011,8 @@ fn parse() -> Result<Options> {
         );
     }
     anyhow::ensure!(!(battle && battle2), "--battle and --battle2 are two setups: pick one");
+    // Before the game's own are added to them.
+    o.own_models = models::hash(&o.models);
     anyhow::ensure!(
         connect.is_some() == invite.is_some(),
         "--connect ADDR and --invite INVITE go together (ae-relay prints the invites)"
@@ -1288,6 +1293,7 @@ fn sim_options(o: &Options) -> Option<sim::SimOptions> {
         terrain: None,
         starts: o.starts.clone(),
         models: o.models.clone(),
+        own_models: o.own_models,
         channels: Default::default(),
     })
 }
@@ -3341,6 +3347,7 @@ mod tests {
             terrain: None,
             starts: starts.clone(),
             models: Vec::new(),
+            own_models: None,
             channels: Default::default(),
         };
         let mut s = sim::Sim::new(&o, None).expect("the sim");
@@ -3432,6 +3439,7 @@ mod tests {
             terrain: None,
             starts: Vec::new(),
             models: Vec::new(),
+            own_models: None,
             channels: Default::default(),
         };
         let mut s = sim::Sim::new(&o, None).expect("the sim");
@@ -3481,6 +3489,7 @@ mod tests {
             terrain: None,
             starts: Vec::new(),
             models: Vec::new(),
+            own_models: None,
             channels: Default::default(),
         };
         let mut s = sim::Sim::new(&o, None).expect("the sim");
@@ -3548,6 +3557,7 @@ mod tests {
             terrain: None,
             starts: Vec::new(),
             models: Vec::new(),
+            own_models: None,
             channels: Default::default(),
         };
         let vision = observer_vision(&o).expect("an observer has a vision feed");

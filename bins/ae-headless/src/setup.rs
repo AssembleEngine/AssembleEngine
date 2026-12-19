@@ -19,6 +19,7 @@ use ae_replay::Header;
 use ae_services::nav::{Map, NavPlugin};
 use ae_services::spatial::SpatialPlugin;
 use ae_sim::host::HostPlugin;
+use ae_sim::runtime::snapshot::Origin;
 use ae_sim::runtime::{Runtime, RuntimeConfig};
 use ae_vfs::Vfs;
 use anyhow::{Context, Result, bail, ensure};
@@ -138,8 +139,8 @@ impl Setup {
         Ok(Self { wasm, nav, content })
     }
 
-    /// The world's header.
-    pub fn header(&self, params: [u64; 2], checkpoint_every: u64) -> Result<Header> {
+    /// The content's and the host plugins' configuration.
+    fn config(&self) -> BTreeMap<String, String> {
         let mut config = match &self.content {
             Some(c) => Header::content(c.hash, &c.packages),
             None => BTreeMap::new(),
@@ -147,7 +148,17 @@ impl Setup {
         if let Some(n) = &self.nav {
             config.extend(n.config());
         }
-        Header::of(&self.wasm, params, config, checkpoint_every)
+        config
+    }
+
+    /// The world's header.
+    pub fn header(&self, params: [u64; 2], checkpoint_every: u64) -> Result<Header> {
+        Header::of(ae_version::ENGINE, &self.wasm, params, self.config(), checkpoint_every)
+    }
+
+    /// What the worlds' snapshots say of them, and are checked against.
+    pub fn origin(&self) -> Origin {
+        ae_replay::origin(ae_version::ENGINE, self.config())
     }
 
     /// The host plugins: nav and spatial with a map, the catalogue with
@@ -175,6 +186,8 @@ impl Setup {
             range_rows,
             ..RuntimeConfig::default()
         };
-        Runtime::with_hosts(&self.wasm, cfg, self.plugins())
+        let mut rt = Runtime::with_hosts(&self.wasm, cfg, self.plugins())?;
+        rt.set_origin(self.origin());
+        Ok(rt)
     }
 }

@@ -187,6 +187,7 @@ pub struct Runtime {
     heap: Arc<guest::GuestHeap>,
     /// The process's channels to render (none: sends are dropped).
     channels: ae_store::channel::Channels,
+    origin: snapshot::Origin,
 }
 
 /// What a [`Runtime::stream`] did.
@@ -626,7 +627,15 @@ impl Runtime {
             pages,
             heap,
             channels: Default::default(),
+            origin: Default::default(),
         })
+    }
+
+    /// What the worlds are made of besides the module and its parameters
+    /// ([`snapshot::Origin`]): a snapshot carries it, and one that carries
+    /// another is refused. Empty unless set.
+    pub fn set_origin(&mut self, origin: snapshot::Origin) {
+        self.origin = origin;
     }
 
     /// The channels the module's systems send on and its stream systems

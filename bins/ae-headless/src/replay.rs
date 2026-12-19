@@ -14,7 +14,7 @@
 
 use super::setup::Setup;
 use super::{Opts, Script};
-use ae_replay::{Checkpoint, Recorder, Replay};
+use ae_replay::{Checkpoint, Header, Recorder, Replay};
 use ae_sdk::nav::{Position, Team};
 use ae_sim::input::TickBundle;
 use ae_sim::runtime::{Runtime, World};
@@ -118,12 +118,34 @@ pub fn record(o: &Opts, path: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// Whether the replay's world is the one built here. With `--other-engine`
+/// its engine may be another build: the checkpoints then say whether that
+/// changed the sim, which is how a change to the engine is tried on a
+/// recording made before it.
+fn same_world(o: &Opts, setup: &Setup, h: &Header) -> Result<()> {
+    let mut here = setup.header([h.param, h.param2], h.checkpoint_every)?;
+    if h.engine != here.engine {
+        ensure!(
+            o.other_engine,
+            "the replay was recorded with engine {}, this is {} (--other-engine plays it all the same)",
+            h.engine,
+            here.engine
+        );
+        eprintln!(
+            "the replay was recorded with engine {}, this is {}",
+            h.engine, here.engine
+        );
+        here.engine = h.engine.clone();
+    }
+    h.check(&here)
+        .context("this replay does not match the world (a game with content needs the same --content or packages)")
+}
+
 pub fn replay(o: &Opts, path: &str, verify: bool) -> Result<bool> {
     let replay = Replay::load(Path::new(path))?;
     let h = replay.header()?.clone();
     let setup = Setup::new(o, Some(&h))?;
-    h.check(&setup.header([h.param, h.param2], h.checkpoint_every)?)
-        .context("this replay does not match the world (a game with content needs the same --content or packages)")?;
+    same_world(o, &setup, &h)?;
     let workers = o.workers[0];
     let mut rt = setup.runtime(workers, o.range_rows)?;
     let mut world = rt.world_with([h.param, h.param2], workers)?;
@@ -265,8 +287,7 @@ pub fn bisect(o: &Opts, path: &str, inject: &Inject) -> Result<bool> {
     let replay = Replay::load(Path::new(path))?;
     let h = replay.header()?.clone();
     let setup = Setup::new(o, Some(&h))?;
-    h.check(&setup.header([h.param, h.param2], h.checkpoint_every)?)
-        .context("this replay does not match the world (a game with content needs the same --content or packages)")?;
+    same_world(o, &setup, &h)?;
     let workers = o.workers[0];
     // Run to `until`, calling `each` after every tick (stop when it says).
     let play =

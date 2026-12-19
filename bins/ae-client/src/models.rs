@@ -58,6 +58,19 @@ pub fn parse_arg(text: &str) -> Result<ClassModel> {
     })
 }
 
+/// Of these models as the sim gets them, by name; `None` for none.
+pub fn hash(models: &[ClassModel]) -> Option<u128> {
+    let mut bytes = Vec::new();
+    for m in models {
+        let model = m.model.to_bytes();
+        for part in [m.name.as_bytes(), &model] {
+            bytes.extend((part.len() as u64).to_le_bytes());
+            bytes.extend(part);
+        }
+    }
+    (!models.is_empty()).then(|| ae_replay::hash(&bytes))
+}
+
 fn clip_names(model: &Model) -> String {
     if model.clips.is_empty() {
         return String::new();

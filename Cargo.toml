@@ -18,6 +18,7 @@ ae-ui-sdk = { path = "sdk/ae-ui-sdk" }
 ae_spatial = { path = "crates/ae_spatial" }
 ae_sensors = { path = "crates/ae_sensors" }
 ae_replay = { path = "crates/ae_replay" }
+ae_version = { path = "crates/ae_version" }
 ae_net = { path = "crates/ae_net" }
 ae_vfs = { path = "crates/ae_vfs" }
 ae_catalog = { path = "crates/ae_catalog" }

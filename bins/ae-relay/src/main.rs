@@ -811,11 +811,14 @@ fn play(
                                 "the game resumes from a save at tick {}: join it with --trust-images",
                                 image.tick
                             );
-                            ensure!(
-                                (saved.module_hash, saved.schema_hash, saved.params)
-                                    == (header.module_hash, header.schema_hash, [header.param, header.param2]),
-                                "the save the game resumes from is of another world"
-                            );
+                            saved
+                                .check(
+                                    header.module_hash,
+                                    header.schema_hash,
+                                    [header.param, header.param2],
+                                    &header.origin(),
+                                )
+                                .context("the save the game resumes from is of another world")?;
                         }
                         Ok(p)
                     });

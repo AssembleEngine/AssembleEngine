@@ -67,8 +67,8 @@ use std::time::{Duration, Instant};
 
 const USAGE: &str = "usage: ae-headless --game NAME|PATH.wasm|--package SPEC|PATH... [--packages DIR] [--content DIR] [--units N] [--ticks N] [--workers 1,2,4,8] [--digest] [--every N] [--fuel] [--range-rows N] [--param-hi N] [--param2 N] [--nav water|land] [--map-cells N] [--compare] [--overlap on|off] [--teams N] [--observers K] [--par-stats] [--save FILE] [--load FILE]
        ae-headless --game NAME --nav water ... --record FILE.aerep [--script orders|bot] [--checkpoint-every N]
-       ae-headless --game NAME --replay FILE.aerep [--verify] [--workers N]
-       ae-headless --game NAME --replay FILE.aerep --bisect --inject TICK:Component.field:ROW
+       ae-headless --game NAME --replay FILE.aerep [--verify] [--other-engine] [--workers N]
+       ae-headless --game NAME --replay FILE.aerep --bisect --inject TICK:Component.field:ROW [--other-engine]
        ae-headless --game NAME --nav water ... --connect RELAY_ADDR --invite INVITE [--trust-images] [--save FILE] [--script orders|bot] [--latency MS] [--jitter MS] [--loss PCT] [--outage AFTER,SECONDS] [--rematch TICK]";
 
 /// Who sends player commands (`--script`).
@@ -119,6 +119,8 @@ struct Opts {
     record: Option<String>,
     replay: Option<String>,
     verify: bool,
+    /// Play a replay that another build of the engine recorded.
+    other_engine: bool,
     /// `--script orders|bot`: player commands while recording or playing.
     script: Script,
     checkpoint_every: u64,
@@ -168,6 +170,7 @@ fn parse() -> Result<Opts> {
         record: None,
         replay: None,
         verify: false,
+        other_engine: false,
         script: Script::None,
         checkpoint_every: ae_net::client::CHECKPOINT_EVERY,
         bisect: false,
@@ -251,6 +254,7 @@ fn parse() -> Result<Opts> {
                 s => bail!("unknown script {s} (orders, bot)"),
             },
             "--digest" => o.digest = true,
+            "--other-engine" => o.other_engine = true,
             "--fuel" => o.fuel = true,
             "--par-stats" => o.par_stats = true,
             _ => bail!("unknown argument {a}\n{USAGE}"),
@@ -259,6 +263,7 @@ fn parse() -> Result<Opts> {
     if (o.game.is_empty() && o.packages.is_empty() && o.replay.is_none())
         || ((o.save.is_some() || o.load.is_some())
             && (o.workers.len() != 1 || o.record.is_some() || o.replay.is_some() || o.fuel))
+        || (o.other_engine && o.replay.is_none())
         || (o.load.is_some() && o.connect.is_some())
         || o.workers.is_empty()
         || o.workers.contains(&0)
@@ -346,6 +351,7 @@ fn run() -> Result<bool> {
         println!("map from a package: {} cells a side", n.map_cells);
     }
     let mut rt = Runtime::with_hosts(wasm, cfg, setup.plugins())?;
+    rt.set_origin(setup.origin());
     println!(
         "game {}: {} components, {} systems in {} layers: {}",
         o.game,

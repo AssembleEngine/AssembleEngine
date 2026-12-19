@@ -1,6 +1,9 @@
 use ae_sim::{
     build,
-    runtime::{Runtime, RuntimeConfig, World, snapshot::Header},
+    runtime::{
+        Runtime, RuntimeConfig, World,
+        snapshot::{Header, Origin},
+    },
 };
 use anyhow::Result;
 
@@ -193,6 +196,65 @@ fn snapshot_one_worker_exact_and_chain() -> Result<()> {
     Ok(())
 }
 
+/// An image says what its world was made of, and only a world made of the
+/// same takes it: each difference is named, and changes nothing.
+#[test]
+fn snapshot_of_another_origin_is_refused() -> Result<()> {
+    let origin = |engine: &str, config: &[(&str, &str)]| Origin {
+        engine: engine.into(),
+        config: config.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+    };
+    let wasm = guest("snapshot")?;
+    let (mut rt, mut w) = pair(&wasm, [0, 123], 1)?;
+    let ours = origin("1+abc", &[("content", "c0"), ("map", "land")]);
+    rt.set_origin(ours.clone());
+    rt.tick(&mut w, 1)?;
+    let bytes = rt.snapshot(&w)?;
+    assert_eq!(Header::read(&bytes)?.origin, ours);
+
+    let (mut dest, mut d) = pair(&wasm, [0, 123], 1)?;
+    let before = dest.digest(&d)?.total;
+    for (theirs, said) in [
+        (Origin::default(), "engine 1+abc, this is "),
+        (
+            origin("1+abc.dirty.1", &[("content", "c0"), ("map", "land")]),
+            "engine 1+abc, this is 1+abc.dirty.1",
+        ),
+        (
+            origin("1+abc", &[("content", "c1"), ("map", "land")]),
+            "content = c0 in the save, c1 here",
+        ),
+        (
+            origin("1+abc", &[("content", "c0")]),
+            "map = land in the save, unset here",
+        ),
+        (
+            origin("1+abc", &[("content", "c0"), ("map", "land"), ("starts", "x")]),
+            "starts is set here but not in the save",
+        ),
+    ] {
+        dest.set_origin(theirs);
+        for error in [
+            dest.restore(&mut d, &bytes).unwrap_err(),
+            dest.join_snapshot(&mut d, &bytes).unwrap_err(),
+        ] {
+            assert!(error.to_string().contains(said), "{error}");
+        }
+        assert_eq!((d.tick, dest.digest(&d)?.total), (0, before));
+    }
+    let (mut other, mut o) = pair(&wasm, [0, 124], 1)?;
+    other.set_origin(ours.clone());
+    let error = other.restore(&mut o, &bytes).unwrap_err().to_string();
+    assert!(error.contains("game parameters"), "{error}");
+
+    // The same origin takes it, and a join's new runtime keeps the origin.
+    dest.set_origin(ours.clone());
+    dest.join_snapshot(&mut d, &bytes)?;
+    assert_eq!(dest.digest(&d)?.total, rt.digest(&w)?.total);
+    assert_eq!(Header::read(&dest.snapshot(&d)?)?.origin, ours);
+    Ok(())
+}
+
 #[test]
 fn snapshot_rejections() -> Result<()> {
     let wasm = guest("snapshot")?;
@@ -217,6 +279,10 @@ fn snapshot_rejections() -> Result<()> {
     let (mut dest, mut d) = pair(&build::game("alloc")?, [0, 123], 1)?;
     assert!(dest.restore(&mut d, &bytes).is_err());
     assert!(rt.restore(&mut w, &bytes[..bytes.len() - 1]).is_err());
+    let mut old = bytes.clone();
+    old[7] = 3;
+    let error = rt.restore(&mut w, &old).unwrap_err().to_string();
+    assert!(error.contains("version"), "{error}");
     bytes[25] ^= 1;
     assert!(rt.restore(&mut w, &bytes).is_err());
     assert_eq!(w.tick, 1);
