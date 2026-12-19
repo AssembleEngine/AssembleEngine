@@ -241,16 +241,23 @@ impl GuestSpace {
         // memory never moves (its whole maximum is reserved), `grow` makes
         // pages usable before the pool hands them out, and the memory lives
         // as long as the pool (its owner).
-        let pool = Arc::new(unsafe {
-            PagePool::new(
-                base,
-                (pool_pages * PAGE_BYTES) as usize,
-                pool_page_bytes,
-                usable,
-                Some(grow),
-                Box::new(memory.clone()),
-            )
-        });
+        // Free pages read as zeros (a fresh memory's are, and the pool keeps
+        // them so): what a page held before it was freed never shows, so a
+        // world filled from an image of the occupied pages reads everywhere
+        // as the one the image was taken of.
+        let pool = Arc::new(
+            unsafe {
+                PagePool::new(
+                    base,
+                    (pool_pages * PAGE_BYTES) as usize,
+                    pool_page_bytes,
+                    usable,
+                    Some(grow),
+                    Box::new(memory.clone()),
+                )
+            }
+            .zero_freed(),
+        );
         let pages = Arc::new(GuestPages::new(pool.clone(), pool_at as u32, heap_limit));
         Ok(Self {
             memory,
