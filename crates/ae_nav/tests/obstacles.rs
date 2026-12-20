@@ -295,3 +295,51 @@ fn nobody_is_sent_to_stand_in_a_tree() {
         assert!(u.arrived, "unit {i}");
     }
 }
+
+/// Wrecks come up among a crowd of light units that is sent to and fro
+/// between them: the routes learn of them, so everyone gets out, and the state
+/// is the same on any number of threads.
+#[test]
+fn a_crowd_gets_out_from_among_new_wrecks() {
+    const WRECKS: usize = 60;
+    let units: Vec<(f32, f32, u8)> = (0..60)
+        .map(|k| ((k % 10) as f32 * 16.0 + 560.0, (k / 10) as f32 * 26.0 + 320.0, 0))
+        .collect();
+    let run = |threads: usize, seed: u64| {
+        let mut rng = Rng::new(seed);
+        let mut w = World::new(160, threads, vec![], &units);
+        let mut wrecks: Vec<(Shape, u32)> = Vec::new();
+        for t in 0..600 {
+            if t % 120 == 0 {
+                w.go(1 + t as u64, 640.0, if t % 240 == 0 { 480.0 } else { 320.0 });
+            }
+            while wrecks.len() < WRECKS * (t + 1) / 600 {
+                // In nobody's place, as the unit that left it was not.
+                let free = |p: WorldPos| {
+                    wrecks.iter().all(|(s, _)| s.pos.dist(p) >= 10.0)
+                        && (0..units.len()).all(|i| w.at(i).dist(p) >= 7.5)
+                };
+                let p = (0..10_000)
+                    .map(|_| WorldPos::new(rng.range(540.0, 740.0), rng.range(300.0, 500.0)))
+                    .find(|&p| free(p))
+                    .expect("a free place");
+                wrecks.push((disc(1000 + wrecks.len() as u64, p.x, p.y, 5.0), 130));
+                w.obstacles = Obstacles::new(wrecks.clone());
+                w.nav.set_obstacles(Arc::new(w.obstacles.clone()));
+            }
+            w.step();
+        }
+        w.go(9000, 640.0, 800.0);
+        for _ in 0..900 {
+            w.step();
+        }
+        w
+    };
+    for seed in [5, 6, 7] {
+        let w = run(1, seed);
+        let within: Vec<_> = (0..units.len()).map(|i| w.at(i)).filter(|p| p.y < 520.0).collect();
+        assert!(within.is_empty(), "seed {seed}: still among them {within:?}");
+        assert!(w.gone.is_empty(), "nobody goes over them");
+        assert_eq!(run(5, seed).nav.state_hash(), w.nav.state_hash(), "seed {seed}");
+    }
+}

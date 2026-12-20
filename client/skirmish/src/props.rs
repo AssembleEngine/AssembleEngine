@@ -41,8 +41,6 @@ const FLAT: [&str; 2] = ["grass", "dry_grass"];
 /// Ticks a tree takes to fall, and then to go; a rock breaks up in the last.
 const TOPPLE: u64 = 18;
 const SINK: u64 = 12;
-/// Ticks a unit's wreck takes to go into the ground at its end.
-const WRECK_SINK: u64 = 60;
 /// A row nothing is drawn for: of no size.
 const EMPTY: [f32; 8] = [0.0; 8];
 
@@ -306,7 +304,7 @@ impl Wrecks {
         }
         let mut new: BTreeMap<u64, _> = seen.iter().map(|(e, w, at)| (*e, (w, at))).collect();
         let row = |(w, at): (&Wreck, &[f32; 2])| {
-            let left = w.ends.saturating_sub(tick).min(WRECK_SINK) as f32 / WRECK_SINK as f32;
+            let left = w.ends.saturating_sub(tick).min(w.sinks) as f32 / w.sinks.max(1) as f32;
             let sink = (1.0 - left) * 1.2 * w.radius;
             let class = props.wrecks[&w.model] as f32;
             [at[0], at[1], w.radius, sink, w.sin, w.cos, w.lean, class]
@@ -490,6 +488,7 @@ mod tests {
             model: 77,
             tick,
             ends: tick + 1000,
+            sinks: 60,
             radius: 3.0,
             sin: 0.6,
             cos: 0.8,
@@ -515,7 +514,7 @@ mod tests {
         let gone = step(15, &[(40, 14)], false);
         assert!(gone.len() == 1 && gone[0].1 == EMPTY, "{gone:?}");
         // Half under at half of its last ticks.
-        let end = step(14 + 1000 - WRECK_SINK / 2, &[(40, 14)], false);
+        let end = step(14 + 1000 - 30, &[(40, 14)], false);
         assert!((end[0].1[3] - 1.8).abs() < 1e-5, "{end:?}");
         // One of a model there is no class for.
         let mut other = at(50, 900);

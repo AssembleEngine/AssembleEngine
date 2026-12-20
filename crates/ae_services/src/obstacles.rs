@@ -7,7 +7,7 @@
 //! moves only the strengths are new, and the index over them stays. `nav`
 //! runs after it, so a change counts in its tick.
 
-use ae_abi::engine::{DYING, OBSTACLE, POSITION};
+use ae_abi::engine::{OBSTACLE, POSITION};
 use ae_nav::math::WorldPos;
 use ae_nav::obstacles::{Obstacles, Shape};
 use ae_sdk::nav::{Obstacle, Position};
@@ -27,11 +27,7 @@ pub type Handoff = Arc<Mutex<Option<Arc<Obstacles>>>>;
 
 pub fn decl() -> HostDecl {
     let mut d = HostDecl::new(NAME);
-    d.query = vec![
-        (POSITION, Access::Read),
-        (OBSTACLE, Access::Read),
-        (DYING, Access::Without),
-    ];
+    d.query = vec![(POSITION, Access::Read), (OBSTACLE, Access::Read)];
     d
 }
 

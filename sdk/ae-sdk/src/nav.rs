@@ -289,7 +289,7 @@ pub struct MapProp {
 /// it, steer around it, and their routes keep out of where they could not
 /// pass. `host(nav_obstacles)` reads the rows each tick; collision and
 /// steering go by them at once, the routes after a repair, as for a
-/// [`TerrainEdit`]. A row that is `Dying` is not there.
+/// [`TerrainEdit`]. A `Dying` unit can be one too.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
 pub struct Obstacle {

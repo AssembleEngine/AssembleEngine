@@ -309,9 +309,13 @@ impl Game {
     }
 
     /// With every unit leaving `wreck` for `lasts_ms` where it dies.
-    fn with_wrecks(mut self, wreck: &str, lasts_ms: u32) -> Result<Self> {
+    /// They are in units' way `radius` body radii wide (0: not), with a quarter of the unit's
+    /// health.
+    fn with_wrecks(mut self, wreck: &str, lasts_ms: u32, radius: f32) -> Result<Self> {
         let mut defs: serde_json::Value = serde_json::from_slice(&self.vfs.read("defs/units.json")?)?;
-        defs["defs"]["unit"]["components"]["Remains"] = serde_json::json!({"wreck": wreck, "lasts_ms": lasts_ms});
+        defs["defs"]["unit"]["components"]["Remains"] = serde_json::json!({
+            "wreck": wreck, "lasts_ms": lasts_ms, "strength": 0.25, "radius": radius,
+        });
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join("skirmish")
@@ -1425,6 +1429,7 @@ struct Wreck {
     model: u64,
     tick: u64,
     ends: u64,
+    sinks: u64,
     radius: f32,
     sin: f32,
     cos: f32,
@@ -2000,7 +2005,7 @@ fn a_dead_unit_gives_way_to_its_wreck() -> Result<()> {
     let run = |wrecks: bool, workers: usize| -> Result<Fight> {
         let mut game = Game::of_rays()?;
         if wrecks {
-            game = game.with_wrecks("leela", (LASTS * 1000.0) as u32)?;
+            game = game.with_wrecks("leela", (LASTS * 1000.0) as u32, 0.0)?;
         }
         game.workers = workers;
         fight(game, Spot::Level(0.0, 0.0), &who, true, 900)
@@ -2037,6 +2042,125 @@ fn a_dead_unit_gives_way_to_its_wreck() -> Result<()> {
         "the one, as it was"
     );
     ensure!(run(true, 4)?.wrecks == f.wrecks, "the same on 4 workers");
+    Ok(())
+}
+
+/// A wreck is in units' way: a scout goes round a heavy unit's, and none that
+/// stood beside the unit as it died is pushed. A heavy unit walks over it, and
+/// it is gone.
+#[test]
+fn units_go_round_a_wreck_or_over_it() -> Result<()> {
+    let who = [
+        Fighter::new("big_fox_gun", 0, (-70.0, 0.0)).passive(),
+        Fighter::new("big_fox_gun", 1, (0.0, 0.0)).passive().rooted(),
+        Fighter::new("fox_gun", 1, (0.0, 9.0)).passive().rooted(),
+        Fighter::new("fox_gun", 1, (0.0, -60.0)).passive(),
+    ];
+    let run = |workers: usize| -> Result<(Fight, [usize; 2])> {
+        let mut game = Game::with_weapons("one_shot", |w| {
+            of_rays(w);
+            w["weapons"]["big_fox_gun"]["damage"] = serde_json::json!(900);
+            // For the one beside it to live.
+            w["weapons"]["big_fox_gun"]["explosion"]["radius"] = serde_json::json!(0.5);
+        })?
+        .with_wrecks("mike", 60_000, 1.0)?;
+        game.workers = workers;
+        let (mut held, mut sent) = (false, [0; 2]);
+        let f = fight_with(game, Spot::Level(0.0, 0.0), &who, false, 1500, &mut |f| {
+            let mut out = Vec::new();
+            if f.ticks.is_empty() {
+                out.push(Order::Target(0, 1, false));
+            }
+            if !held && f.ticks.last().is_some_and(|t| t[1].health == 0) {
+                held = true;
+                out.push(Order::Move(0, (-70.0, 0.0)));
+            }
+            // The scout through the wreck, then the heavy unit.
+            if sent[0] == 0 && f.there.last().is_some_and(|t| !t[1]) {
+                sent[0] = f.ticks.len();
+                out.push(Order::Move(3, (0.0, 70.0)));
+            }
+            if sent[0] > 0 && sent[1] == 0 && f.ticks.len() == sent[0] + 450 {
+                sent[1] = f.ticks.len();
+                out.push(Order::Move(0, (70.0, 0.0)));
+            }
+            out
+        })?;
+        Ok((f, sent))
+    };
+    let (f, [scout, heavy]) = run(1)?;
+    ensure!(scout > 0 && heavy > 0, "it dies: {:?}", f.last(1));
+    let (wreck, at) = *f.wrecks[scout].values().next().expect("the wreck");
+    ensure!(wreck.radius == 5.0, "the heavy unit's: {wreck:?}");
+    let near = |who: usize, ticks: std::ops::Range<usize>| {
+        ticks.map(|k| apart(f.ticks[k][who].at, at)).fold(f32::MAX, f32::min)
+    };
+    let dead = f.when(1, |f| f.health == 0).unwrap();
+    let pushed = apart(f.ticks[dead][2].at, f.ticks[scout + 30][2].at);
+    let (round, there) = (
+        near(3, scout..heavy),
+        apart(f.ticks[heavy - 1][3].at, [f.middle[0], f.middle[1] + 70.0]),
+    );
+    println!("the one beside it moved {pushed} m; the scout kept {round} m off and ended {there} m from its place");
+    ensure!(pushed < 0.5, "pushed {pushed} m");
+    ensure!((7.4..14.0).contains(&round), "{round} m: 2.5 and 5 m wide");
+    ensure!(there < 8.0, "{there} m from where it was sent");
+    ensure!(
+        f.wrecks[scout..heavy].iter().all(|w| w.len() == 1),
+        "the scout leaves it"
+    );
+    let gone = (heavy..f.wrecks.len()).find(|&k| f.wrecks[k].is_empty());
+    println!("sent at {heavy}, the wreck is gone at {gone:?}");
+    ensure!(gone.is_some(), "the heavy unit walks over it");
+    ensure!(apart(f.last(0).at, [f.middle[0] + 70.0, f.middle[1]]) < 8.0, "and on");
+    let again = run(4)?.0;
+    ensure!(
+        again.ticks == f.ticks && again.wrecks == f.wrecks,
+        "the same on 4 workers"
+    );
+    Ok(())
+}
+
+/// One that a heavy unit walks over while it dies leaves no wreck, and one that
+/// nobody walks over does.
+#[test]
+fn no_wreck_of_a_unit_walked_over_as_it_died() -> Result<()> {
+    let who = [
+        Fighter::new("big_fox_gun", 0, (-9.0, 0.0)).passive(),
+        Fighter::new("fox_gun", 1, (0.0, 0.0)).passive().rooted(),
+    ];
+    let run = |over: bool, workers: usize| -> Result<Fight> {
+        let mut game = Game::with_weapons("one_shot", |w| {
+            of_rays(w);
+            w["weapons"]["big_fox_gun"]["damage"] = serde_json::json!(900);
+        })?
+        .with_wrecks("leela", 60_000, 1.0)?;
+        game.workers = workers;
+        let mut sent = false;
+        fight_with(game, Spot::Level(0.0, 0.0), &who, false, 300, &mut |f| {
+            if f.ticks.is_empty() {
+                return vec![Order::Target(0, 1, false)];
+            }
+            if sent || f.ticks.last().is_none_or(|t| t[1].health > 0) {
+                return Vec::new();
+            }
+            sent = true;
+            let x = if over { 60.0 } else { -60.0 };
+            vec![Order::Move(0, (x, 0.0))]
+        })
+    };
+    let alone = run(false, 1)?;
+    let left = alone.wrecks.iter().position(|w| !w.is_empty());
+    let left = left.expect("one left alone has a wreck");
+    let over = run(true, 1)?;
+    let dead = over.when(1, |f| f.health == 0);
+    let gone = over.there.iter().position(|t| !t[1]);
+    let off = apart(over.ticks[left - 1][0].at, over.ticks[left - 1][1].at);
+    println!("dead at {dead:?}, its wreck due at {left}, the heavy unit {off} m off it then, gone at {gone:?}");
+    ensure!(off < 7.0, "on it by then: {off} m, 2.5 and 5 m wide");
+    ensure!(gone.is_some_and(|g| g > left), "it lies there its time, and goes");
+    ensure!(over.wrecks.iter().all(|w| w.is_empty()), "one walked over has none");
+    ensure!(run(true, 4)?.ticks == over.ticks, "the same on 4 workers");
     Ok(())
 }
 

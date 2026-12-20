@@ -166,8 +166,8 @@ use ae_sdk::expire::{Expires, despawn_expired};
 use ae_sdk::fx;
 use ae_sdk::life::{Dying, Fate};
 use ae_sdk::nav::{
-    ANY_DEPTH, Body, CELL_SIZE, Ground, MapStart, MoveOrder, MovementClass, NavAgent, NavMode, Position, Team,
-    TerrainCrater, mode, start_ground, start_water,
+    ANY_DEPTH, Body, CELL_SIZE, Ground, MapStart, MoveOrder, MovementClass, NavAgent, NavMode, Obstacle, Position,
+    Team, TerrainCrater, mode, start_ground, start_water,
 };
 use ae_sdk::script::{self, Callins, Either, Script, Unit, callin, join, race};
 use ae_sdk::shots::{self, Launch, Shot, ShotMotion};
@@ -377,6 +377,8 @@ pub fn crater_percent(param2: u64) -> u32 {
         n => n as u32,
     }
 }
+/// How long a wreck takes to go into the ground at its end, milliseconds.
+pub const WRECK_SINKS_MS: u32 = 2000;
 /// A fallen unit's smoke (`content/data/effects.json`), at the scale of
 /// its radius.
 pub const WRECK_SMOKE: &str = "wreck_smoke";
@@ -2074,7 +2076,7 @@ const WADE: f32 = 0.1;
 #[system(
     read(Position, Body, Orientation, Layers, Death, Arms),
     write(Script, Callins, Weapons),
-    get(BoneId, BoneAnim, Remains, Upright),
+    get(BoneId, BoneAnim, Remains, Upright, Health, Obstacle),
     emits(AnimCmd)
 )]
 fn scripts(run: &Run) {
@@ -3555,31 +3557,58 @@ async fn aim(u: Unit, n: Names) -> u32 {
     other
 }
 
+/// What `u`'s wreck is to units, from the kill on: `u` itself is it while it
+/// dies, so that none stands where the wreck will lie.
+fn in_the_way(u: Unit) -> Option<Obstacle> {
+    let left = u.get_of::<Remains>(u.entity()).filter(|r| r.radius > 0.0)?;
+    let (r, ahead) = (
+        u.get::<Body>().radius,
+        untilted(u.get::<Orientation>()).to_world([1.0, 0.0, 0.0]),
+    );
+    let health = u.get_of::<Health>(u.entity()).map_or(0, |h| h.max);
+    Some(Obstacle {
+        radius: left.radius * r,
+        half: left.half * r,
+        dx: ahead[0],
+        dy: ahead[2],
+        strength: (left.strength * health as f32).max(1.0) as u32,
+    })
+}
+
 /// `u`, which is down, gives way to its wreck when its def leaves one
 /// ([`Remains`]): a [`Wreck`] in its place, for the script to end in the same
-/// tick, so that no frame shows both or neither.
+/// tick, so that no frame shows both or neither. One that a unit walked over
+/// while it died leaves none.
 fn leaves_wreck(u: Unit) -> bool {
     let Some(left) = u.get_of::<Remains>(u.entity()) else {
         return false;
     };
+    let obstacle = u.get_of::<Obstacle>(u.entity());
+    if left.radius > 0.0 && obstacle.is_none() {
+        return false;
+    }
     let (at, r) = (u.get::<Position>(), u.get::<Body>().radius);
     let blast = Some(left.blast).filter(|&b| b != 0);
     explode(u.entity(), blast, u.tick(), [at.x, 0.2 * r, at.y], r, 0);
     let turn = untilted(u.get::<Orientation>()).rot;
     let ends = u.tick() + ae_sdk::ms_ticks(left.lasts_ms);
-    Spawn::new()
+    let mut wreck = Spawn::new()
         .with(&Wreck {
             model: left.wreck,
             tick: u.tick(),
             ends,
+            sinks: ae_sdk::ms_ticks(WRECK_SINKS_MS),
             radius: r,
             sin: turn[1],
             cos: turn[3],
             lean: 1.0 - u.get_of::<Upright>(u.entity()).map_or(1.0, |u| u.u.clamp(0.0, 1.0)),
         })
         .with(&at)
-        .with(&Expires { at: ends })
-        .submit();
+        .with(&Expires { at: ends });
+    if let Some(obstacle) = obstacle {
+        wreck = wreck.with(&obstacle);
+    }
+    wreck.submit();
     true
 }
 
@@ -3605,6 +3634,9 @@ async fn death(u: Unit) -> Fate {
     let r = u.get::<Body>().radius;
     let at = u.at_bone(n.spine, [0.0; 3]);
     explode(u.entity(), Some(u.get::<Death>().weapon), u.tick(), at.pos, r, n.spine);
+    if let Some(obstacle) = in_the_way(u) {
+        ae_sdk::add(u.entity(), &obstacle);
+    }
     let anim = u.anim();
     for bone in [n.spine2, n.neck, n.head] {
         anim.release(bone, RELEASE_MS);

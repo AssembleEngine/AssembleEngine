@@ -41,9 +41,10 @@
 //! y, z), its half axes and their turn. `effect` is shown where one is
 //! felled.
 
-use crate::{Felled, Health, Prop, Stand, data, effect};
+use crate::{Felled, Health, Prop, Stand, WRECK_SMOKE, Wreck, data, effect};
 use ae_sdk::abi::name_id;
 use ae_sdk::aim::Orientation;
+use ae_sdk::expire::Expires;
 use ae_sdk::fx;
 use ae_sdk::nav::{Body, CELL_SIZE, Crushed, MapProp, Obstacle, Position, TerrainCrater, TerrainEdit};
 use ae_sdk::spatial::{Cover, HIT_GROUND, Ray, RayHit, VOLUME_ELLIPSOID, rays};
@@ -379,8 +380,9 @@ fn fell(tick: u64, e: Entity, prop: &Prop, p: &Position, o: &Obstacle, way: [f32
 }
 
 /// The obstacles units went through this tick, felled: the way the unit
-/// went.
-#[system(get(Prop, Position, Obstacle, Body), reads_events(Crushed))]
+/// went. A wreck is trodden into the ground, and one whose unit is still dying
+/// does not come (`leaves_wreck`).
+#[system(get(Prop, Position, Obstacle, Body, Wreck), reads_events(Crushed))]
 pub fn crush(run: &Run) {
     for c in run.events::<Crushed>() {
         let e = c.obstacle;
@@ -391,9 +393,24 @@ pub fn crush(run: &Run) {
         ) {
             let way = run.get_of::<Body>(c.by).map_or([0.0; 2], |b| [b.vx, b.vy]);
             fell(run.tick(), e, &prop, &p, &o, way);
+            continue;
+        }
+        remove::<Obstacle>(e);
+        if let (Some(wreck), Some(p)) = (run.get_of::<Wreck>(e), run.get_of::<Position>(e)) {
+            let (tick, sinks) = (run.tick(), ae_sdk::ms_ticks(TRODDEN_MS));
+            let ends = wreck.ends.min(tick + sinks);
+            add(e, &Wreck { ends, sinks, ..wreck });
+            add(e, &Expires { at: ends });
+            let smoke = data::effect_id(WRECK_SMOKE);
+            let seed = fx::seed(e, tick, smoke as u64, 1);
+            let at = effect::At::new([p.x, 0.2 * wreck.radius, p.y], wreck.radius, seed);
+            effect::spawn(tick, smoke, at);
         }
     }
 }
+
+/// How long a wreck that a unit walks over takes to go into the ground.
+const TRODDEN_MS: u32 = 400;
 
 /// How far `point` is from a prop: from what stands in units' way, as high as
 /// the prop is.

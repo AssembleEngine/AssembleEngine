@@ -402,7 +402,14 @@ pub struct Remains {
     pub blast: u64,
     /// How long it lies there, milliseconds.
     pub lasts_ms: u32,
-    pub reserved: u32,
+    /// How strong it stands in units' way, a share of the unit's full health:
+    /// a class whose crush is higher walks over it.
+    pub strength: f32,
+    /// What of it is in the way, in radii of the unit's body: within `radius` of a
+    /// line of `half` to either side of its middle, ahead and behind (a `radius`
+    /// of 0: nothing is).
+    pub radius: f32,
+    pub half: f32,
 }
 
 /// A wreck: an entity of its own, with a `Position` and an `Expires`, which
@@ -416,6 +423,8 @@ pub struct Wreck {
     /// The ticks it came at and goes at.
     pub tick: u64,
     pub ends: u64,
+    /// The ticks before its end it takes to go into the ground.
+    pub sinks: u64,
     /// The unit's body radius, which its model's footprint is drawn as wide as.
     pub radius: f32,
     /// Its turn about up, the sine and cosine of half the angle.
