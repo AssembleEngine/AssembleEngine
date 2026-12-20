@@ -13389,6 +13389,28 @@ fade about right, and the ring in the shots fading too fast. Changed in the tabl
 
 The user listened again with these values and found them acceptable.
 
+### Clicks at the start of a loop (2026-12-20)
+
+The user heard occasional short clicks over the hum in `--battle --units 3000 --observer all --camera
+2088,2088,100,1.627,0.177`. The mix was written to a file with SDL's `disk` driver
+(`SDL_AUDIO_DRIVER=disk`, `SDL_AUDIO_DISK_OUTPUT_FILE`) and searched for bursts of high frequencies.
+In 40 s with only hums playing it had 86, all just after the start of a mix frame.
+
+- **Cause:** a hum starts at its unit's own place in the loop, at a quarter of its gain
+  (`LOOP_START`), so its first sample was a step from silence. Hums start whenever the loudest 12
+  units change. Beams and the din start the same way, and so does an effect started late.
+- **Fix,** in the mixer: a voice that starts inside its sound (a `LOOP`, or an `offset`) rises over its
+  first 10 ms (`mix::START_RISE`). A one-shot from its start keeps its attack. The rise is not part of the
+  gain, so it does not change which voices are stolen.
+- **After it:** 0 in the same 40 s, hums alone. The largest burst fell from 4e-2 to 1.3e-4 of full scale, the
+  level of the hums' own steady sound. Beams, the din and late effects are covered by the test only (shots
+  are too bright for the search). Not judged by ear yet.
+- Test: `a_voice_that_starts_inside_its_sound_starts_with_no_step`.
+
+**Known, not fixed:** `hrtf`'s direction lookup still misses about 1 in 10 million random directions
+(2 of 20 million on the embedded set), and a miss plays that frame through the last voice's HRIR. An
+estimate from those 2: once in about 15 minutes with all 64 nearest voices playing, over an hour with 12 hums.
+
 ### Not in this design
 
 - Music: streaming `.ogg` from a decode thread through a ring buffer, seeking for loops,
