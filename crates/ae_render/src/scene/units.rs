@@ -82,7 +82,7 @@ impl Units {
             still.len()
         );
         let mut rows = vec![capacity; classes_len - still.len()];
-        rows.extend(still.iter().map(|&n| n.max(1)));
+        rows.extend(still.iter().map(|s| s.rows.max(1)));
         let model_set = Some(ModelSet::new(gpu, bindless, &models, &rows, MAX_CLASSES).context("unit models")?);
         let mut classes = [[0.8, 0.8, 0.8, 0.0]; MAX_CLASSES];
         for (slot, class) in classes.iter_mut().zip(&self.setup.classes) {
@@ -159,7 +159,7 @@ impl Units {
         let _ = writeln!(s, "units.min_pixels={}", self.setup.min_pixels);
         let _ = writeln!(s, "units.tick_hz={}", self.setup.tick_hz);
         // The classes there are, and the lights of those that have any: the
-        // block has room for 4,028 bytes of settings, and the module takes
+        // block has room for 8,124 bytes of settings, and the module takes
         // the rest as left out.
         for (i, c) in self.classes.iter().enumerate().take(self.setup.classes.len()) {
             let _ = writeln!(s, "units.class.{i}={},{},{},{}", c[0], c[1], c[2], c[3]);
@@ -181,6 +181,10 @@ impl Units {
                 let _ = writeln!(s, "models.class_lights.{class}={}", lights[1]);
             }
             for (class, model) in m.class_model.iter().enumerate().take(MAX_CLASSES) {
+                // (What stands still has no palette of its own and no pose.)
+                if class + self.setup.still.len() >= self.setup.classes.len() {
+                    break;
+                }
                 if let Some(mc) = model.map(|i| &m.classes[i]) {
                     let posed = self.setup.posed.get(class).copied().flatten().unwrap_or(0);
                     let _ = writeln!(
@@ -195,6 +199,14 @@ impl Units {
         let still = &self.setup.still;
         let _ = writeln!(s, "units.still.first={}", self.setup.classes.len() - still.len());
         let _ = writeln!(s, "units.still={}", still.len());
+        // `class:rows:name` each.
+        let named: Vec<String> = (still.iter().zip(self.setup.classes.len() - still.len()..))
+            .filter(|(s, _)| s.name != 0)
+            .map(|(s, class)| format!("{class}:{}:{:x}", s.rows, s.name))
+            .collect();
+        if !named.is_empty() {
+            let _ = writeln!(s, "units.still.named={}", named.join(","));
+        }
         s
     }
 

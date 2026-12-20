@@ -145,7 +145,7 @@ impl Config {
             tileset: env.setting_or("tileset", 0u8) != 0,
         };
         // The visibility buffer names a unit's row in 20 bits and a model's
-        // triangle in 18 (`visibility.glsl`); the triangles' slots are u16
+        // triangle in 21 (`visibility.glsl`); the triangles' slots are u16
         // (`units_models.glsl`).
         let capacity = env.setting_or("units.capacity", 0u32);
         assert!(
@@ -154,8 +154,8 @@ impl Config {
         );
         let triangles = env.setting_or("models.indices", 0u64) / 3;
         assert!(
-            triangles <= 1 << 18,
-            "{triangles} model triangles: the visibility buffer names 262144"
+            triangles <= 1 << 21,
+            "{triangles} model triangles: the visibility buffer names 2097152"
         );
         Self {
             width: env.width,

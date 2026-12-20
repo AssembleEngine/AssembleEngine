@@ -9,7 +9,13 @@
 //!   are in nobody's way. The client's alone: units walk over it, no
 //!   message names it, and whether it is drawn is the player's (`decor`).
 //!
-//! Both are drawn as the units are, by the same cull, levels of detail,
+//! What is left of a prop that was destroyed is its **wreck**, a model of its
+//! own in the prop's row (`models/props/wrecks/<kind>`; a kind without one goes
+//! into the ground). It is in nobody's way and stays. The wreck of a unit
+//! (`models/wrecks/<name>`) is an entity of the sim, a [`Wreck`], which takes
+//! one of the rows kept for them while it is in sight ([`Wrecks`]).
+//!
+//! All are drawn as the units are, by the same cull, levels of detail,
 //! prepass, shading and shadow pages, as the rows after the units' capacity
 //! (`units_common.glsl`'s `isStill`; the decor's the last, `isDecor`), so
 //! one costs its 32 bytes a frame copy, its placement and its caster
@@ -17,6 +23,9 @@
 //! per-tick work. Decor too small to see shrinks away (`decorShown`).
 
 use ae_render_sdk::scene::Env;
+use ae_sdk::abi::name_id;
+use ae_skirmish_components::Wreck;
+use std::collections::BTreeMap;
 
 pub const PROPS: &str = "props.json";
 pub const DECOR: &str = "decor.json";
@@ -32,6 +41,10 @@ const FLAT: [&str; 2] = ["grass", "dry_grass"];
 /// Ticks a tree takes to fall, and then to go; a rock breaks up in the last.
 const TOPPLE: u64 = 18;
 const SINK: u64 = 12;
+/// Ticks a unit's wreck takes to go into the ground at its end.
+const WRECK_SINK: u64 = 60;
+/// A row nothing is drawn for: of no size.
+const EMPTY: [f32; 8] = [0.0; 8];
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,48 +60,97 @@ struct File {
 /// The rows as the shaders read them, two `vec4` each.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Props {
-    /// The props', then the decor's.
+    /// The props', then those for the wrecks of units, then the decor's.
     pub rows: Vec<[f32; 8]>,
     /// How many of them are props.
     pub props: u32,
+    /// The decor's first.
+    pub decor: u32,
     /// The classes that cast no shadow ([`FLAT`]), a bit each.
     pub flat: u64,
     /// The props' classes that fall over, a bit each: the trees.
     tall: u64,
+    /// By a prop's class, the one its wreck is drawn as.
+    broken: BTreeMap<u32, u32>,
+    /// The class of a unit's wreck, by its model's name.
+    wrecks: BTreeMap<u64, u32>,
+}
+
+/// The still classes the engine names (`units.still.named`), in their order
+/// after those it does not: `class:rows:name` each.
+fn named(setting: &str) -> Vec<(u32, u32, u64)> {
+    let one = |s: &str| {
+        let mut w = s.split(':');
+        let (class, rows, name) = (w.next()?, w.next()?, w.next()?);
+        Some((
+            class.parse().ok()?,
+            rows.parse().ok()?,
+            u64::from_str_radix(name, 16).ok()?,
+        ))
+    };
+    setting.split(',').map(|s| one(s).expect("units.still.named")).collect()
 }
 
 impl Props {
     /// The map's, when the engine has their models: its still classes, the
-    /// props' kinds and then the decor's (`units.still`; a scene without
-    /// units has none).
+    /// props' kinds, then the decor's, then the wrecks' by name
+    /// (`units.still`; a scene without units has none).
     pub fn of(env: &Env) -> Self {
         let (first, still) = (
             env.setting_or("units.still.first", 0u32),
             env.setting_or("units.still", 0u32),
         );
+        let named = env.setting("units.still.named").map_or(Vec::new(), named);
+        let still = still - named.len() as u32;
         let mut all = Self::default();
         let mut kinds = 0;
-        for file in [PROPS, DECOR] {
-            if kinds == still || (file == DECOR && env.setting_or("decor", 1u32) == 0) {
-                break;
-            }
-            let Some(bytes) = ae_render_sdk::content::read(file) else {
-                continue;
-            };
+        let mut read = |file: &str| {
+            let bytes = (kinds < still).then(|| ae_render_sdk::content::read(file)).flatten()?;
             let (rows, names) = Self::parse(&bytes, first + kinds).expect(file);
-            if file == DECOR {
-                all.flat = bits(&names, first + kinds, |n| FLAT.contains(&n));
-            } else {
-                all.tall = bits(&names, first + kinds, |n| n.contains("tree"));
-            }
+            let of = first + kinds;
             kinds += names.len() as u32;
             assert!(kinds <= still, "{file} is not the engine's");
+            Some((rows, names, of))
+        };
+        let props = read(PROPS);
+        let decor = match env.setting_or("decor", 1u32) {
+            0 => None,
+            _ => read(DECOR),
+        };
+        if let Some((rows, names, first)) = props {
+            all.tall = bits(&names, first, |n| n.contains("tree"));
+            all.rows = rows;
+            all.name(&names, first, &named);
+        } else {
+            all.name(&[], first, &named);
+        }
+        if let Some((rows, names, first)) = decor {
+            all.flat = bits(&names, first, |n| FLAT.contains(&n));
             all.rows.extend(rows);
-            if file == PROPS {
-                all.props = all.rows.len() as u32;
-            }
         }
         all
+    }
+
+    /// The `named` classes are the wrecks of the props' `kinds`, kind k being
+    /// class `first` + k, and the others the units', which get rows after the
+    /// props': as many as the engine draws of one.
+    fn name(&mut self, kinds: &[String], first: u32, named: &[(u32, u32, u64)]) {
+        self.props = self.rows.len() as u32;
+        let kinds: BTreeMap<u64, u32> = kinds.iter().map(|k| name_id(k)).zip(first..).collect();
+        let mut rows = 0;
+        for &(class, most, name) in named {
+            match kinds.get(&name) {
+                Some(&kind) => {
+                    self.broken.insert(kind, class);
+                }
+                None => {
+                    self.wrecks.insert(name, class);
+                    rows = rows.max(most);
+                }
+            }
+        }
+        self.decor = self.props + rows;
+        self.rows.resize(self.decor as usize, EMPTY);
     }
 
     /// The rows of `bytes`, kind k drawn as class `first` + k, and the
@@ -122,12 +184,24 @@ fn bits(kinds: &[String], first: u32, are: impl Fn(&str) -> bool) -> u64 {
 
 impl Props {
     /// Prop `index`'s row `age` ticks after it was felled the way `dir`
-    /// points: a tree falls over and then goes into the ground, a rock does
-    /// that at once. Of no size once it is gone: nothing draws it then.
+    /// points. A tree falls over first. Then its wreck is there, where its
+    /// kind has one: a rock's lies as the rock did, a tree's the way the tree
+    /// fell (its model lies along +x) and along the slope. Another goes into
+    /// the ground, and is of no size once it is gone: nothing draws it then.
     fn felled(&self, index: u32, age: u64, dir: [f32; 2]) -> [f32; 8] {
         let mut row = self.rows[index as usize];
-        let tall = self.tall >> (row[7] as u32 & 63) & 1 != 0;
+        let class = row[7] as u32;
+        let tall = self.tall >> (class & 63) & 1 != 0;
         let falls = if tall { TOPPLE } else { 0 };
+        if let Some(&wreck) = self.broken.get(&class).filter(|_| age >= falls) {
+            row[7] = wreck as f32;
+            if tall {
+                // A turn about +y takes +x toward -z.
+                let (sin, cos) = (-0.5 * dir[1].atan2(dir[0])).sin_cos();
+                (row[4], row[5], row[6]) = (sin, cos, 1.0);
+            }
+            return row;
+        }
         if age >= falls + SINK {
             row[2] = 0.0;
             return row;
@@ -200,6 +274,77 @@ impl Fallen {
     }
 }
 
+/// The wrecks of units in sight, each in one of the rows kept for them.
+#[derive(Debug, Default)]
+pub struct Wrecks {
+    /// Whose a row is, and the row as it was last said.
+    rows: Vec<(Option<u64>, [f32; 8])>,
+}
+
+impl Wrecks {
+    /// `seen` are in sight at `tick` (the entity, the wreck, its place): the
+    /// rows that are others from now on go to `out`, all with a wreck in them
+    /// if the buffers were made anew (`whole`). One of a model there is no
+    /// class for is not drawn, and with more than there are rows the oldest.
+    pub fn update(
+        &mut self,
+        props: &Props,
+        tick: u64,
+        mut seen: Vec<(u64, Wreck, [f32; 2])>,
+        whole: bool,
+        out: &mut Vec<(u32, [f32; 8])>,
+    ) {
+        let rows = (props.decor - props.props) as usize;
+        if whole {
+            *self = Self::default();
+        }
+        self.rows.resize(rows, (None, EMPTY));
+        seen.retain(|(_, w, _)| props.wrecks.contains_key(&w.model));
+        if seen.len() > rows {
+            seen.sort_unstable_by_key(|&(e, w, _)| (std::cmp::Reverse(w.tick), e));
+            seen.truncate(rows);
+        }
+        let mut new: BTreeMap<u64, _> = seen.iter().map(|(e, w, at)| (*e, (w, at))).collect();
+        let row = |(w, at): (&Wreck, &[f32; 2])| {
+            let left = w.ends.saturating_sub(tick).min(WRECK_SINK) as f32 / WRECK_SINK as f32;
+            let sink = (1.0 - left) * 1.2 * w.radius;
+            let class = props.wrecks[&w.model] as f32;
+            [at[0], at[1], w.radius, sink, w.sin, w.cos, w.lean, class]
+        };
+        // Those that have a row keep it; the others take the free ones.
+        let mut next: Vec<_> = (self
+            .rows
+            .iter()
+            .map(|(e, _)| e.and_then(|e| Some((e, new.remove(&e)?)))))
+        .collect();
+        for (e, w) in new {
+            let free = next.iter_mut().find(|s| s.is_none());
+            *free.expect("as many rows as wrecks") = Some((e, w));
+        }
+        for (k, (was, next)) in self.rows.iter_mut().zip(next).enumerate() {
+            let now = (next.map(|n| n.0), next.map_or(EMPTY, |n| row(n.1)));
+            if now.1 != was.1 {
+                out.push((props.props + k as u32, now.1));
+            }
+            *was = now;
+        }
+    }
+}
+
+/// The frame's wrecks of units: the entity, the wreck and its place.
+pub fn wrecks() -> Vec<(u64, Wreck, [f32; 2])> {
+    use ae_sdk::Component;
+    use ae_sdk::nav::Position;
+    let mut out = Vec::new();
+    for chunk in ae_render_sdk::world::Query::new(&[Wreck::ID, Position::ID]).chunks() {
+        // SAFETY: the columns hold these components (the sim's layouts).
+        let (wrecks, at) = unsafe { (chunk.column::<Wreck>(0), chunk.column::<Position>(1)) };
+        let rows = chunk.entities().iter().zip(wrecks.iter().zip(at));
+        out.extend(rows.map(|(&e, (w, p))| (e, *w, [p.x, p.y])));
+    }
+    out
+}
+
 /// The frame's felled props: each one's place in `props.json`, when it was
 /// felled and which way.
 pub fn felled() -> Vec<(u32, u64, [f32; 2])> {
@@ -263,7 +408,7 @@ mod tests {
             props: 3,
             tall: bits(&names, 4, |n| n.contains("tree")),
             rows,
-            flat: 0,
+            ..Props::default()
         };
         let mut fallen = Fallen::default();
         let mut step = |tick: u64, observer: u32, felled: &[u32], whole: bool| {
@@ -290,6 +435,94 @@ mod tests {
         assert_eq!(step(900, 1, &[1], false)[0].1[2], 0.0);
         // The next match starts with all of them.
         assert_eq!(step(3, 1, &[], false), [(1, props.rows[1])]);
+    }
+
+    /// What is left of a prop stays: a rock's as the rock lay, at once, a
+    /// tree's the way it fell, once it is down.
+    #[test]
+    fn a_felled_prop_leaves_its_wreck() {
+        let file = br#"{"version": 1, "kinds": ["rock", "tree_a", "log"], "props":
+            [[0, 10, 20, 90, 3, 0.5, 0.25], [1, 30, 20, 0, 5, 0.5, 0.0], [2, 50, 20, 0, 3, 0.5, 0.25]]}"#;
+        let (rows, names) = Props::parse(file, 4).unwrap();
+        let mut props = Props {
+            tall: bits(&names, 4, |n| n.contains("tree")),
+            rows,
+            ..Props::default()
+        };
+        let engine = format!(
+            "7:1:{:x},8:1:{:x},9:40:{:x}",
+            name_id("rock"),
+            name_id("tree_a"),
+            name_id("stan")
+        );
+        props.name(&names, 4, &named(&engine));
+        assert_eq!((props.props, props.decor, props.rows.len()), (3, 43, 43));
+        assert_eq!(props.wrecks, BTreeMap::from([(name_id("stan"), 9)]));
+        let rock = props.felled(0, 0, [0.0, 1.0]);
+        assert_eq!(rock[..7], props.rows[0][..7]);
+        assert_eq!(rock[7], 7.0);
+        assert_eq!(props.felled(0, 10_000, [0.0, 1.0]), rock);
+        let falling = props.felled(1, TOPPLE - 1, [0.6, 0.8]);
+        assert!(falling[7] == 5.0 && falling[6] < -1.0);
+        let down = props.felled(1, TOPPLE, [0.6, 0.8]);
+        assert_eq!((down[2], down[3], down[6], down[7]), (5.0, 0.5, 1.0, 8.0));
+        // Its +x turned about +y by the row's quaternion, as `rotate` does.
+        let (s, c) = (down[4], down[5]);
+        let x = [1.0 - 2.0 * s * s, -2.0 * s * c];
+        assert!(
+            (x[0] - 0.6).abs() < 1e-6 && (x[1] - 0.8).abs() < 1e-6,
+            "lies along {x:?}"
+        );
+        // The log's kind has none: gone.
+        assert_eq!(props.felled(2, SINK, [1.0, 0.0])[2], 0.0);
+    }
+
+    /// A unit's wreck has a row of its own while it is in sight, goes into the
+    /// ground at its end, and leaves the row to another.
+    #[test]
+    fn a_wreck_has_a_row_while_it_is_seen() {
+        let mut props = Props {
+            rows: vec![[1.0; 8]; 5],
+            ..Props::default()
+        };
+        props.name(&[], 4, &[(9, 2, 77)]);
+        let wreck = |tick: u64| Wreck {
+            model: 77,
+            tick,
+            ends: tick + 1000,
+            radius: 3.0,
+            sin: 0.6,
+            cos: 0.8,
+            lean: 0.5,
+        };
+        let at = |e: u64, tick: u64| (e, wreck(tick), [e as f32, 20.0]);
+        let drawn = |e: u64, sink: f32| [e as f32, 20.0, 3.0, sink, 0.6, 0.8, 0.5, 9.0];
+        let mut all = Wrecks::default();
+        let mut step = |tick: u64, seen: &[(u64, u64)], whole: bool| {
+            let mut out = Vec::new();
+            let seen = seen.iter().map(|&(e, t)| at(e, t)).collect();
+            all.update(&props, tick, seen, whole, &mut out);
+            out
+        };
+        assert_eq!(step(10, &[(30, 10)], true), [(5, drawn(30, 0.0))]);
+        assert!(step(11, &[(30, 10)], false).is_empty(), "nothing is new");
+        assert_eq!(step(12, &[(30, 10), (20, 12)], false), [(6, drawn(20, 0.0))]);
+        assert_eq!(step(13, &[(30, 10), (20, 12)], true).len(), 2, "in buffers made anew");
+        // A third takes the oldest's row; out of sight, a row is empty.
+        let three = step(14, &[(30, 10), (20, 12), (40, 14)], false);
+        assert_eq!(three.len(), 1);
+        assert_eq!(three[0].1, drawn(40, 0.0));
+        let gone = step(15, &[(40, 14)], false);
+        assert!(gone.len() == 1 && gone[0].1 == EMPTY, "{gone:?}");
+        // Half under at half of its last ticks.
+        let end = step(14 + 1000 - WRECK_SINK / 2, &[(40, 14)], false);
+        assert!((end[0].1[3] - 1.8).abs() < 1e-5, "{end:?}");
+        // One of a model there is no class for.
+        let mut other = at(50, 900);
+        other.1.model = 78;
+        let mut out = Vec::new();
+        Wrecks::default().update(&props, 900, vec![other], true, &mut out);
+        assert!(out.is_empty());
     }
 
     /// The committed map's files read.

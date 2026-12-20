@@ -6915,21 +6915,21 @@ fn units_draw_models() {
     );
     // The visibility buffer names each pixel's surface (`visibility.glsl`):
     // its kind (x's top bit; all ones the sky), its object (x's low 20
-    // bits), its triangle (y's low 18) and its normal (10 + 10 bits folded
+    // bits), its triangle (y's low 21) and its normal (10 + 10 bits folded
     // onto the octahedron).
     let surface = |p: Vec3| -> (u32, u32, u32, Vec3) {
         let i = index(p) / 4 * 8;
         let word = |at: usize| u32::from_le_bytes(visibility[at..at + 4].try_into().unwrap());
         let (x, y) = (word(i), word(i + 4));
         let kind = if x == u32::MAX { 0 } else { (x >> 31) + 1 };
-        let o = Vec2::new(((x >> 20) & 1023) as f32, ((y >> 18) & 1023) as f32) / 1023.0 * 2.0 - 1.0;
+        let o = Vec2::new(((x >> 20) & 1023) as f32, ((y >> 21) & 1023) as f32) / 1023.0 * 2.0 - 1.0;
         let mut n = Vec3::new(o.x, 1.0 - o.x.abs() - o.y.abs(), o.y);
         if n.y < 0.0 {
             let (nx, nz) = (n.x, n.z);
             n.x = (1.0 - nz.abs()) * nx.signum();
             n.z = (1.0 - nx.abs()) * nz.signum();
         }
-        (kind, x & ((1 << 20) - 1), y & ((1 << 18) - 1), n.normalize())
+        (kind, x & ((1 << 20) - 1), y & ((1 << 21) - 1), n.normalize())
     };
     let (terrain, model) = (1, 2);
     let (kind, leaf, _, normal) = surface(open);
@@ -7314,7 +7314,7 @@ fn props_are_drawn_as_units_that_stand_still() {
                 still: if props.is_empty() {
                     Vec::new()
                 } else {
-                    vec![props.len() as u32]
+                    vec![(props.len() as u32).into()]
                 },
                 world: unit_world(1, columns, 0),
                 looks: 0,
@@ -7426,7 +7426,7 @@ fn still_frame_from(
             capacity: 16,
             tick_hz: 30,
             classes: vec![class; 3],
-            still: vec![props.len() as u32, decor.len() as u32],
+            still: vec![(props.len() as u32).into(), (decor.len() as u32).into()],
             min_pixels: 0.0,
             models: vec![None, Some(model.clone()), Some(model)],
         })

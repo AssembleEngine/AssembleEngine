@@ -308,6 +308,21 @@ impl Game {
         }
     }
 
+    /// With every unit leaving `wreck` for `lasts_ms` where it dies.
+    fn with_wrecks(mut self, wreck: &str, lasts_ms: u32) -> Result<Self> {
+        let mut defs: serde_json::Value = serde_json::from_slice(&self.vfs.read("defs/units.json")?)?;
+        defs["defs"]["unit"]["components"]["Remains"] = serde_json::json!({"wreck": wreck, "lasts_ms": lasts_ms});
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join("skirmish")
+            .join(format!("wrecks-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(dir.join("defs"))?;
+        std::fs::write(dir.join("defs/units.json"), serde_json::to_vec(&defs)?)?;
+        self.vfs.mount_dir(dir)?;
+        self.catalog = Arc::new(Catalog::load(&self.vfs, "defs", &shared()?.schema)?);
+        Ok(self)
+    }
+
     /// The content's model `id` (a `Layers.model`) and what the game's
     /// script uses of it.
     fn rig(&self, id: u64) -> Rig {
@@ -980,6 +995,7 @@ const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
     ("Felled", 0x00000000000000000000000000000000, 0),
     ("Upright", 0x6fc9f85b4ccbb2e0674197db3324a814, 120),
     ("Script", 0x18a0c7ab31acd276ec0aa7cc1ccdadca, 120),
+    ("Wreck", 0x00000000000000000000000000000000, 0),
     ("Ground", 0x3c4459d60af515107cca0290e0dfb7f0, 121),
     ("Beam", 0x00000000000000000000000000000000, 0),
     ("Prop", 0x00000000000000000000000000000000, 0),
@@ -988,6 +1004,7 @@ const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
     ("Health", 0x5958a835f5b4d30a9d4459e9f8efb8f9, 121),
     ("BeamLine", 0x00000000000000000000000000000000, 0),
     ("Position", 0x88df56be301e3bfac1a14f71d34679be, 121),
+    ("Remains", 0x00000000000000000000000000000000, 0),
     ("Goal", 0x00000000000000000000000000000000, 0),
     ("Queue", 0x6a6d74ca76b652d400e6764e0fa01521, 120),
     ("Factory", 0xa10e2945b2cfce92767c48af1354b474, 1),
@@ -1383,6 +1400,10 @@ struct Fight {
     aloft: Vec<BTreeMap<u64, [f32; 3]>>,
     /// The beams that are on after each tick: from where to where.
     beams: Vec<BTreeMap<u64, [[f32; 3]; 2]>>,
+    /// Which fighters there still are after each tick, dying ones too, and
+    /// the wrecks with their places.
+    there: Vec<Vec<bool>>,
+    wrecks: Vec<BTreeMap<u64, (Wreck, [f32; 2])>>,
     /// The most the ground sank near the spot's middle, metres.
     dug: f32,
     /// The health of each [`Game::rocks`] after each tick (0: gone).
@@ -1390,6 +1411,19 @@ struct Fight {
     /// How far the ground sank at the corners of the cell each is in, at the
     /// least and at the most, metres.
     sank: Vec<[f32; 2]>,
+}
+
+/// The game's `Wreck`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Wreck {
+    model: u64,
+    tick: u64,
+    ends: u64,
+    radius: f32,
+    sin: f32,
+    cos: f32,
+    lean: f32,
 }
 
 impl Fight {
@@ -1747,6 +1781,8 @@ fn fight_with(
         ticks: Vec::new(),
         aloft: Vec::new(),
         beams: Vec::new(),
+        there: Vec::new(),
+        wrecks: Vec::new(),
         dug: 0.0,
         rocks: Vec::new(),
         sank: Vec::new(),
@@ -1795,6 +1831,15 @@ fn fight_with(
         seen.aloft.push(aloft.map(|(e, b)| (e, decode(&b))).collect());
         let beams = rt.rows(&world, "BeamLine")?.into_iter();
         seen.beams.push(beams.map(|(e, b)| (e, decode(&b))).collect());
+        let wrecks: BTreeMap<u64, Wreck> = (rt.rows(&world, "Wreck")?.into_iter())
+            .map(|(e, b)| (e, decode(&b)))
+            .collect();
+        let places: BTreeMap<u64, [f32; 2]> = (rt.rows(&world, "Position")?.into_iter())
+            .map(|(e, b)| (e, decode(&b)))
+            .collect();
+        seen.there.push(who.iter().map(|e| places.contains_key(e)).collect());
+        seen.wrecks
+            .push(wrecks.into_iter().map(|(e, w)| (e, (w, places[&e]))).collect());
         let mut health = vec![0; game.rocks.len()];
         if !health.is_empty() {
             let of: BTreeMap<u64, Vec<u8>> = rt.rows(&world, "Health")?.into_iter().collect();
@@ -1907,6 +1952,59 @@ fn a_unit_blocked_by_a_rock_finds_a_place_and_hits() -> Result<()> {
         f.rocks.iter().all(|r| r[0] == f.rocks[0][0] && r[0] > 0),
         "nothing hit the rock"
     );
+    Ok(())
+}
+
+/// A unit whose def says so leaves a wreck: it takes the unit's place, as it
+/// lay, in the tick the unit goes, as soon as its death has played, and goes
+/// when its time is up. Without, the unit lies there a while and nothing stays.
+#[test]
+fn a_dead_unit_gives_way_to_its_wreck() -> Result<()> {
+    let who = [
+        Fighter::new("big_fox_gun", 0, (-30.0, 0.0)),
+        Fighter::new("fox_gun", 1, (30.0, 0.0)).passive(),
+    ];
+    const LASTS: f32 = 4.0;
+    let run = |wrecks: bool, workers: usize| -> Result<Fight> {
+        let mut game = Game::of_rays()?;
+        if wrecks {
+            game = game.with_wrecks("leela", (LASTS * 1000.0) as u32)?;
+        }
+        game.workers = workers;
+        fight(game, Spot::Level(0.0, 0.0), &who, true, 900)
+    };
+    let (f, without) = (run(true, 1)?, run(false, 1)?);
+    let gone = |f: &Fight| f.there.iter().position(|t| !t[1]);
+    let dead = f.when(1, |f| f.health == 0);
+    let (Some(k), Some(later), Some(dead)) = (gone(&f), gone(&without), dead) else {
+        anyhow::bail!("it dies: {:?}", f.last(1));
+    };
+    println!("dead at {dead}, gone at {k}, without a wreck at {later}");
+    ensure!(
+        later - k == ticks_of(3.0),
+        "as soon as it is down, and not after it lay there"
+    );
+    ensure!(k - dead > 10, "its death plays first");
+    ensure!(without.wrecks.iter().all(|w| w.is_empty()), "no wreck without");
+    ensure!(
+        f.wrecks[..k].iter().all(|w| w.is_empty()),
+        "none while the unit is there"
+    );
+    let (&e, &(w, at)) = f.wrecks[k].iter().next().expect("its wreck the moment it goes");
+    println!("{w:?}");
+    ensure!(w.model == name_id("leela") && w.radius == 2.5 && w.lean == 0.5, "{w:?}");
+    ensure!(at == f.last(1).at, "at {at:?}, the unit was at {:?}", f.last(1).at);
+    ensure!((w.sin * w.sin + w.cos * w.cos - 1.0).abs() < 1e-5, "a turn: {w:?}");
+    ensure!(w.ends - w.tick == ticks_of(LASTS) as u64, "{w:?}");
+    let lies = f.wrecks.iter().filter(|w| !w.is_empty()).count();
+    ensure!(lies == ticks_of(LASTS), "it lay {lies} ticks");
+    ensure!(
+        f.wrecks
+            .iter()
+            .all(|w| w.is_empty() || w.len() == 1 && w[&e].0 == f.wrecks[k][&e].0),
+        "the one, as it was"
+    );
+    ensure!(run(true, 4)?.wrecks == f.wrecks, "the same on 4 workers");
     Ok(())
 }
 

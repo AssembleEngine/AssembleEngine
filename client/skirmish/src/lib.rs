@@ -184,6 +184,8 @@ struct Scene {
     /// lack them all (made anew).
     fallen: props::Fallen,
     fallen_whole: bool,
+    /// The wrecks of units this player sees.
+    wrecks: props::Wrecks,
     /// The render world's rows for the units (with units).
     feed: Option<feed::Feed>,
     /// The last refraction the feed's light offsets were made for.
@@ -604,6 +606,7 @@ impl SceneModule for Scene {
             units,
             fallen: props::Fallen::default(),
             fallen_whole: true,
+            wrecks: props::Wrecks::default(),
             feed,
             feed_refract: false,
             shadows,
@@ -713,6 +716,7 @@ impl SceneModule for Scene {
                         let (whole, felled) = (std::mem::take(&mut self.fallen_whole), props::felled());
                         let (tick, observer) = (frame.tick, frame.observer);
                         (self.fallen).update(&u.props, tick, observer, felled.into_iter(), whole, &mut props);
+                        self.wrecks.update(&u.props, tick, props::wrecks(), whole, &mut props);
                         self.shells.set(shells::read());
                         if let Some(b) = self.beams.as_mut() {
                             b.rows = beams::read();

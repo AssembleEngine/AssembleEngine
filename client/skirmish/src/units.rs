@@ -357,7 +357,8 @@ pub struct Units {
     samplers: Samplers,
     lights: LightBuffers,
     push: Push,
-    /// The map's props and decor, the rows from the capacity on.
+    /// The map's props, the units' wrecks and the decor, the rows from the
+    /// capacity on.
     pub props: crate::props::Props,
     /// Rows that are others now than `props` has them (`change_props`), each
     /// with the upload copies that still lack it.
@@ -1124,7 +1125,7 @@ impl Units {
                 .filter(|_| f.flags & ae_render_sdk::abi::module::debug::VISION != 0)
                 .unwrap_or([0.0; 4]),
             decor: [
-                self.shape.capacity + self.props.props,
+                self.shape.capacity + self.props.decor,
                 self.props.flat as u32,
                 (self.props.flat >> 32) as u32,
                 crate::vision::choice() as u32,

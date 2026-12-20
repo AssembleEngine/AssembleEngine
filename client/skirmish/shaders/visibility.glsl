@@ -4,8 +4,8 @@
 // `units_models_prepass.frag` for the alpha-masked models). 64 bits:
 //   x: bit 31 the kind (0 terrain, 1 model), bit 30 spare (0), bits 20..29
 //      the normal's first octahedral coordinate, bits 0..19 the object;
-//   y: bits 29..31 spare (0), bit 28 the wireframe (terrain), bits 18..27
-//      the normal's second octahedral coordinate, bits 0..17 the triangle.
+//   y: bit 31 the wireframe (terrain), bits 21..30 the normal's second
+//      octahedral coordinate, bits 0..20 the triangle.
 // The sky is all ones (the prepass's clear): a surface's x has bit 30
 // clear, so no surface reads as the sky.
 //   terrain: the object and the triangle hold the CBT leaf (its instance in
@@ -33,9 +33,9 @@
 #define AE_VISIBILITY_GLSL
 const uint VIS_SKY = 0xffffffffu;
 const uint VIS_MODEL = 1u << 31u;
-const uint VIS_WIRE = 1u << 28u;
+const uint VIS_WIRE = 1u << 31u;
 const uint VIS_OBJECT_BITS = 20u;
-const uint VIS_TRIANGLE_BITS = 18u;
+const uint VIS_TRIANGLE_BITS = 21u;
 const uint VIS_OBJECT_MASK = (1u << VIS_OBJECT_BITS) - 1u;
 const uint VIS_TRIANGLE_MASK = (1u << VIS_TRIANGLE_BITS) - 1u;
 // The kinds the classify pass groups by (src/visibility.rs).

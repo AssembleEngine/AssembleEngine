@@ -178,8 +178,8 @@ bool selectedRow(uint i) {
     return (i >> 5) < u.lists.z && (ae_Selected[u.lists.y].bits[i >> 5] & (1u << (i & 31u))) != 0u;
 }
 
-// The rows from the capacity on stand still: the map's props, then its decor
-// (isDecor; src/props.rs). Each has two vec4 after the units' columns: x, z, the body radius, the metres it is sunk into the
+// The rows from the capacity on stand still: the map's props, the wrecks of
+// units, then the map's decor (isDecor; src/props.rs). Each has two vec4 after the units' columns: x, z, the body radius, the metres it is sunk into the
 // ground; then its turn about the vertical (the sine and cosine of half the
 // angle), how far it leans to the ground's normal (0 to 1; below 0 it falls
 // over, loadStill) and its class.

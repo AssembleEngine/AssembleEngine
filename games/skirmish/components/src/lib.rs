@@ -372,6 +372,41 @@ pub struct Felled {
     pub dy: f32,
 }
 
+/// What a unit leaves where it dies (content data; a def without one leaves
+/// nothing): its [`Wreck`], in its place once its death has played.
+#[repr(C)]
+#[derive(Clone, Copy, Component)]
+pub struct Remains {
+    /// The `name_id` of the wreck's model, `models/wrecks/<name>`.
+    pub wreck: u64,
+    /// The weapon whose explosion covers the change from the one to the other,
+    /// as [`Death::weapon`] (0: none).
+    pub blast: u64,
+    /// How long it lies there, milliseconds.
+    pub lasts_ms: u32,
+    pub reserved: u32,
+}
+
+/// A wreck: an entity of its own, with a `Position` and an `Expires`, which
+/// nothing but the view reads. It lies as the unit did that left it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[component(view = "los")]
+pub struct Wreck {
+    /// [`Remains::wreck`].
+    pub model: u64,
+    /// The ticks it came at and goes at.
+    pub tick: u64,
+    pub ends: u64,
+    /// The unit's body radius, which its model's footprint is drawn as wide as.
+    pub radius: f32,
+    /// Its turn about up, the sine and cosine of half the angle.
+    pub sin: f32,
+    pub cos: f32,
+    /// How far it leans from upright (0) to the ground's normal (1).
+    pub lean: f32,
+}
+
 /// A factory with its own economy. Only its owner sees it: what it builds
 /// is content, which every player knows from its `Def`.
 #[repr(C)]

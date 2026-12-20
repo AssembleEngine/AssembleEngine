@@ -243,9 +243,10 @@ pub const SHADOW_CASCADES: u32 = 3;
 
 /// The render contract a game's scene module is built for.
 /// Version 9 added the sound imports ([`audio`]), version 10 `ae_world`'s
-/// `single` (the render world's singletons).
-pub const CONTRACT_VERSION: u32 = 10;
-pub const DECLARE_AREA_BYTES: usize = 4096;
+/// `single` (the render world's singletons), version 11 doubled the declare
+/// input area.
+pub const CONTRACT_VERSION: u32 = 11;
+pub const DECLARE_AREA_BYTES: usize = 8192;
 pub const SETTINGS_OFFSET: usize = 64;
 pub const MAX_SETTINGS_BYTES: usize = DECLARE_AREA_BYTES - SETTINGS_OFFSET - 4;
 

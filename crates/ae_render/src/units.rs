@@ -176,6 +176,22 @@ pub struct UnitClass {
     pub floats: bool,
 }
 
+/// A class of things that stand still.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Still {
+    /// How many of it there are at most.
+    pub rows: u32,
+    /// What the module finds it by, where its place among the classes does not
+    /// say (0: none): the setting `units.still.named`.
+    pub name: u64,
+}
+
+impl From<u32> for Still {
+    fn from(rows: u32) -> Self {
+        Self { rows, name: 0 }
+    }
+}
+
 /// Units for a [`crate::terrain::app::TerrainApp`].
 #[derive(Clone)]
 pub struct UnitsSetup {
@@ -191,10 +207,10 @@ pub struct UnitsSetup {
     /// Instances per frame; rows beyond it are not drawn.
     pub capacity: u32,
     pub classes: Vec<UnitClass>,
-    /// The last of `classes` that are no unit's: things that stand still,
-    /// each with how many of it there are at most. The module places them itself (no
-    /// instance stream, no palette range), after the units' `capacity` rows.
-    pub still: Vec<u32>,
+    /// The last of `classes` that are no unit's: things that stand still.
+    /// The module places them itself (no instance stream, no palette range),
+    /// after the units' `capacity` rows.
+    pub still: Vec<Still>,
     /// Units smaller than this on screen are drawn this large (pixels,
     /// across), so they stay visible from far away.
     pub min_pixels: f32,

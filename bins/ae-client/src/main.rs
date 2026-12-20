@@ -241,7 +241,7 @@ use ae_render::terrain::info::Wireframe;
 use ae_render::terrain::tileset::{self, Tileset};
 use ae_render::terrain::view::{TerrainSource, TerrainView, VisionFeed};
 use ae_render::thread::{GpuRenderConfig, GpuRenderThread, HdrControl};
-use ae_render::units::{RenderLink, UnitClass, UnitsSetup};
+use ae_render::units::{RenderLink, Still, UnitClass, UnitsSetup};
 use ae_render::window::{HeldKeys, SdlWindow, SurfaceSource as _, keys};
 use ae_services::nav::Map;
 use anyhow::{Context, Result, bail};
@@ -1409,14 +1409,19 @@ fn units_setup(s: &sim::SimOptions, link: Arc<RenderLink>, min_pixels: f32) -> R
     })
 }
 
+/// The most wrecks of units drawn at once, of all models together.
+const WRECK_ROWS: u32 = 2048;
+
 /// What stands still, as classes after the units': a class and a model for
-/// each kind of the map's props, then for each of its decor. Returns the
-/// rows of each.
+/// each kind of the map's props, then for each of its decor; then, by name,
+/// one for what is left of a prop of each of those kinds
+/// (`models/props/wrecks/<kind>`), where the content has it, and for each
+/// wreck of a unit (`models/wrecks/<name>`, which `Wreck::model` names).
 fn add_still(
     s: &sim::SimOptions,
     classes: &mut Vec<UnitClass>,
     models: &mut Vec<Option<Arc<ae_model::Model>>>,
-) -> Result<Vec<u32>> {
+) -> Result<Vec<Still>> {
     use ae_map::props::{DECOR_JSON, PROPS_JSON, Props};
     let mut vfs = ae_vfs::Vfs::new();
     for m in &s.mounts {
@@ -1424,6 +1429,19 @@ fn add_still(
     }
     let extent = s.map_cells as f32 * ae_nav::service::NavConfig::default().cell_size;
     let mut still = Vec::new();
+    let mut add = |file: String, as_: Still| -> Result<()> {
+        let model = ae_model::Model::from_bytes(&vfs.read(&file)?).with_context(|| file.clone())?;
+        models.resize(classes.len(), None);
+        classes.push(UnitClass {
+            color: [1.0; 3],
+            gamut: ae_render::colorspace::Gamut::Bt709,
+            floats: false,
+        });
+        models.push(Some(Arc::new(model)));
+        still.push(as_);
+        Ok(())
+    };
+    let mut wrecks = Vec::new();
     for (list, folder) in [(PROPS_JSON, "models/props"), (DECOR_JSON, "client/decor")] {
         let Some(props) = Props::load(&vfs, list, extent)? else {
             continue;
@@ -1432,20 +1450,29 @@ fn add_still(
         // A test guest on the game's map has none of the game's models.
         if !props.kinds.iter().any(|k| vfs.exists(&file(k))) {
             eprintln!("the map's {list} is not drawn: the content has no models for it");
-            return Ok(still);
+            break;
         }
         for (kind, rows) in props.kinds.iter().zip(props.counts()) {
-            let file = file(kind);
-            let model = ae_model::Model::from_bytes(&vfs.read(&file)?).with_context(|| file.clone())?;
-            models.resize(classes.len(), None);
-            classes.push(UnitClass {
-                color: [1.0; 3],
-                gamut: ae_render::colorspace::Gamut::Bt709,
-                floats: false,
-            });
-            models.push(Some(Arc::new(model)));
-            still.push(rows);
+            add(file(kind), rows.into())?;
+            let name = ae_abi::name_id(kind);
+            let wreck = format!("models/props/wrecks/{kind}.aemodel");
+            if list == PROPS_JSON && vfs.exists(&wreck) {
+                wrecks.push((wreck, Still { rows, name }));
+            }
         }
+    }
+    for file in vfs.list("models/wrecks", "aemodel")? {
+        let name = file.trim_start_matches("models/wrecks/").trim_end_matches(".aemodel");
+        let name = ae_abi::name_id(name);
+        anyhow::ensure!(
+            wrecks.iter().all(|w| w.1.name != name),
+            "{file}: a prop's wreck has its name"
+        );
+        let rows = WRECK_ROWS;
+        wrecks.push((file, Still { rows, name }));
+    }
+    for (file, as_) in wrecks {
+        add(file, as_)?;
     }
     Ok(still)
 }

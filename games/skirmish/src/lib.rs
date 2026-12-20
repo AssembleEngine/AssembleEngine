@@ -265,7 +265,9 @@ use flight::{guide, impacts, incoming, shoot_down};
 use hooks::hooks;
 use near::Near;
 use props::{crush, on_hit_props, place_props};
-use view::{view_beams, view_bones, view_fx, view_fx_lasting, view_props, view_rows, view_shots, view_singles};
+use view::{
+    view_beams, view_bones, view_fx, view_fx_lasting, view_props, view_rows, view_shots, view_singles, view_wrecks,
+};
 
 // `Look`: only content sets it; no system names it. Its record goes in this
 // crate so it is in the module's schema.
@@ -2072,7 +2074,7 @@ const WADE: f32 = 0.1;
 #[system(
     read(Position, Body, Orientation, Layers, Death, Arms),
     write(Script, Callins, Weapons),
-    get(BoneId, BoneAnim),
+    get(BoneId, BoneAnim, Remains, Upright),
     emits(AnimCmd)
 )]
 fn scripts(run: &Run) {
@@ -3553,10 +3555,51 @@ async fn aim(u: Unit, n: Names) -> u32 {
     other
 }
 
+/// `u`, which is down, gives way to its wreck when its def leaves one
+/// ([`Remains`]): a [`Wreck`] in its place, for the script to end in the same
+/// tick, so that no frame shows both or neither.
+fn leaves_wreck(u: Unit) -> bool {
+    let Some(left) = u.get_of::<Remains>(u.entity()) else {
+        return false;
+    };
+    let (at, r) = (u.get::<Position>(), u.get::<Body>().radius);
+    let blast = Some(left.blast).filter(|&b| b != 0);
+    explode(u.entity(), blast, u.tick(), [at.x, 0.2 * r, at.y], r, 0);
+    let turn = untilted(u.get::<Orientation>()).rot;
+    let ends = u.tick() + ae_sdk::ms_ticks(left.lasts_ms);
+    Spawn::new()
+        .with(&Wreck {
+            model: left.wreck,
+            tick: u.tick(),
+            ends,
+            radius: r,
+            sin: turn[1],
+            cos: turn[3],
+            lean: 1.0 - u.get_of::<Upright>(u.entity()).map_or(1.0, |u| u.u.clamp(0.0, 1.0)),
+        })
+        .with(&at)
+        .with(&Expires { at: ends })
+        .submit();
+    true
+}
+
+/// Smoke at `at`, where `u` lies: on it, or on the ground when its wreck takes
+/// its place.
+fn smoke(u: Unit, at: fx::BonePoint, bone: u16, wrecked: bool) {
+    let smoke = data::effect_id(WRECK_SMOKE);
+    let seed = fx::seed(u.entity(), u.tick(), smoke as u64, bone);
+    let mut from = effect::At::new(at.pos, u.get::<Body>().radius, seed);
+    if !wrecked {
+        from = from.on(u.entity(), at.local);
+    }
+    effect::spawn(u.tick(), smoke, from);
+}
+
 /// The death: its death weapon's explosion at the spine, the aim bones
 /// back to the clips; then its `Death` clip once, or (the Fox) `Survey`
-/// once and a fall on its side; its pose held, smoke where it lies, a
-/// while lying still; then `Fate::Remove` despawns it.
+/// once and a fall on its side; smoke where it lies. Then its wreck in its
+/// place ([`leaves_wreck`]), or its pose held a while lying still; then
+/// `Fate::Remove` despawns it.
 async fn death(u: Unit) -> Fate {
     let n = names_of(u);
     let r = u.get::<Body>().radius;
@@ -3583,11 +3626,11 @@ async fn death(u: Unit) -> Fate {
         // The sim sees a clip-posed bone at rest (standing): the smoke
         // goes on the ground, under the model's root.
         let at = u.at_bone(0, [0.0, 0.2 * r, 0.0]);
-        let smoke = data::effect_id(WRECK_SMOKE);
-        let seed = fx::seed(u.entity(), u.tick(), smoke as u64, 0);
-        let at = effect::At::new(at.pos, r, seed).on(u.entity(), at.local);
-        effect::spawn(u.tick(), smoke, at);
-        u.sleep(LIE_MS).await;
+        let wrecked = leaves_wreck(u);
+        smoke(u, at, 0, wrecked);
+        if !wrecked {
+            u.sleep(LIE_MS).await;
+        }
         return Fate::Remove;
     }
     crossfade(&anim, &l, n.survey, 200).once();
@@ -3598,11 +3641,11 @@ async fn death(u: Unit) -> Fate {
     let layer = gait(&u.get::<Layers>()).0;
     u.anim().layer(layer).speed(0.0);
     let at = u.at_bone(n.spine, [0.0, 0.2 * r, 0.0]);
-    let smoke = data::effect_id(WRECK_SMOKE);
-    let seed = fx::seed(u.entity(), u.tick(), smoke as u64, n.spine);
-    let at = effect::At::new(at.pos, r, seed).on(u.entity(), at.local);
-    effect::spawn(u.tick(), smoke, at);
-    u.sleep(LIE_MS).await;
+    let wrecked = leaves_wreck(u);
+    smoke(u, at, n.spine, wrecked);
+    if !wrecked {
+        u.sleep(LIE_MS).await;
+    }
     Fate::Remove
 }
 
@@ -3704,6 +3747,7 @@ schedule!(
     host(sensors),
     view_rows,
     view_props,
+    view_wrecks,
     view_bones,
     view_shots,
     view_beams,
