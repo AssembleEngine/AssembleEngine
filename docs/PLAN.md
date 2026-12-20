@@ -15312,7 +15312,7 @@ robots' `factory` is an assembly station ("Build Station" by Heathal), the demon
   the teal station and the dark altar (`a`, the default). Sources and commands:
   `assets/models/buildings/README.md`.
 - **Looks.** `den` has a look of its own (`Look.class` 9; `factory` keeps 0), so there are 10 looks
-  and 21 classes with an observer, of `MAX_CLASSES` 64. The GPU bench's fox scenes leave the
+  and 21 classes with an observer, of `MAX_CLASSES` 128. The GPU bench's fox scenes leave the
   buildings as they are (`BUILDINGS` in `ae-client`).
 - **The station is exported at 0.8 of its size.** At 4.66 units tall it passed 4, where half-float
   positions are twice as coarse, and its packing error was 0.104 of level 1's error (the bound of
@@ -15347,7 +15347,7 @@ picture had.
   triangles are at most 0.16 m off the bilinear ground (at least 2.5 m before).
 - Not measured: the frame time and the number of triangles.
 
-## Props (2026-12-19, design; steps 1 to 4 built, step 5 prepared)
+## Props (2026-12-19, design; steps 1 to 5 built)
 
 Rocks, trees, wrecks and cliff dressing for Skirmish, and with them a better Mesas. Decided by the user on
 2026-12-19:
@@ -15594,7 +15594,7 @@ file: units walk through everything. Captures at 1280x720 to 2560x1440 show no v
   with the same model, place and turn.
 - The engine's settings for the module had room for 4,028 bytes (8,124 since the wrecks); seven more classes went past it, so classes
   that are not there and classes without lights are left out of them.
-- `MAX_CLASSES` went from 32 to 64: 38 are used with an observer.
+- `MAX_CLASSES` went from 32 to 64 (128 since § Wrecks by degrees).
 - `a_scans_normals_turn_with_its_prop` and `decor_is_drawn_while_it_can_be_seen` (GPU) cover the normals and the decor,
   `a_leafs_normal_holds_from_both_sides` the leaves.
 - TODO: a scene without units (`--units 0`, and the benchmarks' terrain scenes) draws no rocks, as the units' renderer
@@ -15651,10 +15651,10 @@ units finds them. Nav knows them only from those rows.
 
 ### Wrecks, prepared (2026-12-20)
 
-The change from the living to the dead is built; the models are not there yet (made on the branch `unit-killer`, `ae-tool model wreck`).
-Without them everything is as before: no def of the content leaves a wreck, and a prop without a wreck goes into the ground.
+The change from the living to the dead, built before there were models; § Wrecks by degrees has what came with them. A def without a `Remains` leaves no wreck,
+and a prop without a wreck's model goes into the ground.
 
-- **A unit** leaves a wreck if its def has a `Remains { wreck, blast, lasts_ms, strength, radius, half }`. When its `Death` clip has ended (`death`, `leaves_wreck` in
+- **A unit** leaves a wreck if its def has a `Remains`. When its `Death` clip has ended (`death`, `leaves_wreck` in
   `games/skirmish/src/lib.rs`) a `Wreck` entity takes its place in the same tick, turned and leaning as the unit, and the unit does not lie there for
   its 3 s. `blast` names a weapon whose explosion covers the change, as `Death.weapon` does the kill: without one a clean unit turned into a black hulk in
   plain sight, as the kill's own smoke is gone by then. The sim goes by the def alone and never by whether there is a model.
@@ -15667,34 +15667,14 @@ Without them everything is as before: no def of the content leaves a wreck, and 
 - Tried with stand-ins for all 8 unit models and 11 kinds from that branch's tool: both limits below were passed, and raised. The golden match and the
   archives' run keep their digests.
 
-What the models have to be:
-
-| | |
-|---|---|
-| A unit's | `models/wrecks/<name>.aemodel`, and in its def `"Remains": {"wreck": "<name>", "blast": "unit_death", "lasts_ms": 60000, "strength": 0.25, "radius": 1.0}`; `radius` and `half` (in body radii) to fit the model |
-| A prop's | `models/props/wrecks/<kind>.aemodel`; nothing else to do |
-| Pose | lying, at rest: nothing poses it, so a `Break` clip is not played (`bones = "collapse"`). A unit's as its `Death` clip ends |
-| Size and place | the footprint and the origin of the model it comes from, +y up, its lowest point about at 0 |
-| A tree | lies along **+x** from its stump. `tree_fell` takes a random way now, so trees do not lie the way they fell |
-| A rock | low: units walk and shoot through it. Chunks that were turned cannot keep the scan's `object_normals`: the stand-ins are lit wrong |
-| Leaves | keep `transmission`: the stand-ins' trees are darker than the living ones |
-
-Limits, with the stand-ins in and an observer: 56 of 64 classes, so 8 more wrecks at most (a wreck by the weapon that killed, for four monsters, takes all of them); 320,468
-triangles with every level (the visibility buffer's triangles have 21 bits now, 18 before); 4,174 bytes of settings. A wreck brings its textures again: a mech's file is 2.7 to 3.4 MB, a rock's about 2.5.
-
-Not built yet, of step 5:
-
-- A wreck as `Cover`, health for it, a cap in the sim, crashed ships, sounds.
-- A player who looks away forgets a wreck until they look again.
+What the models have to be, and where the numbers are now: § Wrecks by degrees.
 
 ### Wrecks in units' way (2026-12-20)
 
-A unit's wreck is an `Obstacle` if its `Remains` has a `radius`. Its `strength` is a share of the unit's full health. As no def has a `Remains` yet, nothing changes in play:
-the golden match and the archives' run keep their digests.
+A unit's wreck is an `Obstacle` unless its kind's `way` is false, as strong as its health (§ Wrecks by degrees has the numbers; a share of the unit's health at first).
 
-- The dying unit is the obstacle from the kill on (`in_the_way`, in `death`), and its wreck takes it over, so nobody stands where the wreck will lie and nobody is pushed
-  when it comes. `host(nav_obstacles)` therefore no longer leaves out `Dying` rows.
-- A class with more crush than that walks over it: the wreck goes into the ground within 0.4 s, under smoke (`props::crush`). One walked over while it
+- The dying unit is the obstacle from the kill on (`in_the_way`, in `death`), and its wreck takes it over. (The bodies lie 1 to 2 radii off, as it turned out: § Wrecks by degrees.) `host(nav_obstacles)` therefore no longer leaves out `Dying` rows.
+- A class with more crush than that walks over it: the wreck goes into the ground within 0.4 s, under smoke (`wrecks::trodden`). One walked over while it
   still dies leaves no wreck (`leaves_wreck`).
 - **The routes know wrecks.** Tried both ways in `ae_nav` with 60 scouts (2.5 m) and wrecks of 5 m in a square of 200 m; those still inside 60 s after the order to leave:
 
@@ -15725,6 +15705,34 @@ the golden match and the archives' run keep their digests.
 - Far fewer wrecks lie about when they are in the way. Probably they are walked over: the planned strengths of the fox's (40) and the gunner's (55) are below the scouts' crush (60).
 - Open: an index of their own for the wrecks, which the routes read too, so that the props' is not made anew. And whether those two should be stronger (60 or more stops scouts);
   then more wrecks lie about, and the steering's cost has to be measured again.
+
+### Wrecks by degrees (2026-12-20)
+
+The models are made (`tools/wrecks/make.sh`, `docs/wrecks.md` § The game's wrecks) and in the game. Big things are destroyed in two steps (the user, 2026-12-20: "for big
+enough objects we want wrecks of wrecks").
+
+- **Units and buildings.** A def's `Remains { wreck, blast }` names the first wreck; `data/wrecks.json` says what each is like: `health`, `lasts_ms` (0: it stays), `at`,
+  `radius`, `half` and `height` in body radii, `way` (in units' way), `cover` (stops shots), `next`, `effect`. A name that is missing stops the match in the first place it is asked for.
+  - A wreck has `Health`: explosions take from it as from a prop's (`on_hit_wrecks`), and its strength in units' way goes with it. At 0, or run over (`trodden`), it is its `next` in the same
+    place, else it goes into the ground in 0.4 s.
+  - The big ones have a `next`: mike and orc, a heap that units walk over, for 60 s; the two factories, a ruin that still stands and stops shots low down, then a heap that stays.
+  - Healths as planned: 40 (leela, alien), 55 (stan, demon), 65 (george, frog), 130 (mike, orc). New: 800 and 1,000 for the factories' ruins.
+  - **A body does not lie where the unit stood**: the `Death` clips throw it 1.1 to 2.1 radii off, the mechs ahead and the monsters behind. The wreck's `Position` is where it lies (`at`); the
+    dying unit is in the way where it stood until then.
+  - Buildings have no script: `demolish` takes those at 0 health off the map and leaves their ruin. It is in nobody's way, as units walk through a living factory too.
+- **Rocks.** A kind may have `"broken": {"above": 3.5, "health": 0.4, "height": 0.9}`: one drawn at least that wide is in chunks first, which stand in the way and stop shots with that share of its
+  health and height (`Felled::degree` 1), then rubble (2). The boulders from 3.5 m, the outcrops from 4 m, every cliff piece. Smaller ones, slabs, trees and logs are gone at once, as
+  before, but now leave rubble or the trunk.
+- **The client** draws degree 1 as `models/props/wrecks/<kind>_broken`, 2 as `<kind>`. `MAX_CLASSES` went from 64 to 128: 30 models more. A class above 63 always casts a shadow (the
+  mask of those that do not, the grass, is 64 bits).
+- Wreck files name their source's textures, and the renderer keeps one image for equal ones (`image_by` in `ae_render::models`), over all models.
+- The golden match is another battle now: the same winner, at tick 31,071 (28,364 before), 1 worker and 4. Re-pinned: `04c852de…`, `419841c3…`.
+- Tests: `big_things_are_destroyed_by_degrees` (`ae_services --test skirmish`: unit, wreck, heap; boulder, chunks, rubble; 1 and 4 workers), a factory's ruin at the end of the golden match,
+  `a_felled_prop_leaves_its_wreck` (the module's), `degrees_run_from_whole_to_heaps`, `a_wreck_is_wrecked_again` (`ae_wreck`), `borrowed_textures_are_fetched` (`ae_model`).
+- Seen in the client: all 30 beside their living models, and a battle with its dead, no validation message.
+- Not measured: what it costs. Wrecks with health change the obstacles' index more often than those of § Wrecks in units' way, and `on_hit_wrecks` walks all wrecks in each tick with an explosion.
+- Open: units pushed into a wreck that comes 1 to 2 radii from where the dying one stood; a kill far past the last hit point could leave the heap at once; a wreck's fire, sounds; a player who looks
+  away forgets a wreck until they look again.
 
 ### Hard ground (2026-12-20)
 
