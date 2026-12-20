@@ -10195,7 +10195,7 @@ Progress:
     messages.
 17. **The error pyramid is built on the GPU by the client module** (`client/skirmish/src/
     pyramid.rs`, `ground_pyramid.comp`). The module owns `ground pyramid` (RGBA32F, `root/4` a
-    side, level 2 at mip 0: min, max, E_l, max E_{l-2}) and `ground errors` (R32F, `root/2` a
+    side, level 2 at mip 0: min, max, E_l, max E_{l-2}) and `ground errors` (RG32F, E_l and max E_0, `root/2` a
     side, level 1 at mip 0) and builds them from `engine.ground.heights` with the old CPU block
     layout: corners clamped to the map, samples scanned up to the far corners clipped to it,
     E_l against both diagonal splits. One `ground pyramid` pass: level 2 a thread a block (with
@@ -15318,6 +15318,25 @@ robots' `factory` is an assembly station ("Build Station" by Heathal), the demon
   - Captured in the client before the rescale, every look and from 400 m: validation silent.
 - **Not built yet:** the buildings do not move (no `Layers`, no clips), so the station's arm stands
   still.
+
+## The ground is drawn where the sim has it (2026-12-20)
+
+Lasers seemed to go through ridges at the foot of cliffs. The sim was right: its ground is
+bilinear over each 8 m cell (`ae_ground::sample`), and every beam stopped at it. The terrain's mesh
+was wrong: it stopped at two triangles a cell and took that for exact (`E_0 = 0`), though two
+triangles are off a bilinear patch by a quarter of its twist, `|h00 - h10 - h01 + h11| / 4`. On the
+Mars mesas that is over 1 m in 29,331 cells of 1,048,576 and 12.4 m at most: ridges that only the
+picture had.
+
+- `ground_pyramid.comp` computes E_0 of each cell. `ground errors` is RG32F: E_l, at least E_0 of the
+  block's cells (so a parent's error is not below its children's), and the largest E_0.
+- Below a cell the error goes with the spacing squared (`meshError`), and the tree is two levels
+  deeper (`max_depth`): vertices as close as a quarter of a cell, off by a 64th of the twist, 0.8 m
+  at most on that map. The tree's and the bits' buffers are four times as large.
+- The LOD's pixel error decides as before, so only twisted cells near enough to show it divide.
+- GPU test `the_ground_is_drawn_where_the_sim_has_it`: on a plateau's stepped edge the drawn
+  triangles are at most 0.16 m off the bilinear ground (at least 2.5 m before).
+- Not measured: the frame time and the number of triangles.
 
 ## TODO (open, not a priority now)
 
