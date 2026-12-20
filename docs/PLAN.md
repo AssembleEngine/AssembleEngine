@@ -15424,10 +15424,9 @@ between them.
 - A map prop's strength only falls, so cells only open after the start and no unit is buried. They open with the
   existing repair (at most one every 2 s). Until then routes still avoid a prop that is gone, while collision
   and steering already pass through.
-- Wrecks are the exception: they appear in the middle of a battle. They join the first two layers only, with a
-  strength of a quarter of the unit's health (`fox` 40, `gunner` 55, `marsh_fox` 65, `big_fox` 130): of the classes
-  in play only `Scout` goes around any, a `marsh_fox`'s and a `big_fox`'s. Open: routes do not know them, so scouts
-  may jam in a field of heavy wrecks. Tried in a battle first; lower strengths or a shorter lifetime if they do.
+- Wrecks appear in the middle of a battle and join all three layers like any prop, with a strength of a quarter of the unit's health
+  (`fox` 40, `gunner` 55, `marsh_fox` 65, `big_fox` 130): of the classes in play only `Scout` goes around any, a `marsh_fox`'s and a `big_fox`'s.
+  The plan was to keep them out of the routes; scouts then jam among them (§ Wrecks in units' way).
 - Arrival slots do not lie in anything solid. Factory exits and start positions need no rule: no prop lies within 300 m of a base.
 - The reference simulation has no obstacles: the two layers it shares with the service (collision, avoidance) take none from it, and the service
   equals it bit for bit where there are none. With no obstacles every result stays as it was.
@@ -15654,7 +15653,7 @@ units finds them. Nav knows them only from those rows.
 The change from the living to the dead is built; the models are not there yet (made on the branch `unit-killer`, `ae-tool model wreck`).
 Without them everything is as before: no def of the content leaves a wreck, and a prop without a wreck goes into the ground.
 
-- **A unit** leaves a wreck if its def has a `Remains { wreck, blast, lasts_ms }`. When its `Death` clip has ended (`death`, `leaves_wreck` in
+- **A unit** leaves a wreck if its def has a `Remains { wreck, blast, lasts_ms, strength, radius, half }`. When its `Death` clip has ended (`death`, `leaves_wreck` in
   `games/skirmish/src/lib.rs`) a `Wreck` entity takes its place in the same tick, turned and leaning as the unit, and the unit does not lie there for
   its 3 s. `blast` names a weapon whose explosion covers the change, as `Death.weapon` does the kill: without one a clean unit turned into a black hulk in
   plain sight, as the kill's own smoke is gone by then. The sim goes by the def alone and never by whether there is a model.
@@ -15671,7 +15670,7 @@ What the models have to be:
 
 | | |
 |---|---|
-| A unit's | `models/wrecks/<name>.aemodel`, and in its def `"Remains": {"wreck": "<name>", "blast": "unit_death", "lasts_ms": 60000}` |
+| A unit's | `models/wrecks/<name>.aemodel`, and in its def `"Remains": {"wreck": "<name>", "blast": "unit_death", "lasts_ms": 60000, "strength": 0.25, "radius": 1.0}`; `radius` and `half` (in body radii) to fit the model |
 | A prop's | `models/props/wrecks/<kind>.aemodel`; nothing else to do |
 | Pose | lying, at rest: nothing poses it, so a `Break` clip is not played (`bones = "collapse"`). A unit's as its `Death` clip ends |
 | Size and place | the footprint and the origin of the model it comes from, +y up, its lowest point about at 0 |
@@ -15684,10 +15683,32 @@ triangles with every level (the visibility buffer's triangles have 21 bits now, 
 
 Not built yet, of step 5:
 
-- A wreck as an `Obstacle`, with a quarter of the unit's health, crushed by what is stronger. `Obstacles` makes its index anew for every one that comes, over all 13,098 props, and closes cells
-  for routes: the wrecks need an index of their own that the routes leave out.
 - A wreck as `Cover`, health for it, a cap in the sim, crashed ships, sounds.
 - A player who looks away forgets a wreck until they look again.
+
+### Wrecks in units' way (2026-12-20)
+
+A unit's wreck is an `Obstacle` if its `Remains` has a `radius`. Its `strength` is a share of the unit's full health. As no def has a `Remains` yet, nothing changes in play:
+the golden match and the archives' run keep their digests.
+
+- The dying unit is the obstacle from the kill on (`in_the_way`, in `death`), and its wreck takes it over, so nobody stands where the wreck will lie and nobody is pushed
+  when it comes. `host(nav_obstacles)` therefore no longer leaves out `Dying` rows.
+- A class with more crush than that walks over it: the wreck goes into the ground within 0.4 s, under smoke (`props::crush`). One walked over while it
+  still dies leaves no wreck (`leaves_wreck`).
+- **The routes know wrecks.** Tried both ways in `ae_nav` with 60 scouts (2.5 m) and wrecks of 5 m in a square of 200 m; those still inside 60 s after the order to leave:
+
+| | routes blind to them | routes know them |
+|---|---|---|
+| Crossing a field of 20 / 40 / 60 / 80 / 100 | 1 / 1 / 8 / 14 / 20 of 60 | none |
+| A closed row of 12 / 24, 120 and 240 m long | 44 / 60 of 60 | none |
+| Wrecks coming up among them, 20 / 40 / 60 / 80 / 100 / 120 (4 runs) | 3 / 0 / 5 / 7 / 11 / 30 of 240 | 0 / 0 / 0 / 1 / 5 / 6 of 240 |
+
+- Those left with the routes knowing them stand in pockets between wrecks, until the wrecks go.
+- The golden match with stand-in wrecks for all 8 models plays out (851 killed, winner 1 at tick 30,824), the same on one worker and on several.
+- Tests: `units_go_round_a_wreck_or_over_it` and `no_wreck_of_a_unit_walked_over_as_it_died` (`ae_services --test skirmish`),
+  `a_crowd_gets_out_from_among_new_wrecks` (`ae_nav --test obstacles`).
+- **Not measured:** the cost. Each tick in which a wreck comes or goes, `Obstacles` makes its index anew over all obstacles (13,098 props on the Mesas), and the next repair
+  redoes the cells round the wrecks. If it shows in a battle, the wrecks get an index of their own, which the routes read too.
 
 ### Hard ground (2026-12-20)
 
