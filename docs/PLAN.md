@@ -15217,15 +15217,21 @@ bank of cloud inlined at its end (`applyVision`), the shading slowed in every lo
 (not confirmed with a shader profiler; a build without the cloud code shows the effect). D costs what
 C does, to within 0.04 ms.
 
-- **The pass.** `terrain fog clouds` (`fog_clouds.comp`) makes the bank before the terrain's shading,
-  from the prepass's depth, at half the view's resolution (RGBA16F), in looks C and D. The shading
-  reads it with one bilinear fetch. Beside the sky the bank goes on for a texel, so the ground's last
-  pixels do not fade. The water and its mirror still make their own (`fogClouds`).
+- **The passes.** Every look is drawn over the main view's terrain by `terrain fog of war`
+  (`fog_look.comp`), right after the terrain's shading, in place, over the same list of pixels; the
+  shading itself has no fog of war code. It has a pipeline a look (a specialization constant). Ground
+  no look changes (well in sight, off radar's outline) is neither read nor written. Under MSAA it goes
+  over the listed samples, before their resolve. Before it, in looks C and D, `terrain fog clouds`
+  (`fog_clouds.comp`) makes the bank from the prepass's depth at half the view's resolution (RGBA16F);
+  the look reads it with one bilinear fetch. Beside the sky the bank goes on for a texel, so the
+  ground's last pixels do not fade. The water and the mirror's terrain draw their own
+  (`applyVision`): they blend over the scene or go to an image of their own.
 - **Measured** on an RTX 3060 Ti at 3840x1600, `--bench-vision`, 150 frames, the 10th-percentile
   frame summed over the passes, medians of two interleaved rounds after a discarded one, on a desktop
-  in use (OBS, a browser):
+  in use (OBS, a browser). `D, clouds apart` had only the bank in a pass, and the rest of the look
+  still in the terrain's shading; **the pass for every look is not measured yet**:
 
-  | Scene | no fog | D before | D now |
+  | Scene | no fog | D before | D, clouds apart |
   |---|---|---|---|
   | `live-mech`, 500 m | 11.11 ms | 11.86 ms | 11.42 ms |
   | `live-mech`, 2,500 m | 7.86 ms | 8.74 ms | 8.35 ms |
@@ -15233,15 +15239,19 @@ C does, to within 0.04 ms.
   | `army`, at the edge of sight | 5.64 ms | 6.11 ms | 6.05 ms |
   | `army`, over ground never seen | 6.06 ms | 6.63 ms | 6.57 ms |
 
-  The new pass is 0.14 to 0.21 ms of it, the distance field (`fog of war`) 0.045 ms.
-- **The picture.** At 1920x800, at most about 470 pixels of 1.5 million differ by more than 1%, along
-  ridges, where the half-size bank blends near and far. `Today` is the same to the bit.
-- **Tried first:** the whole of `applyVision` as a full-resolution pass after the shading. It took
-  the terrain's shading back to its cost without fog, but read and wrote every ground pixel again
-  (0.44 to 0.70 ms): 0.2 to 0.5 ms faster in a fight, 0.2 ms slower in a still scene.
+  The bank's pass is 0.14 to 0.21 ms of it, the distance field (`fog of war`) 0.045 ms.
+- **The picture.** At 1920x800, at most about 470 pixels of 1.5 million differ by more than 1% from
+  D before, along ridges, where the half-size bank blends near and far. Moving the looks to their own
+  pass changed no pixel by more than 1/255 (3/255 under MSAA 4x), in all five looks, over water and
+  with radar's fill.
+- **Expected cost.** A first version, with the bank too at full resolution in this pass, cost 0.44 to
+  0.70 ms for the pass and took the terrain's shading back to its cost without fog: against D before,
+  0.2 to 0.5 ms faster in a fight, 0.2 ms slower in a still scene. The looks share one pass for the
+  code's consistency, not for speed.
 - **`--bench-vision`** draws the observer's fog of war in a GPU bench scene. Without it the scenes,
   and so every committed baseline, have none.
-- **Not built yet:** the water's surface, its bed and the mirror reading a bank of their own.
+- **Not built yet:** the water's surface, its bed and the mirror reading a half-size bank; they still
+  compute it per pixel.
 
 ## TODO (open, not a priority now)
 
