@@ -19,9 +19,14 @@
 //! rest: no corner digs deeper or piles higher than `max_step` a step of
 //! distance from the ring allows. If the evening out cannot meet the limit
 //! anyway, the crater is tried at half and a quarter of its depth, and
-//! otherwise left out. Held corners ([`GroundCorners::is_held`]) stay too, and
-//! the bowl slopes up to them. The corners of blocked cells are left as they
-//! are and take no part in the evening out.
+//! otherwise left out. The corners of blocked cells are left as they are and
+//! take no part in the evening out.
+//!
+//! Hard ground ([`GroundCorners::hardness`]) is dug less: the bowl's depth at a
+//! corner is divided by its hardness, and the rim and the ejecta shrink by as
+//! much as the whole bowl did. In the evening out the softer of two corners
+//! moves more, by the same measure, so a pit beside hard ground slopes up to it
+//! and hardly wears it.
 //! Ground stays within 0..=2400 decimetres; the water surface stays.
 
 use serde::{Deserialize, Serialize};
@@ -34,10 +39,10 @@ use crate::version::CM_PER_DM;
 pub trait GroundCorners {
     /// Whether no cell around corner `(x, y)` is blocked.
     fn is_open(&self, x: i32, y: i32) -> bool;
-    /// Whether corner `(x, y)` keeps its height: something holds the ground
-    /// there. The ground around it is open, and slopes up to it.
-    fn is_held(&self, _x: i32, _y: i32) -> bool {
-        false
+    /// How many times as hard to dig as ordinary ground corner `(x, y)` is, at
+    /// least 1.
+    fn hardness(&self, _x: i32, _y: i32) -> i32 {
+        1
     }
     /// The ground's height at corner `(x, y)`, under any water,
     /// centimetres.
@@ -114,6 +119,12 @@ impl Crater {
     /// centimetres: negative inside the bowl, positive on the rim and the
     /// ejecta.
     pub fn shape(&self) -> Vec<i32> {
+        self.shape_in(|_| 1)
+    }
+
+    /// [`Self::shape`] in ground whose hardness at each corner of the window
+    /// (row-major) is `hard`.
+    fn shape_in(&self, hard: impl Fn(usize) -> i32) -> Vec<i32> {
         let (x0, y0, x1, y1) = self.window;
         let (w, h) = ((x1 - x0 + 1) as usize, (y1 - y0 + 1) as usize);
         let (depth, rim) = (self.depth * CM_PER_DM as f32, self.rim * CM_PER_DM as f32);
@@ -122,7 +133,7 @@ impl Crater {
         let mut dug = vec![0i32; w * h];
         let mut weight = vec![0f32; w * h];
         let mut weight_sum = 0f32;
-        let mut dug_sum = 0i64;
+        let (mut dug_sum, mut soft_sum) = (0i64, 0i64);
         for y in 0..h {
             let dy = (y0 + y as i32) as f32 - self.cy;
             for x in 0..w {
@@ -130,7 +141,12 @@ impl Crater {
                 let u2 = (dx * dx + dy * dy) * inv_r2;
                 let k = y * w + x;
                 if u2 < 1.0 {
-                    dug[k] = round(depth * (1.0 - u2));
+                    let soft = round(depth * (1.0 - u2));
+                    dug[k] = match hard(k) {
+                        1 => soft,
+                        n => round(soft as f32 / n as f32),
+                    };
+                    soft_sum += soft as i64;
                     dug_sum += dug[k] as i64;
                 }
                 weight[k] = deposit_weight(u2, self.ejecta.max(1.0), extent2);
@@ -138,6 +154,11 @@ impl Crater {
             }
         }
         let available = dug_sum as f32 * self.retention;
+        // As much lower as the bowl is smaller for the hardness.
+        let rim = match dug_sum == soft_sum {
+            true => rim,
+            false => rim * (dug_sum as f32 / soft_sum as f32),
+        };
         let rim = if weight_sum <= 0.0 {
             0.0
         } else if self.exact {
@@ -168,8 +189,8 @@ impl Crater {
     }
 
     /// Apply the crater to `terrain`: the shape, kept within the bounds
-    /// the window's fixed border ring and the held corners allow
-    /// ([`bounds`]), then the evening out. If a step is still steeper than the limit and than before, it
+    /// the window's fixed border ring allows ([`bounds`]), then the evening
+    /// out. If a step is still steeper than the limit and than before, it
     /// is tried again at half and a quarter of its depth and rim, and
     /// otherwise left out: a crater never leaves such a step.
     pub fn apply(&self, terrain: &mut impl GroundCorners) {
@@ -184,10 +205,7 @@ impl Crater {
             })
             .collect();
         let fixed: Vec<bool> = (0..w * h)
-            .map(|k| {
-                let (x, y) = corner(k);
-                k % w == 0 || k / w == 0 || k % w == w - 1 || k / w == h - 1 || terrain.is_held(x, y)
-            })
+            .map(|k| k % w == 0 || k / w == 0 || k % w == w - 1 || k / w == h - 1)
             .collect();
         let before: Vec<i32> = (0..w * h)
             .map(|k| {
@@ -196,7 +214,16 @@ impl Crater {
             })
             .collect();
         let (low, high) = bounds(&before, &fixed, w, h, max_step);
-        let shape = self.shape();
+        let hard: Vec<i32> = (0..w * h)
+            .map(|k| {
+                let (x, y) = corner(k);
+                terrain.hardness(x, y).max(1)
+            })
+            .collect();
+        let shape = match hard.iter().any(|&h| h > 1) {
+            true => self.shape_in(|k| hard[k]),
+            false => self.shape(),
+        };
         for halving in 0..3 {
             let mut g = before.clone();
             for k in 0..w * h {
@@ -206,7 +233,7 @@ impl Crater {
                     g[k] = (before[k] + d).clamp(lo, hi).clamp(0, MAX_GROUND);
                 }
             }
-            even_out(&mut g, &before, &open, &fixed, w, h, max_step);
+            even_out(&mut g, &before, &open, &fixed, &hard, w, h, max_step);
             if steepened(&g, &before, &open, w, h, max_step) {
                 continue;
             }
@@ -322,7 +349,20 @@ fn steepened(g: &[i32], before: &[i32], open: &[bool], w: usize, h: usize, max_s
 /// the excess from the higher corner to the lower (row-major sweeps, at most
 /// [`MAX_SWEEPS`]). The total stays, except against a `fixed` corner:
 /// the other alone moves, to the limit.
-fn even_out(g: &mut [i32], before: &[i32], open: &[bool], fixed: &[bool], w: usize, h: usize, max_step: i32) {
+///
+/// Of two corners that are not as hard as each other the harder moves less, in
+/// the ratio of their hardness; then the total does not stay either.
+#[allow(clippy::too_many_arguments)]
+fn even_out(
+    g: &mut [i32],
+    before: &[i32],
+    open: &[bool],
+    fixed: &[bool],
+    hard: &[i32],
+    w: usize,
+    h: usize,
+    max_step: i32,
+) {
     for _ in 0..MAX_SWEEPS {
         let mut moved = false;
         for y in 0..h {
@@ -351,6 +391,15 @@ fn even_out(g: &mut [i32], before: &[i32], open: &[bool], fixed: &[bool], w: usi
                         (true, true) => continue,
                         (true, false) => g[lo] += excess,
                         (false, true) => g[hi] -= excess,
+                        (false, false) if hard[hi] != hard[lo] => {
+                            // The softer's share, rounded up: it always moves.
+                            let (a, b) = (hard[hi] as i64, hard[lo] as i64);
+                            let soft = ((excess as i64 * a.max(b) + a + b - 1) / (a + b)) as i32;
+                            let rest = excess - soft;
+                            let (down, up) = if a > b { (rest, soft) } else { (soft, rest) };
+                            g[hi] -= down;
+                            g[lo] += up;
+                        }
                         (false, false) => {
                             let m = (excess + 1) / 2;
                             g[hi] -= m;
@@ -376,7 +425,7 @@ mod tests {
         cells: i32,
         height: Vec<i16>,
         blocked: Vec<u8>,
-        held: Vec<(i32, i32)>,
+        hard: Vec<i32>,
     }
 
     impl Terrain {
@@ -389,8 +438,8 @@ mod tests {
         fn is_open(&self, x: i32, y: i32) -> bool {
             self.blocked[self.index(x, y)] == 0
         }
-        fn is_held(&self, x: i32, y: i32) -> bool {
-            self.held.contains(&(x, y))
+        fn hardness(&self, x: i32, y: i32) -> i32 {
+            self.hard[self.index(x, y)]
         }
         fn height(&self, x: i32, y: i32) -> i16 {
             self.height[self.index(x, y)]
@@ -409,7 +458,7 @@ mod tests {
             cells,
             height: vec![height; n],
             blocked: vec![0; n],
-            held: Vec::new(),
+            hard: vec![1; n],
         }
     }
 
@@ -510,29 +559,31 @@ mod tests {
         assert_eq!(steep(&t, 60), 0, "a front of craters");
     }
 
-    /// What is held stands on a hill in the end, with no step up to it that a
-    /// unit could not climb, and once let go it is dug as the rest.
+    /// Hard ground is dug by as much less, and wears hardly at all where soft
+    /// ground beside it is dug away; no step is left that a unit could not climb.
     #[test]
-    fn craters_slope_up_to_what_is_held() {
-        let mut t = flat(96, 2000);
-        t.held = vec![(48, 48), (49, 48), (48, 49), (49, 49)];
-        let dig = |t: &mut Terrain| {
-            for k in 0..500 {
-                // All round it, out to 5 cells.
-                let c = crater(t, 43.5 + (k % 11) as f32, 43.5 + (k / 11 % 11) as f32);
-                c.apply(t);
+    fn hard_ground_is_dug_less() {
+        let sank = |hard: i32, n: i32| {
+            let mut t = flat(96, 2000);
+            t.hard = (0..96 * 96).map(|k| if k % 96 >= 48 { hard } else { 1 }).collect();
+            for k in 0..n {
+                let c = crater(&t, 38.5 + (k % 21) as f32, 43.5 + (k / 21 % 9) as f32);
+                c.apply(&mut t);
             }
+            assert_eq!(steep(&t, 60), 0, "hardness {hard}");
+            let mean = |xs: std::ops::Range<i32>| {
+                let n = xs.len() as i32 * 5;
+                let all = xs.flat_map(|x| (46..51).map(move |y| (x, y)));
+                all.map(|(x, y)| 20_000 - t.height(x, y) as i32).sum::<i32>() / n
+            };
+            [mean(40..46), mean(48..50), mean(52..58)]
         };
-        dig(&mut t);
-        for (x, y) in t.held.clone() {
-            assert_eq!(t.height(x, y), 20_000, "({x}, {y})");
-        }
-        assert!(t.height(45, 48) < 19_000, "{} beside it", t.height(45, 48));
-        assert_eq!(steep(&t, 60), 0, "a step up to it");
-        t.held.clear();
-        dig(&mut t);
-        assert!(t.height(48, 48) < 19_000, "let go: {}", t.height(48, 48));
-        assert_eq!(steep(&t, 60), 0);
+        let (one, ten, fifty) = (sank(1, 189), sank(10, 189), sank(50, 189));
+        assert!(one.iter().all(|&s| s > 300), "{one:?}");
+        assert!(ten[0] > one[0] / 2, "the soft side is dug: {ten:?} {one:?}");
+        assert!(ten[2] * 7 < one[2] && ten[2] > 0, "{ten:?} {one:?}");
+        assert!(ten[1] * 4 < one[1], "the edge, beside the soft side: {ten:?} {one:?}");
+        assert!(fifty[2] < ten[2] && fifty[1] < ten[1], "{fifty:?} {ten:?}");
     }
 
     /// Ground steeper than the limit before the crater stays as steep, no

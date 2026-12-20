@@ -264,7 +264,7 @@ use beams::{beam_aims, beams};
 use flight::{guide, impacts, incoming, shoot_down};
 use hooks::hooks;
 use near::Near;
-use props::{crush, on_hit_props, place_props};
+use props::{crush, on_hit_props, place_props, settle};
 use view::{
     view_beams, view_bones, view_fx, view_fx_lasting, view_props, view_rows, view_shots, view_singles, view_wrecks,
 };
@@ -3718,6 +3718,7 @@ schedule!(
     host(ground_fixed),
     host(cover),
     host(spatial),
+    settle,
     scan,
     incoming,
     sort_seen,

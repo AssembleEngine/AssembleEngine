@@ -3,8 +3,8 @@
 //! after it and offers it).
 //!
 //! The rows are what there is: each tick it reads them all and makes the index
-//! anew when they differ from the last. As nothing in it moves, that is when
-//! one comes or goes.
+//! anew when they differ from the last: one came, went, or sank with its
+//! ground.
 
 use ae_abi::engine::{COVER, DYING, POSITION};
 use ae_abi::volume::{BOX, CYLINDER, ELLIPSOID, SPHERE};

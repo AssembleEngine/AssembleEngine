@@ -66,27 +66,8 @@ impl Shape {
         (self.pos.sub(a), self.pos.add(a))
     }
 
-    /// Whether it touches the box `x0, y0, x1, y1`.
-    pub fn touches(&self, [x0, y0, x1, y1]: [f32; 4]) -> bool {
-        let (a, b) = self.ends();
-        let within = |p: WorldPos| WorldPos::new(p.x.clamp(x0, x1), p.y.clamp(y0, y1));
-        let corner = |x, y| WorldPos::new(x, y);
-        let (c, d) = ((corner(x0, y0), corner(x1, y1)), (corner(x0, y1), corner(x1, y0)));
-        // The axis goes through the box (through a diagonal of it), or the two
-        // are nearest at an end of the axis or at a corner.
-        let crosses = [c, d].into_iter().any(|d| {
-            let (p, q) = nearest_points((a, b), d);
-            p == q
-        });
-        crosses
-            || [a, b].into_iter().any(|p| within(p).dist(p) <= self.radius)
-            || [c.0, c.1, d.0, d.1]
-                .into_iter()
-                .any(|p| self.nearest(p).dist(p) <= self.radius)
-    }
-
     /// `x0, y0, x1, y1` of the box around it, `by` wider on every side.
-    pub fn bounds(&self, by: f32) -> [f32; 4] {
+    fn bounds(&self, by: f32) -> [f32; 4] {
         let (a, r) = (self.axis(), self.radius + by);
         let (hx, hy) = (a.x.abs() + r, a.y.abs() + r);
         [self.pos.x - hx, self.pos.y - hy, self.pos.x + hx, self.pos.y + hy]
@@ -569,26 +550,6 @@ mod tests {
             }
         }
         best
-    }
-
-    /// Whether it touches a cell, against points all over the cell.
-    #[test]
-    fn a_shape_touches_the_cells_it_covers() {
-        for (s, _) in scattered(300, 80.0, 11) {
-            for (x, y) in (0..100).map(|k| ((k % 10) as f32 * 8.0, (k / 10) as f32 * 8.0)) {
-                let mut least = f32::MAX;
-                for k in 0..33 * 33 {
-                    let p = WorldPos::new(x + (k % 33) as f32 * 0.25, y + (k / 33) as f32 * 0.25);
-                    least = least.min(s.nearest(p).dist(p) - s.radius);
-                }
-                // Between two of the points it may be 0.18 m nearer.
-                if s.touches([x, y, x + 8.0, y + 8.0]) {
-                    assert!(least < 0.2, "{s:?} in {x}, {y}: {least}");
-                } else {
-                    assert!(least > 0.0, "{s:?} in {x}, {y}: {least}");
-                }
-            }
-        }
     }
 
     #[test]

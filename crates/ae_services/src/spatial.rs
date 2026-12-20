@@ -34,8 +34,8 @@
 //!   through as the shooter is.
 //! * **Cover**: what stands on the map and stops shots
 //!   ([`crate::cover`]'s index, in a module that schedules `host(cover)`),
-//!   for a ray with `collide::NEUTRAL`. Nothing of it moves, and one that a
-//!   ray starts inside is passed.
+//!   for a ray with `collide::NEUTRAL`. One that a ray starts inside is
+//!   passed.
 //! * **Ground and water**: the ground store's current version when the
 //!   system runs ([`crate::ground::WorldGround`], which `host(ground)`
 //!   shares each time it runs), marched by [`ae_ground::ray::march`].

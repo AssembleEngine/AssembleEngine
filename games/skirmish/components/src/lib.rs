@@ -361,6 +361,24 @@ pub struct Prop {
     pub top: f32,
 }
 
+/// How a [`Prop`] stands on the ground, of the map and as the ground is now: it
+/// sinks with it, and leans along it (`props::settle`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+pub struct Stand {
+    /// The map's: where it is drawn, its turn in degrees, its radius, how deep
+    /// it is sunk, and how far it leans to the ground's normal (0 to 1).
+    pub x: f32,
+    pub y: f32,
+    pub turn: f32,
+    pub radius: f32,
+    pub sink: f32,
+    pub lean: f32,
+    /// The level part of its up.
+    pub nx: f32,
+    pub nz: f32,
+}
+
 /// A [`Prop`] that was destroyed: when, and the way it was pushed (a unit
 /// vector along nav x and y).
 #[repr(C)]

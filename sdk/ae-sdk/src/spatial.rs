@@ -40,8 +40,8 @@ const _: () = assert!(<Volume as Component>::ID == abi::engine::VOLUME);
 /// (as [`Volume`]'s, but [`VOLUME_FIT`]) and `half`, turned by the unit
 /// quaternion `rot`, its middle `centre` from the point at its entity's
 /// `Position` and the world height `foot`, in its own frame. The height is its
-/// own and not the ground's: what stands on ground that may change holds it
-/// (`ae_sdk::nav::Obstacle::holds`).
+/// own and not the ground's: where the ground under it changes, the game
+/// moves it.
 ///
 /// `host(cover)` gathers them and `host(spatial)` answers for them: a ray or a
 /// shot with [`collide::NEUTRAL`] ends on one ([`HIT_COVER`]), but for one it

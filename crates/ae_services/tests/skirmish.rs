@@ -32,7 +32,7 @@
 //!   and what a blocked unit does about it (moves for a clear one, goes
 //!   back, gives up and takes the next target), allies in the way of
 //!   weapons that hit them and of those that do not, the water, rocks that
-//!   stop shots, wear down and hold their ground, the spread,
+//!   stop shots, wear down and sink with their ground, the spread,
 //!   shots that fly (their hits and splash, lead, arcs, lifetimes);
 //!   and weapon files the game refuses.
 //! * Ten thousand foxes stand in their disc while a few enemies circle it:
@@ -963,7 +963,7 @@ fn at_the_golden(winner: u32, at: u64, d: u128, parts: &Parts) -> Result<()> {
         parts_table(parts)
     );
     ensure!(
-        (winner, at, d) == (1, 28364, 0xd910_92d9_4229_73d8_5182_4382_6c32_edec),
+        (winner, at, d) == (1, 28364, 0xbd41_ef99_bf9a_d3c6_5754_4cc0_7c6b_0e79),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     Ok(())
@@ -998,6 +998,7 @@ const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
     ("Wreck", 0x00000000000000000000000000000000, 0),
     ("Ground", 0x3c4459d60af515107cca0290e0dfb7f0, 121),
     ("Beam", 0x00000000000000000000000000000000, 0),
+    ("Stand", 0x00000000000000000000000000000000, 0),
     ("Prop", 0x00000000000000000000000000000000, 0),
     ("Callins", 0x9013f3eb4322135e7b238b199751fabd, 121),
     ("Death", 0xf78c13c3441c80372399d1ad703134bb, 121),
@@ -1021,7 +1022,7 @@ const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
     ("Visibility", 0xb994d4abf312da6d750af53187c77256, 1),
     ("Match", 0x5cc127b32519e0d0adfa54e6f31e9e11, 1),
     ("(hierarchy)", 0x7aaf51bc0103eba58ecd1608e1f8d404, 13),
-    ("(events)", 0x7bc0ee67a3ade4ab312f4cf6d936e804, 1),
+    ("(events)", 0x5ff24b28211f449937015634e96f0891, 1),
     ("(host catalog_spawn)", 0x2cf1e9d1301c1ccee650ef552092fe41, 5),
     ("(host ground)", 0xf999bb4f8155ceebcd105d0121a421fc, 6),
     ("(host nav)", 0x42da7470defcf015fc172e179dc4fa78, 8),
@@ -1411,6 +1412,10 @@ struct Fight {
     /// How far the ground sank at the corners of the cell each is in, at the
     /// least and at the most, metres.
     sank: Vec<[f32; 2]>,
+    /// The height of each one's foot at the end (none once it is gone), as the
+    /// game has it and over the ground there, and how far off its cover's is
+    /// (0 for one that is none).
+    feet: Vec<Option<[f32; 3]>>,
 }
 
 /// The game's `Wreck`.
@@ -1605,12 +1610,22 @@ fn fight_with(
                 });
             }
             patch.finish();
-            let terrain = start.with_patch(patch).0;
+            let mut terrain = start.with_patch(patch).0;
+            let c = centre(at);
+            // Hard ground under the cliff pieces, as on the game's map.
+            let hard = |x: i32, y: i32| {
+                let (x, y) = centre((x, y));
+                let mut cliffs = game.rocks.iter().filter(|r| r.0 == "cliff");
+                match cliffs.any(|r| (x - c.0 - r.1.0).abs().max((y - c.1 - r.1.1).abs()) < r.3 + 2.0 * CELL) {
+                    true => 50,
+                    false => 1,
+                }
+            };
+            terrain.ground = Arc::new((*terrain.ground).clone().with_hardness(hard));
             game.nav = NavPlugin {
                 terrain: Some(Arc::new(terrain)),
                 ..NavPlugin::new(map, cells)
             };
-            let c = centre(at);
             if !game.rocks.is_empty() {
                 let mut props = ae_map::props::Props {
                     version: ae_map::props::VERSION,
@@ -1786,6 +1801,7 @@ fn fight_with(
         dug: 0.0,
         rocks: Vec::new(),
         sank: Vec::new(),
+        feet: Vec::new(),
     };
     let mut bundle = TickBundle::new(world.tick);
     for (f, &e) in fighters.iter().zip(&who) {
@@ -1863,6 +1879,22 @@ fn fight_with(
                 sank.into_iter().fold(f32::MIN, f32::max),
             ]
         }));
+        let covers: BTreeMap<u64, Vec<u8>> = rt.rows(&world, "Cover")?.into_iter().collect();
+        let felled: BTreeSet<u64> = rt.rows(&world, "Felled")?.into_iter().map(|r| r.0).collect();
+        seen.feet = vec![None; game.rocks.len()];
+        for (e, prop) in rt.rows(&world, "Prop")? {
+            let k = decode::<u32>(&prop) as usize;
+            if felled.contains(&e) {
+                continue;
+            }
+            let Rock(_, (x, y), ..) = game.rocks[k];
+            let foot: f32 = decode(&prop[8..]);
+            let over = foot - ae_ground::sample::height(&now, CELL, c.0 + x, c.1 + y);
+            let cover = covers
+                .get(&e)
+                .map_or(0.0, |c| decode::<ae_sdk::spatial::Cover>(c).foot - foot);
+            seen.feet[k] = Some([foot, over, cover]);
+        }
         for (i, j) in (-16..=16).flat_map(|j| (-16..=16).map(move |i| (i, j))) {
             let (x, y) = (middle.0 + i, middle.1 + j);
             if (0..start.cells_x).contains(&x) && (0..start.cells_y).contains(&y) {
@@ -2120,17 +2152,17 @@ fn shots_end_on_rocks() -> Result<()> {
 }
 
 /// Shells that burst on a unit fell a dead tree beside it and wear a boulder
-/// down. The ground under the boulder stays as it is while all round is dug,
-/// until the boulder is gone.
+/// down. The boulder sinks with the ground that is dug away under it, and what
+/// stops shots of it too; a cliff piece on hard ground hardly does.
 #[test]
-fn blasts_fell_props_and_rocks_hold_their_ground() -> Result<()> {
+fn blasts_fell_props_and_rocks_sink_with_their_ground() -> Result<()> {
     let who = [
         Fighter::new("big_fox_gun", 0, (-80.0, 0.0)).rooted(),
         Fighter::new("gunner_gun", 1, (60.0, 0.0)).passive(),
     ];
     let (mut runs, mut small) = (Vec::new(), None);
     // The small one on four workers too: the same in every tick.
-    for (radius, workers) in [(4.0, 1), (1.6, 1), (1.6, 4)] {
+    for (radius, workers) in [(4.0, 1), (1.2, 1), (1.2, 4)] {
         let game = Game::with_weapons("shells_dig", |w| {
             shells(w);
             let gun = &mut w["weapons"]["big_fox_gun"];
@@ -2143,6 +2175,7 @@ fn blasts_fell_props_and_rocks_hold_their_ground() -> Result<()> {
         let rocks = [
             Rock("boulder_b", (60.0, -8.0), 0.0, radius),
             Rock("dead_tree_a", (60.0, 8.0), 0.0, 5.0),
+            Rock("cliff", (60.0, 30.0), 0.0, 4.0),
         ];
         let game = Game {
             workers,
@@ -2151,16 +2184,31 @@ fn blasts_fell_props_and_rocks_hold_their_ground() -> Result<()> {
         let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 700)?;
         let gone = |k: usize| f.rocks.iter().position(|r| r[k] == 0);
         println!(
-            "a boulder of {radius} m: {} hits, its health {} to {}, gone at {:?}, the tree's at {:?}; the ground sank {:?}",
+            "a boulder of {radius} m: {} hits, its health {} to {}, gone at {:?}, the tree's at {:?}; the ground sank {:?}, they stand at {:?}",
             f.hurts(1).len(),
             f.rocks[0][0],
             f.rocks.last().unwrap()[0],
             gone(0),
             gone(1),
-            f.sank
+            f.sank,
+            f.feet
         );
         ensure!(gone(1).is_some(), "the tree stands");
         ensure!(f.rocks.last().unwrap()[0] < f.rocks[0][0], "the boulder is worn");
+        // What stands is on the ground as it is now, its cover with it.
+        ensure!(
+            f.feet
+                .iter()
+                .flatten()
+                .all(|&[_, over, cover]| over.abs() < 0.06 && cover == 0.0),
+            "{:?}",
+            f.feet
+        );
+        ensure!(
+            f.feet[2].is_some() && f.sank[2][1] < 0.6,
+            "hard ground under the cliff: {:?}",
+            f.sank
+        );
         if workers == 4 {
             ensure!(small == Some((f.ticks, f.rocks, f.sank)), "another fight on 4 workers");
             break;
@@ -2171,7 +2219,7 @@ fn blasts_fell_props_and_rocks_hold_their_ground() -> Result<()> {
     let [(false, big), (true, small)] = &runs[..] else {
         anyhow::bail!("the big boulder stands, the small one is gone: {runs:?}");
     };
-    ensure!(big[0] == [0.0, 0.0], "under the boulder: {big:?}");
+    ensure!(big[0][1] > 0.5, "under the boulder: {big:?}");
     ensure!(big[1][1] > 0.5, "beside it: {big:?}");
     ensure!(small[0][1] > 0.5, "where the small one was: {small:?}");
     Ok(())

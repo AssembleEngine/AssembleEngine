@@ -271,6 +271,11 @@ pub struct MapProp {
     pub foot: f32,
     pub nx: f32,
     pub nz: f32,
+    /// How deep it is sunk, and how far it leans to the ground's normal (0 to
+    /// 1): what `foot` and `(nx, nz)` came of.
+    pub sink: f32,
+    pub lean: f32,
+    pub reserved: u32,
 }
 
 /// Something that stands in units' way at its entity's [`Position`]: what is
@@ -285,10 +290,6 @@ pub struct MapProp {
 /// pass. `host(nav_obstacles)` reads the rows each tick; collision and
 /// steering go by them at once, the routes after a repair, as for a
 /// [`TerrainEdit`]. A row that is `Dying` is not there.
-///
-/// With `holds` not 0 it **holds the ground** it stands on: the corners of
-/// every cell it touches keep their height through [`TerrainEdit`]s and
-/// [`TerrainCrater`]s (`host(ground)`), for as long as the row is there.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
 pub struct Obstacle {
@@ -297,7 +298,6 @@ pub struct Obstacle {
     pub dx: f32,
     pub dy: f32,
     pub strength: u32,
-    pub holds: u32,
 }
 
 /// An event the nav service emits when a unit goes through an [`Obstacle`]
@@ -366,8 +366,8 @@ pub struct TerrainEdit {
 /// same spot widen into a basin, as deep as the ground around allows at
 /// that slope; a crater that cannot keep the limit even at a quarter of its
 /// depth leaves the ground as it was. Give `max_step` below the movement
-/// classes' `max_slope`. The corners of blocked cells and of what holds
-/// its ground ([`Obstacle::holds`]) stay as they are. Values out of
+/// classes' `max_slope`. The corners of blocked cells stay as
+/// they are, and the map's hard ground is dug less. Values out of
 /// range or unknown `flags` stop the tick with an error.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]

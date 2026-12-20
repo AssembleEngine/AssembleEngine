@@ -51,7 +51,7 @@ pub struct Gather {
 }
 
 /// The obstacle of a row.
-pub fn shape(entity: u64, p: &Position, o: &Obstacle) -> Shape {
+fn shape(entity: u64, p: &Position, o: &Obstacle) -> Shape {
     Shape {
         id: entity,
         pos: WorldPos::new(p.x, p.y),

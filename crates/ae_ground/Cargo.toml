@@ -9,3 +9,6 @@ license.workspace = true
 ae_math.workspace = true
 serde.workspace = true
 xxhash-rust.workspace = true
+
+[dev-dependencies]
+postcard.workspace = true

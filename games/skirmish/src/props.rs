@@ -8,8 +8,11 @@
 //!
 //! A rock is also a `Cover` (`ae_sdk::spatial`): shots and beams end on it,
 //! and a unit does not fire while one is in its line of fire
-//! ([`stops`](crate::stops)). And it holds the ground it stands on
-//! (`Obstacle::holds`): no crater digs it out. Shots pass a tree.
+//! ([`stops`](crate::stops)). Shots pass a tree.
+//!
+//! A prop stands on the ground as it is: where a crater digs, it sinks and leans
+//! with it, as the clients draw it, and its cover too ([`settle`]). What
+//! should not, the map puts on hard ground (`ae_map`'s `TerrainType::hardness`).
 //!
 //! [`place_props`] spawns them in the first tick from the map's `MapProp`s.
 //! `host(nav_obstacles)` and `host(nav)` hold units off those they may not
@@ -38,12 +41,12 @@
 //! y, z), its half axes and their turn. `effect` is shown where one is
 //! felled.
 
-use crate::{Felled, Health, Prop, data, effect};
+use crate::{Felled, Health, Prop, Stand, data, effect};
 use ae_sdk::abi::name_id;
 use ae_sdk::aim::Orientation;
 use ae_sdk::fx;
-use ae_sdk::nav::{Body, Crushed, MapProp, Obstacle, Position};
-use ae_sdk::spatial::{Cover, VOLUME_ELLIPSOID};
+use ae_sdk::nav::{Body, CELL_SIZE, Crushed, MapProp, Obstacle, Position, TerrainCrater, TerrainEdit};
+use ae_sdk::spatial::{Cover, HIT_GROUND, Ray, RayHit, VOLUME_ELLIPSOID, rays};
 use ae_sdk::weapons::{Explosion, Reach, collide, tick_share};
 use ae_sdk::{Entity, Run, Spawn, add, remove, system};
 use serde::Deserialize;
@@ -127,14 +130,14 @@ impl Kind {
                 dx,
                 dy,
                 strength,
-                holds: self.cover.is_some() as u32,
             },
         )
     }
 
-    /// What of prop `p`, which stands at `at`, stops shots, as it is drawn:
-    /// turned, then leaning along the slope.
-    pub fn cover(&self, p: &MapProp, at: Position) -> Option<Cover> {
+    /// What of prop `p`, whose foot is at the height `foot` and whose
+    /// `Position` is `at`, stops shots, as it is drawn: turned, then leaning
+    /// along the slope.
+    pub fn cover(&self, p: &Stand, foot: f32, at: Position) -> Option<Cover> {
         let c = self.cover?;
         let up = ae_sdk::math::sqrt((1.0 - p.nx * p.nx - p.nz * p.nz).max(0.0));
         // The shortest arc from +y to its up, after a turn about +y.
@@ -152,7 +155,7 @@ impl Kind {
             rot: own.rot,
             centre: own.to_unit([p.x - at.x + middle[0], middle[1], p.y - at.y + middle[2]]),
             half: c.half.map(|v| v * p.radius),
-            foot: p.foot,
+            foot,
             shape: VOLUME_ELLIPSOID,
         })
     }
@@ -213,6 +216,16 @@ pub fn place_props(run: &Run) {
         let kind = kinds().iter().position(|k| k.name == p.kind);
         let kind = kind.unwrap_or_else(|| panic!("the map's prop {} is of a kind {PROPS} lacks", p.index));
         let (position, obstacle) = kinds()[kind].stand(p.x, p.y, p.turn, p.radius);
+        let stand = Stand {
+            x: p.x,
+            y: p.y,
+            turn: p.turn,
+            radius: p.radius,
+            sink: p.sink,
+            lean: p.lean,
+            nx: p.nx,
+            nz: p.nz,
+        };
         let mut prop = Spawn::new()
             .with(&Prop {
                 index: p.index,
@@ -220,16 +233,128 @@ pub fn place_props(run: &Run) {
                 foot: p.foot,
                 top: p.foot + kinds()[kind].height * p.radius,
             })
+            .with(&stand)
             .with(&position)
             .with(&obstacle)
             .with(&Health {
                 hp: obstacle.strength,
                 max: obstacle.strength,
             });
-        if let Some(cover) = kinds()[kind].cover(p, position) {
+        if let Some(cover) = kinds()[kind].cover(&stand, p.foot, position) {
             prop = prop.with(&cover);
         }
         prop.submit();
+    }
+}
+
+/// Side of the squares the map is looked through by for changed ground, metres.
+const SQUARE: f32 = 64.0;
+/// How far from changed ground a prop may stand on it, metres: its reach, and
+/// the corners past a crater's ejecta that are evened out.
+const NEAR: f32 = 48.0;
+/// What a prop's foot must move by, metres, or its up lean by to be moved: its
+/// cover may be this far off, and the index of all is made anew for one.
+const SETTLES: f32 = 0.05;
+
+/// The squares near the ground that changed this tick (`host(ground)` took the
+/// same events): a flag each, `0` a row of `1`.
+struct Changed(Vec<bool>, usize);
+
+impl Changed {
+    fn new(run: &Run) -> Self {
+        let craters = run.events::<TerrainCrater>().iter();
+        let craters = craters.map(|c| (c.x, c.y, c.x, c.y, c.radius * c.ejecta.max(1.0)));
+        let cell = |c: i32| c as f32 * CELL_SIZE;
+        let edits = run.events::<TerrainEdit>().iter();
+        let edits = edits.map(|e| (cell(e.x0), cell(e.y0), cell(e.x1 + 1), cell(e.y1 + 1), 0.0));
+        let rects: Vec<[usize; 4]> = (craters.chain(edits))
+            .map(|(x0, y0, x1, y1, by)| {
+                let by = by + NEAR;
+                [x0 - by, y0 - by, x1 + by, y1 + by].map(Self::square)
+            })
+            .collect();
+        let (w, h) = (rects.iter()).fold((0, 0), |(w, h), r| (w.max(r[2] + 1), h.max(r[3] + 1)));
+        let mut near = vec![false; w * h];
+        for [x0, y0, x1, y1] in rects {
+            for y in y0..=y1 {
+                near[y * w + x0..=y * w + x1].fill(true);
+            }
+        }
+        Self(near, w)
+    }
+
+    /// A place's square along an axis (a map is at most 8,192 cells wide).
+    fn square(v: f32) -> usize {
+        (v / SQUARE).clamp(0.0, 1023.0) as usize
+    }
+
+    fn at(&self, x: f32, y: f32) -> bool {
+        let (x, y) = (Self::square(x), Self::square(y));
+        x < self.1 && self.0.get(y * self.1 + x).is_some_and(|&c| c)
+    }
+}
+
+/// The props where the ground changed this tick stand on it as it is now:
+/// their foot, their lean and what of them stops shots, as the clients draw them
+/// (`loadStill` in `units_common.glsl`). After `host(spatial)`, whose rays meet
+/// the ground those events made.
+#[system(
+    after(spatial),
+    read(Position),
+    write(Prop, Stand),
+    without(Felled),
+    reads_events(TerrainCrater, TerrainEdit)
+)]
+pub fn settle(run: &Run) {
+    let changed = Changed::new(run);
+    if changed.0.is_empty() {
+        return;
+    }
+    let (props, stands, positions, ids) = (
+        run.write::<Prop>(),
+        run.write::<Stand>(),
+        run.read::<Position>(),
+        run.entities(),
+    );
+    let near: Vec<usize> = run.rows().filter(|&i| changed.at(stands[i].x, stands[i].y)).collect();
+    if near.is_empty() {
+        return;
+    }
+    let reach = |s: &Stand| s.radius.max(0.5 * CELL_SIZE);
+    let down: Vec<Ray> = (near.iter())
+        .flat_map(|&i| {
+            let (s, r) = (&stands[i], reach(&stands[i]));
+            [(0.0, 0.0), (r, 0.0), (-r, 0.0), (0.0, r), (0.0, -r)].map(|(dx, dy)| Ray {
+                from: [s.x + dx, crate::SKY, s.y + dy],
+                to: [s.x + dx, -crate::SKY, s.y + dy],
+                flags: collide::GROUND,
+                ..Ray::default()
+            })
+        })
+        .collect();
+    let mut met = vec![RayHit::default(); down.len()];
+    rays(&down, &mut met);
+    for (&i, met) in near.iter().zip(met.as_chunks::<5>().0) {
+        // (At the map's edge there may be no ground to lean along.)
+        if met.iter().any(|m| m.kind != HIT_GROUND) {
+            continue;
+        }
+        let by = 2.0 * reach(&stands[i]);
+        let s = &mut stands[i];
+        let [y, east, west, south, north] = met.map(|m| m.point[1]);
+        let (sx, sz) = ((east - west) / by * s.lean, (south - north) / by * s.lean);
+        let len = ae_sdk::math::sqrt(sx * sx + 1.0 + sz * sz);
+        let (foot, nx, nz) = (y - s.sink, -sx / len, -sz / len);
+        let moved = [foot - props[i].foot, nx - s.nx, nz - s.nz];
+        if moved.iter().all(|m| m.abs() < SETTLES) {
+            continue;
+        }
+        (s.nx, s.nz) = (nx, nz);
+        props[i].top += foot - props[i].foot;
+        props[i].foot = foot;
+        if let Some(cover) = kinds()[props[i].kind as usize].cover(s, foot, positions[i]) {
+            add(ids[i], &cover);
+        }
     }
 }
 

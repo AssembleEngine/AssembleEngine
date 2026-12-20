@@ -9,7 +9,7 @@
 //!   centimetres (0..=24000), under any water.
 //! * `types.png`: 8-bit greyscale, one pixel per cell: an index into the
 //!   type table. A type is what gameplay needs of a cell (traversal cost in
-//!   tenths, whether it is solid) and the material it shows.
+//!   tenths, whether it is solid, how hard it is) and the material it shows.
 //!
 //! A fourth, `props.json` ([`props::Props`]), is optional: what stands on
 //! the map.
@@ -54,6 +54,12 @@ pub struct TerrainType {
     pub cost: u8,
     #[serde(default)]
     pub solid: bool,
+    /// How many times as hard to dig as ordinary ground it is (1 to 255;
+    /// without the field 1): a crater is as much shallower there
+    /// ([`GroundVersion::with_hardness`]). (A solid cell's corners stay for
+    /// craters anyway.)
+    #[serde(default = "ordinary", skip_serializing_if = "is_ordinary")]
+    pub hardness: u8,
     /// One of the map's [`MapInfo::materials`].
     pub material: String,
 }
@@ -193,6 +199,14 @@ pub struct MapInfo {
     pub water: Option<WaterLook>,
 }
 
+fn ordinary() -> u8 {
+    1
+}
+
+fn is_ordinary(hardness: &u8) -> bool {
+    *hardness == 1
+}
+
 fn standard() -> Vec<String> {
     MATERIALS.map(String::from).to_vec()
 }
@@ -279,6 +293,7 @@ impl GameMap {
         );
         for t in &info.types {
             ensure!(t.cost >= 1, "terrain type {}: cost 0 (1..=255)", t.name);
+            ensure!(t.hardness >= 1, "terrain type {}: hardness 0 (1..=255)", t.name);
             ensure!(
                 names.contains(&t.material),
                 "terrain type {}: material {:?} (one of {names:?})",
@@ -354,11 +369,13 @@ impl GameMap {
             self.info.water_level.unwrap_or(NO_WATER),
             self.info.water_level.is_some(),
         );
+        let cell = |x: i32, y: i32| self.types[(y * g.cells_x + x) as usize] as usize;
+        let ground = ground.with_hardness(|x, y| self.info.types[cell(x, y)].hardness);
         Terrain::new(g, self.info.seed, ground, of_type(&|k| self.info.types[k].cost))
     }
 
     /// The map of a terrain (square, without overlays): one type per
-    /// distinct (cost, solid, material), in that order.
+    /// distinct (cost, solid, material, hardness), in that order.
     pub fn from_terrain(t: &Terrain, starts: Vec<[f32; 2]>, description: &str) -> Result<Self> {
         ensure!(t.geom.cells_x == t.geom.cells_y, "maps are square");
         ensure!(t.overlay.is_empty(), "a terrain with cost overlays");
@@ -366,9 +383,14 @@ impl GameMap {
         let cell = |i: usize| ((i as i32) % t.geom.cells_x, (i as i32) / t.geom.cells_x);
         let key = |i: usize| {
             let (x, y) = cell(i);
-            (t.move_cost[i], t.blocked_xy(x, y) as u8, t.material(x, y))
+            (
+                t.move_cost[i],
+                t.blocked_xy(x, y) as u8,
+                t.material(x, y),
+                t.ground.cell_hardness(x, y),
+            )
         };
-        let mut keys: Vec<(u8, u8, u8)> = (0..n).map(key).collect();
+        let mut keys: Vec<(u8, u8, u8, u8)> = (0..n).map(key).collect();
         keys.sort_unstable();
         keys.dedup();
         ensure!(keys.len() <= 256, "{} distinct terrain types (at most 256)", keys.len());
@@ -380,12 +402,21 @@ impl GameMap {
         let types = (0..n).map(|i| keys.binary_search(&key(i)).unwrap() as u8).collect();
         let types_table = keys
             .iter()
-            .map(|&(cost, solid, m)| {
+            .map(|&(cost, solid, m, hardness)| {
                 let material = MATERIALS.get(m as usize).with_context(|| format!("material id {m}"))?;
                 Ok(TerrainType {
-                    name: format!("{material}-{cost}{}", if solid != 0 { "-solid" } else { "" }),
+                    name: format!(
+                        "{material}-{cost}{}{}",
+                        if solid != 0 { "-solid" } else { "" },
+                        if hardness > 1 {
+                            format!("-hard{hardness}")
+                        } else {
+                            String::new()
+                        }
+                    ),
                     cost,
                     solid: solid != 0,
+                    hardness,
                     material: material.to_string(),
                 })
             })
@@ -432,6 +463,7 @@ impl GameMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     fn same(a: &Terrain, b: &Terrain) {
         assert_eq!(
@@ -477,6 +509,16 @@ mod tests {
         let map = GameMap::load(&vfs).unwrap();
         assert_eq!(map.info.tileset.as_deref(), Some("mars"));
         assert_eq!(map.info.materials[1], "rippled sand");
+        // The walls' feet and rims are hard, and the bases' ground is not.
+        let ground = Arc::clone(&map.to_terrain().ground);
+        let cells = map.info.cells;
+        for (x, y) in (1..cells - 1).flat_map(|y| (1..cells - 1).map(move |x| (x, y))) {
+            let by_wall = (-1..=1).any(|j| (-1..=1).any(|i| ground.blocked(x + i, y + j)));
+            let open = !ground.blocked(x, y);
+            assert!(!(open && by_wall) || ground.cell_hardness(x, y) > 10, "({x}, {y})");
+        }
+        let start = map.info.starts[0].map(|v| (v / 8.0) as i32);
+        assert_eq!(ground.cell_hardness(start[0], start[1]), 1);
         let shown = map.to_terrain().material(0, 0) as usize;
         let type_ = &map.info.types[map.types[0] as usize];
         assert_eq!(map.info.materials[shown], type_.material, "by the map's own names");

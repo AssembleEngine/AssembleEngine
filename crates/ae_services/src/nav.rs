@@ -569,6 +569,9 @@ impl HostSystem for MapProps {
                     foot,
                     nx,
                     nz,
+                    sink: p.5,
+                    lean: p.6,
+                    reserved: 0,
                 }),
             )?;
         }

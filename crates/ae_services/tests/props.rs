@@ -142,7 +142,7 @@ fn meets(t: &[[f32; 3]; 3], a: [f32; 3], d: [f32; 3]) -> bool {
 
 /// A shot ends on the rocks that are drawn: of level lines past a rock that
 /// meet it or its cover above the ground, most meet both. Every rock is cover
-/// and holds its ground; a tree and a log are neither.
+/// and a tree and a log are not.
 #[test]
 fn rocks_stop_shots_where_they_are_drawn() -> Result<()> {
     let (mut rt, props, nav) = game(1)?;
@@ -151,7 +151,6 @@ fn rocks_stop_shots_where_they_are_drawn() -> Result<()> {
     let kinds: BTreeMap<u64, Prop> = rows(&rt, &world, "Prop")?;
     let covers: BTreeMap<u64, Cover> = rows(&rt, &world, "Cover")?;
     let places: BTreeMap<u64, Position> = rows(&rt, &world, "Position")?;
-    let obstacles: BTreeMap<u64, Obstacle> = rows(&rt, &world, "Obstacle")?;
     let entity: BTreeMap<u32, u64> = kinds.iter().map(|(e, p)| (p.index, *e)).collect();
     let ground = &nav.start_terrain().ground;
     for (k, kind) in props.kinds.iter().enumerate() {
@@ -170,7 +169,7 @@ fn rocks_stop_shots_where_they_are_drawn() -> Result<()> {
                 "{kind} {i}: {:?}, drawn up to {top}",
                 kinds[&e]
             );
-            ensure!(covers.contains_key(&e) == rock && (obstacles[&e].holds != 0) == rock);
+            ensure!(covers.contains_key(&e) == rock);
             if !rock {
                 continue;
             }

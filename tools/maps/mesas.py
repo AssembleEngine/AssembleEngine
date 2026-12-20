@@ -40,6 +40,7 @@ SIDE = cells * CELL
 WATER = 12.0                        # the water's level, metres
 FORD = 2050.0                       # the fords' distance from the causeway, along the river
 DECK = 20.0                         # the causeway's top above the water
+HARD = 20                           # how many times as hard to dig as the flats the mesas are
 POND = (3300.0, 1500.0)             # side 0's
 GREEN = [(-3150.0, 330.0), (-1080.0, 260.0), (1250.0, 300.0), (3350.0, 360.0)]   # where side 0's river banks are greenest: where along the river, how far
 yy, xx = np.mgrid[0:n, 0:n] * CELL
@@ -178,9 +179,27 @@ land.blown(tops)
 order = np.add.outer(np.arange(cells), np.arange(cells)) * cells + np.arange(cells)[:, None]
 ground = np.where(order < order[::-1, ::-1], ground, ground[::-1, ::-1])
 kind = np.where((along < 300) & (across < 48), 4, np.where((along < 340) & (across < 80), 5, ground))
-types = 2 * kind + solid
+things = {}
+for file, kinds, own in (("props.json", scatter.PROPS, land.props), ("decor.json", scatter.DECOR, land.decor)):
+    own = [p for p in own if p[1] + p[2] < SIDE - 40 and min(p[1], p[2]) > 1]
+    things[file] = own + [(k, SIDE - x, SIDE - z, turn + 180, *rest) for k, x, z, turn, *rest in own]
+# hard ground, which shells hardly dig: the mesas from wall to wall, with their ramps; the cells beside every
+# wall, so that neither its foot nor its rim is worn away; and those under the rims of the open scans, which
+# are hollow
+hard = np.zeros((cells + 2, cells + 2), bool)
+for a in (0, 1, 2):
+    for b in (0, 1, 2):
+        hard[a:cells + a, b:cells + b] |= solid
+hard = hard[1:-1, 1:-1] | (f >= 0.53)[:-1, :-1]
+for k, x, z, turn, radius, *_ in things["props.json"]:
+    if scatter.PROPS[k] in scatter.SHELLS:
+        hard[scatter.rim_cells(scatter.PROPS[k], x, z, turn, radius, CELL, cells)] = True
+hard = (hard | hard[::-1, ::-1]) & ~solid
+print(f"hard: {100*hard.mean():.1f}%")
+types = np.where(hard, 18 + kind, 2 * kind + solid)
 print("cells of " + ", ".join(f"{k} {100*(ground == i).mean():.1f}%" for i, k in enumerate(("sand", "ripples", "stones", "broken rock", "", "", "meadow", "thin meadow", "tufts")) if k))
 Image.fromarray(types.astype(np.uint8)).save(args.out / "types.png")
+MATERIALS = (("sand", 10), ("rippled sand", 10), ("stony ground", 10), ("broken rock", 10), ("road", 8), ("verge", 10), ("meadow", 10), ("thin meadow", 10), ("tufts", 10))
 def write(name, value):
     (args.out / name).write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
 write("map.json", {
@@ -194,14 +213,14 @@ write("map.json", {
     "materials": ["sand", "rippled sand", "stony ground", "rock", "broken rock", "road", "verge", "meadow", "thin meadow", "tufts"],
     "types": [
         {"cost": cost, "material": material, "name": material + (" cliff" if solid else ""), "solid": solid}
-        for material, cost in (("sand", 10), ("rippled sand", 10), ("stony ground", 10), ("broken rock", 10), ("road", 8), ("verge", 10), ("meadow", 10), ("thin meadow", 10), ("tufts", 10))
+        for material, cost in MATERIALS
         for solid in (False, True)
+    ] + [
+        {"cost": cost, "material": material, "name": "hard " + material, "solid": False, "hardness": HARD}
+        for material, cost in MATERIALS
     ],
 })
-things = {}
-for file, kinds, own in (("props.json", scatter.PROPS, land.props), ("decor.json", scatter.DECOR, land.decor)):
-    own = [p for p in own if p[1] + p[2] < SIDE - 40 and min(p[1], p[2]) > 1]
-    things[file] = own + [(k, SIDE - x, SIDE - z, turn + 180, *rest) for k, x, z, turn, *rest in own]
+for file, kinds in (("props.json", scatter.PROPS), ("decor.json", scatter.DECOR)):
     (args.out / file).write_text(scatter.package(kinds, things[file]))
     print(f"{file}: " + ", ".join(f"{name} {sum(p[0] == i for p in things[file])}" for i, name in enumerate(kinds)) + f"; {len(things[file])} in all")
 write("manifest.json", {"name": "skirmish-mesas", "version": "1", "kind": "map", "depends": []})

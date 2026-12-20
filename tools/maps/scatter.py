@@ -435,6 +435,13 @@ class Land:
         return trees
 
 
+def rim_cells(kind, x, z, turn, radius, cell, cells):
+    """The cells (rows, columns) the rim of an open scan that stands there goes through."""
+    a, (qx, _, qz) = np.radians(turn), SHELLS[kind]["rim"].T * radius
+    at = np.stack([z - np.sin(a) * qx + np.cos(a) * qz, x + np.cos(a) * qx + np.sin(a) * qz])
+    return tuple(np.clip(at // cell, 0, cells - 1).astype(int))
+
+
 def package(kinds, things):
     """The file's text: a line a thing."""
     rows = ",\n".join("[%d,%.1f,%.1f,%.0f,%.2f,%.2f,%.2g]" % (k, x, z, t % 360, r, s, l) for k, x, z, t, r, s, l in things)

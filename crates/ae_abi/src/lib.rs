@@ -507,11 +507,11 @@ pub mod engine {
     /// a start point of the loaded map (the nav plugin's `map_starts`).
     pub const MAP_START: u64 = super::name_id("MapStart");
     /// Event `MapProp { kind: u64, index: u32, radius, x, y, turn, foot, nx,
-    /// nz: f32 }`: a prop of the loaded map (the nav plugin's `map_props`).
+    /// nz, sink, lean: f32, reserved }`: a prop of the loaded map (the nav
+    /// plugin's `map_props`).
     pub const MAP_PROP: u64 = super::name_id("MapProp");
-    /// `Obstacle { radius, half, dx, dy: f32, strength, holds: u32 }`: what
-    /// stands in units' way at a `Position` (the nav plugin's
-    /// `nav_obstacles`), and whether it holds the ground under it (`ground`).
+    /// `Obstacle { radius, half, dx, dy: f32, strength: u32 }`: what stands in
+    /// units' way at a `Position` (the nav plugin's `nav_obstacles`).
     pub const OBSTACLE: u64 = super::name_id("Obstacle");
     /// Event `Crushed { obstacle, by: u64 }`: a unit went through an obstacle.
     pub const CRUSHED: u64 = super::name_id("Crushed");
