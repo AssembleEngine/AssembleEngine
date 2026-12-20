@@ -35,6 +35,11 @@ fn games() -> PathBuf {
 fn game(workers: usize) -> Result<(Runtime, Props, NavPlugin)> {
     let mut vfs = ae_vfs::Vfs::new();
     vfs.mount_dir(games().join("content"))?;
+    game_of(vfs, workers)
+}
+
+/// The game of this content on the Mesas.
+fn game_of(mut vfs: ae_vfs::Vfs, workers: usize) -> Result<(Runtime, Props, NavPlugin)> {
     vfs.mount_dir(games().join("maps/mesas"))?;
     let map = GameMap::load(&vfs)?;
     let terrain = Arc::new(map.to_terrain());
@@ -414,6 +419,75 @@ fn a_battle_wears_the_props_down() -> Result<()> {
         ensure!(rocks >= 4, "rocks are worn: {worn:?}, {felled:?}");
     }
     ensure!(digests[0] == digests[1], "4 workers and 1: {digests:x?}");
+    Ok(())
+}
+
+/// The battle among props, its dead leaving wrecks in the way, goes on the same
+/// from a save: the obstacles nav goes by and the repair of the routes that
+/// waits for them, the rocks that stop shots and how hard the ground is.
+#[test]
+fn a_saved_battle_among_props_goes_on_the_same() -> Result<()> {
+    let content = || -> Result<ae_vfs::Vfs> {
+        let mut vfs = ae_vfs::Vfs::new();
+        vfs.mount_dir(games().join("content"))?;
+        let mut defs: serde_json::Value = serde_json::from_slice(&vfs.read("defs/units.json")?)?;
+        defs["defs"]["unit"]["components"]["Remains"] = serde_json::json!({
+            "wreck": "mike", "lasts_ms": 20_000, "strength": 1.0, "radius": 1.0,
+        });
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("props-wrecks");
+        std::fs::create_dir_all(dir.join("defs"))?;
+        std::fs::write(dir.join("defs/units.json"), serde_json::to_vec(&defs)?)?;
+        vfs.mount_dir(dir)?;
+        Ok(vfs)
+    };
+    let (mut rt, _, _) = game_of(content()?, 4)?;
+    let mut world = rt.world_for(PARAM, 4)?;
+    let mut cuts = Vec::new();
+    let mut digests = BTreeMap::new();
+    let (mut obstacles, mut came_or_went) = (0, 0);
+    while cuts.last().is_none_or(|c: &(u64, Vec<u8>)| world.tick < c.0 + 240) {
+        ensure!(world.tick < 9000, "no battle");
+        let mut bundle = TickBundle::new(world.tick);
+        if world.tick == 40 {
+            let teams: BTreeMap<u64, u32> = rows(&rt, &world, "Team")?;
+            for e in rows::<[f32; 2]>(&rt, &world, "NavAgent")?.keys() {
+                let ([x, y], stream) = (MEET, name_id("UnitCommand"));
+                bundle
+                    .commands
+                    .push(unit_command(teams[e], stream, *e, ae_bot::ATTACK, false, x, y));
+            }
+        }
+        rt.tick_with(&mut world, 4, &bundle)?;
+        let now = rt.count(&world, "Obstacle")?;
+        let changed = std::mem::replace(&mut obstacles, now) != now;
+        if !cuts.is_empty() {
+            digests.insert(world.tick, rt.digest(&world)?.total);
+            came_or_went += u32::from(changed);
+        }
+        // In the tick a wreck came, so that its repair waits, and later ones.
+        let wrecks = rt.count(&world, "Wreck").unwrap_or(0);
+        let due = cuts.last().is_none_or(|c| world.tick > c.0 + 10);
+        if wrecks >= 4 && changed && due && cuts.len() < 3 {
+            eprintln!("saved at tick {}: {wrecks} wrecks", world.tick);
+            cuts.push((world.tick, rt.snapshot(&world)?));
+        }
+    }
+    eprintln!("obstacles came or went in {came_or_went} ticks since");
+    ensure!(came_or_went > 5, "{came_or_went}");
+    for ((from, image), workers) in cuts.iter().zip([1, 4, 2]) {
+        // Room for as many workers as the one that saved had.
+        let (mut rt, _, _) = game_of(content()?, 4)?;
+        let mut world = rt.world_for(PARAM, workers)?;
+        rt.restore(&mut world, image)?;
+        ensure!(rt.snapshot(&world)? == *image, "saved again at {from}");
+        for (tick, digest) in digests.range(from + 1..) {
+            rt.tick(&mut world, workers)?;
+            ensure!(
+                world.tick == *tick && rt.digest(&world)?.total == *digest,
+                "from {from}, {workers} workers: another world at tick {tick}"
+            );
+        }
+    }
     Ok(())
 }
 
