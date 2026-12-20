@@ -7,6 +7,10 @@
 #define GRAPHICS
 #include "terrain_common.glsl"
 #include "photometry.glsl"
+#ifdef RESOLVE
+// The fog of war's bank of cloud is made before (fog_clouds.comp).
+#define FOG_CLOUDS_READ
+#endif
 #include "terrain_shading.glsl"
 #include "terrain_decals.glsl"
 #include "lights.glsl"
@@ -22,7 +26,8 @@
 // from the neighbouring pixels' rays met with the ground's plane at the
 // pixel. Push words2.x, words2.y: the depth's and the visibility buffer's
 // image indices; words.x, words.y the pixel list and its spans, words2.z
-// the scene's storage image, image 13 the glow's.
+// the scene's storage image, image 13 the glow's, image 12 the fog of war's
+// clouds' sampled image.
 #include "visibility.glsl"
 #include "atmosphere.glsl"
 #include "clouds.glsl"
@@ -69,6 +74,12 @@ vec4 outColor;
 vec4 outGlow;
 // The draw's main, called by the compute main at the end.
 #define main resolveMain
+
+vec4 fogCloudsRead() {
+#define fogCloudsTex sampler2D(ae_images[AE_IMAGE(12)], ae_samplers[AE_SAMPLER(1)])
+    vec4 over = textureLod(fogCloudsTex, shadeXY * 0.5 / vec2(textureSize(fogCloudsTex, 0)), 0.0);
+    return vec4(over.rgb / u.photometry.x, over.a);
+}
 
 vec3 resolveWorld(vec2 frag, vec2 size, float z) {
     vec4 world = u.inverseViewProj * vec4(frag / size * 2.0 - 1.0, z, 1.0);

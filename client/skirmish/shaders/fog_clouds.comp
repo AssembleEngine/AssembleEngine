@@ -1,0 +1,54 @@
+#version 460
+// The fog of war's bank of cloud (looks C and D), over the ground of the
+// main view, at half its resolution (src/terrain.rs): the terrain's shading
+// lays it on (terrain_shading.glsl's applyVision). The clouds are soft, and
+// their code in the terrain's shading slowed it in every look, run or not.
+//
+// The terrain's push block, with words.x the depth's sampled image, words.y
+// the image written: the bank premultiplied, exposed, before sight's share.
+#define GRAPHICS
+// The frame block's inverse view-projection.
+#define RESOLVE
+#include "terrain_common.glsl"
+#include "photometry.glsl"
+#include "terrain_shading.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba16f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform writeonly image2D ae_FogClouds[];
+#define OUT ae_FogClouds[ae.words.y]
+#define depthTex sampler2D(ae_images[ae.words.x], ae_samplers[AE_SAMPLER(0)])
+
+// The nearest of the four pixels about `uv` (reverse Z; 0: all sky).
+float nearest(vec2 uv) {
+    vec4 d = textureGather(depthTex, uv, 0);
+    return max(max(d.x, d.y), max(d.z, d.w));
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, imageSize(OUT)))) {
+        return;
+    }
+    vec2 texel = 1.0 / vec2(textureSize(depthTex, 0));
+    vec2 uv = min((vec2(p) * 2.0 + 1.0) * texel, vec2(1.0));
+    float z = nearest(uv);
+    if (z <= 0.0) {
+        // Beside the ground the bank goes on into the sky for a texel:
+        // the ground's last pixels blend with it.
+        z = max(max(nearest(uv + vec2(2.0, 0.0) * texel), nearest(uv - vec2(2.0, 0.0) * texel)),
+                max(nearest(uv + vec2(0.0, 2.0) * texel), nearest(uv - vec2(0.0, 2.0) * texel)));
+    }
+    vec4 over = vec4(0.0);
+    if (z > 0.0) {
+        vec4 at = u.inverseViewProj * vec4(uv * 2.0 - 1.0, z, 1.0);
+        vec3 world = visionPoint(at.xyz / at.w);
+        vec3 toEye;
+        float pixel;
+        FogOfWar f = fogOfWarSeen(world, toEye, pixel);
+        if (f.sight < 1.0) {
+            over = fogClouds(world, toEye, f, pixel, u.photometry.y > 0.5);
+            over.rgb *= u.photometry.x;
+        }
+    }
+    imageStore(OUT, p, over);
+}

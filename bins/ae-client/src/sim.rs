@@ -619,8 +619,12 @@ impl Sim {
 
     /// Publish the observer's vision here (with an observer).
     pub fn with_vision(mut self, feed: Arc<VisionFeed>) -> Self {
-        self.vision = Some(feed);
+        self.set_vision(feed);
         self
+    }
+
+    pub fn set_vision(&mut self, feed: Arc<VisionFeed>) {
+        self.vision = Some(feed);
     }
 
     /// The observer the UI shows ([`SPECTATOR`] for a spectator), its

@@ -223,6 +223,32 @@ float fogStripe(float x, float pixel) {
     return mix(1.0 - smoothstep(0.36 - blur, 0.36 + blur, phase), 0.36, smoothstep(0.5, 1.2, blur));
 }
 
+// Where the looks over the ground at `world` are drawn: on the water over it,
+// seen from above.
+vec3 visionPoint(vec3 world) {
+    vec3 toEye = u.camPos.xyz - world;
+    if (u.water.y > 0.5 && world.y < u.water.x && u.camPos.y > u.water.x) {
+        world += toEye * ((u.water.x - world.y) / toEye.y);
+    }
+    return world;
+}
+
+// The fog of war at `world` (a visionPoint), the direction to the eye from
+// there, and the metres a pixel covers on level ground: the mean of along
+// and across the view.
+FogOfWar fogOfWarSeen(vec3 world, out vec3 toEye, out float pixel) {
+    toEye = u.camPos.xyz - world;
+    float dist = length(toEye);
+    toEye /= max(dist, 1e-3);
+    pixel = dist / max(u.lod.y, 1.0) / sqrt(max(abs(toEye.y), 0.1));
+    return fogOfWar(fogFieldAt(world.xz), FOG_LOOK, pixel);
+}
+
+#ifdef FOG_CLOUDS_READ
+// The bank at this pixel from fog_clouds.comp's image (the includer's).
+vec4 fogCloudsRead();
+#endif
+
 // `color` (premultiplied by `alpha`) at `world` with the fog of war's look:
 // dimVision and the overlays. They lie on the water over what is under it.
 // `color` has its distance fog already: that fog greys the world, not what
@@ -232,18 +258,11 @@ vec3 applyVision(vec3 color, vec3 world, float alpha) {
     if (FOG_LOOK == 0) {
         return dimVision(color, world.xz);
     }
-    vec3 eye = u.camPos.xyz;
-    vec3 toEye = eye - world;
-    if (u.water.y > 0.5 && world.y < u.water.x && eye.y > u.water.x) {
-        world += toEye * ((u.water.x - world.y) / toEye.y);
-    }
+    world = visionPoint(world);
     color = dimVision(color, world.xz);
-    float dist = length(toEye);
-    toEye /= max(dist, 1e-3);
-    // Metres a pixel covers on level ground: the mean of along and across
-    // the view.
-    float pixel = dist / max(u.lod.y, 1.0) / sqrt(max(abs(toEye.y), 0.1));
-    FogOfWar f = fogOfWar(fogFieldAt(world.xz), FOG_LOOK, pixel);
+    vec3 toEye;
+    float pixel;
+    FogOfWar f = fogOfWarSeen(world, toEye, pixel);
     bool wide = u.photometry.y > 0.5;
     // White paper in the sun, the overlays' unit.
     float white = u.photometry.z / AE_PI;
@@ -252,14 +271,18 @@ vec3 applyVision(vec3 color, vec3 world, float alpha) {
     if (FOG_LOOK == FOG_TACTICAL) {
         // Neither seen nor on radar: stripes fixed to the ground. Closer by,
         // new ones grow between them, so they stay fine on the screen.
-        float octave = clamp(log2(dist / 2200.0), -3.0, 1.0);
+        float octave = clamp(log2(distance(u.camPos.xyz, world) / 2200.0), -3.0, 1.0);
         float along = dot(world.xz, vec2(0.809, 0.588)) / (46.0 * exp2(floor(octave)));
         float stripe = mix(fogStripe(along, pixel / (46.0 * exp2(floor(octave)))),
                            fogStripe(along * 0.5, pixel / (92.0 * exp2(floor(octave)))), fract(octave));
         color *= 1.0 - 0.42 * stripe * (1.0 - f.sight) * (1.0 - f.radar);
     }
     if (FOG_LOOK >= FOG_CLOUDS && f.sight < 1.0) {
+#ifdef FOG_CLOUDS_READ
+        vec4 over = fogCloudsRead() * (1.0 - f.sight);
+#else
         vec4 over = fogClouds(world, toEye, f, pixel, wide) * (1.0 - f.sight);
+#endif
         color = color * (1.0 - over.a) + over.rgb * alpha;
     }
     if (FOG_LOOK != FOG_SOFT) {

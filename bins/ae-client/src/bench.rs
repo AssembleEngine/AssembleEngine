@@ -95,6 +95,9 @@
 //! the `--warmup` frames and the measured ones), each tick streamed into
 //! the module's render world on the bench's thread. Info `units`: the rows
 //! streamed.
+//!
+//! `--bench-vision` draws the observer's fog of war, which the scenes and
+//! their baselines are without (and gives the mech scenes an observer).
 
 use super::models::{self, ClassModel};
 use super::shadow_pages::{self, Probed};
@@ -160,6 +163,9 @@ pub struct BenchOptions {
     /// `--bench-shadow-pages`: print the backed and read shadow pages
     /// instead of saving a record.
     pub shadow_pages: bool,
+    /// `--bench-vision`: the observer's fog of war (a scene with one), which
+    /// the scenes are measured without.
+    pub vision: bool,
     /// The shadows' level settings (`--shadow-blend`), as the window takes
     /// them.
     pub shadow_lod: String,
@@ -200,6 +206,7 @@ impl Default for BenchOptions {
             camera: None,
             shadows: true,
             shadow_pages: false,
+            vision: false,
             shadow_lod: String::new(),
             set: String::new(),
             bolts_show: 0,
@@ -575,7 +582,8 @@ fn options_for(scene: &Scene, b: &BenchOptions, fox: Option<Vec<ClassModel>>) ->
     if matches!(scene.name, "battle-mech" | "battle2-mech" | LIVE_MECH) {
         // As `ae-client --battle` and `--battle2`: both bots, every unit in its own look.
         super::skirmish_defaults(&mut o, true, false)?;
-        o.observer = None;
+        // With `--bench-vision` as a player sees it.
+        o.observer = b.vision.then_some(0);
         o.own_bot = true;
     } else if o.units > 0 {
         // Seen by allyteam 0: only allyteam 1 has a bot.
@@ -778,11 +786,16 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
     // has it (a live scene's sim ticks on).
     let mut link = None;
     let mut live = None;
+    let mut vision = None;
     let channels = ae_store::channel::Channels::new();
     if let Some(mut s) = sim_options(&o) {
         s.channels = channels.clone();
         let l = s.render_link()?;
         inputs = inputs.with_units(units_setup(&s, l.clone(), o.unit_min_pixels)?);
+        vision = super::observer_vision(&s).filter(|_| b.vision);
+        if let Some(v) = &vision {
+            inputs = inputs.with_vision(v.clone());
+        }
         if scene.live {
             let mut sim = super::sim::Sim::new(&s, None)?;
             for _ in 0..o.ticks {
@@ -836,6 +849,9 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
             None => cache.sim(&o)?,
         };
         if let Some(sim) = sim {
+            if let Some(v) = vision {
+                sim.set_vision(v);
+            }
             sim.stream(link, std::time::Duration::ZERO)?;
             units = sim.streamed.rows;
         }
