@@ -15312,7 +15312,7 @@ robots' `factory` is an assembly station ("Build Station" by Heathal), the demon
   the teal station and the dark altar (`a`, the default). Sources and commands:
   `assets/models/buildings/README.md`.
 - **Looks.** `den` has a look of its own (`Look.class` 9; `factory` keeps 0), so there are 10 looks
-  and 21 classes with an observer, of `MAX_CLASSES` 32. The GPU bench's fox scenes leave the
+  and 21 classes with an observer, of `MAX_CLASSES` 64. The GPU bench's fox scenes leave the
   buildings as they are (`BUILDINGS` in `ae-client`).
 - **The station is exported at 0.8 of its size.** At 4.66 units tall it passed 4, where half-float
   positions are twice as coarse, and its packing error was 0.104 of level 1's error (the bound of
@@ -15461,7 +15461,8 @@ and are walked, sorted and uploaded every tick.
 - Each class has lists of its own size (`UnitsSetup::still`, `ModelClass::rows`): as long as there are props of it,
   where a unit's are as long as the capacity.
 - The fog of war dims a prop as it dims the ground (`vision.glsl`): it is part of the land and shows when out of
-  sight. The camera leaves out a prop less than a pixel wide.
+  sight; on ground never seen it lies under the look's clouds too. The looks' stripes and the radar's outline are not drawn on it.
+  The camera leaves out a prop less than a pixel wide.
 - A wreck, a unit's or a prop's, is a model of its own that stands still (§ Wrecks, prepared).
 - Decor is listed in the map and not scattered around the camera. The first version was: a window of 640 m ahead of the
   eye, its stones computed by the shaders. From 500 m up the window's edge lay across the screen, with stones some pixels wide on
@@ -15569,8 +15570,8 @@ had the same fault: 3,000 of 65,000 triangles.
 - The error is the larger of the shape's and the texture's: how far 99.5% of a level's surface shows a texel that
   belongs elsewhere.
 - The light model gives no diffuse light edge on, and drew black specks along a scan's outline and around its
-  cracks, where the normals turn away from the eye. For scans the eye is taken at most 73° off the normal
-  (the view's term alone: the sun's cosine is the normal's). The units have that rim too; it was left alone there.
+  cracks, where the normals turn away from the eye. The eye was taken at most 73° off a scan's
+  normal for that; since the light model keeps the diffuse light of a surface seen edge on (OpenPBR's albedo scaling) it is not needed, and gone.
 - A prop's error on the screen is held to half a unit's (1 pixel at the default): it stands still, so a change shows.
 
 Pixels that change by more than 16 of 255 between every rock at its full level and at the one the camera picks
@@ -15733,7 +15734,7 @@ either ordinary or not to be moved at all; both are gone.
 - A terrain type has a `hardness`, 1 to 255 (`map.json`, `ae_map::TerrainType`): how many times as hard to dig as ordinary ground. A crater's depth at a corner is
   divided by that of the hardest cell around it, its rim and ejecta shrink as its bowl does, and an edit's `lower` is divided too. An edit's `height` is set as asked.
 - Where a step is too steep the two corners share the move by their hardness (`crater.rs`'s `even_out`): the soft side of an edge slumps, the hard one hardly.
-- It is a byte a cell on the `GroundVersion`, the map's and the same in every version: not in the digest, nothing to save. A shell digs whole centimetres: one of 0.2 m digs
+- It is a byte a cell on the `GroundVersion`, the map's and the same in every version: not in the digest, but in the saves (`a_saved_version_keeps_its_hardness`). A shell digs whole centimetres: one of 0.2 m digs
   nothing from a hardness of about 40 on.
 - **On the Mesas** (`tools/maps/mesas.py`, `HARD`) the mesas are of 20 from wall to wall, with their ramps, and so are the cells beside every wall (the hills', the banks' and the
   causeway's too) and those under the rims of the open scans (`cliff`, `outcrop`: hollow, so a rim should not show): 30% of the map. Heights, props and decor are the same files.
@@ -15750,7 +15751,8 @@ either ordinary or not to be moved at all; both are gone.
   With 1 the rim was left standing as a thin wall: a wall's own corners never move.
 - **Props go down with their ground** (`props::settle`): where an edit or a crater landed this tick, five rays each find the ground as the client samples it, and the prop's
   foot, top, lean and `Cover` follow, when they are off by more than 5 cm. A boulder of 4 m that sank up to 8 m under shells was within a millimetre of its ground.
-- The golden match and the archives' run keep every part but the events' (a system more reads the craters). Re-pinned: `d99ef3a1…`, `e296c899…`.
+- The golden match and the archives' run keep every part but the events' (a system more reads the craters). Re-pinned: `d99ef3a1…`, `e296c899…`;
+  `bd41ef99…`, `54e2afe5…` after the rebase onto the saves and the station (the same winner and tick, 28,364).
 - Tests: `hard_ground_is_dug_less` and `hard_ground_is_lowered_less` (`ae_ground`), `the_mesas_are_the_same_for_both_sides` (`ae_map`: every open cell by a wall is hard),
   `blasts_fell_props_and_rocks_sink_with_their_ground` (`ae_services --test skirmish`, 1 and 4 workers).
 - Not measured: `settle`'s rays, and the index of all cover made anew in each tick a rock sinks.
