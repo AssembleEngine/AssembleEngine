@@ -110,8 +110,9 @@ pub(crate) fn gather(model: &mut Model, doc: &gltf::Document) -> Result<()> {
 
 /// A cut-out texture's BC7 mips. An average of a thin leaf's alpha falls
 /// under the cutoff, and the plant with it, so every mip's alpha is scaled
-/// until as much of it passes as of the first (Castaño 2010). The colour is
-/// averaged by alpha: none of the background's comes in.
+/// until as much of it passes as of the first (Castaño 2010), as a sampler
+/// sees it ([`passing`]). The colour is averaged by alpha: none of the
+/// background's comes in.
 pub(crate) fn masked_mips(p: &Pixels, cutoff: f32) -> Result<Image> {
     let mut image: Option<Image> = None;
     for mip in masked_levels(p, cutoff)? {
@@ -124,9 +125,34 @@ pub(crate) fn masked_mips(p: &Pixels, cutoff: f32) -> Result<Image> {
     image.context("no texels")
 }
 
-fn passing(alpha: impl ExactSizeIterator<Item = f32>, cutoff: f32) -> f32 {
-    let n = alpha.len() as f32;
-    alpha.filter(|&a| a >= cutoff).count() as f32 / n
+/// How much of a texture passes the cutoff, sampled bilinearly at 4x4 points
+/// a texel (it repeats). Counting the texels instead took a twig one texel
+/// wide for as wide as a texel; between two texels it is under the cutoff,
+/// and a bush lost a third of its twigs at its second mip.
+fn passing(alpha: &[f32], width: usize, cutoff: f32) -> f32 {
+    const POINTS: usize = 4;
+    let height = alpha.len() / width;
+    let mut count = 0usize;
+    for y in 0..height {
+        let (row, below) = (
+            &alpha[y * width..][..width],
+            &alpha[(y + 1) % height * width..][..width],
+        );
+        for x in 0..width {
+            let right = (x + 1) % width;
+            let (a, b, c, d) = (row[x], row[right], below[x], below[right]);
+            if a.max(b).max(c).max(d) < cutoff {
+                continue;
+            }
+            for k in 0..POINTS * POINTS {
+                let at = |i: usize| (i as f32 + 0.5) / POINTS as f32;
+                let (u, v) = (at(k % POINTS), at(k / POINTS));
+                let (top, bottom) = (a + (b - a) * u, c + (d - c) * u);
+                count += usize::from(top + (bottom - top) * v >= cutoff);
+            }
+        }
+    }
+    count as f32 / (alpha.len() * POINTS * POINTS) as f32
 }
 
 fn masked_levels(p: &Pixels, cutoff: f32) -> Result<Vec<Pixels>> {
@@ -158,7 +184,8 @@ fn masked_levels(p: &Pixels, cutoff: f32) -> Result<Vec<Pixels>> {
         .iter()
         .map(|t| [linear(t[0]), linear(t[1]), linear(t[2]), t[3] as f32 / 255.0])
         .collect();
-    let wanted = passing(texels.iter().map(|t| t[3]), cutoff);
+    let scaled = |texels: &[[f32; 4]], by: f32| -> Vec<f32> { texels.iter().map(|t| (t[3] * by).min(1.0)).collect() };
+    let wanted = passing(&scaled(&texels, 1.0), w, cutoff);
     let mut out = vec![p.clone()];
     while w > 1 || h > 1 {
         let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
@@ -180,7 +207,7 @@ fn masked_levels(p: &Pixels, cutoff: f32) -> Result<Vec<Pixels>> {
         let (mut low, mut high) = (0.0f32, 16.0f32);
         for _ in 0..24 {
             let mid = 0.5 * (low + high);
-            if passing(texels.iter().map(|t| t[3] * mid), cutoff) < wanted {
+            if passing(&scaled(&texels, mid), w, cutoff) < wanted {
                 low = mid;
             } else {
                 high = mid;
@@ -216,7 +243,10 @@ mod tests {
             .collect();
         let levels = masked_levels(&Pixels { width, height, rgba }, 0.5).unwrap();
         assert_eq!(levels.len(), 7);
-        let cover = |p: &Pixels| passing(p.rgba.as_chunks::<4>().0.iter().map(|t| t[3] as f32 / 255.0), 0.49);
+        let cover = |p: &Pixels| {
+            let alpha: Vec<f32> = p.rgba.as_chunks::<4>().0.iter().map(|t| t[3] as f32 / 255.0).collect();
+            passing(&alpha, p.width, 0.49)
+        };
         let full = cover(&levels[0]);
         assert!(full < 0.1, "{full}");
         for l in &levels[1..] {
