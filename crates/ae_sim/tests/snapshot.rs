@@ -255,6 +255,27 @@ fn snapshot_of_another_origin_is_refused() -> Result<()> {
     Ok(())
 }
 
+/// An image of a world with more workers needs a runtime with as many
+/// instances, but the world keeps its own count: the ticks run on that many,
+/// and host systems sized for another would keep a second pool awake.
+#[test]
+fn snapshot_of_more_workers_keeps_the_receivers_count() -> Result<()> {
+    let wasm = guest("snapshot")?;
+    let (mut rt, mut w) = pair(&wasm, [0, 123], 3)?;
+    rt.tick(&mut w, 3)?;
+    let bytes = rt.snapshot(&w)?;
+    let (mut dest, mut d) = pair(&wasm, [0, 123], 2)?;
+    dest.join_snapshot(&mut d, &bytes)?;
+    assert_eq!((dest.max_workers(), d.workers()), (3, 2), "a join");
+    // Again, now that the runtime has the donor's instances.
+    dest.join_snapshot(&mut d, &bytes)?;
+    assert_eq!((dest.max_workers(), d.workers()), (3, 2), "a second join");
+    dest.restore(&mut d, &bytes)?;
+    assert_eq!(d.workers(), 2, "a restore in place");
+    assert_eq!(dest.digest(&d)?.total, rt.digest(&w)?.total);
+    Ok(())
+}
+
 #[test]
 fn snapshot_rejections() -> Result<()> {
     let wasm = guest("snapshot")?;

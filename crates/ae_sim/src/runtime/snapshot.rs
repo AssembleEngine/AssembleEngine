@@ -580,7 +580,7 @@ impl Runtime {
             ranges.iter().map(|r| r.1).sum::<usize>() == raw.len(),
             "snapshot memory length mismatch"
         );
-        let mut next = self.empty_world(h.params, self.cfg.max_workers, false)?;
+        let mut next = self.empty_world(h.params, w.workers, false)?;
         ensure!(h.tick < u64::MAX, "invalid tick");
         if h.tick >= 2 {
             for (i, s) in self.systems.iter().enumerate() {
@@ -696,7 +696,7 @@ impl Runtime {
         };
         let mut rt = Runtime::with_hosts(&self.module_bytes, cfg, self.plugins.clone())?;
         rt.set_origin(self.origin.clone());
-        let mut staged = rt.world_with([w.param, w.param2], self.cfg.max_workers)?;
+        let mut staged = rt.world_with([w.param, w.param2], w.workers)?;
         rt.restore(&mut staged, bytes)?;
         rt.set_channels(self.channels.clone());
         rt.channels.clear();

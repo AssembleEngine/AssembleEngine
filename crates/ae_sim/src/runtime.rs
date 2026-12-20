@@ -252,12 +252,22 @@ pub struct World {
     scripts: Option<(Query, [Term; 1])>,
     applier: Applier,
     events: EventStore,
+    /// Workers its host systems sized their pools for.
+    workers: usize,
     pub tick: u64,
     pub param: u64,
     pub param2: u64,
 }
 
 impl World {
+    /// The workers its host systems sized their thread pools for: ticks
+    /// asked for as many run on that pool, and for another count on a second
+    /// one, with both sets of threads awake. A snapshot restored into the
+    /// world keeps it.
+    pub fn workers(&self) -> usize {
+        self.workers
+    }
+
     /// The spatial index a host system published last (`host(spatial)`),
     /// as a module system that runs after it sees it.
     pub fn spatial(&self) -> Option<Arc<SpatialIndex>> {
@@ -875,6 +885,7 @@ impl Runtime {
             view_classes,
             applier: Applier,
             events,
+            workers,
             tick: 0,
             param,
             param2,
