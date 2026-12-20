@@ -15347,7 +15347,7 @@ picture had.
   triangles are at most 0.16 m off the bilinear ground (at least 2.5 m before).
 - Not measured: the frame time and the number of triangles.
 
-## Props (2026-12-19, design; steps 1 to 4 built)
+## Props (2026-12-19, design; steps 1 to 4 built, step 5 prepared)
 
 Rocks, trees, wrecks and cliff dressing for Skirmish, and with them a better Mesas. Decided by the user on
 2026-12-19:
@@ -15465,8 +15465,7 @@ and are walked, sorted and uploaded every tick.
   where a unit's are as long as the capacity.
 - The fog of war dims a prop as it dims the ground (`vision.glsl`): it is part of the land and shows when out of
   sight. The camera leaves out a prop less than a pixel wide.
-- A wreck draws its unit's model with a palette shared by all wrecks of that model, so it is never posed, and
-  a burnt tint.
+- A wreck, a unit's or a prop's, is a model of its own that stands still (§ Wrecks, prepared).
 - Decor is listed in the map and not scattered around the camera. The first version was: a window of 640 m ahead of the
   eye, its stones computed by the shaders. From 500 m up the window's edge lay across the screen, with stones some pixels wide on
   one side of it and none on the other, and swept over the ground as the camera zoomed (the user, 2026-12-19). A list
@@ -15508,7 +15507,7 @@ Crashed ships and rovers come from Quaternius' Ultimate Space Kit, by the author
 - The scans are far too fine: `namaqualand_boulder_03` is 64,826 triangles. `ae-tool model convert --scan N`
   (`ae_gltf::scan`, below) makes every level from them.
 - The six rocks (`boulder_a` to `_c`, `outcrop`, `slab`, `cliff`; 2,000 to 8,000 triangles at the full level)
-  are 54,450 triangles with every level (of the 166,000 the units leave), the decor's two stones 1,720. Colour and normal at 1K in BC7 are 2.8 MB a rock, at 512 0.7 MB a stone, 21 MB in all (derived);
+  are 54,450 triangles with every level (the units' are 94,600; the visibility buffer names 2,097,152), the decor's two stones 1,720. Colour and normal at 1K in BC7 are 2.8 MB a rock, at 512 0.7 MB a stone, 21 MB in all (derived);
   the roughness is one value, and the scan's occlusion is in the colour.
 - They are drawn up to twelve times the size of the scans (the small `boulder_c`), and coloured to the `mars` tileset (`tools/props/props.json`).
   `tools/props/build.sh WORK_DIR` fetches and rebuilds them in about 8 minutes.
@@ -15517,7 +15516,7 @@ Crashed ships and rovers come from Quaternius' Ultimate Space Kit, by the author
   its own levels of detail: the first so many of its cards, each as much larger as keeps what the crown covers from above and from the
   side. `ae-tool model convert --levels` (`ae_gltf::levels`) takes them as they are, and gives the cut-out texture mips that keep
   its cover. A leaf's normals are the crown's from both sides and let light through (`Material::transmission`).
-- All kinds with every level are 74,504 triangles of the 166,000 the units leave.
+- All kinds with every level are 74,504 triangles.
 
 ### The Mesas
 
@@ -15595,7 +15594,7 @@ file: units walk through everything. Captures at 1280x720 to 2560x1440 show no v
 
 - `props_are_drawn_as_units_that_stand_still` (GPU): two props are drawn, and cast their shadows, as two units
   with the same model, place and turn.
-- The engine's settings for the module have room for 4,028 bytes; seven more classes went past it, so classes
+- The engine's settings for the module had room for 4,028 bytes (8,124 since the wrecks); seven more classes went past it, so classes
   that are not there and classes without lights are left out of them.
 - `MAX_CLASSES` went from 32 to 64: 38 are used with an observer.
 - `a_scans_normals_turn_with_its_prop` and `decor_is_drawn_while_it_can_be_seen` (GPU) cover the normals and the decor,
@@ -15652,6 +15651,48 @@ units finds them. Nav knows them only from those rows.
 - Not built: an order to shoot at a prop. Clients draw props from the map and know no entity to name, and the units have no attack on a place.
 - Open: a worn rock looks like a whole one. Every rock holds its ground, the 1.6 m ones too, by whole cells of 8 m: a field of them stays nearly flat under fire. A leaning
   rock is drawn by the slope as it is now, up to its radius away, and its cover keeps the lean of the start: craters beside it may turn the one and not the other.
+
+### Wrecks, prepared (2026-12-20)
+
+The change from the living to the dead is built; the models are not there yet (made on the branch `unit-killer`, `ae-tool model wreck`).
+Without them everything is as before: no def of the content leaves a wreck, and a prop without a wreck goes into the ground.
+
+- **A unit** leaves a wreck if its def has a `Remains { wreck, blast, lasts_ms }`. When its `Death` clip has ended (`death`, `leaves_wreck` in
+  `games/skirmish/src/lib.rs`) a `Wreck` entity takes its place in the same tick, turned and leaning as the unit, and the unit does not lie there for
+  its 3 s. `blast` names a weapon whose explosion covers the change, as `Death.weapon` does the kill: without one a clean unit turned into a black hulk in
+  plain sight, as the kill's own smoke is gone by then. The sim goes by the def alone and never by whether there is a model.
+- A wreck is sent while its place is in sight (`view_wrecks`), and goes into the ground in its last 2 s. The client draws the newest 2,048 in sight, in rows kept for them between the props' and the decor's
+  (`props.rs`'s `Wrecks`).
+- **A prop** that was felled gets its kind's wreck in its own row (`Props::felled`): a rock at once, under its dust; a tree once it has fallen over, turned the way it fell. It stays for
+  good, and is in nobody's way: the sim knows nothing of it.
+- Tests: `a_dead_unit_gives_way_to_its_wreck` (`ae_services --test skirmish`: the tick, the place, the end, 1 and 4 workers), `a_felled_prop_leaves_its_wreck` and
+  `a_wreck_has_a_row_while_it_is_seen` (the module's host tests).
+- Tried with stand-ins for all 8 unit models and 11 kinds from that branch's tool: both limits below were passed, and raised. The golden match and the
+  archives' run keep their digests.
+
+What the models have to be:
+
+| | |
+|---|---|
+| A unit's | `models/wrecks/<name>.aemodel`, and in its def `"Remains": {"wreck": "<name>", "blast": "unit_death", "lasts_ms": 60000}` |
+| A prop's | `models/props/wrecks/<kind>.aemodel`; nothing else to do |
+| Pose | lying, at rest: nothing poses it, so a `Break` clip is not played (`bones = "collapse"`). A unit's as its `Death` clip ends |
+| Size and place | the footprint and the origin of the model it comes from, +y up, its lowest point about at 0 |
+| A tree | lies along **+x** from its stump. `tree_fell` takes a random way now, so trees do not lie the way they fell |
+| A rock | low: units walk and shoot through it. Chunks that were turned cannot keep the scan's `object_normals`: the stand-ins are lit wrong |
+| Leaves | keep `transmission`: the stand-ins' trees are darker than the living ones |
+
+Limits, with the stand-ins in and an observer: 56 of 64 classes, so 8 more wrecks at most (a wreck by the weapon that killed, for four monsters, takes all of them); 320,468
+triangles with every level (the visibility buffer's triangles have 21 bits now, 18 before); 4,174 bytes of settings. A wreck brings its textures again: a mech's file is 2.7 to 3.4 MB, a rock's about 2.5.
+
+Not built yet, of step 5:
+
+- A wreck as an `Obstacle`, with a quarter of the unit's health, crushed by what is stronger. `Obstacles` makes its index anew for every one that comes, over all 13,098 props, and closes cells
+  for routes: the wrecks need an index of their own that the routes leave out.
+- A wreck as `Cover`, health for it, a cap in the sim, crashed ships, sounds.
+- A player who looks away forgets a wreck until they look again.
+- **TODO: what holds the ground** (the user, 2026-12-20). Not every rock is to reinforce the ground under it, as now. On the Mesas the top edge and the bottom edge of
+  each plateau are to hold instead. That is a matter of place and not of a prop's kind: the map has to say where, or a prop of its own.
 
 Later: reclaiming, restoring, buildings as `Obstacle` rows (units walk through factories today).
 

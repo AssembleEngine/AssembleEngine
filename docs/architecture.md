@@ -152,7 +152,7 @@ schedule!(host(map_starts), host(map_props), start, place_props, produce, host(c
           host(nav_obstacles), host(nav), crush, host(ground_units), host(ground_fixed), host(cover), host(spatial), scan,
           incoming, sort_seen, guide, host(shots), mount, engage, orders, face, acquire, scripts,
           animate, bones, impacts, fire, beam_aims, beams, shoot_down, on_hit, on_hit_props, craters,
-          blasts, census, judge, expire, fit_volumes, host(sensors), view_rows, view_props, view_bones, view_shots, view_beams,
+          blasts, census, judge, expire, fit_volumes, host(sensors), view_rows, view_props, view_wrecks, view_bones, view_shots, view_beams,
           view_fx, view_fx_lasting, view_singles)
 ```
 
@@ -326,7 +326,7 @@ image description carries (203 on Wayland), and the client applies them to the
 `vkSetHdrMetadataEXT` call after every recreate. A change of format or colour space re-creates only
 the tail; the module redeclares for the new display spec.
 
-### The render contract (version 10)
+### The render contract (version 11)
 
 `ae_render_abi::module` documents the exports. `declare` reads `DeclareInput` (the target, the
 `DECLARE_*` flags, the display spec) and the settings, and returns the graph, the module table
@@ -828,7 +828,7 @@ Three rules keep this from tangling:
 | HDR levels, the swapchain's colour space and its metadata | `crates/ae_render/src/swapchain.rs`, `display.rs`, `bins/ae-client/src/main.rs` |
 | a particle effect's look, or the gamut an authored colour is in | `client/skirmish/src/effects.rs`, `client/skirmish/src/colorspace.rs` |
 | graph validation | `crates/ae_framegraph/src/{descriptor,bake,barriers}.rs` |
-| the render module contract (version 10) | `crates/ae_render_abi/src/{module,table,commands}.rs`, `sdk/ae-render-sdk/src/scene.rs`, `crates/ae_render/src/{module.rs,scene/}`; the plan as `.dot`: `ae-tool render-graph` |
+| the render module contract (version 11) | `crates/ae_render_abi/src/{module,table,commands}.rs`, `sdk/ae-render-sdk/src/scene.rs`, `crates/ae_render/src/{module.rs,scene/}`; the plan as `.dot`: `ae-tool render-graph` |
 | content packaging | `crates/ae_vfs/src/lib.rs`, `ae_catalog/src/lib.rs` |
 | the release archives | `.github/workflows/release.yml`, `tools/release/` (`release.py`, the start scripts, the READMEs inside) |
 | sound: the device, decoding, the mixer, 3D, a module's sounds | `crates/ae_audio/src/{device,decode,load,mix,space,binaural,field,limit,timing,lib}.rs`, `assets/hrtf/` (the HRIR set, `ae-tool hrir`), `crates/ae_render_abi/src/module.rs` (`audio`), `crates/ae_render/src/module.rs` (`link_audio`), `sdk/ae-render-sdk/src/audio.rs`, `bins/ae-client/src/audio.rs`, `client/skirmish/src/sound_table.rs` (the table), `client/skirmish/src/sound.rs` (the culling, the movement hum and the din; `docs/sound-for-designers.md`), `games/skirmish/content/audio/` (`sounds.json`; the sounds, made by `games/skirmish/sounds/make.py`) |
