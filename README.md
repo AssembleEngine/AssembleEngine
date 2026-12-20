@@ -401,6 +401,7 @@ cargo bench -p ae_framegraph -p ae_nav     # criterion micro benches
 ./target/release/ae-client --bench all --label mychange          # GPU scenes (needs a GPU), one process each, ~1.5 min: bench/results/mychange/gpu-*.json
 ./target/release/ae-client --bench battle --bench-output hdr10 --bench-size 2560x1440 --label hdr-check   # the readback in HDR10 at 1440p (sdr|hdr10|scrgb)
 ./target/release/ae-client --bench near-fox,battle2-mech --bench-shadow-pages   # diagnostic: shadow pages backed and read per level (no record, times not comparable)
+./target/release/ae-client --bench army,live-mech --bench-vision --label fog   # with the observer's fog of war, which the scenes and the baselines are without
 
 # Profiling
 cargo run --release -p ae-tool --features tracy -- bench nav --quick --no-save   # attach Tracy

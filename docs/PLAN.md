@@ -15209,6 +15209,40 @@ observer changed, and no rule could use them.
   client did it once per streamed tick before), and a digest hashes the whole singleton.
 - **Not built yet:** sonar; a rule that reads the bits.
 
+## The fog of war's GPU cost (2026-12-20)
+
+Look D's extra cost over no fog of war was mostly code the terrain's shading did not run: with the
+bank of cloud inlined at its end (`applyVision`), the shading slowed in every look, by about 0.35 to
+0.4 ms in a fight even in `Today` and A, which draw no cloud. The likely reason is register pressure
+(not confirmed with a shader profiler; a build without the cloud code shows the effect). D costs what
+C does, to within 0.04 ms.
+
+- **The pass.** `terrain fog clouds` (`fog_clouds.comp`) makes the bank before the terrain's shading,
+  from the prepass's depth, at half the view's resolution (RGBA16F), in looks C and D. The shading
+  reads it with one bilinear fetch. Beside the sky the bank goes on for a texel, so the ground's last
+  pixels do not fade. The water and its mirror still make their own (`fogClouds`).
+- **Measured** on an RTX 3060 Ti at 3840x1600, `--bench-vision`, 150 frames, the 10th-percentile
+  frame summed over the passes, medians of two interleaved rounds after a discarded one, on a desktop
+  in use (OBS, a browser):
+
+  | Scene | no fog | D before | D now |
+  |---|---|---|---|
+  | `live-mech`, 500 m | 11.11 ms | 11.86 ms | 11.42 ms |
+  | `live-mech`, 2,500 m | 7.86 ms | 8.74 ms | 8.35 ms |
+  | `army` | 5.21 ms | 5.53 ms | 5.51 ms |
+  | `army`, at the edge of sight | 5.64 ms | 6.11 ms | 6.05 ms |
+  | `army`, over ground never seen | 6.06 ms | 6.63 ms | 6.57 ms |
+
+  The new pass is 0.14 to 0.21 ms of it, the distance field (`fog of war`) 0.045 ms.
+- **The picture.** At 1920x800, at most about 470 pixels of 1.5 million differ by more than 1%, along
+  ridges, where the half-size bank blends near and far. `Today` is the same to the bit.
+- **Tried first:** the whole of `applyVision` as a full-resolution pass after the shading. It took
+  the terrain's shading back to its cost without fog, but read and wrote every ground pixel again
+  (0.44 to 0.70 ms): 0.2 to 0.5 ms faster in a fight, 0.2 ms slower in a still scene.
+- **`--bench-vision`** draws the observer's fog of war in a GPU bench scene. Without it the scenes,
+  and so every committed baseline, have none.
+- **Not built yet:** the water's surface, its bed and the mirror reading a bank of their own.
+
 ## TODO (open, not a priority now)
 
 - **The schema hash depends on link order.** Two builds of the same game (another machine, LTO) can
