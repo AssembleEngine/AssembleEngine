@@ -9328,6 +9328,11 @@ global pool. Now:
   as a rayon broadcast each tick and hung: rayon runs a broadcast inside any wait, so a thread that
   waited for a piece could sit in the loop until the tick ended, and the tick waited for that
   piece. `sims_that_share_a_pool_tick_at_once` (`ae_sim --test sandbox`) hung each time.
+- **The team's code is model-checked** (2026-12-20). `ae_threads --test team` compiles
+  `src/team.rs` itself on `loom` (a dev-dependency) and runs it in the orders its threads can take:
+  no wake-up is lost, `beside` returns after its helpers, no more threads join than were asked. Eight
+  faults put in on purpose (a missing notify or lock, a weaker ordering) each failed it. It covers one
+  or two threads, and not rayon: the hang above would pass.
 - **A busy helper is not waited for.** The lead closes a batch when its own turn ends, and waits
   only for the threads that joined. Sims with the same worker count take turns on their pool.
 - **Nav's jobs are a rayon pool** (`nav-worker-N`): a repair's `par_map` steps run on it instead of
