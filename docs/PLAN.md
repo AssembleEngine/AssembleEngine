@@ -15264,6 +15264,34 @@ C does, to within 0.04 ms.
 - **Not built yet:** the water's surface, its bed and the mirror reading a half-size bank; they still
   compute it per pixel.
 
+## Skirmish's factories: a station and an altar (2026-12-20)
+
+The two production buildings have models of their own in place of the engine's placeholder: the
+robots' `factory` is an assembly station ("Build Station" by Heathal), the demons' `den` an altar
+("Altar" by mess110), both CC0 from OpenGameArt.
+
+- **Models.** Each original is one mesh with one flat colour map. `tools/blender/buildings.py` keeps
+  the mesh and its UVs and paints new textures: base colour and normal (1024²), metallic-roughness
+  and emission (512²), converted to BC7 with mips. Of three looks painted for each, the user chose
+  the teal station and the dark altar (`a`, the default). Sources and commands:
+  `assets/models/buildings/README.md`.
+- **Looks.** `den` has a look of its own (`Look.class` 9; `factory` keeps 0), so there are 10 looks
+  and 21 classes with an observer, of `MAX_CLASSES` 32. The GPU bench's fox scenes leave the
+  buildings as they are (`BUILDINGS` in `ae-client`).
+- **The station is exported at 0.8 of its size.** At 4.66 units tall it passed 4, where half-float
+  positions are twice as coarse, and its packing error was 0.104 of level 1's error (the bound of
+  `the_games_models_pack_within_their_bounds` is 0.1). Now it is 0.061. The renderer sizes a model by
+  its footprint, so the drawn size does not depend on it.
+- **Tests.**
+  - The golden bot match has the same winner at the same tick (1, at 28,364); only its `Look` part
+    changed, and so the total. The match from archives likewise (`49d4f198…`).
+  - The workspace suite ran once, before the rescale; its five failures were the packing bound, the
+    archives' golden and three online tests whose binaries had different build stamps (a commit made
+    during the run). Those targets and the golden match pass since. The GPU suites were not run.
+  - Captured in the client before the rescale, every look and from 400 m: validation silent.
+- **Not built yet:** the buildings do not move (no `Layers`, no clips), so the station's arm stands
+  still.
+
 ## TODO (open, not a priority now)
 
 - **The schema hash depends on link order.** Two builds of the same game (another machine, LTO) can
