@@ -10,3 +10,7 @@ rayon.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+# Runs the team's code under every order of its threads (`tests/team.rs`).
+loom = "0.7.3"

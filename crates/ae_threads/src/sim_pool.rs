@@ -15,125 +15,13 @@
 //! handed out before every thread is in its loop.
 
 use crate::place::{Role, place};
-use rayon::{ThreadPool, ThreadPoolBuilder, Yield};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use crate::team::{Team, Work, lock, reside};
+use rayon::{ThreadPool, ThreadPoolBuilder};
+use std::sync::{Arc, Mutex};
 
 /// A pool thread runs guests (wasmtime's stack limit is part of it) and may
 /// take another piece of work while it waits inside one.
 const STACK_BYTES: usize = 8 << 20;
-
-/// Turns without work before a waiting thread offers its CPU to others, and
-/// before it sleeps once no one uses the pool. Layers and the stream after a
-/// tick follow each other faster than a wake-up.
-const SPIN: u32 = 20_000;
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// One turn of a wait for something another thread will do: run a piece of
-/// the pool's rayon work if there is one, else spin.
-fn wait_turn(idle: &mut u32) {
-    if rayon::yield_now() == Some(Yield::Executed) {
-        *idle = 0;
-        return;
-    }
-    *idle = idle.saturating_add(1);
-    if *idle < SPIN {
-        std::hint::spin_loop();
-    } else {
-        std::thread::yield_now();
-    }
-}
-
-/// Team work, called with the index of each thread that joins.
-type Work = Arc<dyn Fn(usize) + Send + Sync>;
-
-#[derive(Default)]
-struct Board {
-    work: Option<Work>,
-    /// How many more threads may join.
-    places: usize,
-}
-
-#[derive(Default)]
-struct Team {
-    board: Mutex<Board>,
-    /// Work posted so far, so that a thread sees new work without the lock.
-    posted: AtomicU64,
-    /// Threads at the posted work.
-    working: AtomicUsize,
-    /// Calls that use the pool now.
-    users: AtomicUsize,
-    /// Threads in their loop.
-    arrived: AtomicUsize,
-    /// The pool is going away; `wake` is told of this and of a first user.
-    over: Mutex<bool>,
-    wake: Condvar,
-}
-
-impl Team {
-    fn join(&self) -> Option<Work> {
-        let mut board = lock(&self.board);
-        board.places = board.places.checked_sub(1)?;
-        self.working.fetch_add(1, Ordering::Relaxed);
-        board.work.clone()
-    }
-
-    fn post(&self, work: Work, places: usize) {
-        *lock(&self.board) = Board {
-            work: Some(work),
-            places,
-        };
-        self.posted.fetch_add(1, Ordering::Release);
-    }
-
-    /// Let no one else join, and wait for those who did. A thread busy with
-    /// rayon work since the post is not waited for.
-    fn close(&self) {
-        *lock(&self.board) = Board::default();
-        let mut idle = 0;
-        while self.working.load(Ordering::Acquire) > 0 {
-            wait_turn(&mut idle);
-        }
-    }
-
-    /// Sleep until someone uses the pool; whether it is still there.
-    fn sleep(&self) -> bool {
-        let mut over = lock(&self.over);
-        while !*over && self.users.load(Ordering::Acquire) == 0 {
-            over = self.wake.wait(over).unwrap_or_else(PoisonError::into_inner);
-        }
-        !*over
-    }
-}
-
-/// Pool thread `index`'s life.
-fn reside(team: &Team, index: usize) {
-    team.arrived.fetch_add(1, Ordering::Release);
-    let (mut seen, mut idle) = (0, 0);
-    loop {
-        let posted = team.posted.load(Ordering::Acquire);
-        if posted != seen {
-            seen = posted;
-            if let Some(work) = team.join() {
-                work(index);
-                drop(work);
-                team.working.fetch_sub(1, Ordering::Release);
-                idle = 0;
-                continue;
-            }
-        }
-        wait_turn(&mut idle);
-        if idle >= SPIN && team.users.load(Ordering::Acquire) == 0 {
-            if !team.sleep() {
-                return;
-            }
-            idle = 0;
-        }
-    }
-}
 
 /// A pool for the sim's parallel work.
 pub struct SimPool {
@@ -158,7 +46,7 @@ impl SimPool {
         let team = Arc::new(Team::default());
         let living = team.clone();
         pool.spawn_broadcast(move |ctx| reside(&living, ctx.index()));
-        while team.arrived.load(Ordering::Acquire) < threads {
+        while team.arrived() < threads {
             std::thread::yield_now();
         }
         Self {
@@ -175,23 +63,10 @@ impl SimPool {
     /// Run `f` on a thread of the pool, so that its rayon work runs here;
     /// the caller sleeps meanwhile. Inline on a thread of the pool.
     pub fn install<R: Send>(&self, f: impl FnOnce() -> R + Send) -> R {
-        /// The pool's use by one call, also when it panics.
-        struct User<'a>(&'a Team);
-        impl Drop for User<'_> {
-            fn drop(&mut self) {
-                self.0.users.fetch_sub(1, Ordering::Release);
-            }
-        }
         if self.pool.current_thread_index().is_some() {
             return f();
         }
-        {
-            // Under the lock, so that a thread about to sleep sees it.
-            let _over = lock(&self.team.over);
-            self.team.users.fetch_add(1, Ordering::Release);
-            self.team.wake.notify_all();
-        }
-        let _user = User(&self.team);
+        let _user = self.team.enter();
         self.pool.install(f)
     }
 
@@ -213,8 +88,7 @@ impl SimPool {
 /// The threads leave on their own.
 impl Drop for SimPool {
     fn drop(&mut self) {
-        *lock(&self.team.over) = true;
-        self.team.wake.notify_all();
+        self.team.end();
     }
 }
 
@@ -235,19 +109,7 @@ impl Lead<'_> {
     /// most a few times, while this one runs `own`. Returns when all that
     /// joined are done.
     pub fn beside<R>(&self, helpers: usize, work: Work, own: impl FnOnce() -> R) -> R {
-        /// Waits for the helpers on a panic too: they use what `own` borrows.
-        struct Close<'a>(&'a Team);
-        impl Drop for Close<'_> {
-            fn drop(&mut self) {
-                self.0.close();
-            }
-        }
-        if helpers == 0 {
-            return own();
-        }
-        self.pool.team.post(work, helpers);
-        let _close = Close(&self.pool.team);
-        own()
+        self.pool.team.beside(helpers, work, own)
     }
 }
 
@@ -255,6 +117,7 @@ impl Lead<'_> {
 mod tests {
     use super::*;
     use rayon::prelude::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Leads from several threads, with rayon work inside the team's, beside
     /// installs: every wait ends and no thread joins twice at a time.

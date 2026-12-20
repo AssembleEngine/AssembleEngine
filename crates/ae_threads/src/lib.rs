@@ -4,10 +4,12 @@
 //! Nothing here reaches a result of the sim: how many threads run and where
 //! they run changes only how long a tick takes.
 
+mod env;
 pub mod load;
 mod place;
 mod pools;
 mod sim_pool;
+mod team;
 mod topology;
 
 pub use place::{Role, configure, place};
