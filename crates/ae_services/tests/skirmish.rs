@@ -308,20 +308,53 @@ impl Game {
         }
     }
 
-    /// With every unit leaving `wreck` for `lasts_ms` where it dies.
-    /// They are in units' way `radius` body radii wide (0: not), with a quarter of the unit's
-    /// health.
-    fn with_wrecks(mut self, wreck: &str, lasts_ms: u32, radius: f32) -> Result<Self> {
+    /// With props of `kind` of this health a square metre.
+    fn softer(mut self, kind: &str, health: f32) -> Result<Self> {
+        let mut props: serde_json::Value = serde_json::from_slice(&self.vfs.read("data/props.json")?)?;
+        props["kinds"][kind]["health"] = serde_json::json!(health);
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("skirmish/softer");
+        std::fs::create_dir_all(dir.join("data"))?;
+        std::fs::write(dir.join("data/props.json"), serde_json::to_vec(&props)?)?;
+        self.vfs.mount_dir(dir)?;
+        // (The guest reads the data files the catalogue came with.)
+        self.catalog = Arc::new(Catalog::load(&self.vfs, "defs", &shared()?.schema)?);
+        Ok(self)
+    }
+
+    /// With every unit leaving `wreck` for `lasts_ms` where it dies, and nothing
+    /// after it. They are in units' way `radius` body radii wide (0: not), with the
+    /// health the content gives that wreck.
+    fn with_wrecks(self, wreck: &str, lasts_ms: u32, radius: f32) -> Result<Self> {
+        let mut wrecks: serde_json::Value = serde_json::from_slice(&self.vfs.read("data/wrecks.json")?)?;
+        let health = wrecks["wrecks"][wreck]["health"].clone();
+        wrecks["wrecks"] = serde_json::json!({ wreck: {
+            "health": health, "lasts_ms": lasts_ms, "radius": radius.max(1.0), "height": 0.5, "way": radius > 0.0,
+        }});
+        self.leaving(Some((wreck, wrecks)))
+    }
+
+    /// With every unit and building leaving the wreck named, of these
+    /// `data/wrecks.json`; `None`: leaving nothing.
+    fn leaving(mut self, wreck: Option<(&str, serde_json::Value)>) -> Result<Self> {
         let mut defs: serde_json::Value = serde_json::from_slice(&self.vfs.read("defs/units.json")?)?;
-        defs["defs"]["unit"]["components"]["Remains"] = serde_json::json!({
-            "wreck": wreck, "lasts_ms": lasts_ms, "strength": 0.25, "radius": radius,
-        });
+        for def in defs["defs"].as_object_mut().expect("defs").values_mut() {
+            let components = def["components"].as_object_mut().expect("components");
+            if components.remove("Remains").is_some()
+                && let Some((name, _)) = &wreck
+            {
+                components.insert("Remains".into(), serde_json::json!({ "wreck": name }));
+            }
+        }
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join("skirmish")
             .join(format!("wrecks-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir_all(dir.join("defs"))?;
+        std::fs::create_dir_all(dir.join("data"))?;
         std::fs::write(dir.join("defs/units.json"), serde_json::to_vec(&defs)?)?;
+        if let Some((_, wrecks)) = &wreck {
+            std::fs::write(dir.join("data/wrecks.json"), serde_json::to_vec(wrecks)?)?;
+        }
         self.vfs.mount_dir(dir)?;
         self.catalog = Arc::new(Catalog::load(&self.vfs, "defs", &shared()?.schema)?);
         Ok(self)
@@ -928,6 +961,16 @@ fn the_bot_match_is_the_same_at_one_worker() -> Result<()> {
         }
         rt.tick_with(&mut world, 1, &bundle)?;
         if let Some((winner, at)) = match_over(&rt, &world)? {
+            // The loser's factories left their ruins.
+            let ruins = [
+                name_id("station"),
+                name_id("altar"),
+                name_id("station_heap"),
+                name_id("altar_heap"),
+            ];
+            let left = rt.rows(&world, "Wreck")?;
+            let left = left.iter().filter(|w| ruins.contains(&decode::<Wreck>(&w.1).model));
+            ensure!(left.count() > 0, "a factory's wreck");
             let digest = rt.digest(&world)?;
             return at_the_golden(winner, at, digest.total, &digest.parts);
         }
@@ -967,7 +1010,7 @@ fn at_the_golden(winner: u32, at: u64, d: u128, parts: &Parts) -> Result<()> {
         parts_table(parts)
     );
     ensure!(
-        (winner, at, d) == (1, 28364, 0xbd41_ef99_bf9a_d3c6_5754_4cc0_7c6b_0e79),
+        (winner, at, d) == (1, 31071, 0x04c8_52de_aaec_ce0a_487a_653b_d756_9a15),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     Ok(())
@@ -978,58 +1021,58 @@ type Parts = Vec<(String, u128, u64)>;
 
 /// The golden bot match's digest parts, in digest order.
 const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
-    ("Stance", 0xeaf56cebcef2f0b3d8b6bb6d3ff4f67a, 120),
-    ("Arms", 0xa84059956adaeb72c1dabd553645f632, 120),
-    ("Fx", 0x777fea00d1b9fd9d75d1d9d928fec81e, 2),
-    ("BoneId", 0xf04dcd37602f3c22f0417e3128b0bff9, 13),
-    ("NavAgent", 0xabeb70a5fa239f36b1c59f393bd8a0f8, 120),
-    ("Attacked", 0x99e1d0f26e87092a982a8077a4268e6d, 121),
-    ("NavMode", 0x3afde872278d8a27ac2687e192a65bcd, 120),
-    ("Team", 0x9abb1e67df46364055f3ca0916748ce5, 121),
-    ("BoneAnim", 0x4807c010de97024fb72f447562831a35, 13),
-    ("Orientation", 0x1c92624266db77d37bdd638a7c02ab6e, 120),
-    ("Look", 0x73d965308a8ebcb179ffd99e3ae091bd, 121),
-    ("Seek", 0xb237ec8061983be310a48fb54d455b09, 120),
-    ("Volume", 0x0476a8f1edc7e329c2d0b1e473491862, 121),
-    ("Weapons", 0xbe0f565a185865f1bb92629358aeba8d, 120),
-    ("ShotLook", 0x77d4aed82f37f860f42bb240a4ce37f7, 19),
-    ("Cover", 0x00000000000000000000000000000000, 0),
-    ("Obstacle", 0x00000000000000000000000000000000, 0),
-    ("Shot", 0x609e541cd1b6b23c7a5ca2d496ea366c, 19),
+    ("Stance", 0xe7cb54d40f161da1a109c49515957674, 115),
+    ("Arms", 0x481a4ae76279accc16dd249a57c4bbf7, 115),
+    ("Fx", 0x3e0d0d87c6a3588242e5b3266d5e61c5, 2),
+    ("BoneId", 0xd36c68eeef1c15e0ea9d604a302fb2bd, 3),
+    ("NavAgent", 0x86226be7aa99fc26014a771e5f2c5a4e, 115),
+    ("Attacked", 0xac7ebb588a61722b6ca5175204b9e2b8, 116),
+    ("NavMode", 0xea00ed13ca991cf418b1997ff956369d, 115),
+    ("Team", 0x2436a3d37dbaccc91d6aeb4a7406adb9, 116),
+    ("BoneAnim", 0x2c0c9718885c17a7f41299dbccf57586, 3),
+    ("Orientation", 0xbfb4e6909ebf139d03c8e6a532e743b7, 115),
+    ("Look", 0x6f7b887be1afa569ee6bf30a78f922bf, 116),
+    ("Seek", 0x92a04e7076ed4d07ada24b29c03cd800, 115),
+    ("Volume", 0xbd8c2aa23da593ddf585d0d263772733, 116),
+    ("Weapons", 0x531cf119e950e13141eee3f33880a943, 115),
+    ("ShotLook", 0xdfb7aca7e72d7bdbf6d6d65e2f7e157c, 8),
+    ("Cover", 0x8665be65ce44b6e2b1a1807b41bb6135, 1),
+    ("Obstacle", 0x4d138dd60af84cb8fc7dff4c842bb59a, 20),
+    ("Shot", 0x8fe6718c90cd66e2ce54765b488bba23, 8),
     ("Felled", 0x00000000000000000000000000000000, 0),
-    ("Upright", 0x6fc9f85b4ccbb2e0674197db3324a814, 120),
-    ("Script", 0x18a0c7ab31acd276ec0aa7cc1ccdadca, 120),
-    ("Wreck", 0x00000000000000000000000000000000, 0),
-    ("Ground", 0x3c4459d60af515107cca0290e0dfb7f0, 121),
+    ("Upright", 0xe1964ad473d6252b0a3863a4c860e1e0, 115),
+    ("Script", 0x2f401229be4fb647c9b4521c8abcccb3, 115),
+    ("Wreck", 0xa40f2877170af94d07147d9e2bd36603, 24),
+    ("Ground", 0x86840a5a5c005066027c4dcc45fc9864, 140),
     ("Beam", 0x00000000000000000000000000000000, 0),
     ("Stand", 0x00000000000000000000000000000000, 0),
     ("Prop", 0x00000000000000000000000000000000, 0),
-    ("Callins", 0x9013f3eb4322135e7b238b199751fabd, 121),
-    ("Death", 0xf78c13c3441c80372399d1ad703134bb, 121),
-    ("Health", 0x5958a835f5b4d30a9d4459e9f8efb8f9, 121),
+    ("Callins", 0x6686112d1380e41c9650d346b0d0d2ac, 116),
+    ("Death", 0xa0c3125c29271ca36b16aa3939d21fa7, 116),
+    ("Health", 0x52a6a171eeb8bd7050433de02dc6cc3e, 140),
     ("BeamLine", 0x00000000000000000000000000000000, 0),
-    ("Position", 0x88df56be301e3bfac1a14f71d34679be, 121),
-    ("Remains", 0x00000000000000000000000000000000, 0),
+    ("Position", 0x04240fd40354a9973f0fc753a795057f, 140),
+    ("Remains", 0x05685e91ca67a8c33a6467aa5659d4d8, 116),
     ("Goal", 0x00000000000000000000000000000000, 0),
-    ("Queue", 0x6a6d74ca76b652d400e6764e0fa01521, 120),
-    ("Factory", 0xa10e2945b2cfce92767c48af1354b474, 1),
-    ("Sensor", 0xcdf2a1e0a65b1bb54c7631a9f866320a, 121),
-    ("Expires", 0xe2a8d7bb3ed6bcd89c4085b4f92b25b5, 2),
-    ("Layers", 0x63fee5a50901536432ece46fc39646fa, 120),
-    ("Def", 0xb0cbb98e541dd1f8a009eacd13279cfa, 121),
-    ("Engage", 0x8d45959bd23da91148e7e31402da85a8, 120),
-    ("Dying", 0x7bd78ddf3522177f3d39441d3edd7513, 3),
-    ("Loadout", 0x3907fe990acdc7fedd77c3ac657e6134, 120),
-    ("Armor", 0x519a5d8cff4a2a76ce53a493a4faefdd, 121),
-    ("Body", 0x65354d1f5f5d09ff1256f60f49af8414, 121),
-    ("ShotMotion", 0x2e585c34cdd30dfe82af4b3f1110410e, 19),
-    ("Visibility", 0xb994d4abf312da6d750af53187c77256, 1),
-    ("Match", 0x5cc127b32519e0d0adfa54e6f31e9e11, 1),
-    ("(hierarchy)", 0x7aaf51bc0103eba58ecd1608e1f8d404, 13),
-    ("(events)", 0x5ff24b28211f449937015634e96f0891, 1),
-    ("(host catalog_spawn)", 0x2cf1e9d1301c1ccee650ef552092fe41, 5),
-    ("(host ground)", 0xf999bb4f8155ceebcd105d0121a421fc, 6),
-    ("(host nav)", 0x42da7470defcf015fc172e179dc4fa78, 8),
+    ("Queue", 0x4d370b7bb867bcd8b6d9bd362f3ebb17, 115),
+    ("Factory", 0xaa99fe4ebe4ad7843d47f354fe5ccae7, 1),
+    ("Sensor", 0x552ee96d4138df107443d5cadbcd9617, 116),
+    ("Expires", 0x4d6ee334762ceda97e4f628bbc3efb56, 25),
+    ("Layers", 0x8c2373dbd0ebfcf1bacb9ae5b0472c4e, 115),
+    ("Def", 0x9389d9fcfbb5bcbcc54e3ec7bce58bde, 116),
+    ("Engage", 0x8f4dd4b47466fcdbc26c39679ad4da29, 115),
+    ("Dying", 0x70ca9df1110bd6cdc29b0b2561658721, 2),
+    ("Loadout", 0x7f68bf16db3ffe39ceffe870d831e5da, 115),
+    ("Armor", 0x3ec84aa94f55f288cee939cea43550e8, 116),
+    ("Body", 0xe4ff4cf824ad063c63cca4ab5f7f11cb, 116),
+    ("ShotMotion", 0x55396e088c63a7958fe6d7d3ec7d6b56, 8),
+    ("Visibility", 0x2210f42ef4ecf91603735da458f6ed68, 1),
+    ("Match", 0x9e667b85b56784cd4a414a9800c53638, 1),
+    ("(hierarchy)", 0xe343e10c9a80281150e0304263034734, 3),
+    ("(events)", 0x90636a84243b1c11e081af396683ff9a, 1),
+    ("(host catalog_spawn)", 0xa55fca603c4c6ee9f7c55e76733cd113, 5),
+    ("(host ground)", 0x518f72860d720d066891a1b1b5055254, 6),
+    ("(host nav)", 0xc46092bb6177c35f7ade7c1fc9f10e71, 8),
 ];
 
 /// One line for each part of `parts` that differs from `pinned`, by
@@ -2006,6 +2049,8 @@ fn a_dead_unit_gives_way_to_its_wreck() -> Result<()> {
         let mut game = Game::of_rays()?;
         if wrecks {
             game = game.with_wrecks("leela", (LASTS * 1000.0) as u32, 0.0)?;
+        } else {
+            game = game.leaving(None)?;
         }
         game.workers = workers;
         fight(game, Spot::Level(0.0, 0.0), &who, true, 900)
@@ -2346,6 +2391,80 @@ fn blasts_fell_props_and_rocks_sink_with_their_ground() -> Result<()> {
     ensure!(big[0][1] > 0.5, "under the boulder: {big:?}");
     ensure!(big[1][1] > 0.5, "beside it: {big:?}");
     ensure!(small[0][1] > 0.5, "where the small one was: {small:?}");
+    Ok(())
+}
+
+/// Shells destroy big things by degrees: a heavy unit leaves its wreck, the wreck
+/// a heap in the same place, which then goes; a large boulder breaks, and what
+/// is left of it, not as strong, is felled in its turn. A small one is gone
+/// at once.
+#[test]
+fn big_things_are_destroyed_by_degrees() -> Result<()> {
+    let who = [
+        Fighter::new("big_fox_gun", 0, (-80.0, 0.0)).rooted(),
+        Fighter::new("big_fox_gun", 1, (60.0, 0.0)).passive().rooted(),
+        Fighter::new("gunner_gun", 1, (78.0, 7.0)).passive().rooted(),
+        Fighter::new("gunner_gun", 1, (78.0, -7.0)).passive().rooted(),
+        Fighter::new("fox_gun", 1, (71.0, 10.0)).passive().rooted(),
+        Fighter::new("fox_gun", 1, (71.0, -10.0)).passive().rooted(),
+    ];
+    let run = |workers: usize| -> Result<Fight> {
+        let game = Game::with_weapons("by_degrees", |w| {
+            shells(w);
+            let gun = &mut w["weapons"]["big_fox_gun"];
+            gun["damage"] = serde_json::json!(60);
+            gun["reload"] = serde_json::json!(0.4);
+            gun["explosion"]["radius"] = serde_json::json!(16.0);
+            gun["explosion"]["crater"] = serde_json::Value::Null;
+        })?;
+        let game = game.softer("boulder_b", 34.0)?; // (Just more than a heavy unit crushes.)
+        let rocks = [
+            Rock("boulder_b", (74.0, 0.0), 0.0, 3.5),
+            Rock("boulder_b", (54.0, 7.0), 0.0, 2.0),
+        ];
+        let game = Game {
+            workers,
+            ..game.with_rocks(&rocks)
+        };
+        fight(game, Spot::Level(0.0, 0.0), &who, false, 3000)
+    };
+    let f = run(1)?;
+    // What each wreck was, in turn, and that it stayed where it was.
+    let mut was: BTreeMap<u64, (Vec<u64>, [f32; 2])> = BTreeMap::new();
+    for (&e, (w, at)) in f.wrecks.iter().flatten() {
+        let (models, place) = was.entry(e).or_insert((Vec::new(), *at));
+        if models.last() != Some(&w.model) {
+            models.push(w.model);
+        }
+        ensure!(place == at, "a wreck moved");
+    }
+    let degrees = [name_id("orc"), name_id("orc_heap")];
+    println!(
+        "{} wrecks, {:?}",
+        was.len(),
+        was.values().map(|w| w.0.len()).collect::<Vec<_>>()
+    );
+    ensure!(was.len() >= 2, "{} wrecks", was.len());
+    ensure!(
+        (was.values()).all(|(m, _)| m.len() == 1 || m[..] == degrees) && was.values().any(|(m, _)| m.len() == 2),
+        "a wreck, then a heap: {was:?}"
+    );
+    // The boulder's health falls, starts anew at 0.4 of what it was, and ends.
+    let health = |k: usize| f.rocks.iter().map(move |r| r[k]).collect::<Vec<_>>();
+    let ups = |h: &[u32]| h.windows(2).filter(|w| w[1] > w[0]).map(|w| w[1]).collect::<Vec<_>>();
+    let (big, small) = (health(0), health(1));
+    println!("the boulder: {} then {:?}, at last {:?}", big[0], ups(&big), big.last());
+    ensure!(
+        ups(&big) == [big[0] * 2 / 5] && big.last() == Some(&0),
+        "{:?}",
+        ups(&big)
+    );
+    ensure!(ups(&small).is_empty() && small.last() == Some(&0), "{:?}", ups(&small));
+    let again = run(4)?;
+    ensure!(
+        again.wrecks == f.wrecks && again.rocks == f.rocks,
+        "the same on 4 workers"
+    );
     Ok(())
 }
 
@@ -4875,7 +4994,8 @@ fn muzzle_off(
 #[test]
 fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
     let _turn = turn();
-    let game = Game::new()?;
+    // The fallen lie there, as they leave no wreck.
+    let game = Game::new()?.leaving(None)?;
     let mut rigs: BTreeMap<u64, Rig> = BTreeMap::new();
     let param = MANY_SIDE << 24 | MANY << 40 | CIRCLING << 56;
     // At one worker count: that the count changes nothing is the golden bot

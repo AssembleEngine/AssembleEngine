@@ -1414,8 +1414,9 @@ const WRECK_ROWS: u32 = 2048;
 
 /// What stands still, as classes after the units': a class and a model for
 /// each kind of the map's props, then for each of its decor; then, by name,
-/// one for what is left of a prop of each of those kinds
-/// (`models/props/wrecks/<kind>`), where the content has it, and for each
+/// those for what is left of a prop of each of those kinds
+/// (`models/props/wrecks/<kind>`, and `<kind>_broken` for a large rock's first
+/// end), where the content has them, and for each
 /// wreck of a unit (`models/wrecks/<name>`, which `Wreck::model` names).
 fn add_still(
     s: &sim::SimOptions,
@@ -1430,7 +1431,9 @@ fn add_still(
     let extent = s.map_cells as f32 * ae_nav::service::NavConfig::default().cell_size;
     let mut still = Vec::new();
     let mut add = |file: String, as_: Still| -> Result<()> {
-        let model = ae_model::Model::from_bytes(&vfs.read(&file)?).with_context(|| file.clone())?;
+        let mut model = ae_model::Model::from_bytes(&vfs.read(&file)?).with_context(|| file.clone())?;
+        // A wreck's textures are those of the model it was.
+        (model.fetch_textures(|f| vfs.read(f))).with_context(|| file.clone())?;
         models.resize(classes.len(), None);
         classes.push(UnitClass {
             color: [1.0; 3],
@@ -1454,10 +1457,12 @@ fn add_still(
         }
         for (kind, rows) in props.kinds.iter().zip(props.counts()) {
             add(file(kind), rows.into())?;
-            let name = ae_abi::name_id(kind);
-            let wreck = format!("models/props/wrecks/{kind}.aemodel");
-            if list == PROPS_JSON && vfs.exists(&wreck) {
-                wrecks.push((wreck, Still { rows, name }));
+            for left in [kind.clone(), format!("{kind}_broken")] {
+                let wreck = format!("models/props/wrecks/{left}.aemodel");
+                if list == PROPS_JSON && vfs.exists(&wreck) {
+                    let name = ae_abi::name_id(&left);
+                    wrecks.push((wreck, Still { rows, name }));
+                }
             }
         }
     }

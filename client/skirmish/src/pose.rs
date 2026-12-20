@@ -35,7 +35,7 @@
 // motion.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
-pub const MAX_CLASSES: usize = 64;
+pub const MAX_CLASSES: usize = 128;
 /// A class without a model in the clip table.
 pub const NO_MODEL: u32 = u32::MAX;
 /// Words of a key.

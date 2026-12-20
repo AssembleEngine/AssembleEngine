@@ -9,6 +9,7 @@ use crate::{
     ACQUIRE, Armor, BEAM_FELT, BEAM_SHOWN, Death, HOLD_WITHIN, Health, LEASH, PATIENCE, beam_shows, data, effect,
     explode, names,
 };
+use ae_sdk::Entity;
 use ae_sdk::aim::Orientation;
 use ae_sdk::anim::Layers;
 use ae_sdk::fx;
@@ -16,7 +17,6 @@ use ae_sdk::life::{self, Dying};
 use ae_sdk::nav::{Body, Position, Team};
 use ae_sdk::script::{Callins, Script, callin};
 use ae_sdk::weapons::{Arms, Attacked, Ctx, Engage, Hit, UnitHooks, collide, medium, tick_share};
-use ae_sdk::{Entity, despawn};
 
 /// The hooks of the row's kind (one for now).
 pub fn hooks() -> &'static dyn UnitHooks {
@@ -53,7 +53,7 @@ impl UnitHooks for Standard {
     /// (allyteam, amount, weapon, owner) shows its weapon's impact, and the
     /// first such from an enemy that lives (a shell may land after its
     /// shooter died) is recorded ([`Attacked`]). A building at
-    /// 0 health explodes (its [`Death`] weapon) and is despawned. A unit
+    /// 0 health explodes (its [`Death`] weapon), and `demolish` despawns it. A unit
     /// (with a script) that is not dying shows the impact at its chest and
     /// gets `HIT`; at 0 health it is killed (`life::kill`: its death script
     /// runs). A dying unit only loses health. A beam's hit
@@ -115,7 +115,6 @@ impl UnitHooks for Standard {
                 let (p, b) = (run.read::<Position>()[i], run.read::<Body>()[i]);
                 let death = run.get_of::<Death>(e).map(|d| d.weapon);
                 explode(e, death, tick, [p.x, 1.0, p.y], b.radius, 0);
-                despawn(e);
             }
             return;
         }

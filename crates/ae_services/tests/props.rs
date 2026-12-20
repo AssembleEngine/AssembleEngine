@@ -38,6 +38,25 @@ fn game(workers: usize) -> Result<(Runtime, Props, NavPlugin)> {
     game_of(vfs, workers)
 }
 
+/// The content with nothing left of the dead, for a battle that is about the
+/// props.
+fn no_wrecks() -> Result<ae_vfs::Vfs> {
+    let mut vfs = ae_vfs::Vfs::new();
+    vfs.mount_dir(games().join("content"))?;
+    let mut defs: serde_json::Value = serde_json::from_slice(&vfs.read("defs/units.json")?)?;
+    for def in defs["defs"].as_object_mut().context("defs")?.values_mut() {
+        def["components"]
+            .as_object_mut()
+            .context("components")?
+            .remove("Remains");
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("props-no-wrecks");
+    std::fs::create_dir_all(dir.join("defs"))?;
+    std::fs::write(dir.join("defs/units.json"), serde_json::to_vec(&defs)?)?;
+    vfs.mount_dir(dir)?;
+    Ok(vfs)
+}
+
 /// The game of this content on the Mesas.
 fn game_of(mut vfs: ae_vfs::Vfs, workers: usize) -> Result<(Runtime, Props, NavPlugin)> {
     vfs.mount_dir(games().join("maps/mesas"))?;
@@ -366,7 +385,7 @@ const MEET: [f32; 2] = [4975.0, 3880.0];
 fn a_battle_wears_the_props_down() -> Result<()> {
     let mut digests = Vec::new();
     for workers in [4, 1] {
-        let (mut rt, props, _) = game(workers)?;
+        let (mut rt, props, _) = game_of(no_wrecks()?, workers)?;
         let mut world = rt.world_for(PARAM, workers)?;
         let stream = name_id("UnitCommand");
         let mut sent: Vec<u64> = Vec::new();
@@ -387,7 +406,12 @@ fn a_battle_wears_the_props_down() -> Result<()> {
                 continue;
             }
             let health: BTreeMap<u64, [u32; 2]> = rows(&rt, &world, "Health")?;
+            // (A dying unit is as strong as its wreck will be.)
+            let dying: BTreeMap<u64, Vec<u8>> = rt.rows(&world, "Dying")?.into_iter().collect();
             for (e, o) in rows::<Obstacle>(&rt, &world, "Obstacle")? {
+                if dying.contains_key(&e) {
+                    continue;
+                }
                 ensure!(health[&e][0] == o.strength && o.strength > 0, "{e:#x}: {o:?}");
             }
         }
@@ -431,11 +455,16 @@ fn a_saved_battle_among_props_goes_on_the_same() -> Result<()> {
         let mut vfs = ae_vfs::Vfs::new();
         vfs.mount_dir(games().join("content"))?;
         let mut defs: serde_json::Value = serde_json::from_slice(&vfs.read("defs/units.json")?)?;
-        defs["defs"]["unit"]["components"]["Remains"] = serde_json::json!({
-            "wreck": "mike", "lasts_ms": 20_000, "strength": 1.0, "radius": 1.0,
-        });
+        for def in ["fox", "alien"] {
+            defs["defs"][def]["components"]["Remains"] = serde_json::json!({ "wreck": "mike" });
+        }
+        // Stronger than a scout crushes, and gone soon.
+        let mut wrecks: serde_json::Value = serde_json::from_slice(&vfs.read("data/wrecks.json")?)?;
+        wrecks["wrecks"]["mike"]["lasts_ms"] = serde_json::json!(20_000);
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("props-wrecks");
         std::fs::create_dir_all(dir.join("defs"))?;
+        std::fs::create_dir_all(dir.join("data"))?;
+        std::fs::write(dir.join("data/wrecks.json"), serde_json::to_vec(&wrecks)?)?;
         std::fs::write(dir.join("defs/units.json"), serde_json::to_vec(&defs)?)?;
         vfs.mount_dir(dir)?;
         Ok(vfs)
@@ -513,6 +542,8 @@ fn frame_rows(view: &View<'_>, world: &RenderWorld, component: &str) -> Result<B
 struct Felled {
     tick: u64,
     dir: [f32; 2],
+    /// 1: broken, still in the way; 2: gone.
+    degree: [u32; 2],
 }
 
 /// Where allyteam 0's units go: through the thickest groves and rocks within
@@ -561,15 +592,17 @@ fn units_fell_what_they_can_and_go_round_the_rest() -> Result<()> {
                 continue;
             }
             let felled: BTreeMap<u64, Felled> = rows(&rt, &world, "Felled")?;
+            let gone: BTreeMap<u64, Felled> = felled
+                .iter()
+                .filter(|f| f.1.degree[0] == 2)
+                .map(|(&e, &f)| (e, f))
+                .collect();
             let obstacles: BTreeMap<u64, Obstacle> = rows(&rt, &world, "Obstacle")?;
             ensure!(
-                felled.len() + obstacles.len() == props.props.len(),
+                gone.len() + obstacles.len() == props.props.len(),
                 "a prop is one or the other"
             );
-            ensure!(
-                felled.keys().all(|e| !obstacles.contains_key(e)),
-                "felled and in the way"
-            );
+            ensure!(gone.keys().all(|e| !obstacles.contains_key(e)), "felled and in the way");
             let places: BTreeMap<u64, Position> = rows(&rt, &world, "Position")?;
             let agents: BTreeMap<u64, [u32; 2]> = rows(&rt, &world, "NavAgent")?;
             let bodies: BTreeMap<u64, [f32; 3]> = rows(&rt, &world, "Body")?;

@@ -11,7 +11,8 @@
 //!
 //! What is left of a prop that was destroyed is its **wreck**, a model of its
 //! own in the prop's row (`models/props/wrecks/<kind>`; a kind without one goes
-//! into the ground). It is in nobody's way and stays. The wreck of a unit
+//! into the ground). It is in nobody's way and stays. A large rock is in
+//! chunks first, which stand as it did (`<kind>_broken`). The wreck of a unit
 //! (`models/wrecks/<name>`) is an entity of the sim, a [`Wreck`], which takes
 //! one of the rows kept for them while it is in sight ([`Wrecks`]).
 //!
@@ -24,7 +25,7 @@
 
 use ae_render_sdk::scene::Env;
 use ae_sdk::abi::name_id;
-use ae_skirmish_components::Wreck;
+use ae_skirmish_components::{BROKEN, RUBBLE, Wreck};
 use std::collections::BTreeMap;
 
 pub const PROPS: &str = "props.json";
@@ -68,8 +69,9 @@ pub struct Props {
     pub flat: u64,
     /// The props' classes that fall over, a bit each: the trees.
     tall: u64,
-    /// By a prop's class, the one its wreck is drawn as.
-    broken: BTreeMap<u32, u32>,
+    /// By a prop's class and how far gone it is (`Felled::degree`), the one
+    /// what is left of it is drawn as.
+    left: BTreeMap<(u32, u32), u32>,
     /// The class of a unit's wreck, by its model's name.
     wrecks: BTreeMap<u64, u32>,
 }
@@ -134,12 +136,17 @@ impl Props {
     /// props': as many as the engine draws of one.
     fn name(&mut self, kinds: &[String], first: u32, named: &[(u32, u32, u64)]) {
         self.props = self.rows.len() as u32;
-        let kinds: BTreeMap<u64, u32> = kinds.iter().map(|k| name_id(k)).zip(first..).collect();
+        let kinds: BTreeMap<u64, (u32, u32)> = (kinds.iter().zip(first..))
+            .flat_map(|(k, class)| {
+                let broken = name_id(&format!("{k}_broken"));
+                [(name_id(k), (class, RUBBLE)), (broken, (class, BROKEN))]
+            })
+            .collect();
         let mut rows = 0;
         for &(class, most, name) in named {
             match kinds.get(&name) {
-                Some(&kind) => {
-                    self.broken.insert(kind, class);
+                Some(&left) => {
+                    self.left.insert(left, class);
                 }
                 None => {
                     self.wrecks.insert(name, class);
@@ -186,12 +193,17 @@ impl Props {
     /// kind has one: a rock's lies as the rock did, a tree's the way the tree
     /// fell (its model lies along +x) and along the slope. Another goes into
     /// the ground, and is of no size once it is gone: nothing draws it then.
-    fn felled(&self, index: u32, age: u64, dir: [f32; 2]) -> [f32; 8] {
+    /// One that is only broken stands as it stood.
+    fn felled(&self, index: u32, age: u64, dir: [f32; 2], degree: u32) -> [f32; 8] {
         let mut row = self.rows[index as usize];
         let class = row[7] as u32;
+        if degree == BROKEN {
+            row[7] = self.left.get(&(class, BROKEN)).map_or(row[7], |&c| c as f32);
+            return row;
+        }
         let tall = self.tall >> (class & 63) & 1 != 0;
         let falls = if tall { TOPPLE } else { 0 };
-        if let Some(&wreck) = self.broken.get(&class).filter(|_| age >= falls) {
+        if let Some(&wreck) = self.left.get(&(class, RUBBLE)).filter(|_| age >= falls) {
             row[7] = wreck as f32;
             if tall {
                 // A turn about +y takes +x toward -z.
@@ -227,13 +239,14 @@ pub struct Fallen {
     observer: Option<u32>,
     /// The last frame's tick: an earlier one is of another match.
     tick: u64,
-    /// Those still going: the prop, the tick it was felled at and which way.
-    going: Vec<(u32, u64, [f32; 2])>,
-    /// A bit for each prop told of.
-    told: Vec<u64>,
-    /// Those told of, for rows made anew.
-    all: Vec<(u32, u64, [f32; 2])>,
+    /// Those still going, a prop each.
+    going: BTreeMap<u32, Fell>,
+    /// Those told of, as they were last.
+    all: BTreeMap<u32, Fell>,
 }
+
+/// How a prop was felled: the tick, which way and how far (`Felled::degree`).
+pub type Fell = (u64, [f32; 2], u32);
 
 impl Fallen {
     /// The frame of `tick` for `observer` names `felled`: the rows that are
@@ -244,31 +257,28 @@ impl Fallen {
         props: &Props,
         tick: u64,
         observer: u32,
-        felled: impl Iterator<Item = (u32, u64, [f32; 2])>,
+        felled: impl Iterator<Item = (u32, Fell)>,
         whole: bool,
         out: &mut Vec<(u32, [f32; 8])>,
     ) {
         if self.observer != Some(observer) || tick < self.tick {
             // What the last one knew stands again, until this one sees it.
-            out.extend(self.all.iter().map(|f| (f.0, props.rows[f.0 as usize])));
+            out.extend(self.all.keys().map(|&k| (k, props.rows[k as usize])));
             *self = Self {
                 observer: Some(observer),
                 ..Self::default()
             };
         }
         self.tick = tick;
-        self.told.resize(props.props.div_ceil(64) as usize, 0);
-        for f in felled.filter(|f| f.0 < props.props) {
-            let (word, bit) = (&mut self.told[f.0 as usize / 64], 1 << (f.0 % 64));
-            if *word & bit == 0 {
-                *word |= bit;
-                self.going.push(f);
-                self.all.push(f);
+        for (k, f) in felled.filter(|f| f.0 < props.props) {
+            if self.all.get(&k).is_none_or(|was| was.2 < f.2) {
+                self.all.insert(k, f);
+                self.going.insert(k, f);
             }
         }
-        let row = |f: &(u32, u64, [f32; 2])| (f.0, props.felled(f.0, tick.saturating_sub(f.1), f.2));
+        let row = |(&k, f): (&u32, &Fell)| (k, props.felled(k, tick.saturating_sub(f.0), f.1, f.2));
         out.extend(if whole { &self.all } else { &self.going }.iter().map(row));
-        self.going.retain(|f| tick.saturating_sub(f.1) < TOPPLE + SINK);
+        self.going.retain(|_, f| tick.saturating_sub(f.0) < TOPPLE + SINK);
     }
 }
 
@@ -344,15 +354,20 @@ pub fn wrecks() -> Vec<(u64, Wreck, [f32; 2])> {
 }
 
 /// The frame's felled props: each one's place in `props.json`, when it was
-/// felled and which way.
-pub fn felled() -> Vec<(u32, u64, [f32; 2])> {
+/// felled, which way and how far.
+pub fn felled() -> Vec<(u32, Fell)> {
     use ae_sdk::Component;
     use ae_skirmish_components::{Felled, Prop};
     let mut out = Vec::new();
     for chunk in ae_render_sdk::world::Query::new(&[Prop::ID, Felled::ID]).chunks() {
         // SAFETY: the columns hold these components (the sim's layouts).
         let (props, felled) = unsafe { (chunk.column::<Prop>(0), chunk.column::<Felled>(1)) };
-        out.extend(props.iter().zip(felled).map(|(p, f)| (p.index, f.tick, [f.dx, f.dy])));
+        out.extend(
+            props
+                .iter()
+                .zip(felled)
+                .map(|(p, f)| (p.index, (f.tick, [f.dx, f.dy], f.degree))),
+        );
     }
     out
 }
@@ -411,7 +426,7 @@ mod tests {
         let mut fallen = Fallen::default();
         let mut step = |tick: u64, observer: u32, felled: &[u32], whole: bool| {
             let mut out = Vec::new();
-            let felled = felled.iter().map(|&k| (k, 100, [0.0, 1.0]));
+            let felled = felled.iter().map(|&k| (k, (100, [0.0, 1.0], RUBBLE)));
             fallen.update(&props, tick, observer, felled, whole, &mut out);
             out
         };
@@ -448,21 +463,35 @@ mod tests {
             ..Props::default()
         };
         let engine = format!(
-            "7:1:{:x},8:1:{:x},9:40:{:x}",
+            "7:1:{:x},8:1:{:x},9:40:{:x},10:1:{:x}",
             name_id("rock"),
             name_id("tree_a"),
-            name_id("stan")
+            name_id("stan"),
+            name_id("rock_broken")
         );
         props.name(&names, 4, &named(&engine));
         assert_eq!((props.props, props.decor, props.rows.len()), (3, 43, 43));
         assert_eq!(props.wrecks, BTreeMap::from([(name_id("stan"), 9)]));
-        let rock = props.felled(0, 0, [0.0, 1.0]);
+        let rock = props.felled(0, 0, [0.0, 1.0], RUBBLE);
         assert_eq!(rock[..7], props.rows[0][..7]);
         assert_eq!(rock[7], 7.0);
-        assert_eq!(props.felled(0, 10_000, [0.0, 1.0]), rock);
-        let falling = props.felled(1, TOPPLE - 1, [0.6, 0.8]);
+        assert_eq!(props.felled(0, 10_000, [0.0, 1.0], RUBBLE), rock);
+        // Broken first, then rubble, each once told; a broken one whose model
+        // the content lacks stands whole.
+        let mut fallen = Fallen::default();
+        let mut told = |tick: u64, degree: u32| {
+            let mut out = Vec::new();
+            let felled = [(0, (tick, [0.0, 1.0], degree))];
+            fallen.update(&props, tick, 0, felled.into_iter(), false, &mut out);
+            out.iter().map(|(_, r)| r[7]).collect::<Vec<_>>()
+        };
+        assert_eq!(told(100, BROKEN), [10.0]);
+        assert!(told(200, BROKEN) == [10.0] && told(201, BROKEN).is_empty());
+        assert_eq!(told(300, RUBBLE), [7.0]);
+        assert_eq!(props.felled(2, 5, [1.0, 0.0], BROKEN), props.rows[2]);
+        let falling = props.felled(1, TOPPLE - 1, [0.6, 0.8], RUBBLE);
         assert!(falling[7] == 5.0 && falling[6] < -1.0);
-        let down = props.felled(1, TOPPLE, [0.6, 0.8]);
+        let down = props.felled(1, TOPPLE, [0.6, 0.8], RUBBLE);
         assert_eq!((down[2], down[3], down[6], down[7]), (5.0, 0.5, 1.0, 8.0));
         // Its +x turned about +y by the row's quaternion, as `rotate` does.
         let (s, c) = (down[4], down[5]);
@@ -472,7 +501,7 @@ mod tests {
             "lies along {x:?}"
         );
         // The log's kind has none: gone.
-        assert_eq!(props.felled(2, SINK, [1.0, 0.0])[2], 0.0);
+        assert_eq!(props.felled(2, SINK, [1.0, 0.0], RUBBLE)[2], 0.0);
     }
 
     /// A unit's wreck has a row of its own while it is in sight, goes into the

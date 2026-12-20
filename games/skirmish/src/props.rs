@@ -32,6 +32,11 @@
 //!          "cover": {"at": [-0.01, 0.33, 0.04], "half": [0.54, 0.38, 0.92], "turn": 96}}
 //! ```
 //!
+//! A large rock breaks before it is rubble: `"broken": {"above": 3.5, "health": 0.4,
+//! "height": 0.9}` is for those drawn at least `above` metres in radius. What
+//! is left of one at 0 health stands as it did, with these shares of its
+//! health and its height ([`Felled::degree`]), and is felled in its turn.
+//!
 //! `health` a square metre of the drawn radius squared, so that a rock twice
 //! as wide is four times as strong. The rest is where its model stands on the
 //! ground, in drawn radii (measured on the models, `ae_services`'
@@ -41,14 +46,13 @@
 //! y, z), its half axes and their turn. `effect` is shown where one is
 //! felled.
 
-use crate::{Felled, Health, Prop, Stand, WRECK_SMOKE, Wreck, data, effect};
+use crate::{BROKEN, Felled, Health, Prop, RUBBLE, Stand, data, effect};
 use ae_sdk::abi::name_id;
 use ae_sdk::aim::Orientation;
-use ae_sdk::expire::Expires;
 use ae_sdk::fx;
 use ae_sdk::nav::{Body, CELL_SIZE, Crushed, MapProp, Obstacle, Position, TerrainCrater, TerrainEdit};
 use ae_sdk::spatial::{Cover, HIT_GROUND, Ray, RayHit, VOLUME_ELLIPSOID, rays};
-use ae_sdk::weapons::{Explosion, Reach, collide, tick_share};
+use ae_sdk::weapons::{Explosion, Hit, Reach, collide, tick_share};
 use ae_sdk::{Entity, Run, Spawn, add, remove, system};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -79,15 +83,34 @@ struct KindFile {
     effect: String,
     height: f32,
     cover: Option<CoverFile>,
+    broken: Option<Broken>,
 }
 
+/// What of a thing stops shots: an ellipsoid, in the drawn radii.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct CoverFile {
-    at: [f32; 3],
-    half: [f32; 3],
+pub(crate) struct CoverFile {
+    pub at: [f32; 3],
+    pub half: [f32; 3],
     #[serde(default)]
-    turn: f32,
+    pub turn: f32,
+}
+
+impl CoverFile {
+    pub fn ok(&self) -> bool {
+        let all = self.at.iter().chain(&self.half).chain([&self.turn]);
+        self.half.iter().all(|&h| h > 0.0) && all.into_iter().all(|v| v.is_finite())
+    }
+}
+
+/// A large one's first end: the shares it keeps.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Broken {
+    /// For those of at least this radius, metres.
+    above: f32,
+    health: f32,
+    height: f32,
 }
 
 /// A kind of prop.
@@ -104,9 +127,10 @@ pub struct Kind {
     effect: u32,
     height: f32,
     cover: Option<CoverFile>,
+    broken: Option<Broken>,
 }
 
-fn rad(degrees: f32) -> f32 {
+pub(crate) fn rad(degrees: f32) -> f32 {
     let turns = degrees / 360.0;
     (turns - ae_sdk::math::floor(turns)) * core::f32::consts::TAU
 }
@@ -137,9 +161,14 @@ impl Kind {
 
     /// What of prop `p`, whose foot is at the height `foot` and whose
     /// `Position` is `at`, stops shots, as it is drawn: turned, then leaning
-    /// along the slope.
-    pub fn cover(&self, p: &Stand, foot: f32, at: Position) -> Option<Cover> {
-        let c = self.cover?;
+    /// along the slope. `degree` as [`Felled::degree`] (0: whole).
+    pub fn cover(&self, p: &Stand, foot: f32, at: Position, degree: u32) -> Option<Cover> {
+        let mut c = self.cover?;
+        match (degree, self.broken) {
+            (0, _) => {}
+            (BROKEN, Some(b)) => (c.at[1], c.half[1]) = (c.at[1] * b.height, c.half[1] * b.height),
+            _ => return None,
+        }
         let up = ae_sdk::math::sqrt((1.0 - p.nx * p.nx - p.nz * p.nz).max(0.0));
         // The shortest arc from +y to its up, after a turn about +y.
         let len = ae_sdk::math::sqrt(p.nz * p.nz + p.nx * p.nx + (1.0 + up) * (1.0 + up));
@@ -178,9 +207,14 @@ pub fn parse(file: &[u8], effect: impl Fn(&str) -> Option<u32>) -> Result<Vec<Ki
             ));
         }
         if let Some(c) = k.cover
-            && !(c.half.iter().all(|&h| h > 0.0) && c.at.iter().chain(&c.half).chain([&c.turn]).all(|v| v.is_finite()))
+            && !c.ok()
         {
             return Err(format!("{PROPS}: `{name}`: its cover {c:?}"));
+        }
+        if let Some(b) = &k.broken
+            && !(b.above >= 0.0 && b.health > 0.0 && b.health <= 1.0 && b.height > 0.0 && b.height <= 1.0)
+        {
+            return Err(format!("{PROPS}: `{name}`: broken {b:?}"));
         }
         let effect = effect(&k.effect).ok_or_else(|| format!("{PROPS}: `{name}`: no effect `{}`", k.effect))?;
         Ok(Kind {
@@ -193,6 +227,7 @@ pub fn parse(file: &[u8], effect: impl Fn(&str) -> Option<u32>) -> Result<Vec<Ki
             effect,
             height: k.height,
             cover: k.cover,
+            broken: k.broken,
         })
     });
     kinds.collect()
@@ -241,7 +276,7 @@ pub fn place_props(run: &Run) {
                 hp: obstacle.strength,
                 max: obstacle.strength,
             });
-        if let Some(cover) = kinds()[kind].cover(&stand, p.foot, position) {
+        if let Some(cover) = kinds()[kind].cover(&stand, p.foot, position, 0) {
             prop = prop.with(&cover);
         }
         prop.submit();
@@ -303,7 +338,7 @@ impl Changed {
     after(spatial),
     read(Position),
     write(Prop, Stand),
-    without(Felled),
+    get(Felled),
     reads_events(TerrainCrater, TerrainEdit)
 )]
 pub fn settle(run: &Run) {
@@ -353,36 +388,64 @@ pub fn settle(run: &Run) {
         (s.nx, s.nz) = (nx, nz);
         props[i].top += foot - props[i].foot;
         props[i].foot = foot;
-        if let Some(cover) = kinds()[props[i].kind as usize].cover(s, foot, positions[i]) {
+        let degree = run.get_of::<Felled>(ids[i]).map_or(0, |f| f.degree);
+        if let Some(cover) = kinds()[props[i].kind as usize].cover(s, foot, positions[i], degree) {
             add(ids[i], &cover);
         }
     }
 }
 
-/// Prop `e` is gone, pushed along `way` (nav x, y; as long as it likes).
-fn fell(tick: u64, e: Entity, prop: &Prop, p: &Position, o: &Obstacle, way: [f32; 2]) {
+/// Prop `e` has no strength left, pushed along `way` (nav x, y; as long as it
+/// likes): a large rock breaks, and everything else is gone. `max`: its full
+/// health.
+fn fell(run: &Run, e: Entity, max: u32, prop: &Prop, p: &Position, o: &Obstacle, way: [f32; 2]) {
+    let tick = run.tick();
     let len = ae_sdk::math::sqrt(way[0] * way[0] + way[1] * way[1]);
     let [dx, dy] = match len > 0.1 {
         true => way.map(|v| v / len),
         false => [1.0, 0.0],
     };
     let kind = &kinds()[prop.kind as usize];
-    remove::<Obstacle>(e);
-    remove::<Health>(e);
-    if kind.cover.is_some() {
-        remove::<Cover>(e);
+    let whole = run.get_of::<Felled>(e).is_none();
+    let stand = run.get_of::<Stand>(e).expect("a prop stands");
+    let broken = kind.broken.filter(|b| whole && stand.radius >= b.above);
+    if let Some(b) = broken {
+        let hp = ((max as f32 * b.health) as u32).max(1);
+        add(e, &Health { hp, max: hp });
+        add(e, &Obstacle { strength: hp, ..*o });
+        let top = prop.foot + (prop.top - prop.foot) * b.height;
+        add(e, &Prop { top, ..*prop });
+        if let Some(cover) = kind.cover(&stand, prop.foot, *p, BROKEN) {
+            add(e, &cover);
+        }
+    } else {
+        remove::<Obstacle>(e);
+        remove::<Health>(e);
+        if kind.cover.is_some() {
+            remove::<Cover>(e);
+        }
     }
-    add(e, &Felled { tick, dx, dy });
+    let degree = if broken.is_some() { BROKEN } else { RUBBLE };
+    let reserved = 0;
+    add(
+        e,
+        &Felled {
+            tick,
+            dx,
+            dy,
+            degree,
+            reserved,
+        },
+    );
     let seed = fx::seed(e, tick, kind.effect as u64, 0);
     // As large as it is drawn.
     let scale = o.radius / kind.radius;
     effect::spawn(tick, kind.effect, effect::At::new([p.x, 0.0, p.y], scale, seed));
 }
 
-/// The obstacles units went through this tick, felled: the way the unit
-/// went. A wreck is trodden into the ground, and one whose unit is still dying
-/// does not come (`leaves_wreck`).
-#[system(get(Prop, Position, Obstacle, Body, Wreck), reads_events(Crushed))]
+/// The props units went through this tick, felled: the way the unit went.
+/// (The wrecks are [`trodden`](crate::wrecks::trodden).)
+#[system(get(Prop, Position, Obstacle, Body, Felled, Stand, Health), reads_events(Crushed))]
 pub fn crush(run: &Run) {
     for c in run.events::<Crushed>() {
         let e = c.obstacle;
@@ -392,42 +455,55 @@ pub fn crush(run: &Run) {
             run.get_of::<Obstacle>(e),
         ) {
             let way = run.get_of::<Body>(c.by).map_or([0.0; 2], |b| [b.vx, b.vy]);
-            fell(run.tick(), e, &prop, &p, &o, way);
-            continue;
-        }
-        remove::<Obstacle>(e);
-        if let (Some(wreck), Some(p)) = (run.get_of::<Wreck>(e), run.get_of::<Position>(e)) {
-            let (tick, sinks) = (run.tick(), ae_sdk::ms_ticks(TRODDEN_MS));
-            let ends = wreck.ends.min(tick + sinks);
-            add(e, &Wreck { ends, sinks, ..wreck });
-            add(e, &Expires { at: ends });
-            let smoke = data::effect_id(WRECK_SMOKE);
-            let seed = fx::seed(e, tick, smoke as u64, 1);
-            let at = effect::At::new([p.x, 0.2 * wreck.radius, p.y], wreck.radius, seed);
-            effect::spawn(tick, smoke, at);
+            let max = run.get_of::<Health>(e).map_or(0, |h| h.max);
+            fell(run, e, max, &prop, &p, &o, way);
         }
     }
 }
 
-/// How long a wreck that a unit walks over takes to go into the ground.
-const TRODDEN_MS: u32 = 400;
-
-/// How far `point` is from a prop: from what stands in units' way, as high as
-/// the prop is.
-fn off(point: [f32; 3], prop: &Prop, p: &Position, o: &Obstacle) -> f32 {
+/// How far `point` is from what stands at `p` in units' way (`o`) from the
+/// height `foot` to `top`.
+pub(crate) fn off(point: [f32; 3], [foot, top]: [f32; 2], p: &Position, o: &Obstacle) -> f32 {
     let (x, y) = (point[0] - p.x, point[2] - p.y);
     let along = (x * o.dx + y * o.dy).clamp(-o.half, o.half);
     let (x, y) = (x - along * o.dx, y - along * o.dy);
     let side = (ae_sdk::math::sqrt(x * x + y * y) - o.radius).max(0.0);
-    let up = (prop.foot - point[1]).max(point[1] - prop.top).max(0.0);
+    let up = (foot - point[1]).max(point[1] - top).max(0.0);
     ae_sdk::math::sqrt(side * side + up * up)
 }
 
+/// What the `hits` on a thing that is nobody's take off its health, and where
+/// the hardest went off: those of weapons that collide with what is nobody's
+/// (`collide::NEUTRAL`) and that no custom code handles.
+pub(crate) fn damage(hits: &[Hit]) -> (u32, [f32; 3]) {
+    let mut total = 0u32;
+    let mut hardest = (0, [0.0; 3]);
+    for h in hits {
+        let x = &h.x;
+        if x.handled != 0 || x.flags & collide::NEUTRAL == 0 {
+            continue;
+        }
+        let amount = match x.beam {
+            0 => h.amount(),
+            n => tick_share(h.amount(), n, ae_sdk::tick_hz()),
+        };
+        total = total.saturating_add(amount);
+        if amount > hardest.0 {
+            hardest = (amount, x.point);
+        }
+    }
+    (total, hardest.1)
+}
+
 /// The tick's explosions off the props they reach: the shots that ended on
-/// one in full, the blasts by their falloff, of every weapon that collides
-/// with what is nobody's (`collide::NEUTRAL`). One with no health left is
+/// one in full, the blasts by their falloff ([`damage`]). One with no health left is
 /// felled, away from what hit it hardest.
-#[system(read(Prop, Position), write(Health, Obstacle), reads_events(Explosion))]
+#[system(
+    read(Prop, Position),
+    write(Health, Obstacle),
+    get(Felled, Stand),
+    reads_events(Explosion)
+)]
 pub fn on_hit_props(run: &Run) {
     let all = run.events::<Explosion>();
     if all.is_empty() {
@@ -440,23 +516,9 @@ pub fn on_hit_props(run: &Run) {
     for i in run.rows() {
         let (prop, p, o) = (&props[i], &positions[i], obstacles[i]);
         let centre = [p.x, prop.foot, p.y];
-        reach.hits_neutral(ids[i], centre, o.half + o.radius, |at| off(at, prop, p, &o), &mut hits);
-        let mut total = 0u32;
-        let mut hardest = (0, [0.0; 2]);
-        for h in &hits {
-            let x = &h.x;
-            if x.handled != 0 || x.flags & collide::NEUTRAL == 0 {
-                continue;
-            }
-            let amount = match x.beam {
-                0 => h.amount(),
-                n => tick_share(h.amount(), n, ae_sdk::tick_hz()),
-            };
-            total = total.saturating_add(amount);
-            if amount > hardest.0 {
-                hardest = (amount, [p.x - x.point[0], p.y - x.point[2]]);
-            }
-        }
+        let tall = [prop.foot, prop.top];
+        reach.hits_neutral(ids[i], centre, o.half + o.radius, |at| off(at, tall, p, &o), &mut hits);
+        let (total, from) = damage(&hits);
         if total == 0 {
             continue;
         }
@@ -464,7 +526,7 @@ pub fn on_hit_props(run: &Run) {
         healths[i].hp = hp;
         obstacles[i].strength = hp;
         if hp == 0 {
-            fell(run.tick(), ids[i], prop, p, &o, hardest.1);
+            fell(run, ids[i], healths[i].max, prop, p, &o, [p.x - from[0], p.y - from[2]]);
         }
     }
 }

@@ -54,6 +54,7 @@ use ae_model::{AlphaMode, Filter, Model, Sampler, TextureRef, Wrap, ktx};
 use anyhow::{Context as _, Result, ensure};
 use ash::vk;
 use glam::Mat4;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The material name whose base colour the unit's class colour
@@ -378,6 +379,9 @@ struct Textures<'a> {
     image_indices: Vec<u32>,
     /// (unique model, texture) → image.
     image_of: Vec<(usize, u32, usize)>,
+    /// KTX2 file → image: models with a texture in common (a wreck and the
+    /// model it was) share its image.
+    image_by: HashMap<Vec<u8>, usize>,
 }
 
 impl Textures<'_> {
@@ -395,6 +399,10 @@ impl Textures<'_> {
             Some(&(_, _, i)) => i,
             None => {
                 let bytes = model.textures.get(r.texture as usize).context("texture index")?;
+                if let Some(&i) = self.image_by.get(bytes) {
+                    self.image_of.push((m, r.texture, i));
+                    return self.sampled(i, r);
+                }
                 let tex = ktx::read(bytes).with_context(|| format!("texture {}", r.texture))?;
                 let compressed = tex.format.block().is_some_and(|(w, _)| w > 1);
                 ensure!(
@@ -429,9 +437,15 @@ impl Textures<'_> {
                 self.images.push(image);
                 self.image_indices.push(image_index);
                 self.image_of.push((m, r.texture, self.images.len() - 1));
+                self.image_by.insert(bytes.clone(), self.images.len() - 1);
                 self.images.len() - 1
             }
         };
+        self.sampled(image, r)
+    }
+
+    /// `image` as `r` samples it.
+    fn sampled(&mut self, image: usize, r: &TextureRef) -> Result<(u32, u32, u32, [[f32; 4]; 2])> {
         let sampler = self.sampler(&r.sampler)?;
         let t = r.transform.map_or([[1.0, 0.0], [0.0, 1.0], [0.0, 0.0]], |t| t.matrix());
         Ok((
@@ -538,6 +552,7 @@ impl ModelSet {
             images: Vec::new(),
             image_indices: Vec::new(),
             image_of: Vec::new(),
+            image_by: HashMap::new(),
         };
         match Self::build(gpu, models, most, max_classes, &mut tex) {
             Ok(set) => Ok(set),

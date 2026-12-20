@@ -22,4 +22,5 @@ zstd = "0.13"
 bevy_mikktspace = "1.0.0"
 basisu_c_sys = { version = "0.9.1", features = ["extra", "encoder"] }
 meshopt = "0.7.0"
+rayon.workspace = true
 serde_json.workspace = true

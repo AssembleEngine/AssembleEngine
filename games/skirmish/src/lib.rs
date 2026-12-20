@@ -119,7 +119,8 @@
 //!   (enemies, by default); each hit does its share less armour (at least
 //!   1), a hit fox shows an impact at its chest and gets `HIT`, and one at
 //!   0 health is killed into its death script (`life::kill`), while a
-//!   building at 0 explodes and is despawned. `blasts` shows each blast's
+//!   building at 0 explodes and is despawned (`demolish`). Either leaves its
+//!   wreck ([`wrecks`]). `blasts` shows each blast's
 //!   effect where it goes off by medium (ground, water, under water, air:
 //!   the map's starting water), and digs its crater where it goes off on
 //!   the ground (`impact_crater`). A killed fox blows a crater where it
@@ -176,7 +177,7 @@ use ae_sdk::weapons::{
     Arms, Attacked, Ctx, Engage, Explosion, Loadout, Reach, Stance, arc, blocked, collide, domain, medium, outcome,
     shot_hash, spread, target, turned,
 };
-use ae_sdk::{Entity, Run, Spawn, emit, emit_all, schedule, set_single, system};
+use ae_sdk::{Entity, Run, Spawn, despawn, emit, emit_all, schedule, set_single, system};
 
 /// The movement classes; a def's `NavAgent::profile` is an index. A class's
 /// `radius` covers its widest def, `crush` is what its units walk through
@@ -260,6 +261,7 @@ pub mod near;
 pub mod props;
 mod seen;
 pub mod view;
+pub mod wrecks;
 use beams::{beam_aims, beams};
 use flight::{guide, impacts, incoming, shoot_down};
 use hooks::hooks;
@@ -268,6 +270,7 @@ use props::{crush, on_hit_props, place_props, settle};
 use view::{
     view_beams, view_bones, view_fx, view_fx_lasting, view_props, view_rows, view_shots, view_singles, view_wrecks,
 };
+use wrecks::{on_hit_wrecks, settle_wrecks, trodden};
 
 // `Look`: only content sets it; no system names it. Its record goes in this
 // crate so it is in the module's schema.
@@ -2076,7 +2079,7 @@ const WADE: f32 = 0.1;
 #[system(
     read(Position, Body, Orientation, Layers, Death, Arms),
     write(Script, Callins, Weapons),
-    get(BoneId, BoneAnim, Remains, Upright, Health, Obstacle),
+    get(BoneId, BoneAnim, Remains, Upright, Ground, Obstacle),
     emits(AnimCmd)
 )]
 fn scripts(run: &Run) {
@@ -3145,6 +3148,33 @@ fn on_hit(run: &Run) {
     }
 }
 
+/// The buildings (no `Script`) that were destroyed this tick: gone, and the wreck
+/// their def names in their place.
+#[system(read(Health, Position, Body, Ground), get(Remains, Orientation), without(Script))]
+fn demolish(run: &Run) {
+    let (healths, positions, bodies, grounds, ids) = (
+        run.read::<Health>(),
+        run.read::<Position>(),
+        run.read::<Body>(),
+        run.read::<Ground>(),
+        run.entities(),
+    );
+    for i in run.rows().filter(|&i| healths[i].hp == 0) {
+        if let Some(left) = run.get_of::<Remains>(ids[i]) {
+            let turn = run.get_of::<Orientation>(ids[i]);
+            let place = wrecks::Place {
+                at: positions[i],
+                ground: grounds[i],
+                radius: bodies[i].radius,
+                turn: turn.map_or([0.0, 1.0], |o| [o.rot[1], o.rot[3]]),
+                lean: 0.0,
+            };
+            wrecks::leave(run.tick(), &left, place);
+        }
+        despawn(ids[i]);
+    }
+}
+
 /// The automatic handling of the tick's explosions that no custom code
 /// handles (`handled` 0), in event order: one without a direct target, or
 /// with a radius, shows its weapon's effect for its [`medium`] at its point
@@ -3557,70 +3587,49 @@ async fn aim(u: Unit, n: Names) -> u32 {
     other
 }
 
-/// What `u`'s wreck is to units, from the kill on: `u` itself is it while it
-/// dies, so that none stands where the wreck will lie.
+/// What `u`'s wreck is to units, from the kill on ([`wrecks::in_the_way`]).
 fn in_the_way(u: Unit) -> Option<Obstacle> {
-    let left = u.get_of::<Remains>(u.entity()).filter(|r| r.radius > 0.0)?;
-    let (r, ahead) = (
-        u.get::<Body>().radius,
-        untilted(u.get::<Orientation>()).to_world([1.0, 0.0, 0.0]),
-    );
-    let health = u.get_of::<Health>(u.entity()).map_or(0, |h| h.max);
-    Some(Obstacle {
-        radius: left.radius * r,
-        half: left.half * r,
-        dx: ahead[0],
-        dy: ahead[2],
-        strength: (left.strength * health as f32).max(1.0) as u32,
-    })
+    let left = u.get_of::<Remains>(u.entity())?;
+    let turn = untilted(u.get::<Orientation>()).rot;
+    wrecks::in_the_way(&left, u.get::<Body>().radius, [turn[1], turn[3]])
 }
 
 /// `u`, which is down, gives way to its wreck when its def leaves one
-/// ([`Remains`]): a [`Wreck`] in its place, for the script to end in the same
-/// tick, so that no frame shows both or neither. One that a unit walked over
+/// ([`Remains`]), for the script to end in the same tick, so that no frame
+/// shows both or neither: where the wreck lies. One that a unit walked over
 /// while it died leaves none.
-fn leaves_wreck(u: Unit) -> bool {
-    let Some(left) = u.get_of::<Remains>(u.entity()) else {
-        return false;
-    };
-    let obstacle = u.get_of::<Obstacle>(u.entity());
-    if left.radius > 0.0 && obstacle.is_none() {
-        return false;
-    }
+fn leaves_wreck(u: Unit) -> Option<Position> {
+    let left = u.get_of::<Remains>(u.entity())?;
     let (at, r) = (u.get::<Position>(), u.get::<Body>().radius);
-    let blast = Some(left.blast).filter(|&b| b != 0);
-    explode(u.entity(), blast, u.tick(), [at.x, 0.2 * r, at.y], r, 0);
-    let turn = untilted(u.get::<Orientation>()).rot;
-    let ends = u.tick() + ae_sdk::ms_ticks(left.lasts_ms);
-    let mut wreck = Spawn::new()
-        .with(&Wreck {
-            model: left.wreck,
-            tick: u.tick(),
-            ends,
-            sinks: ae_sdk::ms_ticks(WRECK_SINKS_MS),
-            radius: r,
-            sin: turn[1],
-            cos: turn[3],
-            lean: 1.0 - u.get_of::<Upright>(u.entity()).map_or(1.0, |u| u.u.clamp(0.0, 1.0)),
-        })
-        .with(&at)
-        .with(&Expires { at: ends });
-    if let Some(obstacle) = obstacle {
-        wreck = wreck.with(&obstacle);
+    if in_the_way(u).is_some() && u.get_of::<Obstacle>(u.entity()).is_none() {
+        return None;
     }
-    wreck.submit();
-    true
+    let turn = untilted(u.get::<Orientation>()).rot;
+    let turn = [turn[1], turn[3]];
+    let lies = wrecks::lies(&left, at, r, turn);
+    let blast = Some(left.blast).filter(|&b| b != 0);
+    explode(u.entity(), blast, u.tick(), [lies.x, 0.2 * r, lies.y], r, 0);
+    let place = wrecks::Place {
+        at,
+        ground: u.get_of::<Ground>(u.entity()).unwrap_or_default(),
+        radius: r,
+        turn,
+        lean: 1.0 - u.get_of::<Upright>(u.entity()).map_or(1.0, |u| u.u.clamp(0.0, 1.0)),
+    };
+    wrecks::leave(u.tick(), &left, place);
+    Some(lies)
 }
 
-/// Smoke at `at`, where `u` lies: on it, or on the ground when its wreck takes
+/// Smoke at `at`, where `u` lies: on it, or on the ground where its wreck took
 /// its place.
-fn smoke(u: Unit, at: fx::BonePoint, bone: u16, wrecked: bool) {
+fn smoke(u: Unit, at: fx::BonePoint, bone: u16, wreck: Option<Position>) {
     let smoke = data::effect_id(WRECK_SMOKE);
     let seed = fx::seed(u.entity(), u.tick(), smoke as u64, bone);
-    let mut from = effect::At::new(at.pos, u.get::<Body>().radius, seed);
-    if !wrecked {
-        from = from.on(u.entity(), at.local);
-    }
+    let r = u.get::<Body>().radius;
+    let from = match wreck {
+        Some(p) => effect::At::new([p.x, 0.2 * r, p.y], r, seed),
+        None => effect::At::new(at.pos, r, seed).on(u.entity(), at.local),
+    };
     effect::spawn(u.tick(), smoke, from);
 }
 
@@ -3660,7 +3669,7 @@ async fn death(u: Unit) -> Fate {
         let at = u.at_bone(0, [0.0, 0.2 * r, 0.0]);
         let wrecked = leaves_wreck(u);
         smoke(u, at, 0, wrecked);
-        if !wrecked {
+        if wrecked.is_none() {
             u.sleep(LIE_MS).await;
         }
         return Fate::Remove;
@@ -3675,7 +3684,7 @@ async fn death(u: Unit) -> Fate {
     let at = u.at_bone(n.spine, [0.0, 0.2 * r, 0.0]);
     let wrecked = leaves_wreck(u);
     smoke(u, at, n.spine, wrecked);
-    if !wrecked {
+    if wrecked.is_none() {
         u.sleep(LIE_MS).await;
     }
     Fate::Remove
@@ -3746,11 +3755,13 @@ schedule!(
     host(nav_obstacles),
     host(nav),
     crush,
+    trodden,
     host(ground_units),
     host(ground_fixed),
     host(cover),
     host(spatial),
     settle,
+    settle_wrecks,
     scan,
     incoming,
     sort_seen,
@@ -3770,7 +3781,9 @@ schedule!(
     beams,
     shoot_down,
     on_hit,
+    demolish,
     on_hit_props,
+    on_hit_wrecks,
     craters,
     blasts,
     census,

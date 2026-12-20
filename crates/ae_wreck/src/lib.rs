@@ -61,7 +61,7 @@ pub mod simplify;
 pub mod skin;
 
 pub use cut::Closed;
-pub use recipe::{Bones, Interior, Recipe, Split, WORKFLOWS, Way, Wound};
+pub use recipe::{Bones, Interior, Recipe, SUBJECTS, Split, WORKFLOWS, Way, Wound};
 
 use cut::{Cap, Face, Seg};
 use flesh::Flesh;
@@ -645,6 +645,30 @@ fn lowest(mesh: &Mesh, placements: &[Placement]) -> Vec<f32> {
     low
 }
 
+/// Moves a wreck so that its surface's middle is over the origin, and says where
+/// that was (x and z, in footprints): a unit does not die where it stood. Of
+/// a wreck of one bone (`Bones::Collapse`).
+pub fn centre(model: &mut Model) -> Result<[f32; 2]> {
+    ensure!(model.bones.len() == 1, "a wreck whose pieces have bones is not centred");
+    let (mut sum, mut whole) = (Vec3::ZERO, 0.0f32);
+    for p in &model.primitives {
+        let of = &model.indices[p.first_index as usize..][..p.index_count as usize];
+        for t in of.as_chunks::<3>().0 {
+            let [a, b, c] = t.map(|i| Vec3::from(model.vertices[(p.first_vertex + i) as usize].position));
+            let area = (b - a).cross(c - a).length();
+            sum += (a + b + c) / 3.0 * area;
+            whole += area;
+        }
+    }
+    let middle = sum / whole.max(f32::MIN_POSITIVE);
+    for v in &mut model.vertices {
+        v.position[0] -= middle.x;
+        v.position[2] -= middle.z;
+    }
+    model.bounds = rest_bounds(model);
+    Ok([middle.x, middle.z].map(|v| v / model.footprint()))
+}
+
 /// `source`'s wreck by `recipe`.
 pub fn wreck(source: &Model, recipe: &Recipe) -> Result<(Model, Report)> {
     recipe.check()?;
@@ -670,6 +694,11 @@ pub fn wreck(source: &Model, recipe: &Recipe) -> Result<(Model, Report)> {
     let palette = pose::palette(&source, &pose::globals(&source, &pose.locals(&source)));
     let mut mesh = Mesh::bake(&source, &palette);
     report.triangles.0 = mesh.tris.len() as u32;
+    // What the budget and the limit are shares of.
+    let living = match recipe.living {
+        0 => report.triangles.0,
+        n => n,
+    };
     report.stripped = strip(&mut mesh, &source.materials, recipe);
     ensure!(!mesh.tris.is_empty(), "nothing is left of the model");
 
@@ -848,7 +877,7 @@ pub fn wreck(source: &Model, recipe: &Recipe) -> Result<(Model, Report)> {
     // The budget: what the cuts and the stains cost is taken back.
     report.unsimplified = mesh.tris.len() as u32;
     if recipe.budget > 0.0 {
-        let target = (recipe.budget * report.triangles.0 as f32) as usize;
+        let target = (recipe.budget * living as f32) as usize;
         // A torn sheet's inner side and edge come after and take their part.
         let target = if rims.is_empty() { target } else { target * 11 / 20 };
         let care = if flesh {
@@ -906,7 +935,7 @@ pub fn wreck(source: &Model, recipe: &Recipe) -> Result<(Model, Report)> {
     if recipe.most > 0.0 {
         // Everything drawn counts: the cables, the sheets' inner sides and
         // the rubble, which comes last.
-        let most = (recipe.most * report.triangles.0 as f32) as usize;
+        let most = (recipe.most * living as f32) as usize;
         simplify::thin(&mut mesh, (CABLES * most as f32) as usize);
         let cards: Vec<bool> = materials.iter().map(|m| m.alpha != AlphaMode::Opaque).collect();
         let care = Care::Texture { stains: 0.3 };

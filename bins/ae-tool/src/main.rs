@@ -336,6 +336,10 @@ fn model_info(file: &str) -> Result<()> {
         );
     }
     for (i, t) in m.textures.iter().enumerate() {
+        if t.is_empty() {
+            println!("  texture {i}: in {}", m.texture_names[i]);
+            continue;
+        }
         let img = ae_model::ktx::read(t)?;
         println!(
             "  texture {i} {}: VkFormat {} {}x{}, {} levels, {} bytes",

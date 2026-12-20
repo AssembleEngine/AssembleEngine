@@ -62,6 +62,7 @@
 use ae_model::{Lod, LodPrimitive, Model, Vertex};
 use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 use meshopt::{SimplifyOptions, SimplifyVertex, VertexDataAdapter};
+use rayon::prelude::*;
 use std::collections::HashMap;
 
 /// The coarsest level's triangles, whatever the model.
@@ -990,19 +991,29 @@ pub(crate) fn samples(t: &[Vec3; 3], step: f32) -> usize {
 /// weighted squared distances and of weights (each point weighs its
 /// triangle's area over its points).
 fn one_way(from: &[[Vec3; 3]], to: &Grid<'_>, step: f32) -> (f32, f64, f64) {
-    let (mut worst, mut sq, mut weight) = (0.0f32, 0.0f64, 0.0f64);
-    for t in from {
+    // The distances on every core, then the sums in the triangles' order: the
+    // same to the bit on any machine.
+    let near = |t: &[Vec3; 3]| -> Vec<f32> {
         let [p, q, r] = *t;
         let n = samples(t, step);
-        let w = 0.5 * (q - p).cross(r - p).length() as f64 / ((n + 1) * (n + 2) / 2) as f64;
-        for i in 0..=n {
-            for j in 0..=n - i {
-                let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
-                let d = to.nearest(p + (q - p) * u + (r - p) * v);
-                worst = worst.max(d);
-                sq += w * (d as f64) * (d as f64);
-                weight += w;
-            }
+        let at = |i: usize, j: usize| {
+            let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
+            to.nearest(p + (q - p) * u + (r - p) * v)
+        };
+        (0..=n)
+            .flat_map(|i| (0..=n - i).map(move |j| (i, j)))
+            .map(|(i, j)| at(i, j))
+            .collect()
+    };
+    let all: Vec<Vec<f32>> = from.par_iter().with_min_len(8).map(near).collect();
+    let (mut worst, mut sq, mut weight) = (0.0f32, 0.0f64, 0.0f64);
+    for (t, near) in from.iter().zip(all) {
+        let [p, q, r] = *t;
+        let w = 0.5 * (q - p).cross(r - p).length() as f64 / near.len() as f64;
+        for d in near {
+            worst = worst.max(d);
+            sq += w * (d as f64) * (d as f64);
+            weight += w;
         }
     }
     (worst, sq, weight)

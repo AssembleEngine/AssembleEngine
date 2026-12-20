@@ -379,7 +379,7 @@ pub struct Stand {
     pub nz: f32,
 }
 
-/// A [`Prop`] that was destroyed: when, and the way it was pushed (a unit
+/// A [`Prop`] that was destroyed, or broken: when, and the way it was pushed (a unit
 /// vector along nav x and y).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
@@ -388,39 +388,41 @@ pub struct Felled {
     pub tick: u64,
     pub dx: f32,
     pub dy: f32,
+    /// How far gone it is: [`BROKEN`] or [`RUBBLE`].
+    pub degree: u32,
+    pub reserved: u32,
 }
 
-/// What a unit leaves where it dies (content data; a def without one leaves
-/// nothing): its [`Wreck`], in its place once its death has played.
+/// [`Felled::degree`]: a large rock in chunks that still stand, in units' way and
+/// in the shots'.
+pub const BROKEN: u32 = 1;
+/// [`Felled::degree`]: nothing left to go around.
+pub const RUBBLE: u32 = 2;
+
+/// What a unit or a building leaves where it dies (content data; a def without one
+/// leaves nothing): its [`Wreck`], in its place once its death has played. What
+/// the wreck is like is in `data/wrecks.json`.
 #[repr(C)]
 #[derive(Clone, Copy, Component)]
 pub struct Remains {
-    /// The `name_id` of the wreck's model, `models/wrecks/<name>`.
+    /// The `name_id` of the wreck, whose model is `models/wrecks/<name>`.
     pub wreck: u64,
     /// The weapon whose explosion covers the change from the one to the other,
     /// as [`Death::weapon`] (0: none).
     pub blast: u64,
-    /// How long it lies there, milliseconds.
-    pub lasts_ms: u32,
-    /// How strong it stands in units' way, a share of the unit's full health:
-    /// a class whose crush is higher walks over it.
-    pub strength: f32,
-    /// What of it is in the way, in radii of the unit's body: within `radius` of a
-    /// line of `half` to either side of its middle, ahead and behind (a `radius`
-    /// of 0: nothing is).
-    pub radius: f32,
-    pub half: f32,
 }
 
-/// A wreck: an entity of its own, with a `Position` and an `Expires`, which
-/// nothing but the view reads. It lies as the unit did that left it.
+/// A wreck: an entity of its own, with a `Position`, a `Ground` and a `Health`, an
+/// `Expires` if it goes, an `Obstacle` if it is in units' way and a `Cover`
+/// if it stops shots. It lies as the unit did that left it. Destroyed, it
+/// is the next wreck of its kind, if there is one.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 #[component(view = "los")]
 pub struct Wreck {
     /// [`Remains::wreck`].
     pub model: u64,
-    /// The ticks it came at and goes at.
+    /// The ticks it came at and goes at (`u64::MAX`: it stays).
     pub tick: u64,
     pub ends: u64,
     /// The ticks before its end it takes to go into the ground.

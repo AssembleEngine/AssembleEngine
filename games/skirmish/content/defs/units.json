@@ -9,6 +9,10 @@
         },
         "Look": {
           "class": 5
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "alien"
         }
       }
     },
@@ -38,6 +42,10 @@
         "NavAgent": {
           "max_speed": 16.0,
           "profile": 1
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "mike"
         }
       }
     },
@@ -49,6 +57,10 @@
         },
         "Look": {
           "class": 8
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "demon"
         }
       }
     },
@@ -63,6 +75,9 @@
         },
         "Look": {
           "class": 9
+        },
+        "Remains": {
+          "wreck": "altar"
         }
       }
     },
@@ -92,6 +107,9 @@
         },
         "Look": {
           "class": 0
+        },
+        "Remains": {
+          "wreck": "station"
         },
         "Sensor": {
           "los": 500.0,
@@ -124,6 +142,10 @@
         "NavAgent": {
           "max_speed": 26.0,
           "profile": 0
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "leela"
         }
       }
     },
@@ -135,6 +157,10 @@
         },
         "Look": {
           "class": 7
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "frog"
         }
       }
     },
@@ -163,6 +189,10 @@
         "NavAgent": {
           "max_speed": 20.0,
           "profile": 0
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "stan"
         }
       }
     },
@@ -192,6 +222,10 @@
         "NavAgent": {
           "max_speed": 18.0,
           "profile": 4
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "george"
         }
       }
     },
@@ -203,6 +237,10 @@
         },
         "Look": {
           "class": 6
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "orc"
         }
       }
     },

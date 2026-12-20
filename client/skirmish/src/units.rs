@@ -20,7 +20,7 @@ use ae_render_sdk::scene::*;
 use ae_render_sdk::{spirv, vk};
 use std::collections::BTreeMap;
 
-pub const MAX_CLASSES: usize = 64;
+pub const MAX_CLASSES: usize = 128;
 pub const ATTRIBUTE_COUNT: u64 = crate::feed::ATTRIBUTE_COUNT as u64;
 /// Bytes of a palette entry (a 3x4 matrix).
 const PALETTE_ENTRY_BYTES: u64 = 48;

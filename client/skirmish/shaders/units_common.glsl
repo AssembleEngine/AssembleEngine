@@ -40,7 +40,7 @@
 #define VIEW_BLIP 2u
 #define NO_POSE 0xffffffffu
 #define POSE_ALWAYS 0x80000000u
-#define MAX_CLASSES 64u
+#define MAX_CLASSES 128u
 
 // Buffers: the handle table holds the frame block, the instances, the
 // visible list, the indirect, the lights (AE_LIGHT_BASE 4), then the
@@ -188,7 +188,8 @@ bool selectedRow(uint i) {
 bool isStill(uint i) { return i >= u.counts.y; }
 bool isDecor(uint i) { return i >= u.decor.x; }
 // A class so low that the shadow map loses it (src/props.rs, FLAT).
-bool castsNone(uint cls) { return (u.decor[1u + (cls >> 5u)] >> (cls & 31u) & 1u) != 0u; }
+// Those are among the first 64: only wrecks come after.
+bool castsNone(uint cls) { return cls < 64u && (u.decor[1u + (cls >> 5u)] >> (cls & 31u) & 1u) != 0u; }
 float groundAt(vec2 p) {
     vec2 uv = (p / u.map.x + 0.5) * u.map.yz;
     return textureLod(heightTex, uv, 0.0).r * u.height.x + u.height.y;

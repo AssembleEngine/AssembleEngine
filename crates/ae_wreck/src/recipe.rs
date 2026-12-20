@@ -155,6 +155,9 @@ pub struct Recipe {
     pub tumble: f32,
     /// A piece falls over about its base rather than tumbling (a tree).
     pub topple: bool,
+    /// The way a toppling piece falls, in degrees from the model's +x toward its
+    /// +z; a random one by default.
+    pub heading: Option<f32>,
     /// The lowest part is never broken off (a stump stays in the ground).
     pub rooted: bool,
     /// How far the whole is pulled out of true, as a share of its height: its
@@ -233,6 +236,9 @@ pub struct Recipe {
     pub most: f32,
     /// How far simplifying towards the budget may move a point, in footprints.
     pub slack: f32,
+    /// The triangles `budget` and `most` are shares of: the living model's,
+    /// for a wreck made from a wreck (0: the source's own).
+    pub living: u32,
 }
 
 impl Default for Recipe {
@@ -267,6 +273,7 @@ impl Default for Recipe {
             rubble: 0,
             tumble: 1.0,
             topple: false,
+            heading: None,
             rooted: false,
             warp: 0.0,
             sag: 0.0,
@@ -299,9 +306,24 @@ impl Default for Recipe {
             budget: 0.0,
             most: 0.0,
             slack: 0.03,
+            living: 0,
         }
     }
 }
+
+/// What can be wrecked by a degree ([`Recipe::degree`]), and what a degree of
+/// 0.5 and of 1 makes of it.
+pub const SUBJECTS: [(&str, &str); 6] = [
+    ("robot", "a machine: 0.5 crushed where it fell, 1 a heap of torn parts"),
+    ("creature", "0.5 torn open, 1 nothing but pieces"),
+    ("metal_building", "0.5 burnt out but standing, 1 a low heap of scrap"),
+    ("stone_building", "0.5 burnt out but standing, 1 a low heap of rubble"),
+    (
+        "rock",
+        "0.5 split into a few chunks that still stand together, 1 low rubble",
+    ),
+    ("tree", "0.5 felled beside its stump, 1 the trunk in pieces, no leaves"),
+];
 
 /// The workflows: a name and what it makes.
 pub const WORKFLOWS: [(&str, &str); 12] = [
@@ -356,6 +378,212 @@ pub const WORKFLOWS: [(&str, &str); 12] = [
 ];
 
 impl Recipe {
+    /// The recipe that wrecks a `subject` ([`SUBJECTS`]) to a `degree`, from 0
+    /// (worn, whole) to 1 (as little left as there can be).
+    ///
+    /// Each has a few recipes at set degrees, the workflows among them.
+    /// Between two of them every number is in proportion, and what is no number
+    /// is the nearer one's.
+    pub fn degree(subject: &str, degree: f32) -> Result<Recipe> {
+        ensure!((0.0..=1.0).contains(&degree), "a degree of {degree}: 0 to 1");
+        let ladder = Self::ladder(subject)?;
+        let above = ladder.iter().position(|k| k.0 >= degree).expect("the last is at 1");
+        let (hi, to) = &ladder[above];
+        if above == 0 || *hi == degree {
+            return Ok(to.clone());
+        }
+        let (lo, from) = &ladder[above - 1];
+        let t = (degree - lo) / (hi - lo);
+        let near = if t < 0.5 { from } else { to };
+        let mut out = serde_json::to_value(near)?;
+        let (from, to) = (serde_json::to_value(from)?, serde_json::to_value(to)?);
+        for (key, v) in out.as_object_mut().expect("a recipe serialises as an object") {
+            let (Some(a), Some(b)) = (from[key].as_f64(), to[key].as_f64()) else {
+                continue;
+            };
+            let x = a + (b - a) * t as f64;
+            *v = if v.is_u64() {
+                (x.round() as u64).into()
+            } else {
+                x.into()
+            };
+        }
+        let recipe: Recipe = serde_json::from_value(out)?;
+        recipe.check()?;
+        Ok(recipe)
+    }
+
+    /// This recipe for a source that is a wreck already, of a model of `living`
+    /// triangles. Its sheets have their inner sides, its wounds their layers and
+    /// all of it its stains, so it is not torn, mangled or stained again: a
+    /// machine and a creature are cut straight through, whatever is joined
+    /// to what, and come apart there.
+    pub fn again(&self, living: u32) -> Recipe {
+        let mut r = Recipe {
+            living,
+            pose: String::new(),
+            rip: false,
+            cables: false,
+            mangle: 0.0,
+            batter: 0.0,
+            holes: 0,
+            grazes: 0,
+            char: 0.0,
+            ash: 0.0,
+            grain: 0.0,
+            pallor: 0.0,
+            wear: 0.0,
+            scorch: 0.0,
+            crust: 0.0,
+            ..self.clone()
+        };
+        if matches!(self.interior, Interior::Metal | Interior::Flesh) {
+            (r.slash, r.fracture) = ((self.slash + self.fracture.div_ceil(2)).min(6), 0);
+            r.split = Split::Cells;
+        }
+        r
+    }
+
+    /// A subject's recipes by their degrees, from 0 to 1.
+    fn ladder(subject: &str) -> Result<Vec<(f32, Recipe)>> {
+        // As the workflow `name`, but nothing broken, bent or moved.
+        let whole = |name: &str| -> Result<Recipe> {
+            Ok(Recipe {
+                bend: 0.0,
+                strip: 0.0,
+                fracture: 0,
+                chop: 0.0,
+                chips: 0,
+                deform: 0.0,
+                dents: 0,
+                crumple: 0.0,
+                mangle: 0.0,
+                shred: 0.0,
+                scatter: 0.0,
+                rubble: 0,
+                topple: false,
+                warp: 0.0,
+                sag: 0.0,
+                lean: 0.0,
+                ..Recipe::workflow(name)?
+            })
+        };
+        let of = Recipe::workflow;
+        Ok(match subject {
+            "robot" => vec![
+                (0.0, whole("robot_deformation")?),
+                (0.5, of("robot_deformation")?),
+                (0.75, of("robot_shred_to_pieces")?),
+                (
+                    1.0,
+                    Recipe {
+                        fracture: 9,
+                        shred: 1.0,
+                        scatter: 0.9,
+                        sag: 0.35,
+                        sink: 0.2,
+                        rubble: 24,
+                        ..of("robot_shred_to_pieces")?
+                    },
+                ),
+            ],
+            "creature" => vec![
+                (0.0, whole("bloody_organic")?),
+                (0.5, of("bloody_organic")?),
+                (
+                    1.0,
+                    Recipe {
+                        fracture: 4,
+                        limb: 0.12,
+                        shred: 1.0,
+                        scatter: 1.0,
+                        sag: 0.3,
+                        ..of("bloody_organic")?
+                    },
+                ),
+            ],
+            "metal_building" => vec![
+                (0.0, whole("metal_building_damaged")?),
+                (0.5, of("metal_building_damaged")?),
+                (0.75, of("metal_building_destroyed")?),
+                (
+                    1.0,
+                    Recipe {
+                        fracture: 12,
+                        shred: 1.0,
+                        scatter: 0.4,
+                        sag: 0.4,
+                        sink: 0.25,
+                        rubble: 50,
+                        ..of("metal_building_destroyed")?
+                    },
+                ),
+            ],
+            "stone_building" => vec![
+                (0.0, whole("stone_building_damaged")?),
+                (0.5, of("stone_building_damaged")?),
+                (0.75, of("stone_building_destroyed")?),
+                (
+                    1.0,
+                    Recipe {
+                        fracture: 16,
+                        shred: 1.0,
+                        scatter: 0.35,
+                        tumble: 1.0,
+                        sink: 0.3,
+                        rubble: 80,
+                        ..of("stone_building_destroyed")?
+                    },
+                ),
+            ],
+            "rock" => vec![
+                (0.0, whole("rock_shatter")?),
+                (
+                    0.5,
+                    Recipe {
+                        fracture: 5,
+                        wound: Wound::Torn,
+                        scatter: 0.2,
+                        tumble: 0.12,
+                        rubble: 14,
+                        most: 1.0,
+                        ..of("rock_shatter")?
+                    },
+                ),
+                (0.75, of("rock_shatter")?),
+                (
+                    1.0,
+                    Recipe {
+                        fracture: 14,
+                        scatter: 0.4,
+                        tumble: 1.0,
+                        sink: 0.35,
+                        rubble: 40,
+                        most: 1.0,
+                        ..of("rock_shatter")?
+                    },
+                ),
+            ],
+            "tree" => vec![
+                (0.0, whole("tree_fell")?),
+                (0.5, of("tree_fell")?),
+                (
+                    1.0,
+                    Recipe {
+                        strip: 1.0,
+                        fracture: 3,
+                        scatter: 0.1,
+                        ..of("tree_fell")?
+                    },
+                ),
+            ],
+            _ => {
+                let names: Vec<&str> = SUBJECTS.iter().map(|s| s.0).collect();
+                bail!("nothing known of a {subject}: one of {}", names.join(", "))
+            }
+        })
+    }
+
     /// The workflow named `name` ([`WORKFLOWS`]).
     pub fn workflow(name: &str) -> Result<Recipe> {
         let d = Recipe::default();
@@ -660,6 +888,7 @@ impl Recipe {
             "{} cuts: at most 16",
             (self.fracture + self.slash) as usize + (self.chop > 0.0) as usize
         );
+        ensure!(self.heading.is_none_or(f32::is_finite), "heading is not an angle");
         for (name, c) in [
             ("interior_colour", self.interior_colour),
             ("blood_colour", Some(self.blood_colour)),

@@ -126,6 +126,48 @@ fn round_trip() {
     assert_eq!(header_len % 16, 0);
 }
 
+/// A model leaves its textures to the one it shares them with, also through a
+/// file, and gets them back; one that is nowhere is an error.
+#[test]
+fn borrowed_textures_are_fetched() {
+    let whole = sample_model();
+    let mut wreck = whole.clone();
+    assert_eq!(wreck.borrow_textures(&whole, "models/a.aemodel"), 1);
+    assert!(wreck.textures[0].is_empty());
+    let mut read = Model::from_bytes(&wreck.to_bytes()).unwrap();
+    // A wreck of the wreck: the texture stays where it is.
+    assert_eq!(read.borrow_textures(&wreck, "models/b.aemodel"), 0);
+    let mut asked = Vec::new();
+    read.fetch_textures(|f| {
+        asked.push(f.to_string());
+        Ok(whole.to_bytes())
+    })
+    .unwrap();
+    assert_eq!(
+        (asked, &read.textures),
+        (vec!["models/a.aemodel".to_string()], &whole.textures)
+    );
+    // From a file that does not have it either.
+    assert!(wreck.fetch_textures(|_| Ok(wreck_bytes(&whole))).is_err());
+}
+
+/// Started at its second level, a model is what it was from there on.
+#[test]
+fn a_model_starts_at_a_coarser_level() {
+    let whole = sample_model();
+    let mut coarse = whole.clone();
+    coarse.start_at(1);
+    coarse.validate().unwrap();
+    assert_eq!((coarse.levels(), coarse.vertices.len()), (whole.levels() - 1, 3));
+    assert_eq!(coarse.level_indices(0, 0), whole.level_indices(1, 0));
+}
+
+fn wreck_bytes(m: &Model) -> Vec<u8> {
+    let mut m = m.clone();
+    m.borrow_textures(&m.clone(), "x");
+    m.to_bytes()
+}
+
 #[test]
 fn a_stance_sets_the_footprint_and_round_trips() {
     let mut m = sample_model();

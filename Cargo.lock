@@ -267,6 +267,7 @@ dependencies = [
  "image",
  "libm",
  "meshopt",
+ "rayon",
  "serde_json",
  "zstd 0.13.5",
 ]
