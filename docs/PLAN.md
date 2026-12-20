@@ -15734,6 +15734,20 @@ enough objects we want wrecks of wrecks").
 - Open: units pushed into a wreck that comes 1 to 2 radii from where the dying one stood; a kill far past the last hit point could leave the heap at once; a wreck's fire, sounds; a player who looks
   away forgets a wreck until they look again.
 
+### Starting units stand where they can (2026-12-20)
+
+A test map with a base in the river showed it: `start` laid the starting units out round the base whatever
+was there. Scouts stood in 6 m of water (they wade 2 m), and heavies, wider than a cell, were pushed from closed cell to
+closed cell, 32 m a tick, until they were ashore.
+
+- `start` gives each unit the next of its places (`place`) that its class can stand in: a cell nav would route it from
+  (`MovementClass::fits`, the query `nav:fits`), and in no prop that is solid to it. With none in 4,096 places (about 430 m
+  round) it takes the next place as before.
+- The guest does not see the defs, so `Faction::classes` repeats the roster's movement classes.
+- The golden match plays the same; only its event part changed (`start` reads the map's props too).
+- Not done: the factory itself is put on the start point whatever is there; the places are not checked to be joined to each other
+  (units may start on both banks of a river).
+
 ### Hard ground (2026-12-20)
 
 The map says how hard the ground is, not what stands on it, and as a number (the user, 2026-12-20). Rocks held their ground at first, and then cells were
