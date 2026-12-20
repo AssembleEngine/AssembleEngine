@@ -15734,6 +15734,31 @@ enough objects we want wrecks of wrecks").
 - Open: units pushed into a wreck that comes 1 to 2 radii from where the dying one stood; a kill far past the last hit point could leave the heap at once; a wreck's fire, sounds; a player who looks
   away forgets a wreck until they look again.
 
+### Wrecks lie on their ground (2026-12-20)
+
+Mechs' wrecks had legs in the air (the user's screenshot, 2026-12-20). Two causes: the tool left parts hanging where the `Death` pose had them once
+what held them up was broken off, and a wreck lay rigid at the ground height of its middle, so on a slope or over a crater its outer pieces floated
+or sank. The user chose to lay each piece on the ground in the client over making pieces entities of the sim.
+
+- **The tool** (`ae_wreck`): the machines' workflows `fall`, and two shells hold together where they pass through each other or one lies in the
+  other's box, not only where they touch (`fall.rs`). With `bones = "pieces"` a piece's bone rests at its foot; `--centre` works with bones.
+  `tools/wrecks/make.sh` gives the wrecks of units and buildings a bone per piece (3 to 34 bones). In george's wreck the shells held by nothing
+  went from 73 of 82 (90% of the surface) to 8 of 85 (4%), by a check that counts touch only.
+- **The client** (`client/skirmish`): `units_wrecks_fit.comp`, in the pose pass, a lane a joint of each of the 2,048 rows kept for wrecks: each piece
+  is moved by the ground at its foot against the ground under the row's middle, at most 0.35 of the model's radius, and turned about its foot to
+  the slope there, into the row's palette range (`poseOffset`; 34 joints a row, 3.3 MB). Every frame, from the ground as it is: a crater dug later
+  lowers the pieces over it. The row no longer leans whole. The cull's and the shadows' spheres grow by the same 0.35. `--set wrecks.fit=0`
+  turns it off.
+- The engine says no still class's joints (`models.class.N` is the units' only), so the range is fixed and the shader takes a class's from the
+  class table (2 to 34 joints: fitted).
+- The sim is unchanged: no digest moved. A wreck's obstacle and the band explosions test (`on_hit_wrecks`: from the ground at its middle up
+  to `height`) are as before, so on a slope a drawn piece may lie up to 0.35 radii above or below the band.
+- Checked: `ae_wreck`'s 39 tests, the module's props tests, captures of `--battle` (300 a side, tick 3,000 and, with `--crater-scale 8`,
+  3,900) before and after and with the fit off and on, no validation message. Not run: the GPU tests, a 10,000-a-side battle, the cost
+  (not measured).
+- Open: the band explosions test could follow the ground under the wreck; pieces past `max_pieces` and the rubble ride the body's bone; a
+  wreck of one bone no longer leans with the ground while the fit is on; the `Break` clip is not played.
+
 ### Starting units stand where they can (2026-12-20)
 
 A test map with a base in the river showed it: `start` laid the starting units out round the base whatever

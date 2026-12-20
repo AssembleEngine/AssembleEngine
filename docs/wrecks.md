@@ -32,10 +32,13 @@ cargo run -p ae_wreck --example sheet -- MODEL.aemodel SHEET.ppm    # a model an
   stood, so its own box would draw it smaller: the wreck's `footprint` is set to the source's,
   and its `stance` is dropped.
 - **One bone** (`bones = "collapse"`, the default): every vertex is where it lies. Or **a bone per
-  piece** (`bones = "pieces"`): the vertices stay where they were in the pose, each piece rides a
-  bone whose rest transform lays it down, and `break_seconds` adds a `Break` clip from the pose
-  to the wreck (each piece turns about its own centre while the centre flies an arc). At most
-  `max_pieces` pieces get a bone; the smallest past that ride the body's.
+  piece** (`bones = "pieces"`): the vertices stay where they were in the pose, and each piece rides a
+  bone that rests at its **foot** (its middle where it lies, at its lowest point); the joint's
+  inverse bind lays the piece down. A client that moves a bone moves its piece about its foot
+  (Skirmish lays each on the ground under it: `docs/PLAN.md` § Wrecks lie on their ground).
+  `break_seconds` adds a `Break` clip from the pose to the wreck (each piece turns about its own
+  centre while the centre flies an arc). At most `max_pieces` pieces get a bone; the smallest past
+  that ride the body's. `--centre` moves the feet.
 - The source's textures, without those no material uses any more (a dead machine's emission map).
 - The same model, recipe and seed give the same bytes.
 
@@ -84,7 +87,9 @@ cargo run -p ae_wreck --example sheet -- MODEL.aemodel SHEET.ppm    # a model an
 10. **Break.** Each piece gets its own vertices. A piece no cut freed parts along its triangles'
    edges, and with `cap` the hole it leaves and its own open end are closed. With `fall`, a shell
    that no longer stands on the ground, or on something that does, becomes a piece too and comes
-   down; two shells hold together where they touch, unless a tear parted them. (With `cap` as well,
+   down; two shells hold together where they touch, pass through each other (a machine's boxes are
+   set into one another at its joints) or one lies in the other's box, unless a tear parted them.
+   The machines' and the buildings' workflows fall. (With `cap` as well,
    what the model left open is closed before the cuts: the altar has no underside.)
 11. **Stain.** Soot, blood and burns go into the vertex colours (see "Stains"). The materials
     lose their finish (`dull`) and their emission (`lights_out`), and `team_colour = false` takes
@@ -233,8 +238,8 @@ pruning drops whole parts at once.
 
 | Workflow | For | What it does |
 |---|---|---|
-| `robot_deformation` | machines | two tears, 88% of the parts mangled, 60% of the surface deformed (7 dents, crumpled), 30% of the limbs bent by up to 40°, 15% of the rest broken off, a 12% sag, charred and matt |
-| `robot_shred_to_pieces` | machines | six tears with cables, 88% of the parts mangled, 25% of the surface deformed, 70% of the rest scattered up to 1.1 footprints out, charred and matt |
+| `robot_deformation` | machines | two tears, 88% of the parts mangled, 60% of the surface deformed (7 dents, crumpled), 30% of the limbs bent by up to 40°, 15% of the rest broken off, a 12% sag, what nothing holds up fallen, charred and matt |
+| `robot_shred_to_pieces` | machines | six tears with cables, 88% of the parts mangled, 25% of the surface deformed, 70% of the rest scattered up to 1.1 footprints out, what nothing holds up fallen, charred and matt |
 | `bloody_organic` | creatures, an explosion | limbs bent, 20% dented, 35% of the rest torn off by limb with ragged wounds, an 18% sag, blood; a crust over 0.72 |
 | `shot_organic` | creatures, a blaster (`sear=0.25`: bullets) | whole; eight shots of 0.276 footprints, the craters burnt shut; a crust over 0.9 |
 | `seared_organic` | creatures, a beam | one slash, half of what lies between the cuts moved off, three grazes, the cut faces flat and cooked, no blood; a crust over 0.9 |
@@ -304,7 +309,14 @@ Three more flags are for a game's content:
 ## The game's wrecks
 
 `tools/wrecks/make.sh` makes all 30 from the content's models, in about a minute, the same files each time: 18 MB, as they
-leave their textures to the living models. How the game uses them is in `docs/PLAN.md` § Wrecks by degrees.
+leave their textures to the living models. How the game uses them is in `docs/PLAN.md` § Wrecks by degrees. Those
+of units and buildings have a bone per piece (`bones=pieces`).
+
+Rebuilt on 2026-12-20 with the machines' fall and the bones. The creatures' and the buildings'
+triangles stayed as in the table. The mechs' are now leela 3,989, stan 3,223, george 3,328, mike
+2,762 and mike's heap 4,328. George's wreck lies differently: its middle moved by 0.28 footprints,
+and `wrecks.json`'s `at` was kept, so the sim plays as before and the wreck appears that far off the
+dying body.
 
 | | First | Then |
 |---|---|---|
@@ -409,6 +421,8 @@ All on 2026-12-20, with a dev build.
 - **A wreck of a wreck of stone** may miss its limit: the altar's heap has 2,625 triangles, 3.2 times the
   living's. Its seams are its borders.
 - **Pieces may overlap.** There is no physics: a piece does not rest on another.
+- **"Held" is a test of touch, not of weight**: a limb set into the body stands as it did in the
+  pose, wherever it points, and a scrap that touches a held part hangs from it.
 - **A dent may push a surface through another.**
 - **A loop inside a loop is filled twice.** A cut through a hollow body with an inner wall would
   need the inner loop as a hole in the outer face; both are filled, so the cavity is closed
