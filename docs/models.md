@@ -126,7 +126,7 @@ of another version is refused ("convert it again").
 `ae_render`'s build script (footprint radius 1), so every unit is a model. Its one material is
 named `ae.class_colour` (`models::CLASS_COLOUR`): the material table flags it (`params.w`) and the
 shading multiplies its base colour by the unit's class colour (in the working space, before the
-selection's lightening), which keeps the factory's colour and the enemy tint. Any model's
+selection's lightening), which keeps the class's colour and the enemy tint. Any model's
 material may take that name to show the unit's side.
 
 GPU-driven and bindless, after RecoilEngine's GL4 model path (one global geometry buffer,
@@ -399,4 +399,5 @@ source converted now. Run it after any change to the converter, the format or a 
 platform.
 
 Skirmish's mechs are reconverted from their sources in `assets/models/quaternius` (its README has
-the commands), its monsters from `assets/models/quaternius/monsters` (likewise).
+the commands), its monsters from `assets/models/quaternius/monsters` (likewise) and its two
+factories, the robots' station and the demons' altar, from `assets/models/buildings` (likewise).

@@ -168,7 +168,8 @@ files checked against the game's schema. Two teams have bases, factories, weapon
 queues (move, attack-move, attack a unit, stop). Host-side bots play either side through the same commands a player
 sends. Allyteam 0 fields four mechs from Quaternius' Animated Mech Pack (CC0); allyteam 1 fields
 four of Quaternius' monsters (CC0), each with the stats of the mech it stands in for. They aim
-their gun arm or head before they fire, shoot while running, and play a death animation.
+their gun arm or head before they fire, shoot while running, and play a death animation. The mechs
+are built at an assembly station and the monsters at an altar (both models CC0, from OpenGameArt).
 
 `ae-client --battle` starts 10,000 a side on one bank of the Mesas' river, 3.1 km apart;
 `ae-client --battle2` starts them on either side of its causeway (80 m wide; two fords are 2 km to
