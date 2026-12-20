@@ -20,7 +20,7 @@ For a windowed Skirmish join, build `ae-client` as well and pass `--window` to t
 
 The loaded run advances eight additional ticks. A replay file is the command log and its checkpoints and holds no image of the world: playback runs from tick 0, and `--verify` checks every checkpoint. Until 2026-12-19 a recording also held periodic images (keyframes) and `--replay --seek TICK` began at the nearest one. They were removed with the plan to rewind a game; `docs/PLAN.md` (M9 prototype, "Rewind and replay seeks") says what was there and how to build it again.
 
-The client accepts `AE_AUTOSAVE=/path/to/game.aesnap` to replace one local save periodically, offline and in a network game. In a network game it saves only at the game's present. The network path of the windowed client's autosave has not been run; `ae-headless --connect --save` is the one the checks run. The offline client accepts `AE_LOAD_SNAPSHOT=/path/to/game.aesnap` to resume at startup. Rematches start fresh. Set `AE_SNAPSHOT_EVERY` to change the default 1800 ticks; zero disables the autosave. The timer stands in for a save the game asks for itself, which is not built. There is no save or load control in the HUD.
+The client accepts `AE_AUTOSAVE=/path/to/game.aesnap` to replace one local save periodically, offline and in a network game. In a network game it saves only at the game's present. Run by hand on 2026-12-20 (a debug client on the Mesas, 32 units a side, sent away at tick 270 and back by the image of tick 300): the save it wrote in the network game, 8.96 MB, loads in `ae-headless`. The checks run `ae-headless --connect --save`. The offline client accepts `AE_LOAD_SNAPSHOT=/path/to/game.aesnap` to resume at startup. Rematches start fresh. Set `AE_SNAPSHOT_EVERY` to change the default 1800 ticks; zero disables the autosave. The timer stands in for a save the game asks for itself, which is not built. There is no save or load control in the HUD.
 
 Capture freezes the simulation on its thread for what only that thread can take: the copy of the occupied guest memory, the ECS store's and the heap's layout, a copy of the events, the check that each occupied byte has one owner, and the first step of each host system's save (`HostSystem::freeze`). A host system's first step returns its second, which gives the bytes on any thread; the default does all the encoding in the first step, and `host(nav)` encodes only its changing state there and leaves its flow fields and destination contexts, which nothing writes once built, to the second. Autosaves and network joins run the second steps, the metadata's encoding, compression and checksumming on a worker. The offline client also writes the file on that worker and skips an interval if the previous save is still running. The synchronous runtime API remains available.
 
@@ -93,7 +93,15 @@ The AESNAP v4 prefix contains a version and a 128-bit XXH3 checksum. The header 
 
 Pages nobody owns read as zeros everywhere. The pool fills pages with zeros as they come back to it (`PagePool::zero_freed` in `ae_ecs`, set for the runtime's pool; the guest heap's pages come back through the same pool), memory never used is zeros, and a restore zeroes every pool byte the image does not cover, up to where the receiving runtime had used the pool. So a freed page, or one handed out and not yet written, reads the same on a machine that ran every tick as on one restored from an image, and a guest that reads one, against Rust's rules, still computes the same there. `snapshot_memory_equals_the_original` compares the whole guest memory of an original, of a new runtime restored from its image and of a used runtime restored from it, at each of 30 further ticks, for three test games and for a guest that frees four megabytes every eight ticks and reads a word of them two ticks later (it reads zero in all three worlds). With the zeroing switched off the same test fails: the memories differ.
 
-What zeroing costs is a fill of each byte freed, under the pool's lock. Counted on 2026-12-19 in the Skirmish battle of 10,000 units a side with both bots (offline, six workers): in 10,800 ticks the pool got pages back in one tick, 2 MiB, and its used part stayed at 78.6 MB. In a replay of the first 1,840 ticks the process's peak resident memory was 326 MB with zeroing and 329 MB without (one run each), and the digest the same. Tick times were not compared: this game frees nothing to time. A game that frees large blocks every tick pays for filling them, and a page that was handed out and never written is backed with memory when it is zeroed.
+What zeroing costs is a fill of each byte freed, under the pool's lock. Counted on 2026-12-19 in the Skirmish battle of 10,000 units a side with both bots (offline, six workers): in 10,800 ticks the pool got pages back in one tick, 2 MiB, and its used part stayed at 78.6 MB. In a replay of the first 1,840 ticks the process's peak resident memory was 326 MB with zeroing and 329 MB without (one run each), and the digest the same. Tick times, compared on 2026-12-20 on the DGX Spark (idle, release, eight workers, one binary with a switch for the zeroing, equal digests):
+
+| | With zeroing | Without |
+|---|---|---|
+| Replay of 1,800 ticks of the 10,000-a-side battle | 17.16 to 17.23 s | 17.15 to 17.30 s |
+| A guest that frees a 4 MiB block every tick, median tick of six pairs | 0.143 ms | 0.099 ms |
+| The same with 16 MiB | about 0.65 ms | about 0.42 ms |
+
+So the battle, which frees almost nothing, does not show it, and a game that frees large blocks every tick pays about 11 to 14 µs a MiB. A page that was handed out and never written is backed with memory when it is zeroed.
 
 What stays a rule for guests: a guest does not write memory it does not own (a write to a free page is in no image), and no result depends on an address. Not built: making free pages fault. File and decompressed body sizes are bounded at 512 MiB. Host plugins recreate shared values on load.
 
@@ -101,7 +109,7 @@ Navigation saves immutable job inputs, including pinned versions for fields and 
 
 In-place restore reuses the Wasmtime instances and memory. It stages new host and ECS state, checks allocator ownership and worker reservations, and checks the digest after application. After a late failure discard the runtime or restore a known good image. For a join, `Runtime::join_snapshot` restores into an independent runtime, so a rejected image leaves the world as it was.
 
-The receiver needs capacity for every saved instance, even with fewer active workers. Join and file loaders select at least the donor capacity. Extra workers receive fresh TLS and stacks. Capacity is limited to 64. Render streams are rebuilt and local visibility history starts over.
+The receiver needs capacity for every saved instance, even with fewer active workers. Join and file loaders select at least the donor capacity. Extra workers receive fresh TLS and stacks. The world keeps the worker count it was made with (`World::workers`): its ticks run on that many, and its host systems share that pool (`snapshot_of_more_workers_keeps_the_receivers_count`). Capacity is limited to 64. Render streams are rebuilt and local visibility history starts over.
 
 The separate ae_ecs repository’s optional `snapshot` feature provides store image capture, validation and unsafe rebinding for page-backed stores. Rebinding requires a fresh world with identical component registrations and valid live bytes for all restored types. Components with destructors, external entity sources and zero-sized singletons are unsupported.
 
@@ -122,34 +130,34 @@ For a separate loopback join check with 10,000 units per side, run `python3 tool
 - a desync beside an image: two players whose worlds ran the whole game differ at tick 210, and a spectator that began from an image is told of the desync at the end like the players, without joining again;
 - a resume: a two-player network game saved at tick 60, then another begun from the save with a refused client (no `--trust-images`) and a late spectator, all ending on the digest of one uninterrupted 150-tick run.
 
-For a join late into a long match, build `ae-headless` and `ae-relay` in release and run `python3 tools/check_snapshots.py --long`. It runs only this check: a 10,800-tick match of 10,000 units per side, with a recipient that connects after the agreed checkpoint at tick 3,600. It requires that the image's world reaches live play before the last checkpoint and that both clients end on the same digest. It has not been run since the replay check was removed.
+For a join late into a long match, build `ae-headless` and `ae-relay` in release and run `python3 tools/check_snapshots.py --long`. It runs only this check: a 10,800-tick match of 10,000 units per side, with a recipient that connects after the agreed checkpoint at tick 3,600. It requires that the image's world reaches live play before the last checkpoint and that both clients end on the same digest.
 
-One run on 2026-12-19, with the replay check still in (x86, 24 CPUs, loopback, donor four workers, recipient eight, with other work on the machine, so the ticks below are not a benchmark): the image was taken at tick 3,630 and was 14,293,819 bytes compressed, and the image's world was live at tick 3,710.
+One run on 2026-12-20 (DGX Spark, otherwise idle, loopback, donor four workers, recipient eight): the image was taken at tick 3,630 and was 7,675,597 bytes compressed, and the image's world was live at tick 3,643. `--large` passed there the same day, with an image of 6,539,748 bytes at tick 150.
 
 ## Measured between two machines
 
-On 2026-12-19, release builds, Skirmish with 10,000 units a side and both bots, 10,800 ticks a match. One machine is x86 (24 CPUs, `PC` below), the other a DGX Spark (arm64, 10 fast and 10 efficient cores). The relay ran on the Spark; the PC was on Wi-Fi (a 24 MB copy took 2.3 s either way, round trip 1 to 6 ms). Both machines ran nothing else. Each row is one join, so these are single readings, not medians. These matches, and those of the next section, ran with the replay check that has since been removed: each joiner also replayed the match from tick 0 beside its game, so its times include that load. They have not been run again without it.
+On 2026-12-20, release builds of the same source on both machines, Skirmish with 10,000 units a side and both bots, 10,800 ticks a match. One machine is x86 (24 CPUs, `PC` below), the other a DGX Spark (arm64, 10 fast and 10 efficient cores). The relay ran on the Spark; the PC was on Wi-Fi and other work ran on it, so its times are not a benchmark. Sims on the Spark ran five or six workers with `AE_PLACE=off`, the PC's six. Each row is one join, so these are single readings, not medians.
 
 | Donor to joiner | Image tick | Image | Capture on the donor's sim thread | Encode | Donor to relay | Relay to joiner | Restore | Live after connecting |
 |---|---|---|---|---|---|---|---|---|
-| PC to Spark | 1,830 | 20.0 MB | 376 ms | 145 ms | 2.2 s | 0.17 s | 429 ms | 4.9 s |
-| PC to Spark | 7,230 | 33.6 MB | 669 ms | 226 ms | 3.1 s | 0.32 s | 687 ms | 6.8 s |
-| Spark to PC | 1,830 | 19.4 MB | 242 ms | 115 ms | 0.29 s | 2.0 s | 527 ms | 4.9 s |
-| Spark to PC | 7,230 | 31.8 MB | 417 ms | 163 ms | 0.52 s | 5.0 s | 845 ms | 9.5 s |
-| PC to Spark (a killed player's client, `AE_PLACE=off`) | 2,460 | 22.8 MB | 439 ms | 201 ms | 2.1 s | 0.25 s | 491 ms | 5.1 s |
-| Spark to PC (a killed player's client) | 7,830 | 28.6 MB | 417 ms | 156 ms | 0.43 s | 3.6 s | 877 ms | 7.5 s |
+| PC to Spark | 1,860 | 9.3 MB | 44 ms | 110 ms | 0.92 s | 0.10 s | 175 ms | 2.9 s |
+| PC to Spark (a killed player's client) | 3,660 | 10.4 MB | 40 ms | 130 ms | 0.93 s | 0.11 s | 196 ms | 2.6 s |
+| Spark to PC (a killed player's client) | 8,730 | 10.7 MB | 43 ms | 87 ms | 0.17 s | 1.1 s | 218 ms | 2.3 s |
+| Spark to PC | 1,830 | 8.5 MB | 37 ms | 92 ms | not read | 1.0 s | 237 ms | 2.4 s |
+| Spark to PC | 7,230 | 11.5 MB | 44 ms | 90 ms | not read | 1.2 s | 271 ms | 2.7 s |
 
-- **Sync.** Five matches of 10,800 ticks (three with both players on the PC and the Spark joining twice, one the other way round, one with a player on each machine whose clients were each killed and started again): every one compared 360 of 360 digest rounds, in sync, with equal final digests. The image came from an x86 world to an ARM one and back, between different worker counts (6, 8 and 12).
-- **Resume.** The save a rejoined Spark client wrote at tick 10,800 (14.1 MB) began a match of 3,600 more ticks with a player on each machine and a spectator that came 1,800 ticks later: 121 of 121 rounds, in sync, equal final digests. Receiving and restoring took 1.7 s and 0.5 s on the PC, 0.16 s and 0.35 s on the Spark.
-- **Time to play.** The image's world was at the game's present 4.9 to 9.5 s after the client connected. Most of it is waiting: up to a second for the donor's next checkpoint, then capture, encode and the two hops.
-- **The donor's stall.** The capture stopped the donor's sim for 0.24 to 0.67 s (7 to 20 ticks), about 20 ms per MB of image. The other players go on; the donor catches up. These matches ran before the capture was changed; the table's image sizes, capture, encode and restore times are of that code. The next section has the same joins with the new one: 33 to 45 ms.
-- **The replay check** these matches still ran: alone on a machine it replayed 95 to 110 ticks a second, so it caught up only for a join in the first 70% of a match (33.5 s and 101.3 s after connecting for the two Spark-to-PC joins); on the Spark's default placement it ran at 23 ticks a second, below real time, and never caught up.
-- **A worker count above the fast cores** is far worse on the Spark, with or without snapshots: the same bot battle offline ran 2,400 ticks in 24 s with 8 workers and in 223 s with 12.
-- **An invalid first match** is not counted: it ran 12 workers on the Spark and several clients on one machine, so the Spark's clients fell behind real time. It showed the stalled download above. No digest differed in it.
+- **Sync.** The first three rows are one match, run with the worker-count fix below; the last two are one from before it, which it does not touch (the joiner had as many workers as the donor). Both matches compared 360 of 360 digest rounds, in sync, with equal final digests, at 30.0 Hz. In the first each machine had a player, and each player's client was killed and started again; the Spark's had begun from an image itself when it gave the PC's one.
+- **Resume.** Before that fix, two saves written on the Spark began matches of 3,600 and 4,468 more ticks with a player on each machine and a late spectator: 121 of 121 and 149 of 149 rounds, in sync, equal final digests. Connecting, receiving and restoring 9.5 MB took 0.3 s on the Spark and 1.4 to 1.7 s on the PC.
+- **On one machine.** Three matches of 3,900 ticks on the Spark alone, otherwise idle, a spectator joining at tick 1,860 (five workers each): image 9.1 MB, capture 34, 34 and 47 ms, encode 75 to 85 ms, restore 177 to 206 ms, live 1.6 to 1.7 s after connecting.
+- **Memory.** In those three matches a joiner by image peaked at 375 to 378 MB of resident memory (it holds two runtimes during the swap) and was at 292 to 303 MB later in the match; a joiner by the log peaked at 273 to 280 MB; the donor at 380 to 381 MB (it holds the image's copy while it encodes); the other player at 277 to 280 MB.
+- **An old image as a fallback.** In a match before the worker-count fix below, no player was at the game's present when one was started again. The relay gave the image it had kept, 169 s old, more than `--image-age` allows, and the client ran the bundles since: at the game's present 39 s after connecting, in sync.
+- **More workers at the donor.** The matches found a fault, since fixed: a joiner whose donor ran more workers sized its host systems for the donor's count and ran its ticks on its own, with two pools awake. With two such clients (five workers, the donor six) the Spark spun 22 threads on 20 cores, and a player's client started again stayed behind the game until it ended. The same match of 6,300 ticks before and after the fix: live 106.8 s and 3.1 s after connecting, the relay at 27.6 and 30.0 Hz.
+- **A connection that timed out.** In one more match (360 of 360 rounds, in sync) the PC's second spectator did not connect within its 10 s. 400 later connects over the link and 550 on one machine all succeeded, the slowest in 0.08 s; the cause was not found.
+- **A worker count above the fast cores** is far worse on the Spark, with or without snapshots: the same bot battle offline ran 2,400 ticks in 24 s with 8 workers and in 223 s with 12 (2026-12-19).
 
 ## What the capture costs
 
-The donor's stall above was not the memory copy. A breakdown of the capture (the donor's log prints it) on 2026-12-19, in loopback matches on the x86 machine: release, 10,000 units a side with both bots at six workers and `AE_PLACE=off`, a spectator joining at tick 1,830. Three matches of each build, alternating, each value one reading (the three are listed in order). The machine was meant to be idle, but another build was found running on it later in the same half hour, and the third "before" match (its relay ran at 28.1 Hz, not 29.7) was probably disturbed. The matches are not tick for tick the same, as the bots' orders arrive over the network.
+The capture used to stop the donor for 0.24 to 0.67 s at this size, and the memory copy was not why. A breakdown of the capture (the donor's log prints it) on 2026-12-19, in loopback matches on the x86 machine: release, 10,000 units a side with both bots at six workers and `AE_PLACE=off`, a spectator joining at tick 1,830. Three matches of each build, alternating, each value one reading (the three are listed in order). The machine was meant to be idle, but another build was found running on it later in the same half hour, and the third "before" match (its relay ran at 28.1 Hz, not 29.7) was probably disturbed. The matches are not tick for tick the same, as the bots' orders arrive over the network.
 
 | | Before | After |
 |---|---|---|
@@ -164,18 +172,7 @@ The donor's stall above was not the memory copy. A breakdown of the capture (the
 
 All six matches compared 90 of 90 digest rounds in sync, and each joiner ended on the players' digest after 870 ticks on the image's world.
 
-Between the two machines again, with the new build (same conditions as the table of the section above, relay on the Spark, one match a direction with two joins, single readings):
-
-| Donor to joiner | Image tick | Image | Capture on the donor's sim thread | Encode | Donor to relay | Relay to joiner | Restore | Live after connecting |
-|---|---|---|---|---|---|---|---|---|
-| PC to Spark | 1,830 | 8.9 MB | 42 ms | 90 ms | 2.8 s | 0.08 s | 179 ms | 5.1 s |
-| PC to Spark | 7,230 | 12.1 MB | 39 ms | 122 ms | 1.0 s | 0.09 s | 179 ms | 2.5 s |
-| Spark to PC | 1,830 | 8.5 MB | 45 ms | 81 ms | 0.15 s | 1.1 s | 160 ms | 2.6 s |
-| Spark to PC | 7,230 | 11.5 MB | 33 ms | 95 ms | 0.17 s | 1.4 s | 195 ms | 3.0 s |
-
-- Both matches, and a third below: 360 of 360 digest rounds, in sync, equal final digests.
-- The first PC-to-Spark upload took 2.8 s for 8.9 MB where the second took 1.0 s for 12.1 MB: the Wi-Fi link, not the image.
-- The Spark-to-PC match was run twice, as another build was running on the PC that half hour (a sample of its processes shows compilers and another client). The table has the second run; the first run's restores took 169 and 299 ms.
+These matches also ran a check, since removed, that replayed the match beside the joiner's game, so the joiner's times include that load.
 
 Two things were wrong, and neither was the copy:
 

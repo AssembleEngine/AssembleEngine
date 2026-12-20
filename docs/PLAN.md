@@ -2375,17 +2375,16 @@ until 2026-12-16):
   world's whole memory equals the original's byte for byte, and stays so over 30 ticks, also for
   a guest that reads a block it freed (`snapshot_memory_equals_the_original`; it fails with the
   zeroing off). Counted in the 10,000-a-side bot battle (offline, 10,800 ticks): the pool got
-  pages back once, 2 MiB, and its used part stayed at 78.6 MB, so zeroing costs this game
-  nothing to measure; peak resident memory 326 MB with and 329 MB without in a 1,840-tick
-  replay. What stays a rule: a guest does not write memory it does not own.
+  pages back once, 2 MiB, and its used part stayed at 78.6 MB; a 1,800-tick replay of it took
+  17.2 s with the zeroing and without (2026-12-20, DGX Spark, eight workers). A guest that frees a
+  block every tick paid about 11 to 14 µs a MiB there. What stays a rule: a guest does not write memory it does not own.
 - At 10,000 units per side, an x86 release host saved tick 900 with eight workers. An ARM dev host
   restored it with 12 workers and matched the next 900 tick digests.
 - A join late into a long match (`python3 tools/check_snapshots.py --long`, release binaries, not
   part of CI): 10,000 units per side, 10,800 ticks, the recipient connects after the checkpoint at
-  tick 3,600. One run on 2026-12-19, with the replay check still in (x86, 24 CPUs, loopback,
-  donor four workers, recipient eight, other work on the machine, so not a benchmark): image at
-  tick 3,630, 14,293,819 bytes compressed; the image's world live at tick 3,710; both clients
-  ended on the same digest.
+  tick 3,600. One run on 2026-12-20 (DGX Spark, loopback, donor four workers, recipient eight):
+  image at tick 3,630, 7,675,597 bytes compressed; the image's world live at tick 3,643; both
+  clients ended on the same digest.
 - Checked by `python3 tools/check_snapshots.py` (debug binaries, loopback): a two-player Skirmish
   bot match of 200 units a side where player zero's client is killed and a new one rejoins from
   player one's image; an image gone wrong (a fault injected at tick 200 into a world that began
@@ -2395,9 +2394,16 @@ until 2026-12-16):
   spectators get one image and the player is asked once; with `--image-age 2` the second gets a
   newer one; a player's seat taken again from the image kept; a send-away drops it); a desync between two players beside a spectator from an image, which
   is told of it like them and does not join again; a network game saved at tick 60 and another resumed from it, ending on
-  the digest of one uninterrupted run. Not run since the replay check was removed and the
-  capture changed: `--large`, `--long` and `--window`, the two-machine matches, and the windowed
-  client's autosave in a network game.
+  the digest of one uninterrupted run. `--large`, `--long` and `--window` passed on
+  2026-12-20, and a save the windowed client wrote in a network game (`AE_AUTOSAVE`) loaded in
+  `ae-headless`.
+- A world keeps the worker count it was made with when an image replaces it (`World::workers`).
+  Until 2026-12-20 a joiner whose donor ran more workers sized its host systems for the donor's
+  count and ran its ticks on its own: two pools, both awake. On the Spark, two clients with five
+  workers joining a game whose donor ran six kept 22 threads spinning on 20 cores; a player's
+  client started again there had its image after 2.1 s and stayed behind the game to the end, 107 s
+  later, so it gave no orders and could not be a donor. With the fix the same match had it playing
+  3.1 s after connecting. No digest differed in either.
 - Not built: free pages that fault; save and load controls in the HUD (saves are
   `--save`, `AE_AUTOSAVE` and `AE_LOAD_SNAPSHOT`); recording a resumed game (a replay file has
   no first world), and a join by a player's image in one; a hash of the client-only files (`ui/`,
@@ -2437,13 +2443,13 @@ until 2026-12-16):
       whole.
     - `tools/check_snapshots.py` checked a seek, a damaged delta and a damaged base.
   - What an image costs, from the join's measurements (10,000 units a side with both bots,
-    2026-12-19, the guide's "after" tables; single readings): the capture stops the sim for 33 to
-    46 ms, about one tick; encoding takes 81 to 122 ms on a worker; an image is 8.3 to 12.1 MB;
-    a restore takes 160 to 208 ms. A delta's size in a battle was never recorded. The only
-    reading of how fast a world runs bundles behind the game is the removed replay check's: 95 to
-    110 ticks a second on half the workers of an otherwise idle machine. With that, the longest
+    2026-12-20, the guide's table; single readings): the capture stops the sim for 34 to 47 ms,
+    a tick or a little more; encoding takes 75 to 130 ms on a worker; an image is 8.5 to 11.5 MB;
+    a restore takes 175 to 271 ms. A delta's size in a battle was never recorded. One reading of
+    how fast a world runs bundles behind the game: a player's client on the x86 machine (six
+    workers) ran 6,200 of them in 37 s, about 170 ticks a second. With that, the longest
     seek at that interval (to the tick before the next keyframe) would be a restore, about
-    0.2 s, and then some 17 s of bundles; this is an estimate from those two readings, not a
+    0.2 s, and then some 11 s of bundles; this is an estimate from those two readings, not a
     measurement.
   - How to build it later:
     1. **A viewer first, not a player.** A player in a lockstep game cannot move the game back.
@@ -2464,14 +2470,14 @@ until 2026-12-16):
     5. **Measure before building.** How much a capture shows in the window can be seen today:
        `AE_AUTOSAVE` with `AE_SNAPSHOT_EVERY` of a few seconds in a battle. How a rewind feels
        needs a key for it in the offline client, which is the smallest thing to build first.
-- Measured on 2026-12-19 between an x86 machine and the DGX Spark (arm64), relay on the Spark,
+- Measured on 2026-12-20 between an x86 machine and the DGX Spark (arm64), relay on the Spark,
   Wi-Fi between them, 10,000 units a side with both bots, 10,800 ticks a match, single readings
-  (the guide has the table). Five matches with joins and rejoins by image in both directions and
-  one match resumed from a save: every digest round compared, in sync, equal final digests. An
-  image was 19 to 34 MB; the capture stopped the donor's sim for 0.24 to 0.67 s; a restore took
-  0.43 to 0.88 s; the joiner played at the game's present 4.9 to 9.5 s after connecting. These
-  matches ran with the replay check, since removed: alone on a machine it replayed 95 to 110
-  ticks a second, on the Spark's default placement 23, below real time.
+  (the guide has the table). Two matches with joins and rejoins by image in both directions and
+  two resumed from a save: every digest round compared, in sync, equal final digests. An image was
+  8.5 to 11.5 MB; the capture stopped the donor's sim for 37 to 44 ms; a restore took 0.18 to
+  0.27 s; the joiner played at the game's present 2.3 to 2.9 s after connecting (1.6 to 1.7 s on
+  one machine). A joiner by image peaked at 375 to 378 MB of memory, one by the log at 273 to
+  280 MB.
 - A fault the matches showed, fixed: the joiner's catch-up ticks starved the image's download
   (30 s for 16 MB; it now holds its ticks while chunks arrive).
 - The donor's stall, taken apart and cut (2026-12-19; the guide's "What the capture costs" has the
@@ -2486,13 +2492,10 @@ until 2026-12-16):
   - After, three loopback matches of each build in alternation: capture 40 ms (was 294 to
     359 ms; copy 25 to 26 ms, nav 9 ms), image 8.3 to 8.9 MB (was 19.7 to 19.9 MB), restore 190
     to 208 ms (was 625 to 663 ms), joiner playing 1.4 to 1.5 s after connecting (was 3.0 to
-    3.1 s). Between the two machines, two joins a direction: capture 33 to 45 ms, image 8.5 to
-    12.1 MB, restore 160 to 195 ms, live 2.5 to 5.1 s after connecting; three matches, every
-    digest round compared, in sync. The two-machine numbers above are from before this.
+    3.1 s).
   - Not built: a copy that does not stop the sim (copy-on-write pages, or only what changed since
     the last image); ground versions and hierarchies written once (under 3 MB in that battle).
-- Not measured: the receiver's memory with two worlds; the foreground's tick time while the
-  replay runs; the donor's stall as a player sees it in the windowed client.
+- Not measured: the donor's stall as a player sees it in the windowed client.
 
 ### M6 progress
 
