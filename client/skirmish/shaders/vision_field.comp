@@ -4,14 +4,9 @@
 // map, RGBA16F (x: sight, y: explored, z: radar; metres, inside positive,
 // within FOG_REACH). The looks shade by it (fog_field.glsl).
 //
-// Sight and radar come from one of two sources:
-// * circles: the exact distance to the union of the units' circles at
-//   their drawn positions. The CPU bins the circles that matter by tile
-//   (vision.rs); a tile wholly inside one is marked so.
-// * the grid: the engine's bit planes, blurred (a Gaussian over 7x7
-//   cells); a straight edge's blur is the normal distribution of its
-//   distance, which its inverse gives back.
-// Explored ground has no circles: always the grid, with the sight.
+// Each distance is from the engine's bit planes, blurred (a Gaussian over
+// 7x7 cells): a straight edge's blur is the normal distribution of its
+// distance, which its inverse gives back.
 //
 // The field eases toward this frame's in distance, not in brightness, so
 // an edge slides and stays as crisp.
@@ -22,28 +17,20 @@ layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(rgba16f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform image2D ae_fog_images[];
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Planes { uint words[]; } ae_Planes[];
-layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Circles { vec4 circles[]; } ae_Circles[];
-layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Lists { uint list[]; } ae_Lists[];
 
-// Push: the field's image, the planes, the circles, the tiles' lists; the
-// flags, the share eased this frame for sight and radar and for explored
-// ground. The image slots carry numbers: the grid's width, height, words
-// a row and cell size, then the texel's size and the tiles a row.
+// Push: the field's image, the planes; the flags, the share eased this
+// frame for sight and radar and for explored ground. The image slots carry
+// numbers: the grid's width, height, words a row and cell size, then the
+// texel's size.
 #define FIELD ae_fog_images[ae.words.x]
 #define PLANES ae_Planes[ae.words.y].words
-#define CIRCLES ae_Circles[ae.words.z].circles
-#define LIST ae_Lists[ae.words.w].list
 #define RESET ((ae.words2.x & 1u) != 0u)
-#define FROM_CIRCLES ((ae.words2.x & 2u) != 0u)
-#define SEES_ALL ((ae.words2.x & 4u) != 0u)
+#define SEES_ALL ((ae.words2.x & 2u) != 0u)
 #define GRID ivec2(AE_IMAGE(0), AE_IMAGE(1))
 #define STRIDE AE_IMAGE(2)
 #define CELL uintBitsToFloat(AE_IMAGE(3))
 #define TEXEL uintBitsToFloat(AE_IMAGE(4))
-#define TILES AE_IMAGE(5)
 
-const uint TILE = 8u;
-const uint FULL = 0xffffffffu;
 const float SIGMA = 1.25; // cells
 
 bool cellOf(uint plane, ivec2 c) {
@@ -108,23 +95,6 @@ float gridDistance(uint plane, vec2 world) {
     return clamp(log(b / (1.0 - b)) / 1.702 * SIGMA * CELL, -FOG_REACH, FOG_REACH);
 }
 
-// The signed distance to the union of the circles of `kind` (0 sight, 1
-// radar) near this tile.
-float circleDistance(uint kind, vec2 world) {
-    uvec2 tile = gl_GlobalInvocationID.xy / TILE;
-    uint at = 2u * (2u * (tile.y * TILES + tile.x) + kind);
-    uint first = LIST[at], count = LIST[at + 1u];
-    if (count == FULL) {
-        return FOG_REACH;
-    }
-    float d = -FOG_REACH;
-    for (uint i = first; i < first + count; i++) {
-        vec4 c = CIRCLES[LIST[i]];
-        d = max(d, c.z - distance(c.xy, world));
-    }
-    return clamp(d, -FOG_REACH, FOG_REACH);
-}
-
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(p, imageSize(FIELD)))) {
@@ -135,13 +105,8 @@ void main() {
     if (SEES_ALL) {
         now = vec3(FOG_REACH, FOG_REACH, -FOG_REACH);
     } else {
-        if (FROM_CIRCLES) {
-            now.x = circleDistance(0u, world);
-            now.z = circleDistance(1u, world);
-        } else {
-            now.x = gridDistance(0u, world);
-            now.z = gridDistance(2u, world);
-        }
+        now.x = gridDistance(0u, world);
+        now.z = gridDistance(2u, world);
         now.y = max(now.x, gridDistance(1u, world));
     }
     if (!RESET) {

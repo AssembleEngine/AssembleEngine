@@ -308,7 +308,7 @@ impl Post {
             vision: vision.unwrap_or([1.0; 4]),
             flags: [
                 if vision.is_some() { 1.0 } else { 0.0 },
-                crate::vision::choice().0 as u32 as f32,
+                crate::vision::choice() as u32 as f32,
                 0.0,
                 0.0,
             ],

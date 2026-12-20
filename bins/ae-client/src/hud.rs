@@ -937,12 +937,11 @@ mod tests {
         click(&mut hud, INTEL, "tab-sensors")?;
         assert_eq!(value(&hud, "tab"), "sensors");
 
-        // The fog of war's looks: by button, and K and J go through them.
+        // The fog of war's looks: by button, and K goes through them.
         const FOG: &str = "ui/fog.rml";
-        let fog = |hud: &Rig| (value(hud, "fog_look"), value(hud, "fog_circles"));
         assert_eq!(value(&hud, "fog_look"), "d");
         click(&mut hud, FOG, "fog-b")?;
-        assert_eq!(fog(&hud), ("b".into(), true.into()));
+        assert_eq!(value(&hud, "fog_look"), "b");
         let tap = |letter| {
             [true, false].map(|down| Input::Key {
                 key: ae_ui_sdk::key::letter(letter).unwrap(),
@@ -952,12 +951,8 @@ mod tests {
                 mods: 0,
             })
         };
-        send(&mut hud, &mut router, tap('j').to_vec());
-        assert_eq!(fog(&hud), ("b".into(), false.into()), "J: the grid's edge");
-        click(&mut hud, FOG, "edge-circles")?;
-        assert_eq!(fog(&hud), ("b".into(), true.into()));
         click(&mut hud, FOG, "fog-d")?;
-        assert_eq!(fog(&hud), ("d".into(), true.into()));
+        assert_eq!(value(&hud, "fog_look"), "d");
         send(&mut hud, &mut router, tap('k').to_vec());
         assert_eq!(value(&hud, "fog_look"), "today", "K goes round");
 

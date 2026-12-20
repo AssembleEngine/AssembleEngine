@@ -13,13 +13,6 @@
             <button id="fog-c" data-class-selected="fog_look == 'c'" data-event-click="set_fog_look('c')">C</button>
             <button id="fog-d" data-class-selected="fog_look == 'd'" data-event-click="set_fog_look('d')">D</button>
         </div>
-        <div data-if="fog_look != 'today'">
-            <h2>EDGE · J</h2>
-            <div class="tabs">
-                <button id="edge-grid" data-class-selected="!fog_circles" data-event-click="set_fog_edge('grid')">Smoothed grid</button>
-                <button id="edge-circles" data-class-selected="fog_circles" data-event-click="set_fog_edge('circles')">Circles</button>
-            </div>
-        </div>
     </div>
 </body>
 </rml>

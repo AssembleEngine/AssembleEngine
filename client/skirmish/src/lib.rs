@@ -840,7 +840,7 @@ impl SceneModule for Scene {
         let water_drawn = self.water.is_some() && f.flags & debug::WATER != 0;
         let fog_look = match self.vision.as_mut() {
             Some(v) => {
-                v.update(f, self.feed.as_ref(), is_selected, ix, up);
+                v.update(f, self.feed.as_ref(), is_selected, ix);
                 v.uniforms(f)
             }
             None => [[0.0; 4]; 2],

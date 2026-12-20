@@ -95,19 +95,16 @@ pub struct Row<'a> {
     pub ghost: bool,
     /// Its `Health` is 0: it lies there, dying.
     pub dead: bool,
-    /// `Sensor`'s line of sight and radar radii (own units').
-    pub sensor: Option<[f32; 2]>,
+    /// `Sensor`'s radar radius (own units').
+    pub radar: Option<f32>,
 }
 
-/// What an own unit senses (`Sensor`), and where it is now and was a tick
-/// ago.
+/// An own unit with a radar: where it is, how far it reaches.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Sight {
+pub struct Radar {
     pub entity: u64,
     pub pos: [f32; 2],
-    pub prev: [f32; 2],
-    pub los: f32,
-    pub radar: f32,
+    pub radius: f32,
 }
 
 /// A custom bone row of R: its unit (its parent), its bone, its channels.
@@ -200,8 +197,8 @@ pub struct Feed {
     pub shown: Vec<Shown>,
     /// Per row: it is dying.
     pub dying: Vec<bool>,
-    /// The own units that sense (every row, not only those drawn).
-    pub sights: Vec<Sight>,
+    /// The own units with a radar (every row, not only those drawn).
+    pub radars: Vec<Radar>,
     pub columns: [Vec<u32>; ATTRIBUTE_COUNT],
     /// The animation table cells this tick wrote (place, value).
     pub at: Vec<u32>,
@@ -255,15 +252,13 @@ impl Feed {
     /// the capacity. `whole`: the table was made again (it holds zeros):
     /// every posed cell is written.
     pub fn build(&mut self, tick: u64, observer: u32, rows: &[Row<'_>], bones: &[BoneRow<'_>], whole: bool) {
-        self.sights.clear();
-        self.sights.extend(rows.iter().filter_map(|r| {
-            let [los, radar] = r.sensor.filter(|_| shown(observer, r) == Shown::Own)?;
-            Some(Sight {
+        self.radars.clear();
+        self.radars.extend(rows.iter().filter_map(|r| {
+            let radius = r.radar.filter(|&m| m > 0.0 && shown(observer, r) == Shown::Own)?;
+            Some(Radar {
                 entity: r.entity,
                 pos: r.pos,
-                prev: r.prev,
-                los,
-                radar,
+                radius,
             })
         }));
         let rows = &rows[..rows.len().min(self.shape.capacity as usize)];
@@ -772,7 +767,7 @@ pub fn read() -> (Vec<Row<'static>>, Vec<BoneRow<'static>>) {
                 volume: None,
                 ghost: false,
                 dead: false,
-                sensor: None,
+                radar: None,
             });
         }
     }
@@ -798,7 +793,7 @@ pub fn read() -> (Vec<Row<'static>>, Vec<BoneRow<'static>>) {
     });
     each(&[Sensor::ID], &mut |r, c, k| {
         let s = unsafe { c.column::<Sensor>(0) }[k];
-        r.sensor = Some([s.los, s.radar]);
+        r.radar = Some(s.radar);
     });
     each(&[Look::ID], &mut |r, c, k| {
         r.look = Some(unsafe { c.column::<Look>(0) }[k].class)
@@ -914,7 +909,7 @@ mod tests {
             volume: None,
             ghost: false,
             dead: false,
-            sensor: None,
+            radar: None,
         }
     }
 

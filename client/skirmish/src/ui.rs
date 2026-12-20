@@ -136,7 +136,6 @@ fn init() -> Declaration {
         ("paged", Type::Bool),
         ("selected", Type::Int),
         ("fog_look", Type::String),
-        ("fog_circles", Type::Bool),
         ("dragging", Type::Bool),
         ("box_left", Type::Int),
         ("box_top", Type::Int),
@@ -169,7 +168,6 @@ fn init() -> Declaration {
                 "cycle_filter",
                 "page",
                 "set_fog_look",
-                "set_fog_edge",
                 "beams",
                 "beam_layer",
                 "burst_part",
@@ -333,21 +331,14 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                 } if Some(pressed) == key::letter('i') && held & (mods::CTRL | mods::ALT | mods::META) == 0 => {
                     toggle_intel(state, &mut commands);
                 }
-                // K goes through the fog of war's looks, J switches where its
-                // edge comes from.
+                // K goes through the fog of war's looks.
                 Event::Key {
                     key: pressed,
                     down: true,
                     repeat: false,
                     mods: held,
-                } if (Some(pressed) == key::letter('k') || Some(pressed) == key::letter('j'))
-                    && held & (mods::CTRL | mods::ALT | mods::META) == 0 =>
-                {
-                    let (look, edge) = vision::choice();
-                    match Some(pressed) == key::letter('k') {
-                        true => vision::choose(look.next(), edge),
-                        false => vision::choose(look, edge.toggled(look)),
-                    }
+                } if Some(pressed) == key::letter('k') && held & (mods::CTRL | mods::ALT | mods::META) == 0 => {
+                    vision::choose(vision::choice().next());
                 }
                 // A HUD button was pressed: every markup event is one.
                 Event::Ui { name, args, .. } => {
@@ -372,13 +363,7 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                         "set_fog_look" => {
                             let look = args.first().and_then(|v| v.as_str()).and_then(vision::Look::parse);
                             if let Some(look) = look {
-                                vision::choose(look, vision::choice().1);
-                            }
-                        }
-                        "set_fog_edge" => {
-                            let edge = args.first().and_then(|v| v.as_str()).and_then(vision::Edge::parse);
-                            if let Some(edge) = edge {
-                                vision::choose(vision::choice().0, edge);
+                                vision::choose(look);
                             }
                         }
                         "leave" => commands.push(Command::Leave),
@@ -544,10 +529,8 @@ fn values(state: &mut State, view: Option<&View>) -> Vec<Command> {
     let set = |field, value| Command::set(MODEL, field, value);
     let drag = state.dragging();
     let [left, top, right, bottom] = drag.unwrap_or_default().map(|side| side as i64);
-    let (look, edge) = vision::choice();
     let mut commands = vec![
-        set("fog_look", json!(look.key())),
-        set("fog_circles", json!(edge.circles(look))),
+        set("fog_look", json!(vision::choice().key())),
         set("dragging", json!(drag.is_some())),
         set("box_left", json!(left)),
         set("box_top", json!(top)),
