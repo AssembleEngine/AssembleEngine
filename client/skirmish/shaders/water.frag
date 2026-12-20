@@ -173,7 +173,7 @@ void main() {
     vec3 tint;
     float units = unitSunAt(P, vec3(0.0, 1.0, 0.0), tint);
     vec3 sunE = aeUnitTint(AE_SUN_TINT, wide) * u.photometry.z * min(sunAt(P.xz, P.y), units) * tint;
-    SurfaceBRDF s = SurfaceBRDF(vec3(0.0), vec3(0.06), max(roughness, 0.04), 0.0);
+    SurfaceBRDF s = SurfaceBRDF(vec3(0.0), vec3(0.06), max(roughness, 0.04), 0.0, 1.0);
     // `brdfSpecular` is before the receiver cosine; the lights below apply
     // theirs in `lightsSpecular`.
     vec3 spec = brdfSpecular(s, N, E, L) * (max(dot(N, L), 0.0) * sunE);

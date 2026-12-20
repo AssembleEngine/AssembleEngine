@@ -212,7 +212,9 @@ uvec2 lightRange(uint cluster, out bool unculled) {
 // Surfaces (M12 step 3): GGX/Smith/Schlick, the glTF metallic-roughness
 // split. `albedo` is the linear base colour, `f0` the reflectance at normal
 // incidence (0.04 for dielectrics, the base colour for metals), `metallic`
-// 0..1. The BRDFs are per unit illuminance; `brdfLight` includes the
+// 0..1, `specular` the strength of the specular, 1 for a solid surface
+// (glTF's KHR_materials_specular: it scales the whole Fresnel term, and the
+// diffuse light gets the rest). The BRDFs are per unit illuminance; `brdfLight` includes the
 // receiver cosine, `brdfDiffuse` does not (the sky's irradiance carries
 // it).
 // ---------------------------------------------------------------------------
@@ -222,6 +224,7 @@ struct SurfaceBRDF {
     vec3 f0;
     float roughness;
     float metallic;
+    float specular;
 };
 
 // Trowbridge-Reitz (GGX) normal distribution.
@@ -263,14 +266,29 @@ vec3 brdfSpecular(SurfaceBRDF s, vec3 N, vec3 V, vec3 L) {
     float NdotV = max(dot(N, V), 1e-4);
     float NdotH = max(dot(N, H), 0.0);
     float a = max(s.roughness * s.roughness, 1e-4);
-    return brdfD(NdotH, a) * brdfVisibility(NdotV, NdotL, a) * brdfFresnel(max(dot(V, H), 0.0), s.f0);
+    return brdfD(NdotH, a) * brdfVisibility(NdotV, NdotL, a)
+         * brdfFresnel(max(dot(V, H), 0.0), s.f0) * s.specular;
+}
+
+// The specular's directional albedo: the share of even light from all around
+// that the GGX lobe reflects towards V. The analytic fit is based on Brian
+// Karis, "Physically Based Shading on Mobile" (2014), after Dimitar Lazarov.
+vec3 brdfSpecularAlbedo(SurfaceBRDF s, vec3 N, vec3 V) {
+    float NdotV = clamp(dot(N, V), 0.0, 1.0);
+    float roughness = clamp(s.roughness, 0.0, 1.0);
+    vec4 fit = vec4(1.0, 0.0425, 1.04, -0.04)
+             + roughness * vec4(-1.0, -0.0275, -0.572, 0.022);
+    float fresnel = min(fit.x * fit.x, exp2(-9.28 * NdotV)) * fit.x + fit.y;
+    vec2 ab = fit.zw + vec2(-1.04, 1.04) * fresnel;
+    return clamp(s.f0 * ab.x + ab.y, 0.0, 1.0) * s.specular;
 }
 
 // The diffuse BRDF, per unit irradiance: albedo/pi times the energy the
-// specular does not reflect and the metal part has none of.
+// specular does not reflect and the metal part has none of (OpenPBR's
+// albedo scaling). Not 1 - F(N.V), a mirror's share: rough ground at a
+// grazing angle would lose most of its colour.
 vec3 brdfDiffuse(SurfaceBRDF s, vec3 N, vec3 V) {
-    float NdotV = max(dot(N, V), 1e-4);
-    return s.albedo * ((1.0 - s.metallic) * (vec3(1.0) - brdfFresnel(NdotV, s.f0))) / AE_PI;
+    return s.albedo * ((1.0 - s.metallic) * (vec3(1.0) - brdfSpecularAlbedo(s, N, V))) / AE_PI;
 }
 
 // Radiance (cd/m²) from a direct light of illuminance E (lux) along L.
@@ -299,17 +317,10 @@ const float AE_GROUND_BOUNCE = 0.4;
 // shadows; `horizon` the fog's radiance; `sky` the sky's map and harmonics
 // (sky_map.glsl). A reflection sees the ground in the surface's own shade:
 // from above, a side turned from the sun mirrors the ground in its body's
-// shadow. The diffuse light comes from too wide for that. The analytic GGX
-// environment fit is based on Brian Karis, "Physically Based Shading on
-// Mobile" (2014), after Dimitar Lazarov.
+// shadow. The diffuse light comes from too wide for that.
 vec3 brdfSky(SurfaceBRDF s, vec3 N, vec3 V, vec3 L, vec3 sunE, vec3 openE, vec3 horizon, vec4 photometry, uvec4 sky) {
-    float NdotV = clamp(dot(N, V), 0.0, 1.0);
     float roughness = clamp(s.roughness, 0.0, 1.0);
-    vec4 fit = vec4(1.0, 0.0425, 1.04, -0.04)
-             + roughness * vec4(-1.0, -0.0275, -0.572, 0.022);
-    float fresnel = min(fit.x * fit.x, exp2(-9.28 * NdotV)) * fit.x + fit.y;
-    vec2 ab = fit.zw + vec2(-1.04, 1.04) * fresnel;
-    vec3 specular = clamp(s.f0 * ab.x + ab.y, 0.0, 1.0);
+    vec3 specular = brdfSpecularAlbedo(s, N, V);
     vec3 diffuse = s.albedo * (1.0 - s.metallic) * (1.0 - specular);
     // A ground of one radiance gives a surface facing N this share of it.
     vec3 bounce = groundRadiance(L, openE, horizon, photometry) * (AE_GROUND_BOUNCE * (0.5 - 0.5 * N.y));

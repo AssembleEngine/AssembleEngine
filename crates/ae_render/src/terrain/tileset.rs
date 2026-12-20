@@ -44,6 +44,10 @@ pub struct LayerSettings {
     pub normal_strength: f32,
     /// GGX roughness of the layer's speculars (0 mirror, 1 fully rough).
     pub roughness: f32,
+    /// The strength of the speculars, 0..=1 (glTF's `specularFactor`): what
+    /// they do not reflect goes to the diffuse light. 1: a solid
+    /// dielectric's; loose, dusty ground has less.
+    pub specular: f32,
     pub projection: Projection,
     /// The texture has a direction anti-tiling must keep (strata, ripples):
     /// its copies are shifted, not rotated.
@@ -174,6 +178,8 @@ pub struct TilesetUbo {
     /// Per layer: x = GGX roughness, y = close-up detail, z = strata,
     /// w = 1 / the strata's band height (world units).
     pub roughness: [[f32; 4]; MAX_LAYERS],
+    /// Per layer: x = the speculars' strength.
+    pub specular: [[f32; 4]; MAX_LAYERS],
     /// x, y: cliff slope start and end; z: blend depth; w: detail tilt.
     pub params: [f32; 4],
     /// x: boundary warp (cells); y: 1 / its feature size (world units);
@@ -183,7 +189,7 @@ pub struct TilesetUbo {
     pub anti_tiling: [f32; 4],
 }
 
-pub const TILESET_UBO_BYTES: usize = 560;
+pub const TILESET_UBO_BYTES: usize = 688;
 const _: () = assert!(size_of::<TilesetUbo>() == TILESET_UBO_BYTES);
 
 /// Finite and above zero (NaN is not).
@@ -247,6 +253,9 @@ impl Tileset {
                     l.albedo.len(),
                     l.normal.len()
                 ));
+            }
+            if !share(s.specular) {
+                return Err(format!("layer `{}`: specular {} out of range", s.name, s.specular));
             }
             if !positive(s.tile_size)
                 || !(0.0..=4.0).contains(&s.normal_strength)
@@ -352,6 +361,9 @@ impl Tileset {
             let s = &l.settings;
             *slot = [s.roughness, s.detail, s.strata.0, 1.0 / s.strata.1];
         }
+        for (slot, l) in u.specular.iter_mut().zip(&self.layers) {
+            slot[0] = l.settings.specular;
+        }
         u.params = [
             self.cliff_slope.0,
             self.cliff_slope.1,
@@ -410,6 +422,9 @@ pub struct FileLayer {
     pub tile_size: f32,
     pub normal_strength: f32,
     pub roughness: f32,
+    /// The speculars' strength.
+    #[serde(default = "one")]
+    pub specular: f32,
     #[serde(default)]
     pub triplanar: bool,
     #[serde(default)]
@@ -485,6 +500,7 @@ pub fn load_with(read: &dyn Fn(&str) -> anyhow::Result<Vec<u8>>) -> anyhow::Resu
                 tile_size: l.tile_size,
                 normal_strength: l.normal_strength,
                 roughness: l.roughness,
+                specular: l.specular,
                 projection: if l.triplanar {
                     Projection::Triplanar
                 } else {
@@ -562,6 +578,7 @@ mod tests {
                 tile_size,
                 normal_strength: 1.0,
                 roughness: 0.9,
+                specular: 1.0,
                 projection: Projection::ByOrientation,
                 directional: false,
                 detail: 0.0,
@@ -607,6 +624,7 @@ mod tests {
         assert!(broken(|t| t.layers[0].normal.truncate(3)).contains("normal bytes"));
         assert!(broken(|t| t.cliff_slope = (0.5, 0.2)).contains("cliff slope"));
         assert!(broken(|t| t.layers[0].settings.roughness = 1.5).contains("roughness"));
+        assert!(broken(|t| t.layers[0].settings.specular = 1.5).contains("specular"));
         assert!(broken(|t| t.relief_tint = 2.0).contains("relief tint"));
         assert!(broken(|t| t.materials[2].name = "sand".into()).contains("two materials"));
         for bad in [-0.1, 1.1, f32::NAN] {
@@ -646,9 +664,11 @@ mod tests {
         assert_eq!(u.anti_tiling, [1.0, 0.0, 0.0, 0.0], "no relief tint");
         (t.anti_tiling, t.relief_tint) = (0.5, 0.25);
         t.layers[0].settings.strata = (0.4, 5.0);
+        t.layers[0].settings.specular = 0.25;
         let u = t.ubo();
         assert_eq!(u.anti_tiling, [0.5, 0.25, 0.0, 0.0]);
         assert_eq!(u.roughness[0], [0.9, 0.0, 0.4, 0.2]);
+        assert_eq!([u.specular[0][0], u.specular[1][0]], [0.25, 1.0]);
         // The mean over mip 0, colour in linear light.
         let red = (srgb_decode(200) + srgb_decode(55)) / 2.0;
         assert!((u.means[0][0] - red).abs() < 1e-4, "{} vs {red}", u.means[0][0]);

@@ -138,7 +138,7 @@ const float MODULATE = 4.594794;
 // What the decals leave: the albedo, the shading normal, the surface
 // material (roughness, metallic) and the glow (linear, added after
 // lighting).
-struct Decals { vec3 albedo; vec3 normal; float roughness; float metallic; vec3 glow; };
+struct Decals { vec3 albedo; vec3 normal; float roughness; float metallic; float specular; vec3 glow; };
 
 // What a laser burnt (decals.rs `Decals::burn`), `heat` hot (0 to 1) at `p`
 // metres from the middle of its mark, which is half.x by half.y: white-hot
@@ -284,9 +284,9 @@ DecalTrace traceDecal(vec3 uv, vec2 gx, vec2 gy, vec2 bounds, float range, float
 // scars) is the glow mask lit as a black body, hotter with the
 // decal's glow, which fades linearly over its glow life, flickers near
 // full, and is held to the centre.
-Decals applyDecals(vec3 albedo, float roughness, float metallic, vec3 n, vec3 P,
+Decals applyDecals(vec3 albedo, float roughness, float metallic, float specular, vec3 n, vec3 P,
                    vec3 dPdx, vec3 dPdy, vec3 hn, vec3 eye, uint debug, out vec3 debugColour) {
-    Decals o = Decals(albedo, n, roughness, metallic, vec3(0.0));
+    Decals o = Decals(albedo, n, roughness, metallic, specular, vec3(0.0));
     const uint mode = DECAL_RELIEF_MODE;
     debugColour = vec3(0.0);
     vec3 scarNormal = vec3(0.0, 0.0, 1.0);
@@ -443,6 +443,7 @@ Decals applyDecals(vec3 albedo, float roughness, float metallic, vec3 n, vec3 P,
         o.albedo = mix(o.albedo, colour, cover);
         o.roughness = mix(o.roughness, m.b, cover);
         o.metallic = mix(o.metallic, mat.x + mat.y * m.g, cover);
+        o.specular = mix(o.specular, 1.0, cover);
         if (cover > 0.0) {
             if (mode != RELIEF_DISABLED || debug == 4u) {
                 vec3 tn = decalTangentNormal(textureGrad(decalNormals, uv, gx, gy).rg);

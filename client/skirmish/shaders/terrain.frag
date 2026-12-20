@@ -134,6 +134,7 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Tiles
     vec4 means[8];      // per layer: mean albedo (linear) and height
     vec4 roughness[8];  // per layer: x GGX roughness, y close-up detail, z strata,
                         // w the strata's bands a metre
+    vec4 specular[8];   // per layer: x the speculars' strength
     vec4 params;        // x, y cliff slope start/end, z blend depth, w detail tilt
     vec4 warp;          // x boundary warp (cells), y 1 / its feature size (world units),
                         // z macro variation, w 1 / its feature size
@@ -375,7 +376,7 @@ const vec3 LAYER_COLORS[8] = vec3[](
     vec3(0.10, 0.75, 0.10), vec3(0.05, 0.35, 0.10), vec3(0.95, 0.85, 0.25), vec3(0.55, 0.55, 0.60),
     vec3(0.15, 0.35, 0.95), vec3(0.90, 0.45, 0.10), vec3(0.45, 0.25, 0.10), vec3(0.95, 0.10, 0.85));
 
-struct Surface { vec3 albedo; vec3 normal; vec3 weights; float roughness; };
+struct Surface { vec3 albedo; vec3 normal; vec3 weights; float roughness; float specular; };
 
 // Two-level blending. Broad masks: the material cells around the pixel
 // (bilinear between cell centres) and the cliff mask from the slope,
@@ -550,7 +551,7 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
         if (w[i] > 0.0) top = max(top, tall[i] + w[i]);
     }
     float floorH = top - tiles.params.z;
-    Surface s = Surface(vec3(0.0), vec3(0.0), vec3(0.0), 0.0);
+    Surface s = Surface(vec3(0.0), vec3(0.0), vec3(0.0), 0.0, 0.0);
     float total = 0.0;
     float variance = 0.0;
     for (int i = 0; i < 3; i++) {
@@ -562,6 +563,7 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
         s.normal += b * taps[i].normal;
         s.weights += b * LAYER_COLORS[layer[i] & 7u];
         s.roughness += b * tiles.roughness[layer[i]].x;
+        s.specular += b * tiles.specular[layer[i]].x;
         total += b;
     }
     // Anti-tiling: a broad brightness variation over every layer.
@@ -609,6 +611,7 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     }
     s.weights /= total;
     s.roughness /= total;
+    s.specular /= total;
     s.normal = normalize(s.normal / total);
     // Add unresolved slope variance per axis to GGX alpha squared.
     float alpha = s.roughness * s.roughness;
@@ -694,6 +697,7 @@ void main() {
     // The palette path is a dielectric; decals can make patches metallic.
     float roughness = 0.85;
     float metallic = 0.0;
+    float specular = 1.0;
     if ((u.cfg.z & FLAG_MATERIALS) != 0u) {
         // Per-cell gameplay materials (AssembleEngine addition), blended
         // bilinearly between cell centres; slopes still turn to rock.
@@ -729,6 +733,7 @@ void main() {
         albedo = ts.albedo;
         n = ts.normal;
         roughness = ts.roughness;
+        specular = ts.specular;
     }
 
     // One map material on both sides of the water toggle. Damp the
@@ -747,7 +752,7 @@ void main() {
     if (DECALS) {
         uint decalView = decalWords[1];
         vec3 decalDebug;
-        Decals d = applyDecals(albedo, roughness, metallic, n, inWorld, dPdx, dPdy,
+        Decals d = applyDecals(albedo, roughness, metallic, specular, n, inWorld, dPdx, dPdy,
                               heightNormal, TERRAIN_EYE, decalView, decalDebug);
         if (decalView != 0u) {
             outColor = vec4(aeToWorking(decalDebug, u.photometry.y > 0.5), 1.0);
@@ -756,6 +761,7 @@ void main() {
         albedo = d.albedo;
         roughness = d.roughness;
         metallic = d.metallic;
+        specular = d.specular;
         shadeN = d.normal;
         glow = d.glow;
     }
@@ -788,7 +794,8 @@ void main() {
     vec3 sunlight = aeUnitTint(AE_SUN_TINT, wide) * u.photometry.z;
     float open = sunAt(ground.xz, ground.y);
     vec3 sunE = sunlight * min(open, units) * tint;
-    SurfaceBRDF s = SurfaceBRDF(albedo, mix(vec3(0.04), albedo, metallic), max(roughness, 0.04), metallic);
+    SurfaceBRDF s = SurfaceBRDF(albedo, mix(vec3(0.04), albedo, metallic), max(roughness, 0.04), metallic,
+                                mix(specular, 1.0, metallic));
     vec3 color = brdfLight(s, shadeN, V, L, sunE);
     color += brdfSky(s, shadeN, V, L, sunE, sunlight * open, u.fog.rgb, u.photometry, u.sky);
     // The clustered lights (no shadows).

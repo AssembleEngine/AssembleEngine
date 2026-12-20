@@ -217,7 +217,7 @@ void main() {
     vec3 sunlight = aeUnitTint(AE_SUN_TINT, wide) * u.photometry.z;
     float open = sunAt(inWorld);
     vec3 sunE = sunlight * min(open, units) * tint;
-    SurfaceBRDF s = SurfaceBRDF(base.rgb, mix(vec3(0.04), base.rgb, metallic), roughness, metallic);
+    SurfaceBRDF s = SurfaceBRDF(base.rgb, mix(vec3(0.04), base.rgb, metallic), roughness, metallic, 1.0);
     vec3 sun = normalize(u.sun.xyz);
     vec3 color = brdfLight(s, n, v, sun, sunE);
     color += brdfSky(s, n, v, sun, sunE, sunlight * open, u.fog.rgb, u.photometry, u.sky) * ao;

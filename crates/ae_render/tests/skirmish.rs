@@ -1870,10 +1870,15 @@ fn water_covers_the_low_ground_only() {
         "the ship keeps its colour over the water: {r} {g} {b}"
     );
 
-    assert_eq!(
-        changed(&fogged_plain, &fogged, &land),
-        0,
-        "land in sight: unchanged by the water"
+    // Within one code: the ground's shader with the water is another build of
+    // it, and its rounding may differ.
+    let worst = land
+        .iter()
+        .flat_map(|&i| (i..i + 3).map(|c| fogged_plain[c].abs_diff(fogged[c])))
+        .max();
+    assert!(
+        worst <= Some(1),
+        "land in sight: unchanged by the water, worst {worst:?}"
     );
     let luma_at = |pixels: &[u8], at: &[usize]| -> f64 {
         at.iter()

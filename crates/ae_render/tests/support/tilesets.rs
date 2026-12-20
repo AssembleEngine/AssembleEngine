@@ -29,6 +29,7 @@ pub fn plain() -> Tileset {
                 tile_size: 24.0,
                 normal_strength: 1.0,
                 roughness: 0.9,
+                specular: 1.0,
                 projection: Projection::ByOrientation,
                 directional: false,
                 detail: 0.0,
