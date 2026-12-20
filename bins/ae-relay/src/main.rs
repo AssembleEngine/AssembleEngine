@@ -1352,7 +1352,8 @@ fn play(
     println!(
         "relay: {} ticks in {wall:.1} s ({:.1} Hz), {} players, {commands} commands ({late} batches taken late), {unused} after the end, {checked}{} digest rounds compared{}, {}{}; sent {} datagrams ({} KB), dropped {}{}",
         closed,
-        closed as f64 / wall,
+        // A game from a save ran none of the ticks before it.
+        (closed - first.min(closed)) as f64 / wall,
         players,
         expected.map_or(String::new(), |e| format!(" of {e}")),
         if complete { "" } else { " (INCOMPLETE)" },
@@ -1373,6 +1374,14 @@ fn play(
             _ if rematch => "; the players want a rematch".to_string(),
             _ if o.ticks.is_none() => String::new(),
             Some(d) if agree => format!("; final digests agree ({:016x})", d as u64),
+            _ if finals
+                .iter()
+                .flatten()
+                .all(|d| Some(d) == finals.iter().flatten().next()) =>
+            {
+                let silent: Vec<usize> = (0..players).filter(|&p| finals[p].is_none()).collect();
+                format!("; no final digest from players {silent:?}")
+            }
             _ => format!("; final digests DIFFER {finals:x?}"),
         },
     );

@@ -29,6 +29,7 @@ use ae_ui_sdk::{Connection, Player, Seat};
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const CONTENT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content");
@@ -90,6 +91,22 @@ fn relay(ticks: Option<&str>) -> (Child, String, Vec<String>, std::thread::JoinH
 
 /// [`relay`] with more options.
 fn relay_with(ticks: Option<&str>, more: &[&str]) -> (Child, String, Vec<String>, std::thread::JoinHandle<String>) {
+    let (child, addr, invites, log, _) = relay_heard(ticks, more);
+    (child, addr, invites, log)
+}
+
+/// [`relay_with`], and a flag that is set once the game has begun.
+#[allow(clippy::type_complexity)]
+fn relay_heard(
+    ticks: Option<&str>,
+    more: &[&str],
+) -> (
+    Child,
+    String,
+    Vec<String>,
+    std::thread::JoinHandle<String>,
+    Arc<AtomicBool>,
+) {
     let mut relay = built("ae-relay");
     relay.args(more);
     relay.args([
@@ -124,12 +141,21 @@ fn relay_with(ticks: Option<&str>, more: &[&str]) -> (Child, String, Vec<String>
         .map(str::to_string)
         .collect();
     let mut out = relay.stdout.take().unwrap();
+    let begun = Arc::new(AtomicBool::new(false));
+    let begins = begun.clone();
     let log = std::thread::spawn(move || {
-        log.read_to_string(&mut said).unwrap();
+        let mut line = String::new();
+        while log.read_line(&mut line).unwrap() > 0 {
+            if line.contains("players joined; game") {
+                begins.store(true, Ordering::Relaxed);
+            }
+            said.push_str(&line);
+            line.clear();
+        }
         out.read_to_string(&mut said).unwrap();
         said
     });
-    (relay, addr, invites, log)
+    (relay, addr, invites, log, begun)
 }
 
 fn bot(addr: &str, invite: &str, units: u32, more: &[&str]) -> Child {
@@ -508,9 +534,11 @@ fn a_window_out_of_sync_joins_again() {
         "{said}"
     );
 
-    let (mut child, addr, invites, log) = relay_with(Some("300"), &["--rejoins", "0"]);
+    let (mut child, addr, invites, log, begun) = relay_heard(Some("360"), &["--rejoins", "0"]);
+    let fault = ["--trust-images", "--inject", "190:Position.x:5"];
     let mut others = [0, 1].map(|seat| bot(&addr, &invites[seat], FEW, &fault));
     // Late: its world begins from a player's image, of before the fault.
+    until("the game", || begun.load(Ordering::Relaxed));
     let w = window_with(&addr, &invites[2], FEW, None, true);
     until("being sent away", || says(&w, "out of sync at tick") || failed(&w));
     until("the relay's refusal", || says(&w, "out of the game: ") || failed(&w));
