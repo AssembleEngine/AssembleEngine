@@ -426,6 +426,23 @@ const IDENTITY: [f32; 16] = [
     1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
 ];
 
+/// A piece's bone at rest where its `foot` is (the middle of the piece where
+/// it lies, at its lowest point), and its joint's inverse bind, which takes
+/// the piece's vertices from the pose to the foot's frame: at rest each lies
+/// as `at` lays it, and a client that moves the bone moves the piece about
+/// its foot (Skirmish fits each to the ground under it).
+fn foot_bone(name: &str, at: &Placement, foot: Vec3) -> (Bone, [f32; 16]) {
+    let bone = Bone {
+        name: name.into(),
+        parent: Some(0),
+        rest: Mat4::from_translation(foot).to_cols_array(),
+        translation: foot.to_array(),
+        rotation: Quat::IDENTITY.to_array(),
+        scale: [1.0; 3],
+    };
+    (bone, (Mat4::from_translation(-foot) * at.matrix()).to_cols_array())
+}
+
 fn bone(name: &str, parent: Option<u32>, at: &Placement) -> Bone {
     Bone {
         name: name.into(),
@@ -456,11 +473,13 @@ const BREAK_KEYS: usize = 6;
 
 /// The `Break` clip: every bone from where the pose had it to where it
 /// lies. A piece turns about its own centre while that centre flies an arc;
-/// the body only comes down. `places`: a bone, its piece's placement and
-/// centre.
-fn break_clip(model: &mut Model, places: &[(u32, Placement, Vec3)], seconds: f32) {
+/// the body only comes down. `places`: a bone, its piece's placement, centre
+/// and foot (where the bone rests, [`foot_bone`]).
+fn break_clip(model: &mut Model, places: &[(u32, Placement, Vec3, Vec3)], seconds: f32) {
     let mut tracks = Vec::new();
-    for &(bone, at, centre) in places {
+    for &(bone, at, centre, foot) in places {
+        // The piece's vertices are the pose's; its bone's is the foot's.
+        let from_bone = at.matrix().inverse() * Mat4::from_translation(foot);
         let offset = model.keys.len() as u64;
         // The short way round.
         let turn = if at.rotation.w < 0.0 { -at.rotation } else { at.rotation };
@@ -472,10 +491,12 @@ fn break_clip(model: &mut Model, places: &[(u32, Placement, Vec3)], seconds: f32
             let s = k as f32 / (BREAK_KEYS - 1) as f32;
             let rotation = Quat::IDENTITY.slerp(turn, s);
             let flown = centre.lerp(lands, s) + Vec3::Y * (arc * 4.0 * s * (1.0 - s));
+            let moved = Mat4::from_rotation_translation(rotation, flown - rotation * centre) * from_bone;
+            let (_, rotation, position) = moved.to_scale_rotation_translation();
             model.keys.push(Key {
-                position: (flown - rotation * centre).to_array(),
+                position: position.to_array(),
                 time: seconds * s,
-                rotation: rotation.to_array(),
+                rotation: rotation.normalize().to_array(),
                 scale: [1.0; 3],
                 flags: 0,
             });
@@ -527,6 +548,7 @@ fn emit(
             boned[p] = true;
         }
         let body = placements[0].matrix().inverse();
+        let low = lowest(mesh, placements);
         let mut places = Vec::new();
         for (p, at) in placements.iter().enumerate() {
             if !boned[p] {
@@ -535,13 +557,16 @@ fn emit(
             }
             let index = model.bones.len() as u32;
             let name = if p == 0 { "body".into() } else { format!("piece.{p}") };
-            model.bones.push(bone(&name, Some(0), at));
+            let middle = at.apply(centres[p]);
+            let foot = Vec3::new(middle.x, if low[p].is_finite() { low[p] } else { middle.y }, middle.z);
+            let (bone, inverse_bind) = foot_bone(&name, at, foot);
+            model.bones.push(bone);
             model.joints.push(Joint {
                 bone: index,
-                inverse_bind: IDENTITY,
+                inverse_bind,
             });
             pieces[p] = (index as u16, Mat4::IDENTITY);
-            places.push((index, *at, centres[p]));
+            places.push((index, *at, centres[p], foot));
         }
         if recipe.break_seconds > 0.0 {
             break_clip(&mut model, &places, recipe.break_seconds);
@@ -649,21 +674,31 @@ fn lowest(mesh: &Mesh, placements: &[Placement]) -> Vec<f32> {
 /// that was (x and z, in footprints): a unit does not die where it stood. Of
 /// a wreck of one bone (`Bones::Collapse`).
 pub fn centre(model: &mut Model) -> Result<[f32; 2]> {
-    ensure!(model.bones.len() == 1, "a wreck whose pieces have bones is not centred");
+    ensure!(model.clips.is_empty(), "a wreck with a clip is not centred");
+    let palette = pose::rest_palette(model);
     let (mut sum, mut whole) = (Vec3::ZERO, 0.0f32);
     for p in &model.primitives {
         let of = &model.indices[p.first_index as usize..][..p.index_count as usize];
         for t in of.as_chunks::<3>().0 {
-            let [a, b, c] = t.map(|i| Vec3::from(model.vertices[(p.first_vertex + i) as usize].position));
+            let [a, b, c] = t.map(|i| pose::skin(&model.vertices[(p.first_vertex + i) as usize], &palette));
             let area = (b - a).cross(c - a).length();
             sum += (a + b + c) / 3.0 * area;
             whole += area;
         }
     }
     let middle = sum / whole.max(f32::MIN_POSITIVE);
-    for v in &mut model.vertices {
-        v.position[0] -= middle.x;
-        v.position[2] -= middle.z;
+    if model.bones.len() == 1 {
+        for v in &mut model.vertices {
+            v.position[0] -= middle.x;
+            v.position[2] -= middle.z;
+        }
+    } else {
+        // The pieces' bones (the root's children) rest at their feet.
+        for b in model.bones.iter_mut().filter(|b| b.parent.is_some()) {
+            b.translation[0] -= middle.x;
+            b.translation[2] -= middle.z;
+            b.rest = Mat4::from_translation(Vec3::from(b.translation)).to_cols_array();
+        }
     }
     model.bounds = rest_bounds(model);
     Ok([middle.x, middle.z].map(|v| v / model.footprint()))

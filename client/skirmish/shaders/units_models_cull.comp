@@ -129,7 +129,7 @@ void cull(uint i) {
         if (mc.cmd.y != 0u) {
             vec4 s = mc.sphere;
             vec3 c = place(m, s.xyz);
-            float mr = s.w * m.size + rideMargin(m);
+            float mr = s.w * m.size + rideMargin(m) + fitMargin(i, m);
             if (mirrorReachesWater(c, mr) && inMirrorView(c, mr)) {
                 appendMirror(i, mc, level);
             }
@@ -141,7 +141,7 @@ void cull(uint i) {
     }
     vec4 sphere = mc.sphere;
     vec3 centre = place(unit, sphere.xyz);
-    float r = sphere.w * unit.size + rideMargin(unit);
+    float r = sphere.w * unit.size + rideMargin(unit) + fitMargin(i, unit);
 #ifdef MIRROR
     if (!mirrorReachesWater(centre, r)) return;
 #endif

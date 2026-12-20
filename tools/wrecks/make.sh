@@ -32,21 +32,24 @@ wreck() {
     echo "$to"
 }
 living() { echo "--living $content/models/$1.aemodel"; }
+# The wrecks of units and buildings give each piece a bone, at rest where the
+# piece lies: the client lays each on the ground under it.
+pieces="--set bones=pieces"
 
 # The units, as their deaths end, centred: where each lies is the `at` of
 # data/wrecks.json. The big ones leave a heap when their wreck
 # is shot to pieces or run over.
-for m in leela stan george; do wreck $m robot 0.5 $m wrecks/$m --centre; done
-wreck mike robot 0.5 mike wrecks/mike --centre
-wreck mike robot 1 wrecks/mike wrecks/mike_heap $(living mike)
-for m in alien frog demon orc; do wreck $m creature 0.5 $m wrecks/$m --centre; done
-wreck orc creature 1 orc wrecks/orc_heap --centre
+for m in leela stan george; do wreck $m robot 0.5 $m wrecks/$m --centre $pieces; done
+wreck mike robot 0.5 mike wrecks/mike --centre $pieces
+wreck mike robot 1 wrecks/mike wrecks/mike_heap $(living mike) $pieces
+for m in alien frog demon orc; do wreck $m creature 0.5 $m wrecks/$m --centre $pieces; done
+wreck orc creature 1 orc wrecks/orc_heap --centre $pieces
 
 # The factories: burnt out, then a heap.
-wreck station metal_building 0.5 station wrecks/station
-wreck station metal_building 1 wrecks/station wrecks/station_heap $(living station)
-wreck altar stone_building 0.5 altar wrecks/altar
-wreck altar stone_building 1 wrecks/altar wrecks/altar_heap $(living altar)
+wreck station metal_building 0.5 station wrecks/station $pieces
+wreck station metal_building 1 wrecks/station wrecks/station_heap $(living station) $pieces
+wreck altar stone_building 0.5 altar wrecks/altar $pieces
+wreck altar stone_building 1 wrecks/altar wrecks/altar_heap $(living altar) $pieces
 
 # The map's props. A large rock breaks before it is rubble; a tree lies along
 # +x, the way the client turns it.

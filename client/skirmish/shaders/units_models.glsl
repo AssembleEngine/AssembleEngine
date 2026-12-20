@@ -210,8 +210,29 @@ void flushPose(uint row) {
 // `ae.words.x`: the shadow caster's cascade; `ae.words.y`: the
 // multi-draw's first command.
 
-// A prop stands at its model's rest pose.
-uint poseOffset(uint row) { return isStill(row) ? modelClasses[rowClass(row)].cmd.z : rows[row]; }
+// A wreck of a unit whose pieces each have a joint (at least two): each
+// piece lies on the ground under it, by its row's palette range
+// (units_wrecks_fit.comp).
+bool piecesFitted(uint row) {
+    uint joints = modelClasses[rowClass(row)].cmd.w;
+    return row - u.wrecks.x < u.wrecks.y && joints >= 2u && joints <= u.wrecks.w;
+}
+uint fittedRange(uint row) { return u.wrecks.z + (row - u.wrecks.x) * u.wrecks.w; }
+// How far a fitted piece may be moved up or down, in body radii (the cull's
+// and the shadows' spheres widen by it).
+const float FIT_REACH = 0.35;
+float fitMargin(uint row, Unit unit) {
+    return piecesFitted(row) ? FIT_REACH * modelClasses[rowClass(row)].sphere.w * unit.size : 0.0;
+}
+
+// A prop stands at its model's rest pose; a wreck's fitted pieces as they
+// lie.
+uint poseOffset(uint row) {
+    if (!isStill(row)) {
+        return rows[row];
+    }
+    return piecesFitted(row) ? fittedRange(row) : modelClasses[rowClass(row)].cmd.z;
+}
 
 struct Skinned {
     vec3 pos;

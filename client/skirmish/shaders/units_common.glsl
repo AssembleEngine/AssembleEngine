@@ -71,6 +71,7 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame
     uvec4 sky;           // the sky's map, its sampler, its diffuse light, 1 = reflected (sky_map.glsl)
     vec4 vision;         // the vision grid (vision.glsl), w 0: everything is seen
     uvec4 decor;         // x: the decor's first row (isDecor); y, z: the classes that cast no shadow, a bit each (castsNone); w: the fog of war's look (vision.glsl)
+    uvec4 wrecks;        // the wrecks of units (src/props.rs, Wrecks): x their first row, y their rows, z the palette's first entry of their ranges, w the joints a range (0: no wreck's pieces are fitted; units_wrecks_fit.comp)
 // The mirror frame (src/water/reflect.rs) and the camera's inverse
 // view-projection: written whenever the scene has water (the cull reads
 // them only while it fills the reflection's lists).

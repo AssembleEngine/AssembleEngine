@@ -231,6 +231,9 @@ struct FrameUbo {
     sky: [u32; 4],
     vision: [f32; 4],
     decor: [u32; 4],
+    /// The wrecks of units' rows (the first, how many) and their palette
+    /// ranges (the first entry, the joints a range; 0: none is fitted).
+    wrecks: [u32; 4],
 }
 
 /// The engine's model and stream inputs.
@@ -263,6 +266,8 @@ struct ModelInputs {
     posing: BufferId,
     pose: PipelineId,
     scatter: PipelineId,
+    /// The wrecks' pieces on the ground (`units_wrecks_fit.comp`).
+    fit: PipelineId,
     append: PipelineId,
 }
 
@@ -302,6 +307,14 @@ struct Variant {
     resolve: &'static [u8],
     /// The shading of a multisampled visibility buffer (MSAA).
     resolve_ms: &'static [u8],
+}
+
+/// The palette ranges of the wrecks of units whose pieces are fitted to the
+/// ground: from entry `first`, `joints` a row kept for them (0: none).
+#[derive(Clone, Copy, Debug)]
+struct WreckFit {
+    first: u32,
+    joints: u32,
 }
 
 /// The vertex variants, indexed by bits: riding the waves, then SUB.
@@ -370,6 +383,7 @@ pub struct Units {
     /// The clip table's words (written when the state is fresh).
     clip_words: Vec<u32>,
     pose_bones: PoseBones,
+    wreck_fit: WreckFit,
     rows: u32,
     jobs: u32,
     writes: u32,
@@ -439,9 +453,16 @@ impl Units {
             storage | vk::BUFFER_INDIRECT | vk::BUFFER_TRANSFER_DST | vk::BUFFER_TRANSFER_SRC,
             Class::State,
         );
+        // After the scratch, a range for each wreck row whose pieces are
+        // fitted to the ground (`units_wrecks_fit.comp`).
+        let wreck_fit = WreckFit {
+            first: pose_bones.scratch + pose_bones.scratch_entries,
+            joints: props.piece_joints(),
+        };
+        let wreck_entries = wreck_fit.joints as u64 * props.wreck_rows().1 as u64;
         let palette = g.buffer(
             "units.palette",
-            shape.models.palette + pose_bones.scratch_entries as u64 * PALETTE_ENTRY_BYTES,
+            shape.models.palette + (pose_bones.scratch_entries as u64 + wreck_entries) * PALETTE_ENTRY_BYTES,
             storage | vk::BUFFER_TRANSFER_DST | vk::BUFFER_TRANSFER_SRC,
             Class::State,
         );
@@ -543,6 +564,7 @@ impl Units {
                 spec: vec![1, pose_bones.bones, u32::from(pose_bones.shared)],
             }),
             scatter: compute(g, "units anim writes", spirv!("units_anim_writes.comp")),
+            fit: compute(g, "units wrecks fit", spirv!("units_wrecks_fit.comp")),
             append: compute(g, "units lights", spirv!("units_lights.comp")),
         };
         // One raster draw's pipelines (`Set`): the models cull back faces
@@ -763,6 +785,7 @@ impl Units {
             feed,
             clip_words,
             pose_bones,
+            wreck_fit,
             rows: 0,
             jobs: 0,
             writes: 0,
@@ -851,6 +874,11 @@ impl Units {
             .read(mi.posing, cs)
             .uniform(self.frame, cs)
             .uniform(self.table, cs);
+        // The wrecks' pieces lie on the ground.
+        let pose = match self.wreck_fit.joints {
+            0 => pose,
+            _ => self.ground.sampled_heights(pose, cs),
+        };
         g.add_pass(pose.executes(move |m: &mut M, r| get(m).record_pose(r)));
     }
 
@@ -1130,6 +1158,15 @@ impl Units {
                 (self.props.flat >> 32) as u32,
                 crate::vision::choice() as u32,
             ],
+            wrecks: {
+                let (first, rows) = self.props.wreck_rows();
+                [
+                    self.shape.capacity + first,
+                    rows,
+                    self.wreck_fit.first,
+                    self.wreck_fit.joints,
+                ]
+            },
         };
         up.write(self.frame, 0, bytes_of(&ubo));
         if self.mirror.is_some()
@@ -1198,6 +1235,13 @@ impl Units {
 
     fn record_pose(&self, r: &mut Recorder<'_>) {
         let mi = &self.models;
+        let lanes = self.wreck_fit.joints * self.props.wreck_rows().1;
+        if lanes > 0 {
+            r.barrier(Barrier::compute());
+            r.bind(mi.fit);
+            r.push(&self.with_words([0; 4]));
+            r.dispatch(lanes.div_ceil(64), 1, 1);
+        }
         if self.writes > 0 {
             r.barrier(Barrier::compute());
             r.bind(mi.scatter);

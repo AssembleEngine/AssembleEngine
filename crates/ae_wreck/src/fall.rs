@@ -46,16 +46,44 @@ struct Shell {
     area: f32,
 }
 
+/// Whether the segment `p q` passes through the triangle `a b c`.
+fn crosses(p: Vec3, q: Vec3, [a, b, c]: [Vec3; 3]) -> bool {
+    let (along, e1, e2) = (q - p, b - a, c - a);
+    let h = along.cross(e2);
+    let det = e1.dot(h);
+    if det.abs() <= f32::MIN_POSITIVE {
+        return false;
+    }
+    let s = p - a;
+    let u = s.dot(h) / det;
+    let k = s.cross(e1);
+    let v = along.dot(k) / det;
+    let t = e2.dot(k) / det;
+    (0.0..=1.0).contains(&u) && v >= 0.0 && u + v <= 1.0 && (0.0..=1.0).contains(&t)
+}
+
+/// Two shells touch where one comes within `reach` of the other, where they
+/// pass through each other (a machine's boxes are set into one another at
+/// its joints), or where one lies in the other's box (a bolt inside a
+/// housing).
 fn touch(a: &Shell, b: &Shell, reach: f32) -> bool {
     if (a.lo - b.hi).max(b.lo - a.hi).max_element() > reach {
         return false;
     }
+    let inside = |from: &Shell, to: &Shell| from.lo.cmpge(to.lo).all() && from.hi.cmple(to.hi).all();
     let near = |from: &Shell, to: &Shell| {
         from.points
             .iter()
             .any(|p| to.tris.iter().any(|t| off_triangle(*p, *t) <= reach * reach))
     };
-    near(a, b) || near(b, a)
+    let through = |from: &Shell, to: &Shell| {
+        from.tris.iter().any(|&[p, q, r]| {
+            [(p, q), (q, r), (r, p)]
+                .iter()
+                .any(|&(s, e)| to.tris.iter().any(|t| crosses(s, e, *t)))
+        })
+    };
+    inside(a, b) || inside(b, a) || near(a, b) || near(b, a) || through(a, b) || through(b, a)
 }
 
 /// Renumbers the triangles' pieces: what hangs together keeps one piece, and

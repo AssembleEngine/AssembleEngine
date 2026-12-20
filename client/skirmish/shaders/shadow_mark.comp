@@ -21,7 +21,7 @@ ShadowCaster currentCaster(uint row) {
         vec4 sphere = model.sphere;
         dynamic = !isStill(row) && attru(ATTR_POSE, row) != NO_POSE;
         centre = place(unit, sphere.xyz);
-        radius = sphere.w * unit.size;
+        radius = sphere.w * unit.size + fitMargin(row, unit);
         level = min(ae_Levels[UNIT_VISIBLE_INDEX].levelWords[levelAt(row)], model.levels.x - 1u);
     }
     // Wave riding tilts the sphere around the unit and raises or lowers its base.

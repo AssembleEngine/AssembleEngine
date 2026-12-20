@@ -608,6 +608,8 @@ impl Recipe {
             dull: 1.0,
             budget: 0.5,
             slack: 0.06,
+            // A limb that what held it up was knocked off comes down.
+            fall: true,
             ..Recipe::default()
         };
         let stone = Recipe {

@@ -74,7 +74,16 @@ pub struct Props {
     left: BTreeMap<(u32, u32), u32>,
     /// The class of a unit's wreck, by its model's name.
     wrecks: BTreeMap<u64, u32>,
+    /// Each piece of a wreck of a unit lies on the ground under it
+    /// (`units_wrecks_fit.comp`; the setting `wrecks.fit`, default 1).
+    fit: bool,
 }
+
+/// The most joints of a wreck whose pieces are fitted: `ae_wreck`'s
+/// `max_pieces` (32), the body's and the root's. The engine says no still
+/// class's joints, so each wreck row's palette range holds this many and
+/// the shader fits a class of 2 to this many (`piecesFitted`).
+pub const WRECK_JOINTS: u32 = 34;
 
 /// The still classes the engine names (`units.still.named`), in their order
 /// after those it does not: `class:rows:name` each.
@@ -128,7 +137,21 @@ impl Props {
             all.flat = bits(&names, first, |n| FLAT.contains(&n));
             all.rows.extend(rows);
         }
+        // `wrecks.fit=0`: each wreck lies whole, as its row stands.
+        all.fit = env.setting_or("wrecks.fit", 1u8) != 0 && !all.wrecks.is_empty();
         all
+    }
+
+    /// The rows kept for the wrecks of units: the first (after the units'
+    /// capacity) and how many.
+    pub fn wreck_rows(&self) -> (u32, u32) {
+        (self.props, self.decor - self.props)
+    }
+
+    /// The joints of each wreck row's palette range (0: no wreck's pieces
+    /// are fitted to the ground).
+    pub fn piece_joints(&self) -> u32 {
+        if self.fit { WRECK_JOINTS } else { 0 }
     }
 
     /// The `named` classes are the wrecks of the props' `kinds`, kind k being
@@ -316,8 +339,10 @@ impl Wrecks {
         let row = |(w, at): (&Wreck, &[f32; 2])| {
             let left = w.ends.saturating_sub(tick).min(w.sinks) as f32 / w.sinks.max(1) as f32;
             let sink = (1.0 - left) * 1.2 * w.radius;
-            let class = props.wrecks[&w.model] as f32;
-            [at[0], at[1], w.radius, sink, w.sin, w.cos, w.lean, class]
+            let class = props.wrecks[&w.model];
+            // Its pieces lie each on its own ground: it does not lean whole.
+            let lean = if props.fit { 0.0 } else { w.lean };
+            [at[0], at[1], w.radius, sink, w.sin, w.cos, lean, class as f32]
         };
         // Those that have a row keep it; the others take the free ones.
         let mut next: Vec<_> = (self
