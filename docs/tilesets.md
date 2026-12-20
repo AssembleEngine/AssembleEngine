@@ -67,7 +67,7 @@ The game's set, `mars`, on a map of mesas (a test terrain, not in the repository
 | Normal array | `BC7_UNORM` 2D array with the same shape. B carries squared XY length. Tangent-space normal x and y (z is reconstructed); x runs along the texture's u axis, y along v. |
 | Size | Square, a power of two (`mars`: 1024). |
 | Materials | By name, each a **ground** layer for flat ground and a **cliff** layer for steep slopes. A set may have any number; a map uses up to 8 (`MATERIAL_SLOTS`). |
-| Per-layer settings | `tile_size`: world metres per repeat. `normal_strength`. `roughness`: the layer's GGX specular response (0 mirror, 1 matte). `projection`: `ByOrientation` (planar on ground, duoplanar on cliffs) or `Triplanar`. `directional`: the texture has a direction (strata, ripples), so anti-tiling shifts its copies instead of rotating them. `anti_tiling`: the layer's share of the set's degree. `detail` (0..1, default 0): how much of the texture's second octave is added close up. `strata` (default none): on cliffs, level bands of lighter and darker rock, as their share of the albedo and a band's height in metres. |
+| Per-layer settings | `tile_size`: world metres per repeat. `normal_strength`. `roughness`: the layer's GGX specular response (0 mirror, 1 matte). `specular` (0..1, default 1): the strength of that response; `mars` has 0.25 on its two sands (see "What a tileset may declare"). `projection`: `ByOrientation` (planar on ground, duoplanar on cliffs) or `Triplanar`. `directional`: the texture has a direction (strata, ripples), so anti-tiling shifts its copies instead of rotating them. `anti_tiling`: the layer's share of the set's degree. `detail` (0..1, default 0): how much of the texture's second octave is added close up. `strata` (default none): on cliffs, level bands of lighter and darker rock, as their share of the albedo and a band's height in metres. |
 | Per-tileset settings | `anti_tiling`: the degree of anti-tiling, 0..1 (0 samples each layer once, 1 uses 8 versions; see "Anti-tiling" below). `cliff_slope`: the slope range over which ground turns to cliff, as 1 − n.y (`mars`: 0.16..0.36). `blend_depth`: the sharpness of the height blend (`mars`: 0.5). `detail_tilt`: how much detail normals move the cliff mask (`mars`: 0.35). `warp`: boundary meander (`mars`: 2 cells with 40 m features). `macro_variation`: anti-tiling brightness (`mars`: ±20 % with 160 m features). `relief_tint` (0..1, default 0): ridges and rims lighter, hollows and the feet of slopes darker. |
 
 **Memory.** `mars`, 7 layers of 1024² in BC7, is 18.7 MiB with its mips; the client prints the size at
@@ -75,7 +75,7 @@ start-up.
 
 **GPU side.** The renderer uploads both arrays once with `upload::image_layers`, every level from the files. (A
 `Tileset` can also hold uncompressed texels, whose mips the GPU makes; only the tests use that.)
-It uploads the table (`TilesetUbo`, 560 bytes, std140 with only 16-byte members, size asserted)
+It uploads the table (`TilesetUbo`, 688 bytes, std140 with only 16-byte members, size asserted)
 as a device-local uniform buffer. They are bound at set 0, bindings 10, 11 and 12 of the terrain
 pipeline, sampled with a trilinear REPEAT sampler. Without a tileset the bindings hold 1×1
 placeholders and the shader takes the palette path.
@@ -193,6 +193,10 @@ is one ground shader for every set.
 - **`detail`**, per layer: its own texture at six times the repeats, until a pixel is about a third of
   its repeat. It is sampled without anti-tiling (the layer under it has it).
 - **`strata`**, per layer, on cliffs: level bands of lighter and darker rock, bent by a noise.
+- **`specular`**, per layer: below 1 its sun, light and sky reflections weaken at every angle, and the
+  diffuse light gets the rest ([lighting.md](lighting.md) § Speculars). Loose, dusty ground has less of
+  a sheen than the solid surface the formula describes: at 1 the sands turn pale towards a low sun.
+  Decals over the layer keep their whole reflection.
 - **`relief_tint`**, per set: the ground's curvature over 3 and 10 cells in the colour.
 
 ### Painting a map

@@ -4176,7 +4176,8 @@ Steps (commit and stop for compaction after each):
 - Step 3, speculars — done (2026-11-20). Full write-up in [lighting.md](lighting.md)
   ("Speculars" and "Colour"), the per-layer setting in [tilesets.md](tilesets.md).
   - **One BRDF** (`shaders/lights.glsl`): GGX D, height-correlated Smith visibility,
-    Schlick F; `kD = (1 - F) * (1 - metallic)`; the receiver cosine applied once. The sun and
+    Schlick F; `kD = (1 - F) * (1 - metallic)`, since 2026-12-20 with the rough lobe's
+    directional albedo for F (lighting.md § Speculars); the receiver cosine applied once. The sun and
     the clustered list use the same functions (`brdfLight`, `lightsSurface`,
     `lightsSpecular`); the sun carries the hills'/units' shadows and the particles' tint, the
     lights none.

@@ -186,8 +186,8 @@ shared BRDF; the sun and the clustered list use the same code
     G / (4 N.V N.L) = 0.5 / (N.L * sqrt((N.V)^2 (1-a^2) + a^2)
                            + N.V * sqrt((N.L)^2 (1-a^2) + a^2))  (Smith)
     F = F0 + (1 - F0) * (1 - V.H)^5                         (Schlick)
-    spec = D * G/(4 N.V N.L) * F * N.L * E
-    kD = (1 - F(N.V)) * (1 - metallic)
+    spec = specular * D * G/(4 N.V N.L) * F * N.L * E
+    kD = (1 - specularAlbedo(N.V, roughness)) * (1 - metallic)
     diffuse = kD * albedo / pi * N.L * E
 
 `F0` is 0.04 for a dielectric and `mix(0.04, base colour, metallic)` for a
@@ -195,9 +195,30 @@ model. The sun's `E` carries the hills' and units' shadows and the
 particles' tint; the clustered lights have no shadows. Roughness is clamped
 to 0.04, and `a` to 1e-4.
 
+`specularAlbedo` (`brdfSpecularAlbedo`) is the share of even light from all
+around that the GGX lobe reflects towards the eye (times `specular`), by the analytic fit of
+[Karis, Physically Based Shading on Mobile](https://www.unrealengine.com/en-US/blog/physically-based-shading-on-mobile).
+The diffuse light gets what it leaves, from the sun, the lights and the sky
+alike: OpenPBR's albedo scaling. Until 2026-12-20 the sun's and the lights'
+diffuse was scaled by `1 - F(N.V)`, a smooth mirror's share whatever the
+roughness: at 3 degrees over the ground it took 78% of the sand's own colour
+(roughness 0.81) where the lobe reflects 9%, and the land turned pale and grey
+towards the horizon. The glTF specification (Appendix B, Coupling Diffuse and
+Specular Reflection) names the same darkening. The fit is low for a rough
+surface at a grazing angle (0.03 for those 9%), so the diffuse keeps about 6%
+too much there.
+
+`specular` is the strength of the whole reflection, at every angle: glTF's
+`KHR_materials_specular` factor, which scales F0 and F90 alike and leaves the
+rest to the diffuse light. It is 1 but for the tileset layers that ask for
+less (`specular`, [tilesets.md](tilesets.md)), and 1 again on metal and under
+a decal. With it at 1 the sun's highlight at a grazing angle spreads into a
+pale sheen over ground seen towards the sun. The sands' 0.25 is a choice of
+look, not a measurement: far sand 8 degrees off the sun has a red to blue
+ratio of 2.00 with it and 1.76 without, against 2.03 and 1.89 near the camera.
+
 The surroundings are the last light: the sky, and the ground around.
-`brdfSky` uses an analytic GGX directional-albedo fit to account for
-roughness and the view angle:
+`brdfSky` weights them by the same `specularAlbedo`:
 
     ambient = ao * (specularAlbedo * reflected
               + albedo * (1 - metallic) * (1 - specularAlbedo) * around)
@@ -268,9 +289,7 @@ Ambient light on a surface, clear sky and open ground (lux):
 | away from the sun | 4 595 | 3 224 | 7 819 |
 | down | 0 | 6 449 | 6 449 |
 
-The diffuse sky uses the energy left by the integrated specular term.
 Metals retain the sky reflection even in the absence of a direct highlight.
-The fit follows [Karis, Physically Based Shading on Mobile](https://www.unrealengine.com/en-US/blog/physically-based-shading-on-mobile).
 
 Materials:
 
