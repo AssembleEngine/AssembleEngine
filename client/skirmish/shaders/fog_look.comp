@@ -1,0 +1,99 @@
+#version 460
+// The fog of war's look over the main view's terrain (src/terrain.rs):
+// applyVision on every pixel the terrain's shading wrote, in place, right
+// after it; a pipeline a look. The same list of pixels
+// (visibility_shade.glsl), the same push block. Image 12: the clouds'
+// (fog_clouds.comp, looks C and D).
+//
+// The water and the mirror draw theirs themselves: they blend over the
+// scene or go to an image of their own.
+#define GRAPHICS
+// The frame block's inverse view-projection.
+#define RESOLVE
+#include "terrain_common.glsl"
+#include "photometry.glsl"
+// After the terrain's own (unit_shadows.glsl, terrain_decals.glsl).
+layout(constant_id = 3) const int LOOK = 0;
+#define FOG_LOOK LOOK
+#define FOG_CLOUDS_READ
+#include "terrain_shading.glsl"
+#include "visibility.glsl"
+#define SHADE_PIXELS ae.words.x
+#define SHADE_SPANS ae.words.y
+#define SHADE_SAMPLES ae.words.z
+#define SHADE_SCENE ae.words2.z
+#define SHADE_GLOW AE_IMAGE(13)
+#define SHADE_VISIBILITY ae.words2.y
+#include "visibility_shade.glsl"
+
+layout(rgba16f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform readonly image2D ae_LitScene[];
+layout(r11f_g11f_b10f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform readonly image2D ae_LitGlow[];
+#ifdef MSAA
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer LitSamples { uvec4 litSamples[]; } ae_LitSamples[];
+#define depthAt(p) texelFetch(ae_ShadeImagesMs[ae.words2.x], p, shadeSample).r
+#define visAt(p) texelFetch(ae_ShadeImagesUintMs[ae.words2.y], p, shadeSample).xy
+#define viewSize vec2(textureSize(ae_ShadeImagesMs[ae.words2.x]))
+#else
+#define depthTex sampler2D(ae_images[ae.words2.x], ae_samplers[AE_SAMPLER(0)])
+#define depthAt(p) texelFetch(depthTex, p, 0).r
+#define visAt(p) texelFetch(usampler2D(ae_images_uint[ae.words2.y], ae_samplers[AE_SAMPLER(0)]), p, 0).xy
+#define viewSize vec2(textureSize(depthTex, 0))
+#endif
+
+vec4 fogCloudsRead() {
+#define fogCloudsTex sampler2D(ae_images[AE_IMAGE(12)], ae_samplers[AE_SAMPLER(1)])
+    vec4 over = textureLod(fogCloudsTex, shadeXY * 0.5 / vec2(textureSize(fogCloudsTex, 0)), 0.0);
+    return vec4(over.rgb / u.photometry.x, over.a);
+}
+
+// No look changes the ground at `world`: well in sight, and off radar's
+// outline. Over water the look is that of the surface's point, and a
+// selected radar's fill is everywhere.
+bool clearAt(vec3 world) {
+    if (FOG_LOOK == 0) {
+        return visionAt(world.xz) == 1.0;
+    }
+    if (u.fogLook.y > 0.0 || (u.water.y > 0.5 && world.y < u.water.x)) {
+        return false;
+    }
+    vec3 field = fogFieldAt(world.xz);
+    return field.x > 0.95 * FOG_REACH && abs(field.z) > 0.95 * FOG_REACH;
+}
+
+vec3 lookOver(vec3 color, vec3 world) {
+    return applyVision(color / u.photometry.x, world, 1.0) * u.photometry.x;
+}
+
+void main() {
+    if (!shadeBegin(VIS_KIND_TERRAIN)) {
+        return;
+    }
+    uvec2 vis = visAt(shadePixel);
+    if (vis.x == VIS_SKY || visWire(vis)) {
+        return;
+    }
+    vec4 at = u.inverseViewProj * vec4(shadeXY / viewSize * 2.0 - 1.0, depthAt(shadePixel), 1.0);
+    vec3 world = at.xyz / at.w;
+    if (clearAt(world)) {
+        return;
+    }
+#ifdef MSAA
+    if (shadeSample != 0) {
+        // Where shadeEnd put it.
+        uvec2 size = uvec2(imageSize(ae_LitScene[SHADE_SCENE]));
+        uint i = (uint(shadeSample - 1) * size.y + uint(shadePixel.y)) * size.x + uint(shadePixel.x);
+        uvec4 lit = ae_LitSamples[SHADE_SAMPLES].litSamples[i];
+        vec4 color = vec4(unpackHalf2x16(lit.x), unpackHalf2x16(lit.y));
+        vec4 glow = vec4(unpackHalf2x16(lit.z), unpackHalf2x16(lit.w));
+        shadeEnd(vec4(lookOver(color.rgb, world), color.a), vec4(dimVision(glow.rgb, world.xz), glow.a));
+        return;
+    }
+#endif
+    vec4 color = imageLoad(ae_LitScene[SHADE_SCENE], shadePixel);
+    imageStore(ae_ShadeScene[SHADE_SCENE], shadePixel, vec4(lookOver(color.rgb, world), color.a));
+    // Few pixels glow.
+    vec4 glow = imageLoad(ae_LitGlow[SHADE_GLOW], shadePixel);
+    if (any(greaterThan(glow.rgb, vec3(0.0)))) {
+        imageStore(ae_ShadeGlow[SHADE_GLOW], shadePixel, vec4(dimVision(glow.rgb, world.xz), glow.a));
+    }
+}

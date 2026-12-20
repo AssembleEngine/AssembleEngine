@@ -1,8 +1,7 @@
 #version 460
 // The fog of war's bank of cloud (looks C and D), over the ground of the
-// main view, at half its resolution (src/terrain.rs): the terrain's shading
-// lays it on (terrain_shading.glsl's applyVision). The clouds are soft, and
-// their code in the terrain's shading slowed it in every look, run or not.
+// main view, at half its resolution, for the clouds are soft
+// (src/terrain.rs): fog_look.comp lays it on. A pipeline a look.
 //
 // The terrain's push block, with words.x the depth's sampled image, words.y
 // the image written: the bank premultiplied, exposed, before sight's share.
@@ -11,6 +10,9 @@
 #define RESOLVE
 #include "terrain_common.glsl"
 #include "photometry.glsl"
+// As fog_look.comp's.
+layout(constant_id = 3) const int LOOK = 3;
+#define FOG_LOOK LOOK
 #include "terrain_shading.glsl"
 
 layout(local_size_x = 8, local_size_y = 8) in;

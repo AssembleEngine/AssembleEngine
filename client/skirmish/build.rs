@@ -31,6 +31,7 @@ fn main() {
         "terrain_refract_owner_resolve_ms.comp",
         "WATER_REFRACT_OWNER,RESOLVE,MSAA",
     );
+    s = s.variant("fog_look.comp", "fog_look_ms.comp", "MSAA");
     s = s.variant("water.frag", "water_refract.frag", "REFRACT");
     s = s.variant("water.frag", "water_full.frag", "REFRACT,REFLECT");
     s = s.variant("water.vert", "water_mesh.vert", "WATER_MESH");
