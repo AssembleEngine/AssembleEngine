@@ -555,6 +555,7 @@ mod tests {
             unit_radius: 0.4,
             base_speed: 10.0,
             medium: crate::terrain::Medium::ANY,
+            crush: 0,
         };
         let grid = ProfileGrid::build(&t, &p);
         (t, grid)
@@ -626,6 +627,7 @@ mod tests {
             unit_radius: 0.4,
             base_speed: 10.0,
             medium: crate::terrain::Medium::ANY,
+            crush: 0,
         };
         let grid = ProfileGrid::build(&t, &p);
         let mut crowd = vec![0u8; 64];

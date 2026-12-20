@@ -437,7 +437,46 @@
       "cover": 0.0,
       "fade_in": 0.0
     },
-    {"name": "vapor", "gamut": "bt709", "color_start": [0.1, 0.085, 0.075, 0.14], "color_end": [0.2, 0.195, 0.19, 0.0], "size": [0.8, 4.2], "life": [0.35, 0.9], "speed": [3.0, 8.0], "up": 0.8, "spread": 0.3, "gravity": -2.5, "drag": 1.6, "emissive": false, "emission": [0.0, 0.0], "cover": 0.0, "fade_in": 0.45}
+    {"name": "vapor", "gamut": "bt709", "color_start": [0.1, 0.085, 0.075, 0.14], "color_end": [0.2, 0.195, 0.19, 0.0], "size": [0.8, 4.2], "life": [0.35, 0.9], "speed": [3.0, 8.0], "up": 0.8, "spread": 0.3, "gravity": -2.5, "drag": 1.6, "emissive": false, "emission": [0.0, 0.0], "cover": 0.0, "fade_in": 0.45},
+    {
+      "name": "red_dust",
+      "gamut": "bt709",
+      "color_start": [
+        0.5,
+        0.21,
+        0.13,
+        0.5
+      ],
+      "color_end": [
+        0.56,
+        0.27,
+        0.18,
+        0.0
+      ],
+      "size": [
+        4.0,
+        15.0
+      ],
+      "life": [
+        1.2,
+        2.8
+      ],
+      "speed": [
+        2.0,
+        7.0
+      ],
+      "up": 0.25,
+      "spread": 2.0,
+      "gravity": -0.4,
+      "drag": 1.2,
+      "emissive": false,
+      "emission": [
+        0.0,
+        0.0
+      ],
+      "cover": 0.0,
+      "fade_in": 0.05
+    }
   ],
   "plasmas": {
     "blaster": {
@@ -938,6 +977,34 @@
           "particles": "sparks",
           "count": 12,
           "scale": 0.15
+        }
+      ]
+    },
+    {
+      "name": "rock_crushed",
+      "life": 0.0,
+      "layers": [
+        {
+          "particles": "red_dust",
+          "count": 14,
+          "scale": 0.22
+        },
+        {
+          "particles": "red_dust",
+          "count": 6,
+          "scale": 0.4,
+          "seed": 2135587861
+        }
+      ]
+    },
+    {
+      "name": "wood_crushed",
+      "life": 0.0,
+      "layers": [
+        {
+          "particles": "red_dust",
+          "count": 7,
+          "scale": 0.16
         }
       ]
     }

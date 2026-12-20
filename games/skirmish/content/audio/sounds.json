@@ -82,7 +82,7 @@
       "budget": 15
     }
   },
-  "silent": ["laser_muzzle", "burn"],
+  "silent": ["laser_muzzle", "burn", "rock_crushed", "wood_crushed"],
   "beams": {
     "files": ["audio/beam.wav"],
     "level": -13,

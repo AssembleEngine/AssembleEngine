@@ -7,7 +7,8 @@
 //!   the navigation service over every entity with a `Body` and a
 //!   `NavAgent`, taking `MoveOrder` events as group commands; `ground`
 //!   ([`ground`]), before `nav`, commits the terrain edits to the world's
-//!   ground store and carries its digest.
+//!   ground store and carries its digest; `nav_obstacles` ([`obstacles`])
+//!   hands it what stands in the units' way.
 //! * [`spatial::SpatialPlugin`]: `spatial` rebuilds the spatial index from
 //!   every `Body`, for module systems' `ae_sdk::spatial_radius` queries,
 //!   and with it the answers to `spatial:rays` (`ae_sdk::spatial::rays`):
@@ -28,6 +29,7 @@ pub mod catalog;
 pub mod ground;
 pub mod model;
 pub mod nav;
+pub mod obstacles;
 pub mod sensors;
 pub mod shots;
 pub mod spatial;

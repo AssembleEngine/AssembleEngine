@@ -2,8 +2,9 @@
 //! (`ae_map::props`):
 //!
 //! * its **props** (`props.json`): rocks, trees, fallen trunks, what a unit
-//!   goes around or crushes. Things of the world; the sim does not know
-//!   them yet (`docs/PLAN.md` § Props);
+//!   goes around or crushes. Things of the world, and entities of the sim
+//!   (`games/skirmish/src/props.rs`), which says only which of them are
+//!   gone ([`Fallen`]);
 //! * its **decor** (`decor.json`): stones, grass, twigs, tumbleweeds, which
 //!   are in nobody's way. The client's alone: units walk over it, no
 //!   message names it, and whether it is drawn is the player's (`decor`).
@@ -28,6 +29,9 @@ const VERSION: u32 = 1;
 /// the camera zoomed. Its models are painted dark toward the ground instead
 /// (`tools/props/plants.py`, `root`).
 const FLAT: [&str; 2] = ["grass", "dry_grass"];
+/// Ticks a tree takes to fall, and then to go; a rock breaks up in the last.
+const TOPPLE: u64 = 18;
+const SINK: u64 = 12;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -49,6 +53,8 @@ pub struct Props {
     pub props: u32,
     /// The classes that cast no shadow ([`FLAT`]), a bit each.
     pub flat: u64,
+    /// The props' classes that fall over, a bit each: the trees.
+    tall: u64,
 }
 
 impl Props {
@@ -71,7 +77,9 @@ impl Props {
             };
             let (rows, names) = Self::parse(&bytes, first + kinds).expect(file);
             if file == DECOR {
-                all.flat = flat(&names, first + kinds);
+                all.flat = bits(&names, first + kinds, |n| FLAT.contains(&n));
+            } else {
+                all.tall = bits(&names, first + kinds, |n| n.contains("tree"));
             }
             kinds += names.len() as u32;
             assert!(kinds <= still, "{file} is not the engine's");
@@ -105,11 +113,105 @@ impl Props {
     }
 }
 
-/// The bits of `kinds` ([`Props::flat`]), kind k being class `first` + k.
-fn flat(kinds: &[String], first: u32) -> u64 {
+/// The bits of the `kinds` that `are`, kind k being class `first` + k.
+fn bits(kinds: &[String], first: u32, are: impl Fn(&str) -> bool) -> u64 {
     (kinds.iter().zip(first..))
-        .filter(|(kind, _)| FLAT.contains(&kind.as_str()))
+        .filter(|(kind, _)| are(kind))
         .fold(0, |bits, (_, class)| bits | 1 << class)
+}
+
+impl Props {
+    /// Prop `index`'s row `age` ticks after it was felled the way `dir`
+    /// points: a tree falls over and then goes into the ground, a rock does
+    /// that at once. Of no size once it is gone: nothing draws it then.
+    fn felled(&self, index: u32, age: u64, dir: [f32; 2]) -> [f32; 8] {
+        let mut row = self.rows[index as usize];
+        let tall = self.tall >> (row[7] as u32 & 63) & 1 != 0;
+        let falls = if tall { TOPPLE } else { 0 };
+        if age >= falls + SINK {
+            row[2] = 0.0;
+            return row;
+        }
+        let going = age.saturating_sub(falls) as f32 / SINK as f32;
+        if tall {
+            // Leaning past the ground's normal: over by this angle, toward
+            // the heading in place of the depth (`units_common.glsl`).
+            let t = (age as f32 / TOPPLE as f32).min(1.0);
+            row[6] = -(t * t * 1.45).max(1e-3);
+            row[3] = dir[1].atan2(dir[0]);
+            row[2] *= 1.0 - going;
+        } else {
+            row[3] += going * 1.2 * row[2];
+        }
+        row
+    }
+}
+
+/// The props this player has seen gone, from the sim's `Felled` rows. They stay
+/// gone out of sight, so it is kept here and not read off a frame; another
+/// observer's are others, and so are another match's.
+#[derive(Debug, Default)]
+pub struct Fallen {
+    observer: Option<u32>,
+    /// The last frame's tick: an earlier one is of another match.
+    tick: u64,
+    /// Those still going: the prop, the tick it was felled at and which way.
+    going: Vec<(u32, u64, [f32; 2])>,
+    /// A bit for each prop told of.
+    told: Vec<u64>,
+    /// Those told of, for rows made anew.
+    all: Vec<(u32, u64, [f32; 2])>,
+}
+
+impl Fallen {
+    /// The frame of `tick` for `observer` names `felled`: the rows that are
+    /// others from now on go to `out` (the row's place and itself). `whole`:
+    /// every row ever changed, as the buffers were made anew.
+    pub fn update(
+        &mut self,
+        props: &Props,
+        tick: u64,
+        observer: u32,
+        felled: impl Iterator<Item = (u32, u64, [f32; 2])>,
+        whole: bool,
+        out: &mut Vec<(u32, [f32; 8])>,
+    ) {
+        if self.observer != Some(observer) || tick < self.tick {
+            // What the last one knew stands again, until this one sees it.
+            out.extend(self.all.iter().map(|f| (f.0, props.rows[f.0 as usize])));
+            *self = Self {
+                observer: Some(observer),
+                ..Self::default()
+            };
+        }
+        self.tick = tick;
+        self.told.resize(props.props.div_ceil(64) as usize, 0);
+        for f in felled.filter(|f| f.0 < props.props) {
+            let (word, bit) = (&mut self.told[f.0 as usize / 64], 1 << (f.0 % 64));
+            if *word & bit == 0 {
+                *word |= bit;
+                self.going.push(f);
+                self.all.push(f);
+            }
+        }
+        let row = |f: &(u32, u64, [f32; 2])| (f.0, props.felled(f.0, tick.saturating_sub(f.1), f.2));
+        out.extend(if whole { &self.all } else { &self.going }.iter().map(row));
+        self.going.retain(|f| tick.saturating_sub(f.1) < TOPPLE + SINK);
+    }
+}
+
+/// The frame's felled props: each one's place in `props.json`, when it was
+/// felled and which way.
+pub fn felled() -> Vec<(u32, u64, [f32; 2])> {
+    use ae_sdk::Component;
+    use ae_skirmish_components::{Felled, Prop};
+    let mut out = Vec::new();
+    for chunk in ae_render_sdk::world::Query::new(&[Prop::ID, Felled::ID]).chunks() {
+        // SAFETY: the columns hold these components (the sim's layouts).
+        let (props, felled) = unsafe { (chunk.column::<Prop>(0), chunk.column::<Felled>(1)) };
+        out.extend(props.iter().zip(felled).map(|(p, f)| (p.index, f.tick, [f.dx, f.dy])));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -143,10 +245,51 @@ mod tests {
     #[test]
     fn low_grass_casts_no_shadow() {
         let kinds = ["stone_a", "grass", "dry_bush", "dry_grass"].map(String::from);
-        assert_eq!(flat(&kinds, 30), 1 << 31 | 1 << 33);
+        let flat = bits(&kinds, 30, |n| FLAT.contains(&n));
+        assert_eq!(flat, 1 << 31 | 1 << 33);
         let decor = include_bytes!("../../../games/skirmish/maps/mesas/decor.json");
         let names = Props::parse(decor, 0).unwrap().1;
         assert!(FLAT.iter().all(|f| names.iter().any(|n| n == f)), "{names:?}");
+    }
+
+    /// A felled prop goes over some ticks, stays gone out of sight and in
+    /// buffers made anew, and stands again for another observer.
+    #[test]
+    fn a_felled_prop_goes_and_stays_gone() {
+        let file = br#"{"version": 1, "kinds": ["rock", "tree_a"], "props":
+            [[0, 10, 20, 0, 3, 0.5, 0.25], [1, 30, 20, 0, 5, 0.5, 0.0], [0, 50, 20, 0, 3, 0.5, 0.25]]}"#;
+        let (rows, names) = Props::parse(file, 4).unwrap();
+        let props = Props {
+            props: 3,
+            tall: bits(&names, 4, |n| n.contains("tree")),
+            rows,
+            flat: 0,
+        };
+        let mut fallen = Fallen::default();
+        let mut step = |tick: u64, observer: u32, felled: &[u32], whole: bool| {
+            let mut out = Vec::new();
+            let felled = felled.iter().map(|&k| (k, 100, [0.0, 1.0]));
+            fallen.update(&props, tick, observer, felled, whole, &mut out);
+            out
+        };
+        assert!(step(99, 0, &[], true).is_empty());
+        let first = step(100, 0, &[0, 1], false);
+        assert_eq!(first[0], (0, props.rows[0]));
+        assert!(first[1].1[6] < 0.0 && first[1].1[2] == 5.0);
+        // Out of sight at once: they go on going.
+        let mid = step(106, 0, &[], false);
+        assert!(mid[0].1[3] > 1.0 && mid[0].1[2] == 3.0, "{mid:?}");
+        assert!((mid[1].1[3] - 0.5 * std::f32::consts::PI).abs() < 1e-6, "toward +y");
+        assert!(mid[1].1[6] < first[1].1[6]);
+        let end = step(100 + TOPPLE + SINK, 0, &[], false);
+        assert!(end.iter().all(|(_, r)| r[2] == 0.0) && end.len() == 2);
+        assert!(step(200, 0, &[0, 1], false).is_empty(), "told of again");
+        assert_eq!(step(201, 0, &[], true).len(), 2);
+        assert_eq!(step(202, 1, &[], false), [(0, props.rows[0]), (1, props.rows[1])]);
+        // Found gone later: no fall to see.
+        assert_eq!(step(900, 1, &[1], false)[0].1[2], 0.0);
+        // The next match starts with all of them.
+        assert_eq!(step(3, 1, &[], false), [(1, props.rows[1])]);
     }
 
     /// The committed map's files read.

@@ -413,6 +413,7 @@ dependencies = [
  "ae_catalog",
  "ae_gltf",
  "ae_ground",
+ "ae_map",
  "ae_math",
  "ae_model",
  "ae_nav",

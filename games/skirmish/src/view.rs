@@ -27,6 +27,8 @@
 //! **Ids.** Every row is under its sim entity id, own or not: the client
 //! names units (orders, selection) by them.
 //!
+//! **Props** ([`view_props`]): the destroyed ones in line of sight.
+//!
 //! **Singletons** ([`view_singles`]): those of view class `always` go to
 //! every observer as they are, such as the match, which says who won.
 //!
@@ -48,7 +50,7 @@
 //! of radar the client draws on the near side of it (`radar_dots.vert`).
 
 use crate::{Beam, BeamLine, FX_CHANNEL, FX_LINE, FX_MISSED, FX_WATER, Fx, FxHeld, FxRecord, fx_read, fx_write};
-use crate::{ShotLook, Visibility};
+use crate::{Felled, Prop, ShotLook, Visibility};
 use ae_sdk::anim::BoneId;
 use ae_sdk::channel;
 use ae_sdk::expire::Expires;
@@ -152,6 +154,22 @@ pub fn view_rows(run: &Run) {
         });
     }
     run.stream_view(&levels, &[Degraded::of(&now), Degraded::prev(&before)]);
+}
+
+/// Every prop that was destroyed and whose place the observer sees now. One
+/// destroyed out of sight stands for that player until they look (the client
+/// remembers what it was told). Those that stand are not sent: every player
+/// has the map.
+#[system(stream, read(Prop, Felled, Position), single(Visibility))]
+pub fn view_props(run: &Run) {
+    let (vision, ally) = (run.single::<Visibility>(), run.observer());
+    let levels: Vec<u8> = (run.read::<Position>().iter())
+        .map(|p| match sight(vision, ally, [p.x, p.y]) {
+            Sight::Seen => SIGHT,
+            _ => HIDDEN,
+        })
+        .collect();
+    run.stream_view(&levels, &[]);
 }
 
 /// Every custom bone at its unit's level for the observer: own, in sight

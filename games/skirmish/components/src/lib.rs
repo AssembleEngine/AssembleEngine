@@ -345,6 +345,30 @@ pub struct BeamLine {
     pub to: [f32; 3],
 }
 
+/// A prop of the map: a rock, a tree, a fallen trunk. Every player has the
+/// map, so a client draws it from there (`props.json`) and is told only of its
+/// end ([`Felled`]).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[component(view = "los")]
+pub struct Prop {
+    /// Its place in the map's `props.json`.
+    pub index: u32,
+    /// Its kind, an index into the game's `data/props.json` (by name).
+    pub kind: u32,
+}
+
+/// A [`Prop`] that was destroyed: when, and the way it was pushed (a unit
+/// vector along nav x and y).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[component(view = "los")]
+pub struct Felled {
+    pub tick: u64,
+    pub dx: f32,
+    pub dy: f32,
+}
+
 /// A factory with its own economy. Only its owner sees it: what it builds
 /// is content, which every player knows from its `Def`.
 #[repr(C)]

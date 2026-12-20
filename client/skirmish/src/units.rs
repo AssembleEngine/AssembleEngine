@@ -18,6 +18,7 @@ use ae_render_sdk::abi::module::{FRAME_STATE_FRESH, FrameData};
 use ae_render_sdk::abi::table::vk as tvk;
 use ae_render_sdk::scene::*;
 use ae_render_sdk::{spirv, vk};
+use std::collections::BTreeMap;
 
 pub const MAX_CLASSES: usize = 64;
 pub const ATTRIBUTE_COUNT: u64 = crate::feed::ATTRIBUTE_COUNT as u64;
@@ -357,7 +358,10 @@ pub struct Units {
     lights: LightBuffers,
     push: Push,
     /// The map's props and decor, the rows from the capacity on.
-    props: crate::props::Props,
+    pub props: crate::props::Props,
+    /// Rows that are others now than `props` has them (`change_props`), each
+    /// with the upload copies that still lack it.
+    props_changed: BTreeMap<u32, ([f32; 8], u32)>,
     /// The frames left to write them (one per `Upload` copy).
     props_pending: u32,
     /// The feed's shape (the animation table's layout).
@@ -753,6 +757,7 @@ impl Units {
             lights,
             push: Push::default(),
             props,
+            props_changed: BTreeMap::new(),
             props_pending: 0,
             feed,
             clip_words,
@@ -770,6 +775,13 @@ impl Units {
     /// The frame's rows.
     pub fn rows(&self) -> u32 {
         self.rows
+    }
+
+    /// Props that are others from this frame on (`props::Fallen`): the row's
+    /// place and itself. Before [`Self::update`], which writes them.
+    pub fn change_props(&mut self, rows: &[(u32, [f32; 8])], copies: u32) {
+        let rows = rows.iter().map(|&(at, row)| (at, (row, copies)));
+        self.props_changed.extend(rows);
     }
 
     /// The units' capacity, past which the rows that stand still are (the
@@ -1020,6 +1032,16 @@ impl Units {
         if !self.props.rows.is_empty() && (f.upload_copies == 0 || self.props_pending > 0) {
             self.props_pending = self.props_pending.saturating_sub(1);
             up.write_pod(self.instances, capacity * ATTRIBUTE_COUNT * 4, &self.props.rows);
+        }
+        let first = capacity * ATTRIBUTE_COUNT * 4;
+        for (at, (row, left)) in &mut self.props_changed {
+            up.write_pod(self.instances, first + *at as u64 * crate::props::ROW_BYTES, row);
+            *left = left.saturating_sub(1);
+        }
+        // (A host that does not say how many copies there are gets all of
+        // them every frame.)
+        if f.upload_copies > 0 {
+            self.props_changed.retain(|_, c| c.1 > 0);
         }
         let mi = &self.models;
         if write_rows {

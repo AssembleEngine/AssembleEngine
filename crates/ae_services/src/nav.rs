@@ -30,6 +30,14 @@
 //!    every [`REPAIR_EVERY_MS`] of sim time and lands a fixed delay later;
 //!    the patches waiting for a repair land with it, under one event);
 //!
+//! 7. emits a `Crushed` for every `Obstacle` a unit went through.
+//!
+//! * `nav_obstacles` (every tick, before `nav`; optional): the rows with a
+//!   `Position` and an `Obstacle` as the service's obstacles
+//!   ([`crate::obstacles`]).
+//! * `map_props` (tick 0): a `MapProp` event per prop of the loaded map
+//!   ([`NavPlugin::props`]).
+//!
 //! * `ground` (every tick, before `nav`; scheduled with it): commits the
 //!   `TerrainEdit` and `TerrainCrater` events since its last run to the
 //!   world's [`GroundStore`], which [`NavPlugin`]'s `instantiate` builds
@@ -48,8 +56,8 @@
 //! the standalone [`ae_nav::scenario`] run (`tests/crossing.rs`).
 
 use ae_abi::engine::{
-    BODY, COST_OVERLAY, GOAL, MAP_START, MOVE_ORDER, NAV_AGENT, NAV_MODE, NAV_REPAIRED, ORDER_POINT, POSITION, SENSOR,
-    TEAM,
+    BODY, COST_OVERLAY, CRUSHED, GOAL, MAP_PROP, MAP_START, MOVE_ORDER, NAV_AGENT, NAV_MODE, NAV_REPAIRED, ORDER_POINT,
+    POSITION, SENSOR, TEAM,
 };
 use ae_abi::{name_id, query};
 use ae_ground::out::GroundOut;
@@ -61,9 +69,9 @@ use ae_nav::service::{BodyColumns, CommandKind, CommandPayload, NavConfig, NavSe
 use ae_nav::terrain::Medium;
 use ae_nav::terrain::{CellEdit, TerrainPatch};
 use ae_sdk::nav::{
-    ANY_DEPTH, Body, CELL_SIZE, CLASS_BYTES, CLASS_NAME_MAX, CLASSES_DATA, CostOverlay, Goal, Ground, MapStart,
-    MoveOrder, NavAgent, NavMode, NavRepaired, OrderPoint, Position, Sensor, Team, TerrainCrater, TerrainEdit, order,
-    overlay, repaired, terrain,
+    ANY_DEPTH, Body, CELL_SIZE, CLASS_BYTES, CLASS_NAME_MAX, CLASSES_DATA, CostOverlay, Crushed, Goal, Ground, MapProp,
+    MapStart, MoveOrder, NavAgent, NavMode, NavRepaired, OrderPoint, Position, Sensor, Team, TerrainCrater,
+    TerrainEdit, order, overlay, repaired, terrain,
 };
 use ae_sdk::{Component, Event};
 use ae_sim::host::{HostCtx, HostDecl, HostInit, HostPlugin, HostSystem, bytes_of, expect_component};
@@ -112,6 +120,8 @@ pub struct NavPlugin {
     pub terrain: Option<Arc<ae_nav::terrain::Terrain>>,
     /// The map's start points (world units), emitted by `map_starts`.
     pub starts: Vec<[f32; 2]>,
+    /// The map's props, emitted by `map_props`.
+    pub props: Option<Arc<ae_map::props::Props>>,
     /// The map's terrain as it starts (shared by the clones): the nav
     /// service's own when a world is built (`instantiate`), else made on the
     /// first `nav:ground` query. Made there, a generated map took about
@@ -169,6 +179,7 @@ impl NavPlugin {
                 Map::Coast => scenario::coast_starts(map_cells),
                 _ => Vec::new(),
             },
+            props: None,
             start: Default::default(),
         }
     }
@@ -182,6 +193,7 @@ impl NavPlugin {
             teams: 0,
             terrain: Some(terrain),
             starts,
+            props: None,
             start: Default::default(),
         }
     }
@@ -301,16 +313,22 @@ impl HostPlugin for NavPlugin {
             (ae_abi::engine::DYING, Access::Without),
         ];
         nav.reads_events = vec![MOVE_ORDER, ORDER_POINT, COST_OVERLAY];
-        nav.emits = vec![NAV_REPAIRED];
+        nav.emits = vec![NAV_REPAIRED, CRUSHED];
         // `ground` commits the tick's terrain edits and hands nav the patch.
         nav.after = vec![crate::ground::NAME.into()];
+        nav.after_scheduled = vec![crate::obstacles::NAME.into()];
         let mut starts = HostDecl::new("map_starts");
         starts.emits = vec![MAP_START];
         starts.cadence = Cadence::Once;
+        let mut props = HostDecl::new("map_props");
+        props.emits = vec![MAP_PROP];
+        props.cadence = Cadence::Once;
         vec![
             spawn,
             nav,
             starts,
+            props,
+            crate::obstacles::decl(),
             crate::ground::decl(),
             crate::ground::units_decl(),
             crate::ground::fixed_decl(),
@@ -324,6 +342,8 @@ impl HostPlugin for NavPlugin {
         expect_component(schema, NavMode::SCHEMA)?;
         match name {
             "map_starts" => expect_component(schema, <MapStart as Event>::SCHEMA).map(drop),
+            "map_props" => expect_component(schema, <MapProp as Event>::SCHEMA).map(drop),
+            crate::obstacles::NAME => expect_component(schema, ae_sdk::nav::Obstacle::SCHEMA).map(drop),
             crate::ground::NAME => {
                 expect_component(schema, <TerrainEdit as Event>::SCHEMA)?;
                 expect_component(schema, <TerrainCrater as Event>::SCHEMA).map(drop)
@@ -347,6 +367,7 @@ impl HostPlugin for NavPlugin {
                     <OrderPoint as Event>::SCHEMA,
                     <NavRepaired as Event>::SCHEMA,
                     <CostOverlay as Event>::SCHEMA,
+                    <Crushed as Event>::SCHEMA,
                 ] {
                     expect_component(schema, record)?;
                 }
@@ -410,6 +431,7 @@ impl HostPlugin for NavPlugin {
         // ground, sharing its pages. `nav` and `ground` hold the one store.
         let store = Arc::new(Mutex::new(GroundStore::new(Arc::clone(&service.terrain.ground))));
         let handoff = crate::ground::Handoff::default();
+        let obstacles = crate::obstacles::Handoff::default();
         let geom = &service.terrain.geom;
         let (cell_size, cells) = (geom.cell_size, (geom.cells_x, geom.cells_y));
         // The spawner and the stepper are separate systems over one plan.
@@ -426,7 +448,7 @@ impl HostPlugin for NavPlugin {
                     "nav" => {
                         let mut service = service.take().context("nav listed twice")?;
                         service.cfg.repair_every_ms = REPAIR_EVERY_MS;
-                        Box::new(Nav::new(service, Arc::clone(&handoff)))
+                        Box::new(Nav::new(service, Arc::clone(&handoff), Arc::clone(&obstacles)))
                     }
                     crate::ground::NAME => Box::new(crate::ground::Ground::new(
                         Arc::clone(&store),
@@ -447,6 +469,12 @@ impl HostPlugin for NavPlugin {
                         None,
                         init.workers,
                     )),
+                    crate::obstacles::NAME => {
+                        Box::new(crate::obstacles::Gather::new(self.extent(), Arc::clone(&obstacles)))
+                    }
+                    "map_props" => Box::new(MapProps {
+                        props: self.props.clone(),
+                    }),
                     "map_starts" => Box::new(Starts {
                         starts: self.starts.clone(),
                         extent: self.extent(),
@@ -483,6 +511,41 @@ impl HostSystem for Starts {
                     x,
                     y,
                     extent: self.extent,
+                    reserved: 0,
+                }),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// `map_props`: one [`MapProp`] per prop of the map, at tick 0, in order.
+struct MapProps {
+    props: Option<Arc<ae_map::props::Props>>,
+}
+
+impl HostSystem for MapProps {
+    fn save(&self) -> Result<Vec<u8>> {
+        Ok(Vec::new())
+    }
+    fn load(&mut self, bytes: &[u8], _: &mut ae_sim::host::Shared) -> Result<()> {
+        anyhow::ensure!(bytes.is_empty(), "unexpected host state");
+        Ok(())
+    }
+
+    fn run(&mut self, ctx: &mut HostCtx<'_>) -> Result<()> {
+        let Some(props) = &self.props else { return Ok(()) };
+        let kinds: Vec<u64> = props.kinds.iter().map(|k| name_id(k)).collect();
+        for (index, p) in props.props.iter().enumerate() {
+            ctx.emit(
+                MAP_PROP,
+                bytes_of(&MapProp {
+                    kind: kinds[p.0 as usize],
+                    index: index as u32,
+                    radius: p.4,
+                    x: p.1,
+                    y: p.2,
+                    turn: p.3,
                     reserved: 0,
                 }),
             )?;
@@ -624,18 +687,21 @@ struct Nav {
     scratch: Scratch,
     /// The patch `ground` committed this tick, with its version.
     handoff: crate::ground::Handoff,
+    /// The obstacles as `nav_obstacles` found them, when they changed.
+    obstacles: crate::obstacles::Handoff,
 }
 
 // Raw row pointers live only inside one `run`.
 unsafe impl Send for Scratch {}
 
 impl Nav {
-    fn new(service: NavService, handoff: crate::ground::Handoff) -> Self {
+    fn new(service: NavService, handoff: crate::ground::Handoff, obstacles: crate::obstacles::Handoff) -> Self {
         Self {
             service,
             used_groups: BTreeSet::new(),
             scratch: Scratch::default(),
             handoff,
+            obstacles,
         }
     }
 }
@@ -830,6 +896,14 @@ impl HostSystem for Nav {
         if let Some((patch, version)) = committed {
             nav.queue_update(patch, version);
         }
+        let obstacles = self
+            .obstacles
+            .lock()
+            .map_err(|_| anyhow::anyhow!("the obstacles' hand-off's lock is poisoned"))?
+            .take();
+        if let Some(obstacles) = obstacles {
+            nav.set_obstacles(obstacles);
+        }
         // Cost overlays, in event order (each one patch).
         for o in ctx.events::<CostOverlay>(COST_OVERLAY)? {
             match o.op {
@@ -939,6 +1013,12 @@ impl HostSystem for Nav {
                     flags,
                 }),
             )?;
+        }
+
+        // 7. Obstacles that gave way.
+        for &(obstacle, by) in nav.crushed() {
+            let (obstacle, by) = (ae_sdk::Entity(obstacle), ae_sdk::Entity(by));
+            ctx.emit(CRUSHED, bytes_of(&Crushed { obstacle, by }))?;
         }
         Ok(())
     }
@@ -1100,7 +1180,7 @@ pub fn classes(schema: &Schema) -> Result<Option<Vec<MovementProfile>>> {
             !out.iter().any(|p| p.name == name),
             "two movement classes are named `{name}`"
         );
-        let [clearance, slope, radius, speed, min_depth, max_depth, hover, reserved] =
+        let [clearance, slope, radius, speed, min_depth, max_depth, hover, crush] =
             [32, 36, 40, 44, 48, 52, 56, 60].map(|at| word(c, at));
         let (radius, speed) = (f32::from_bits(radius), f32::from_bits(speed));
         let depth = |d: u32| -> Result<i16> {
@@ -1117,7 +1197,7 @@ pub fn classes(schema: &Schema) -> Result<Option<Vec<MovementProfile>>> {
             max_depth: depth(max_depth)?,
             hover: hover == 1,
         };
-        ensure!(hover <= 1 && reserved == 0, "movement class `{name}`: bad flags");
+        ensure!(hover <= 1, "movement class `{name}`: bad flags");
         ensure!(
             medium.min_depth <= medium.max_depth,
             "movement class `{name}`: min depth above max depth"
@@ -1143,6 +1223,7 @@ pub fn classes(schema: &Schema) -> Result<Option<Vec<MovementProfile>>> {
             unit_radius: radius,
             base_speed: speed,
             medium,
+            crush,
         });
     }
     Ok(Some(out))
@@ -1442,6 +1523,7 @@ mod tests {
         min_depth: 0,
         max_depth: 20,
         hover: false,
+        crush: 0,
     };
 
     #[test]

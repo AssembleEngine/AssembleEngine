@@ -32,6 +32,8 @@
 //!   group command (a shared flow field and formation slots); the group id is
 //!   the nav command id, so a game never reuses one. [`OrderPoint`] events
 //!   give a route's or formation's guide points.
+//! * [`Obstacle`]: something that stands in units' way, and [`Crushed`], the
+//!   event that a unit went through one.
 //! * [`TerrainEdit`] / [`TerrainCrater`] / [`NavRepaired`]: events that edit
 //!   the terrain (a cell rectangle; an impact crater), and that report when
 //!   navigation and collision took the edits in. [`CostOverlay`]: an event that
@@ -246,6 +248,58 @@ pub struct MapStart {
     pub y: f32,
     pub extent: f32,
     pub reserved: u32,
+}
+
+/// Prop `index` of the loaded map (its place in `props.json`, which the
+/// clients draw it from): a thing of `kind` (the `name_id` of its name) at
+/// `(x, y)`, turned `turn` degrees about the vertical and drawn `radius` wide.
+/// The nav plugin's `map_props` host system emits them once, at tick 0, in
+/// order; what stands there in the sim is the game's to spawn.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[component(event)]
+pub struct MapProp {
+    pub kind: u64,
+    pub index: u32,
+    pub radius: f32,
+    pub x: f32,
+    pub y: f32,
+    pub turn: f32,
+    pub reserved: u32,
+}
+
+/// Something that stands in units' way at its entity's [`Position`]: what is
+/// within `radius` of a line of `half` metres to either side of there, along
+/// the unit vector `(dx, dy)` (`half` 0: a disc, and the direction is not
+/// read).
+///
+/// It **gives way** to a unit whose class's [`MovementClass::crush`] is higher
+/// than `strength`: the unit walks on as if it were not there, and the engine
+/// emits a [`Crushed`]. To any other it is **solid**: units are pushed out of
+/// it, steer around it, and their routes keep out of where they could not
+/// pass. `host(nav_obstacles)` reads the rows each tick; collision and
+/// steering go by them at once, the routes after a repair, as for a
+/// [`TerrainEdit`]. A row that is `Dying` is not there.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
+pub struct Obstacle {
+    pub radius: f32,
+    pub half: f32,
+    pub dx: f32,
+    pub dy: f32,
+    pub strength: u32,
+}
+
+/// An event the nav service emits when a unit goes through an [`Obstacle`]
+/// that gives way to it: one a tick for each obstacle, in the order of their
+/// entities, with one of the units (`by`). The game takes the obstacle away;
+/// one that stays is crushed again the next tick.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[component(event)]
+pub struct Crushed {
+    pub obstacle: Entity,
+    pub by: Entity,
 }
 
 /// Side of a map cell in world units. Terrain is edited in cells.
@@ -476,6 +530,10 @@ pub struct MovementClass {
     pub max_depth: u32,
     /// Floats over water of any depth (and still crosses land).
     pub hover: bool,
+    /// Its units go through an [`Obstacle`] of a lower strength and around any
+    /// other. Routes keep clear of obstacles by the class's `radius`: it must
+    /// be no less than any of its units'.
+    pub crush: u32,
 }
 
 impl MovementClass {
@@ -494,7 +552,7 @@ pub const CLASS_NAME_MAX: usize = 32;
 pub const CLASSES_DATA: &str = "nav.classes";
 /// Bytes per class in that record: name (32, zero-padded), then
 /// `clearance_cells, max_slope: u32, radius, speed: f32, min_depth,
-/// max_depth, hover, 0: u32`.
+/// max_depth, hover, crush: u32`.
 pub const CLASS_BYTES: usize = 64;
 
 /// Length of the record of `n` classes.
@@ -523,6 +581,7 @@ pub const fn classes_record<const B: usize>(classes: &[MovementClass]) -> [u8; B
         put_u32(&mut b, at + 48, c.min_depth);
         put_u32(&mut b, at + 52, c.max_depth);
         put_u32(&mut b, at + 56, c.hover as u32);
+        put_u32(&mut b, at + 60, c.crush);
         at += CLASS_BYTES;
         i += 1;
     }
@@ -534,8 +593,8 @@ pub const fn classes_record<const B: usize>(classes: &[MovementClass]) -> [u8; B
 ///
 /// ```ignore
 /// ae_sdk::movement_classes![
-///     MovementClass { name: "tank", clearance_cells: 2, max_slope: 95, radius: 4.2, speed: 80.0, min_depth: 0, max_depth: 20, hover: false },
-///     MovementClass { name: "boat", clearance_cells: 2, max_slope: 60, radius: 5.0, speed: 72.0, min_depth: 30, max_depth: ANY_DEPTH, hover: false },
+///     MovementClass { name: "tank", clearance_cells: 2, max_slope: 95, radius: 4.2, speed: 80.0, min_depth: 0, max_depth: 20, hover: false, crush: 400 },
+///     MovementClass { name: "boat", clearance_cells: 2, max_slope: 60, radius: 5.0, speed: 72.0, min_depth: 30, max_depth: ANY_DEPTH, hover: false, crush: 0 },
 /// ];
 /// ```
 #[macro_export]
@@ -573,6 +632,9 @@ const _: () = {
     assert!(<NavRepaired as crate::Event>::ID == crate::abi::engine::NAV_REPAIRED);
     assert!(<CostOverlay as crate::Event>::ID == crate::abi::engine::COST_OVERLAY);
     assert!(<MapStart as crate::Event>::ID == crate::abi::engine::MAP_START);
+    assert!(<MapProp as crate::Event>::ID == crate::abi::engine::MAP_PROP);
+    assert!(<Obstacle as Component>::ID == crate::abi::engine::OBSTACLE);
+    assert!(<Crushed as crate::Event>::ID == crate::abi::engine::CRUSHED);
 };
 
 /// Declare every component and event the engine's nav, spatial and view
@@ -595,6 +657,8 @@ macro_rules! use_nav {
             $crate::nav::TerrainCrater,
             $crate::nav::NavRepaired,
             $crate::nav::CostOverlay,
+            $crate::nav::Obstacle,
+            $crate::nav::Crushed,
         );
     };
 }

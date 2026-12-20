@@ -506,6 +506,14 @@ pub mod engine {
     /// Event `MapStart { index, count: u32, x, y, extent: f32, reserved }`:
     /// a start point of the loaded map (the nav plugin's `map_starts`).
     pub const MAP_START: u64 = super::name_id("MapStart");
+    /// Event `MapProp { index: u32, radius: f32, kind: u64, x, y, turn: f32,
+    /// reserved }`: a prop of the loaded map (the nav plugin's `map_props`).
+    pub const MAP_PROP: u64 = super::name_id("MapProp");
+    /// `Obstacle { radius, half, dx, dy: f32, strength: u32 }`: what stands in
+    /// units' way at a `Position` (the nav plugin's `nav_obstacles`).
+    pub const OBSTACLE: u64 = super::name_id("Obstacle");
+    /// Event `Crushed { obstacle, by: u64 }`: a unit went through an obstacle.
+    pub const CRUSHED: u64 = super::name_id("Crushed");
     /// `Script { state, polls: u32, due: u64, ... }`: a unit's coroutine
     /// (M14; the layout is `ae_sdk::script::Script`'s).
     pub const SCRIPT: u64 = super::name_id("Script");

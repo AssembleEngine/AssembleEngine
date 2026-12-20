@@ -97,9 +97,12 @@ impl Setup {
         };
         let nav = if vfs.exists(ae_map::MAP_JSON) {
             let map = ae_map::GameMap::load(&vfs)?;
+            let terrain = map.to_terrain();
+            let props = ae_map::props::Props::load(&vfs, ae_map::props::PROPS_JSON, terrain.geom.world_width())?;
             Some(NavPlugin {
                 teams,
-                ..NavPlugin::loaded(Arc::new(map.to_terrain()), map.info.starts.clone())
+                props: props.map(Arc::new),
+                ..NavPlugin::loaded(Arc::new(terrain), map.info.starts.clone())
             })
         } else if let Some(h) = recorded {
             match h.config.get("map") {

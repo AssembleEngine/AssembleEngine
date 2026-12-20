@@ -3,6 +3,7 @@
 //! `Terrain` is immutable once wrapped in an `Arc`. An edit creates a new
 //! version; navigation workers never observe a partially mutated terrain.
 use crate::math::{CellPos, Rect, WorldGeometry, WorldPos};
+use crate::obstacles::Obstacles;
 use crate::rng::{fbm, hash2, Rng};
 use ae_ground::edit::apply_ground;
 use ae_ground::version::GroundVersion;
@@ -247,6 +248,9 @@ pub struct Terrain {
     /// with no overlay work and keep their digests.
     pub overlay: Vec<u8>,
     pub base_cost: Vec<u8>,
+    /// The obstacles the routes keep clear of; `None` on a map that never had
+    /// any. Those of the last repair, not of now.
+    pub obstacles: Option<Arc<Obstacles>>,
 }
 
 /// `move_cost` of a cell under overlays: blocked stays 255, open cells cost
@@ -547,6 +551,7 @@ impl Terrain {
             move_cost,
             overlay: Vec::new(),
             base_cost: Vec::new(),
+            obstacles: None,
         }
     }
 

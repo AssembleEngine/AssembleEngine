@@ -181,7 +181,8 @@ bool selectedRow(uint i) {
 // The rows from the capacity on stand still: the map's props, then its decor
 // (isDecor; src/props.rs). Each has two vec4 after the units' columns: x, z, the body radius, the metres it is sunk into the
 // ground; then its turn about the vertical (the sine and cosine of half the
-// angle), how far it leans to the ground's normal (0 to 1) and its class.
+// angle), how far it leans to the ground's normal (0 to 1; below 0 it falls
+// over, loadStill) and its class.
 // Nothing else of a unit holds for them: no pose, no level of water, no
 // smallest size on the screen, and every observer sees them.
 bool isStill(uint i) { return i >= u.counts.y; }
@@ -323,13 +324,16 @@ Unit loadStill(uint i) {
         a.zw *= decorShown(i, vec3(p.x, groundAt(p), p.y), a.z);
     }
     unit.cls = rowClass(i);
-    unit.pos = vec3(p.x, groundAt(p) - a.w, p.y);
+    // One that falls over (Props::felled): by the angle -b.z toward the heading a.w.
+    bool falls = b.z < 0.0;
+    unit.pos = vec3(p.x, groundAt(p) - (falls ? 0.03 * a.z : a.w), p.y);
     unit.size = a.z;
     // The ground's slope over the prop, at least a cell across.
     float reach = max(a.z, 0.5 * u.map.x);
     vec2 slope = vec2(groundAt(p + vec2(reach, 0.0)) - groundAt(p - vec2(reach, 0.0)),
                       groundAt(p + vec2(0.0, reach)) - groundAt(p - vec2(0.0, reach))) / (2.0 * reach);
-    vec3 normal = normalize(vec3(-slope.x * b.z, 1.0, -slope.y * b.z));
+    vec3 normal = falls ? vec3(cos(a.w) * sin(-b.z), cos(b.z), sin(a.w) * sin(-b.z))
+                        : normalize(vec3(-slope.x * b.z, 1.0, -slope.y * b.z));
     // The turn about +y (b.x, b.y), then the shortest arc from +y to the
     // normal.
     vec4 turn = vec4(0.0, b.x, 0.0, b.y);

@@ -932,7 +932,7 @@ fn at_the_golden(winner: u32, at: u64, d: u128, parts: &Parts) -> Result<()> {
         parts_table(parts)
     );
     ensure!(
-        (winner, at, d) == (1, 28364, 0x61ce_e936_576f_4e41_1552_bf58_ad3e_6f6f),
+        (winner, at, d) == (1, 28364, 0x56e4_0a94_672e_f6d2_f98e_ac86_d5cf_9fe0),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     Ok(())
@@ -958,11 +958,14 @@ const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
     ("Volume", 0x0476a8f1edc7e329c2d0b1e473491862, 121),
     ("Weapons", 0xbe0f565a185865f1bb92629358aeba8d, 120),
     ("ShotLook", 0x77d4aed82f37f860f42bb240a4ce37f7, 19),
+    ("Obstacle", 0x00000000000000000000000000000000, 0),
     ("Shot", 0x609e541cd1b6b23c7a5ca2d496ea366c, 19),
+    ("Felled", 0x00000000000000000000000000000000, 0),
     ("Upright", 0x6fc9f85b4ccbb2e0674197db3324a814, 120),
     ("Script", 0x18a0c7ab31acd276ec0aa7cc1ccdadca, 120),
     ("Ground", 0x3c4459d60af515107cca0290e0dfb7f0, 121),
     ("Beam", 0x00000000000000000000000000000000, 0),
+    ("Prop", 0x00000000000000000000000000000000, 0),
     ("Callins", 0x9013f3eb4322135e7b238b199751fabd, 121),
     ("Death", 0xf78c13c3441c80372399d1ad703134bb, 121),
     ("Health", 0x5958a835f5b4d30a9d4459e9f8efb8f9, 121),
@@ -984,10 +987,10 @@ const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
     ("Visibility", 0xb994d4abf312da6d750af53187c77256, 1),
     ("Match", 0x5cc127b32519e0d0adfa54e6f31e9e11, 1),
     ("(hierarchy)", 0x7aaf51bc0103eba58ecd1608e1f8d404, 13),
-    ("(events)", 0x047f44c4b8f3bf13f4ffc8cd1a426987, 1),
-    ("(host catalog_spawn)", 0x2cf1e9d1301c1ccee650ef552092fe41, 3),
-    ("(host ground)", 0xf999bb4f8155ceebcd105d0121a421fc, 4),
-    ("(host nav)", 0x42da7470defcf015fc172e179dc4fa78, 5),
+    ("(events)", 0xf9946622c8b367a5d93bb5fb42d399f8, 1),
+    ("(host catalog_spawn)", 0x2cf1e9d1301c1ccee650ef552092fe41, 5),
+    ("(host ground)", 0xf999bb4f8155ceebcd105d0121a421fc, 6),
+    ("(host nav)", 0x42da7470defcf015fc172e179dc4fa78, 8),
 ];
 
 /// One line for each part of `parts` that differs from `pinned`, by

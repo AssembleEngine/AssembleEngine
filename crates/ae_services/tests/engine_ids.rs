@@ -32,6 +32,9 @@ fn engine_ids_match_the_sdk_types() {
     event::<nav::OrderPoint>(engine::ORDER_POINT);
     event::<nav::CostOverlay>(engine::COST_OVERLAY);
     event::<nav::MapStart>(engine::MAP_START);
+    event::<nav::MapProp>(engine::MAP_PROP);
+    component::<nav::Obstacle>(engine::OBSTACLE);
+    event::<nav::Crushed>(engine::CRUSHED);
     event::<catalog::SpawnRequest>(engine::SPAWN_REQUEST);
     component::<catalog::Def>(engine::DEF);
     component::<script::Script>(engine::SCRIPT);

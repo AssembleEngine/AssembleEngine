@@ -180,6 +180,10 @@ mod ae_render_abi_flags {
 struct Scene {
     config: Config,
     units: Option<units::Units>,
+    /// The props this player has seen gone, and whether the units' buffers
+    /// lack them all (made anew).
+    fallen: props::Fallen,
+    fallen_whole: bool,
     /// The render world's rows for the units (with units).
     feed: Option<feed::Feed>,
     /// The last refraction the feed's light offsets were made for.
@@ -598,6 +602,8 @@ impl SceneModule for Scene {
         let mut scene = Scene {
             config: c,
             units,
+            fallen: props::Fallen::default(),
+            fallen_whole: true,
             feed,
             feed_refract: false,
             shadows,
@@ -644,6 +650,7 @@ impl SceneModule for Scene {
             scene.explode = old.explode;
             scene.emitted = old.emitted;
             scene.fx = old.fx;
+            scene.fallen = old.fallen;
             scene.shells = old.shells;
             if let (Some(new), Some(old)) = (scene.beams.as_mut(), old.beams) {
                 new.rows = old.rows;
@@ -679,6 +686,9 @@ impl SceneModule for Scene {
         let mut movers = None;
         // A tick not drawn before.
         let mut ticked = false;
+        // The props that are others from this frame on.
+        let mut props = Vec::new();
+        self.fallen_whole |= f.flags & FRAME_STATE_FRESH != 0;
         if let (Some(feed), Some(u)) = (self.feed.as_mut(), self.units.as_ref()) {
             let fresh = f.flags & FRAME_STATE_FRESH != 0;
             let refract = u.refracts(&self.config, f);
@@ -700,6 +710,9 @@ impl SceneModule for Scene {
                             water_level,
                             f.focus[1],
                         ));
+                        let (whole, felled) = (std::mem::take(&mut self.fallen_whole), props::felled());
+                        let (tick, observer) = (frame.tick, frame.observer);
+                        (self.fallen).update(&u.props, tick, observer, felled.into_iter(), whole, &mut props);
                         self.shells.set(shells::read());
                         if let Some(b) = self.beams.as_mut() {
                             b.rows = beams::read();
@@ -880,6 +893,7 @@ impl SceneModule for Scene {
         };
         if let (Some(u), Some(feed)) = (self.units.as_mut(), self.feed.as_ref()) {
             u.ride = ride.filter(|_| u.waves.is_some());
+            u.change_props(&props, f.upload_copies);
             u.update(c, f, feed, ix, unit_shadow, clouds, sky, up);
             (self.lights.unit_rows, self.lights.unit_lights) = u.light_rows();
         }

@@ -410,6 +410,18 @@ impl SimOptions {
         }
     }
 
+    /// The loaded map's props (a map `extent` metres a side).
+    fn props(&self, extent: f32) -> Result<Option<ae_map::props::Props>> {
+        if self.loaded_map.is_none() {
+            return Ok(None);
+        }
+        let mut vfs = ae_vfs::Vfs::new();
+        for m in &self.mounts {
+            vfs.mount(m)?;
+        }
+        ae_map::props::Props::load(&vfs, ae_map::props::PROPS_JSON, extent)
+    }
+
     pub fn skirmish(&self) -> bool {
         self.game == "skirmish"
     }
@@ -547,7 +559,8 @@ impl Sim {
             Some(w) => w.to_vec(),
             None => ae_sim::build::game(&o.game).with_context(|| format!("building games/{}", o.game))?,
         };
-        let nav = NavPlugin { ground, ..o.plugin() };
+        let mut nav = NavPlugin { ground, ..o.plugin() };
+        nav.props = o.props(nav.extent())?.map(Arc::new);
         let spatial = SpatialPlugin::square(nav.extent(), 64.0);
         let sensors = SensorsPlugin::new(nav.extent());
         let cfg = RuntimeConfig {

@@ -136,6 +136,9 @@
 //! * `census` → `judge`: factories counted per allyteam; when one has none
 //!   left, the other wins (`Match.winner`, `Match.ended_at`); when both lose
 //!   their last in the same tick it is a draw (`DRAW`).
+//! * `place_props`, `crush` ([`props`]): the map's props, spawned as entities
+//!   that stand in units' way, and felled when a unit strong enough walks
+//!   through one.
 //! * `expire`: lasting effects' entities whose time is up are despawned.
 //! * `host(sensors)`: what each allyteam sees now and has seen
 //!   ([`Visibility`]), from where the tick left everyone.
@@ -174,27 +177,31 @@ use ae_sdk::weapons::{
 };
 use ae_sdk::{Entity, Run, Spawn, emit, emit_all, schedule, set_single, system};
 
-/// The movement classes; a def's `NavAgent::profile` is an index.
+/// The movement classes; a def's `NavAgent::profile` is an index. A class's
+/// `radius` covers its widest def, `crush` is what its units walk through
+/// ([`props`]).
 pub const MOVERS: [MovementClass; 5] = [
     MovementClass {
         name: "Scout",
         clearance_cells: 1,
         max_slope: 135,
-        radius: CELL_SIZE * 0.34,
+        radius: 3.0,
         speed: CELL_SIZE * 14.0,
         min_depth: 0,
         max_depth: 20,
         hover: false,
+        crush: 60,
     },
     MovementClass {
         name: "Heavy",
         clearance_cells: 2,
         max_slope: 95,
-        radius: CELL_SIZE * 0.52,
+        radius: 5.0,
         speed: CELL_SIZE * 10.0,
         min_depth: 0,
         max_depth: 20,
         hover: false,
+        crush: 400,
     },
     MovementClass {
         name: "Ship",
@@ -205,6 +212,7 @@ pub const MOVERS: [MovementClass; 5] = [
         min_depth: 30,
         max_depth: ANY_DEPTH,
         hover: false,
+        crush: 0,
     },
     MovementClass {
         name: "Hover",
@@ -215,6 +223,7 @@ pub const MOVERS: [MovementClass; 5] = [
         min_depth: 0,
         max_depth: ANY_DEPTH,
         hover: true,
+        crush: 0,
     },
     MovementClass {
         name: "Amphibious",
@@ -225,6 +234,7 @@ pub const MOVERS: [MovementClass; 5] = [
         min_depth: 0,
         max_depth: ANY_DEPTH,
         hover: false,
+        crush: 150,
     },
 ];
 ae_sdk::movement_classes![MOVERS[0], MOVERS[1], MOVERS[2], MOVERS[3], MOVERS[4]];
@@ -246,13 +256,15 @@ pub mod effect;
 pub mod flight;
 pub mod hooks;
 pub mod near;
+pub mod props;
 mod seen;
 pub mod view;
 use beams::{beam_aims, beams};
 use flight::{guide, impacts, incoming, shoot_down};
 use hooks::hooks;
 use near::Near;
-use view::{view_beams, view_bones, view_fx, view_fx_lasting, view_rows, view_shots, view_singles};
+use props::{crush, place_props};
+use view::{view_beams, view_bones, view_fx, view_fx_lasting, view_props, view_rows, view_shots, view_singles};
 
 // `Look`: only content sets it; no system names it. Its record goes in this
 // crate so it is in the module's schema.
@@ -3623,11 +3635,15 @@ fn expire(run: &Run) {
 
 schedule!(
     host(map_starts),
+    host(map_props),
     start,
+    place_props,
     produce,
     host(catalog_spawn),
     host(ground),
+    host(nav_obstacles),
     host(nav),
+    crush,
     host(ground_units),
     host(ground_fixed),
     host(spatial),
@@ -3658,6 +3674,7 @@ schedule!(
     fit_volumes,
     host(sensors),
     view_rows,
+    view_props,
     view_bones,
     view_shots,
     view_beams,

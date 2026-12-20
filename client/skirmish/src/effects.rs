@@ -1074,7 +1074,7 @@ mod tests {
     #[test]
     fn the_games_file_parses_with_its_kinds_and_layers() {
         let c = game();
-        assert_eq!(c.kinds.len(), 13);
+        assert_eq!(c.kinds.len(), 14);
         assert_eq!(c.kind("flash"), Some(0));
         let e = &c.effects[c.effect("explosion").unwrap() as usize];
         assert_eq!(e.life, 1.5);

@@ -1,8 +1,8 @@
 //! What stands and lies on a map, in two files of one form, both optional:
 //! its props (`props.json`: rocks, trees) and its decor (`decor.json`:
 //! stones, grass, branches: nothing that is in anybody's way). The client
-//! draws them; the sim does not read the props yet (`docs/PLAN.md` § Props)
-//! and never the decor. The files are the map's, so every player of a
+//! draws them; the sim gets the props (`ae_services`' `map_props`) and
+//! never the decor. The files are the map's, so every player of a
 //! network game has the same ones (the content hash).
 
 use ae_vfs::Vfs;
