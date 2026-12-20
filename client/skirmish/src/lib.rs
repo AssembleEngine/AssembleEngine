@@ -364,7 +364,7 @@ impl SceneModule for Scene {
         // view-projection there (`terrain.frag`'s RESOLVE), on a dry map as
         // well.
         let frame_tail = size_of::<reflect::MirrorFrame>() + size_of::<params::UnderwaterFrame>();
-        let terrain = terrain::Terrain::declare(
+        let mut terrain = terrain::Terrain::declare(
             g,
             &c,
             ground,
@@ -485,8 +485,8 @@ impl SceneModule for Scene {
         // shading is a compute dispatch over its run (`visibility.rs`).
         let shading =
             visibility::Shading::declare(g, targets.visibility, ms, targets.scene, targets.glow, clear, (w, h));
+        terrain.declare_clouds(g, depth, (w, h), |s: &mut Scene| &mut s.terrain);
         terrain.declare_draw(g, targets, lights.buffers, shading, sun, |s: &mut Scene| &mut s.terrain);
-        terrain.declare_fog(g, targets, shading, (w, h), |s: &mut Scene| &mut s.terrain);
         // The water's reflection: the terrain and the units mirrored in its
         // plane, before the water samples it.
         let reflection = reflect_tier.then(|| {

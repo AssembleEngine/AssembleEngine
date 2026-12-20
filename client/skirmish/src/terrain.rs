@@ -12,7 +12,6 @@ use crate::leb::{self, Cbt};
 use crate::lights::LightBuffers;
 use crate::program::slice_bytes;
 use crate::settings::Config;
-use crate::vision::Look;
 use ae_render_sdk::abi::commands::Barrier;
 use ae_render_sdk::abi::module::{FRAME_STATE_FRESH, FrameData, debug};
 use ae_render_sdk::abi::table::vk as tvk;
@@ -330,8 +329,11 @@ pub struct Terrain {
     /// This frame's relief mode when decals may be on screen.
     pub decals_live: Option<u32>,
     wire: PipelineId,
-    /// The fog of war's looks over the shaded terrain (with an observer).
-    fog: Option<FogLooks>,
+    /// The fog of war's bank of cloud (with an observer): its pass, its
+    /// image at half the view's size, and whether this frame's look has it.
+    clouds: Option<PipelineId>,
+    clouds_image: Option<ImageId>,
+    clouds_on: bool,
     /// The depth prepass's draw.
     prepass: PipelineId,
     ground: GroundInputs,
@@ -474,30 +476,9 @@ impl Terrain {
                 },
             )
         });
-        let fog = ground.fog.map(|[field, bank]| {
-            // The shaders' LOOK is constant 3, after the shading's own.
-            let mut look = |name: &'static str, code: &'static [u8], look: Look| {
-                g.pipeline(&Pipeline::Compute {
-                    name,
-                    code,
-                    flags: 0,
-                    spec: vec![u32::from(c.shadows), 0, 0, look as u32],
-                })
-            };
-            let code: &'static [u8] = if c.msaa > 1 {
-                spirv!("fog_look_ms.comp")
-            } else {
-                spirv!("fog_look.comp")
-            };
-            FogLooks {
-                field,
-                bank,
-                looks: Look::ALL.map(|l| look("terrain fog of war", code, l)),
-                clouds: [Look::Clouds, Look::LivingClouds]
-                    .map(|l| look("terrain fog clouds", spirv!("fog_clouds.comp"), l)),
-                live: None,
-            }
-        });
+        let clouds = ground
+            .fog
+            .map(|_| compute(g, "terrain fog clouds", spirv!("fog_clouds.comp")));
         // Cull the hidden side: faces turned away from the eye, where rays
         // leave the ground through far slopes before they meet it again.
         // `terrain.vert` winds every leaf as the LEB's roots wind, and with
@@ -604,7 +585,9 @@ impl Terrain {
             owner,
             decals_live: None,
             wire,
-            fog,
+            clouds,
+            clouds_image: None,
+            clouds_on: false,
             prepass,
             ground,
             received,
@@ -617,6 +600,53 @@ impl Terrain {
             index_count: idx.len() as u32,
             init: Some((cbt, vertices, idx)),
         }
+    }
+
+    /// The fog of war's bank of cloud over the prepass's surfaces, which the
+    /// shading lays on (`fog_clouds.comp`).
+    pub fn declare_clouds<M: 'static>(
+        &mut self,
+        g: &mut Graph<M>,
+        depth: ImageId,
+        (w, h): (u32, u32),
+        get: impl Fn(&mut M) -> &mut Terrain + Copy + 'static,
+    ) {
+        let (Some(pipeline), Some([field, bank])) = (self.clouds, self.ground.fog) else {
+            return;
+        };
+        let size = (w.div_ceil(2), h.div_ceil(2));
+        let image = g.image(
+            "terrain fog clouds",
+            ImageSpec::color_2d(
+                vk::FORMAT_R16G16B16A16_SFLOAT,
+                size.0,
+                size.1,
+                vk::USAGE_STORAGE | vk::USAGE_SAMPLED,
+            ),
+            Class::Transient,
+        );
+        self.clouds_image = Some(image);
+        let cs = ShaderStage::Compute;
+        g.add_pass(
+            Pass::compute("terrain fog clouds")
+                .uniform(self.frame, cs)
+                .uniform(self.table, cs)
+                .sampled(field, cs)
+                .sampled(bank, cs)
+                .sampled(depth, cs)
+                .discard(image, Role::StorageImageWrite(cs))
+                .executes(move |m: &mut M, r| {
+                    let t = get(m);
+                    if !t.clouds_on {
+                        return;
+                    }
+                    let mut push = t.push;
+                    push.words = [r.sampled(depth), r.storage_image(image), 0, 0];
+                    r.bind(pipeline);
+                    r.push(&push);
+                    r.dispatch(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+                }),
+        );
     }
 
     /// The shading (master's `terrain`), after everything that writes what
@@ -642,6 +672,10 @@ impl Terrain {
             .read(leaves, cs)
             .sampled(depth, cs)
             .sampled(v, cs);
+        let pass = match self.clouds_image {
+            Some(image) => pass.sampled(image, cs),
+            None => pass,
+        };
         let pass = shading.reads(pass);
         let pass = lights.reads(received.sampled_at(ground.sampled(pass, cs), cs), cs);
         let pass = match sun {
@@ -651,74 +685,6 @@ impl Terrain {
         g.add_pass(pass.executes(move |m: &mut M, r| {
             let images = (r.sampled(depth), r.sampled(v));
             get(m).record_resolve(r, images, &shading, sun)
-        }));
-    }
-
-    /// The fog of war's look over what [`Self::declare_draw`] shaded, before
-    /// anything draws over it: the bank of cloud at half the view's size
-    /// `(w, h)` (looks C and D, `fog_clouds.comp`), then the look in place
-    /// (`fog_look.comp`).
-    pub fn declare_fog<M: 'static>(
-        &self,
-        g: &mut Graph<M>,
-        targets: Targets,
-        shading: crate::visibility::Shading,
-        (w, h): (u32, u32),
-        get: impl Fn(&mut M) -> &mut Terrain + Copy + 'static,
-    ) {
-        let Some(fog) = self.fog else {
-            return;
-        };
-        let (depth, v) = (targets.prepass_depth, targets.prepass_visibility);
-        let size = (w.div_ceil(2), h.div_ceil(2));
-        let clouds = g.image(
-            "terrain fog clouds",
-            ImageSpec::color_2d(
-                vk::FORMAT_R16G16B16A16_SFLOAT,
-                size.0,
-                size.1,
-                vk::USAGE_STORAGE | vk::USAGE_SAMPLED,
-            ),
-            Class::Transient,
-        );
-        let cs = ShaderStage::Compute;
-        g.add_pass(
-            Pass::compute("terrain fog clouds")
-                .uniform(self.frame, cs)
-                .uniform(self.table, cs)
-                .sampled(fog.field, cs)
-                .sampled(fog.bank, cs)
-                .sampled(targets.depth, cs)
-                .discard(clouds, Role::StorageImageWrite(cs))
-                .executes(move |m: &mut M, r| {
-                    let t = get(m);
-                    let Some(pipeline) = t.fog.and_then(|f| f.live_clouds()) else {
-                        return;
-                    };
-                    let mut push = t.push;
-                    push.words = [r.sampled(targets.depth), r.storage_image(clouds), 0, 0];
-                    r.bind(pipeline);
-                    r.push(&push);
-                    r.dispatch(size.0.div_ceil(8), size.1.div_ceil(8), 1);
-                }),
-        );
-        let pass = Pass::compute("terrain fog of war")
-            .uniform(self.frame, cs)
-            .uniform(self.table, cs)
-            .read(self.received.vision, cs)
-            .sampled(fog.field, cs)
-            .sampled(clouds, cs)
-            .sampled(depth, cs)
-            .sampled(v, cs);
-        g.add_pass(shading.reads(pass).executes(move |m: &mut M, r| {
-            let t = get(m);
-            let Some(pipeline) = t.fog.and_then(|f| f.live_look()) else {
-                return;
-            };
-            let mut push = t.push;
-            push.image(12, r.sampled(clouds));
-            let images = (r.sampled(depth), r.sampled(v));
-            record_pixels(r, pipeline, push, images, &shading);
         }));
     }
 
@@ -872,10 +838,8 @@ impl Terrain {
         self.update_lod = !on(f, debug::LOD_FROZEN);
         self.water = ubo.cfg[2] & crate::frame::FLAG_WATER != 0;
         self.wireframe = on(f, debug::WIREFRAME);
-        if let Some(fog) = &mut self.fog {
-            let vision = ubo.cfg[2] & crate::frame::FLAG_VISION != 0;
-            fog.live = vision.then_some(crate::vision::choice());
-        }
+        self.clouds_on = ubo.cfg[2] & crate::frame::FLAG_VISION != 0
+            && ubo.fog_look[0][0] >= crate::vision::Look::Clouds as u32 as f32;
     }
 
     /// The push block of the terrain's passes (the water's surface uses it).
@@ -973,54 +937,17 @@ impl Terrain {
         if let Some(sun) = sun {
             push.image(7, r.sampled(sun.mask)).image(8, r.sampled(sun.tint));
         }
-        record_pixels(r, pipeline, push, (depth, visibility), shading);
-    }
-}
-
-/// `pipeline` over the visibility buffer's terrain pixels.
-fn record_pixels(
-    r: &mut Recorder<'_>,
-    pipeline: PipelineId,
-    mut push: Push,
-    (depth, visibility): (u32, u32),
-    shading: &crate::visibility::Shading,
-) {
-    let [pixels, spans, scene, glow] = shading.indices(r);
-    push.words[0] = pixels;
-    push.words[1] = spans;
-    push.words[2] = shading.samples_index(r);
-    push.words2[0] = depth;
-    push.words2[1] = visibility;
-    push.words2[2] = scene;
-    push.image(13, glow);
-    r.bind(pipeline);
-    r.push(&push);
-    shading.dispatch(r, crate::visibility::KIND_TERRAIN);
-}
-
-/// The fog of war's looks over the main view's terrain, a pipeline each.
-#[derive(Clone, Copy)]
-struct FogLooks {
-    /// `vision.rs`'s distances and billows.
-    field: ImageId,
-    bank: ImageId,
-    looks: [PipelineId; Look::ALL.len()],
-    /// The bank of cloud's, [`Look::Clouds`]' and [`Look::LivingClouds`]'.
-    clouds: [PipelineId; 2],
-    /// This frame's look (none: no fog of war).
-    live: Option<Look>,
-}
-
-impl FogLooks {
-    fn live_look(&self) -> Option<PipelineId> {
-        Some(self.looks[self.live? as usize])
-    }
-
-    fn live_clouds(&self) -> Option<PipelineId> {
-        match self.live? {
-            Look::Clouds => Some(self.clouds[0]),
-            Look::LivingClouds => Some(self.clouds[1]),
-            _ => None,
-        }
+        let [pixels, spans, scene, glow] = shading.indices(r);
+        push.words[0] = pixels;
+        push.words[1] = spans;
+        push.words[2] = shading.samples_index(r);
+        push.words2[0] = depth;
+        push.words2[1] = visibility;
+        push.words2[2] = scene;
+        push.image(12, self.clouds_image.map_or(0, |image| r.sampled(image)));
+        push.image(13, glow);
+        r.bind(pipeline);
+        r.push(&push);
+        shading.dispatch(r, crate::visibility::KIND_TERRAIN);
     }
 }

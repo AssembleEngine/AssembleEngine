@@ -80,10 +80,7 @@ float visionAt(vec2 world) {
 }
 
 #include "fog_field.glsl"
-// The main view's passes have a pipeline a look (fog_look.comp, fog_clouds.comp).
-#ifndef FOG_LOOK
 #define FOG_LOOK int(u.fogLook.x)
-#endif
 #define fogFieldTex sampler2D(ae_images[AE_BUF(14)], ae_samplers[AE_SAMPLER(1)])
 
 vec3 fogFieldAt(vec2 world) {
