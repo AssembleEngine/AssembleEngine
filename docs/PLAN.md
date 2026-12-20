@@ -15347,7 +15347,7 @@ picture had.
   triangles are at most 0.16 m off the bilinear ground (at least 2.5 m before).
 - Not measured: the frame time and the number of triangles.
 
-## Props (2026-12-19, design; step 1, the decor, the trees and the meadow built)
+## Props (2026-12-19, design; steps 1, 2 and 4 built)
 
 Rocks, trees, wrecks and cliff dressing for Skirmish, and with them a better Mesas. Decided by the user on
 2026-12-19:
@@ -15366,8 +15366,8 @@ user, 2026-12-19): **props** are the sim's, **decor** is the client's.
 | | Prop | Decor |
 |---|---|---|
 | What | rocks, trees, fallen trunks, crashed ships; wrecks | stones under 1.5 m in radius; grass, bushes, branches, tumbleweeds |
-| In the sim | a row with health, and solid or crushed | nothing: units walk over it, shots pass through it |
-| Named in | the map's `props.json`, the sim's defs (step 2) | the map's `decor.json`, which the sim never reads |
+| In the sim | an entity with health, solid or crushed | nothing: units walk over it, shots pass through it |
+| Named in | the map's `props.json`, what each kind is like in `content/data/props.json` | the map's `decor.json`, which the sim never reads |
 | Models in | `content/models/props/` | `content/client/decor/`, which the lockstep hash leaves out |
 | Placed by | the map, one by one; a death script (wrecks) | the map, one by one |
 | Drawn by | `client/skirmish/src/props.rs`: rows after the units' | the same, the last rows; it shrinks away where it is too small to see, and `decor=0` leaves it out |
@@ -15379,23 +15379,25 @@ makes, with a cap and a lifetime.
 
 ### Crushing
 
-- `MovementClass` gets `crush` (its record has an unused word). Crush belongs to the class and not to the unit
+- `MovementClass::crush` (a word of its record that was unused). Crush belongs to the class and not to the unit
   def because routes are per class: whether a prop closes a cell depends on who asks. Two units with different
   crush need two classes, each with a navigation hierarchy of its own.
-- A prop's row has `Obstacle { radius, strength }`, an `ae-sdk` component that `host(nav)` reads. The game keeps
-  `strength` equal to the remaining health, so a damaged rock becomes crushable.
+- A prop's row has an `Obstacle { radius, half, dx, dy, strength }`, an `ae-sdk` component that `host(nav_obstacles)` reads for nav.
+  It is a capsule, not a disc as first designed: a log is four times as long as it is wide, a slab twice, a cliff piece five times.
+  The game is to keep `strength` equal to the remaining health, so that a damaged rock becomes crushable (step 3).
 - The rule, everywhere: the prop gives way if `crush > strength`, and is solid otherwise (equal: solid). A failed
   push does no damage.
 - `host(nav)` emits `Crushed { obstacle, by }` for each prop a unit overlaps and may crush, in a fixed order, and
-  does not push or slow the unit. A game system then destroys the prop: its effect, its despawn.
+  does not push or slow the unit. A game system then fells the prop: its effect, its end.
 
-Starting values, to be tuned in play:
+Starting values, to be tuned in play (`content/data/props.json`: a kind's health grows with the square of the prop's drawn radius, so
+a rock twice as wide is four times as strong):
 
-| | Crush | Bush 20 | Dead trunk 50 | Quiver tree 120 | Rock 300 | Boulder 1,500 |
-|---|---|---|---|---|---|---|
-| `Scout` (`fox`, `gunner`) | 60 | crushes | crushes | around | around | around |
-| `Amphibious` (`marsh_fox`) | 150 | crushes | crushes | crushes | around | around |
-| `Heavy` (`big_fox`) | 400 | crushes | crushes | crushes | crushes | around |
+| | Crush | Logs, dead trees (15 to 54) | Live trees (70 to 361) | Boulders, slabs (116 to 3,179) | Outcrops, cliffs (2,671 and up) |
+|---|---|---|---|---|---|
+| `Scout` (`fox`, `gunner`) | 60 | crushes | around | around | around |
+| `Amphibious` (`marsh_fox`) | 150 | crushes | up to 6.1 m of crown | around, but for slabs up to 1.8 m | around |
+| `Heavy` (`big_fox`) | 400 | crushes | crushes | up to 2.6 m, slabs to 3.0 m | around |
 
 ### Going around
 
@@ -15413,9 +15415,9 @@ every grove. So there are three layers, each with the rule above:
    closes nothing; a thicket is a wall to those who cannot crush it. Both rules use the class's nominal radius,
    which must first cover its largest def (`big_fox` is 5 m, `Heavy` 4.16 m).
 
-The third layer is a byte of class bits per cell in nav's `Terrain`, beside `blocked` and not in it: `blocked`
-belongs to the ground, repaints the cell and holds for everyone. Only the passability grid (`ProfileGrid`) reads
-it, after its clearance squares and not in `base_ok`: the two rules count the unit's width already, and
+The third layer is worked out where each class's passability grid (`ProfileGrid`) is made, from the obstacles that nav's `Terrain`
+holds as of its last repair; `blocked` belongs to the ground, repaints the cell and holds for everyone. The grid closes these cells
+after its clearance squares and not in `base_ok`: the two rules count the unit's width already, and
 the squares would widen every closed cell to 24 or 40 m again. Collision (`open_in_tile`) does not: a body is pushed out of the discs, not out of the cells
 between them.
 
@@ -15426,9 +15428,9 @@ between them.
   strength of a quarter of the unit's health (`fox` 40, `gunner` 55, `marsh_fox` 65, `big_fox` 130): of the classes
   in play only `Scout` goes around any, a `marsh_fox`'s and a `big_fox`'s. Open: routes do not know them, so scouts
   may jam in a field of heavy wrecks. Tried in a battle first; lower strengths or a shorter lifetime if they do.
-- Arrival slots, factory exits and start positions must not lie in a solid disc.
-- The reference simulation gets the same rules, since nav's service must equal it bit for bit. With no
-  obstacles every result and digest stays as it is.
+- Arrival slots do not lie in anything solid. Factory exits and start positions need no rule: no prop lies within 300 m of a base.
+- The reference simulation has no obstacles: the two layers it shares with the service (collision, avoidance) take none from it, and the service
+  equals it bit for bit where there are none. With no obstacles every result stays as it was.
 
 ### Damage, shots and the ground
 
@@ -15447,7 +15449,8 @@ between them.
 ### What a client knows
 
 The map's props are in its package, so every client draws them from the start. Only a prop's end is streamed, to
-sides that see the place: until then they keep seeing it standing. A wreck is streamed while in sight.
+sides that see the place: until then they keep seeing it standing. So a destroyed prop stays an entity, without its `Obstacle` and `Health` and with a
+`Felled` (`view_props` sends those in sight), and the client remembers what it was told (`props.rs`'s `Fallen`). A wreck is streamed while in sight.
 
 ### Drawing
 
@@ -15539,7 +15542,8 @@ there is. `mesas.py` mirrors it for the other side.
 - Nothing lies on the crossings or within 300 m of a base.
 - Not built: crashed ships as landmarks.
 
-It refuses a map whose bases `Heavy` cannot walk between, and checks that for every land class with the props in.
+It refuses a map whose bases `Heavy` cannot walk between. That every class finds its way with the props in is a test on nav itself
+(`ae_services --test props`).
 
 ### Steps
 
@@ -15598,12 +15602,31 @@ file: units walk through everything. Captures at 1280x720 to 2560x1440 show no v
   `a_leafs_normal_holds_from_both_sides` the leaves.
 - TODO: a scene without units (`--units 0`, and the benchmarks' terrain scenes) draws no rocks, as the units' renderer
   draws them.
-- 13,098 sim rows are more than the few thousand step 2 was designed for.
-- A tree's radius in `props.json` is its crown's. Step 2 needs the trunk's for collisions.
 - Open: the decor's bushes reach 3 m in radius and its stones 1.5 m, and units will walk through them.
 - The plants' levels against the full one, at 1280x720 (4x4 blocks of pixels whose mean changes by more than 16 of 255, of 57,600): the
   pond's shore 3, 35, 120 and 338 at 60, 120, 240 and 480 m; a dead grove 7 to 62; the mesas' feet 21 to 137.
 - Not measured: the frame's cost, with 112,852 rows culled each frame. The committed GPU baseline is of the Mesas without rocks.
+
+### Step 2, built (2026-12-20)
+
+Props are entities of the sim: `place_props` (`games/skirmish/src/props.rs`) spawns one with a `Prop` (its place in the map's `props.json`),
+`Position`, `Obstacle` and `Health` for each `MapProp` event of the engine's `map_props`. Without a `Team`, `Body` or `Ground`, no system for
+units finds them. Nav knows them only from those rows.
+
+- `ae_nav::obstacles` is the index (a grid over the capsules, made anew when one comes; a felled one only loses its strength) and the rule for
+  closed cells. Where an obstacle's end may open cells, the repair that lands terrain edits takes it in.
+- Steering: the nearest five obstacles, looked for 0.7 s ahead.
+- The classes' nominal radius now covers their largest def (`Scout` 3 m, `Heavy` 5 m).
+- A tree topples the way the unit went and goes into the ground, a rock breaks down into it, in red dust. No sound yet.
+- On the Mesas 10,038 props are solid to `Scout`, 4,124 to `Heavy`, 8,400 to `Amphibious`, all to `Hover`. They close 0.1 to 0.3% of the cells open to a class;
+  each one's bases stay connected.
+- The golden bot match (a map without props) kept its winner, its tick (28,364) and the hash of every part but the events', which name the reading systems
+  by their place in the schedule. Re-pinned: `73410e9c…`, the archives' run `43f871bf…`.
+- Tests: `ae_nav --test obstacles` (one gives way or is gone around, a row of trees, 150 units through 420 obstacles at 1, 2 and 5 threads, slots),
+  `ae_nav --lib obstacles` (the grid against a search of all, local repairs against full builds), `ae_services --test props` (on the Mesas: the obstacles are where the models are,
+  the bases connected, 60 units through the groves at 1 and 4 workers, what each side is told).
+- Not measured: what it costs a tick and the start (the routes are built once more with the props in).
+- Open: the same small rock may stop a unit and not its larger neighbour, and nothing on the screen says so. No unit has a `Ship` or `Hover` class; their crush is 0.
 
 Later: reclaiming, restoring, buildings as `Obstacle` rows (units walk through factories today).
 

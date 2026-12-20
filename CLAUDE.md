@@ -157,6 +157,8 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
   `host(ground)` (commits the terrain edits to the ground store, carries its digest and hands
   `host(nav)` the patch; the two are scheduled together, `ground` first),
   `host(ground_units)` and `host(ground_fixed)` (each row's `Ground`, after `host(nav)`),
+  `host(nav_obstacles)` (the `Obstacle` rows as what stands in units' way, before `host(nav)`),
+  `host(map_starts)` and `host(map_props)` (the map's start points and props as events at tick 0),
   `catalog_spawn` and `host(sensors)` (what each side sees and has seen, in the module's
   `Visibility` singleton, in the tick's last layer) live in `ae_services`. They sit in the same schedule and follow the same
   read/write rules as WASM systems, and they plug in through `ae_sim::host::HostPlugin`.
