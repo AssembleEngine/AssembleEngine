@@ -16046,7 +16046,13 @@ From the M14 animation work (2026-11-18; the hybrid design was replaced on 2026-
   ends keeps its unit `Dying` forever; the cap lives in the SDK's
   `resume_with_death`, and only a game that uses it has one.
 - **Corpse models** (step 6, D/F): a `Fate::Corpse` keeps the entity and its
-  last frame; there is no corpse model or per-model pose for one.
+  last frame; there is no corpse model or per-model pose for one. The models
+  can be made (`ae-tool model wreck`, docs/wrecks.md: a wreck or corpse from
+  the model itself, twelve workflows, the two
+  factories' among them); nothing shows one yet. Open before the
+  game uses them: a look per wreck (`LOOK_MODELS`), the swap at the end of
+  `Death`, and the wreck's textures, which are the source's again (a second
+  copy on the GPU unless the loader shares them).
 - **The death sequence across save → load** (step 6, F): waits for M9.
 
 From the M14 coroutine spike (2026-11-19):

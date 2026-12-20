@@ -279,6 +279,7 @@ enters the sim; orders carry the unit ids. See [Writing a game's UI](#writing-a-
 | `crates/ae_threads` | Which cores each kind of thread runs on (fast and efficient cores, SMT siblings, cache groups; Linux), and the pools the crates share: the sim's, and the loading threads | new |
 | `crates/ae_profile` | Tracy zones, plots and frame marks (nothing without the `tracy` feature); `par`: parallel-section statistics per call site and per-thread CPU, off until enabled | new |
 | `crates/ae_bench` | Benchmark records, regression diff, standalone subsystem suites | new |
+| `crates/ae_wreck` | Offline: a model's wreck or corpse made from the model (`ae-tool model wreck`, [docs/wrecks.md](docs/wrecks.md)): the death pose baked, parts cut, torn, twisted, dented, broken off and laid on the ground, wounds and burns painted, then simplified to a triangle budget; twelve workflows (machines; creatures torn apart, shot or cut by a beam; buildings damaged or blown apart; rocks; trees) over one recipe of shares and sizes | new |
 | `bins/ae-tool` | `bench`, `bench-diff`, `navbench` (runs `ae_nav`'s binary), `catalog-fmt`, `pack [--module GAME] [--client-module NAME|FILE.wasm]`, `unpack-list`, `map-export`, `capture-diff`, `render-graph` (a render module's baked plan as `.dot`, no GPU), `hrir` (SADIE II's SOFA file to the HRIR set `ae_audio` embeds), `sounds` (each sound's level at a range of camera distances), `hooks install` | new |
 | `spikes/parallel_guest` | M0 risk spikes (three binaries) | new |
 | `vendor/` | RmlUi source archive | ecs_sim `vendor/` |
@@ -441,6 +442,7 @@ cargo test -p ae_render --test skirmish -- --ignored --test-threads=1    # the s
 cargo test -p ae_render --test golden                                    # the module's baked plans (.dot); AE_UPDATE_GOLDEN=1 re-pins
 ./target/release/ae-tool render-graph --out mesas.dot                    # the plan as .dot without a GPU (--map DIR: another map package; AE_RENDER_TRACE=1 in the client: with GPU times)
 ./target/release/ae-tool hrir D1_48K_24bit_256tap_FIR_SOFA.sofa 'assets/hrtf/SADIE_II_D1_48k_15+cube.bin'   # the HRIR set (input from SADIE II's Zenodo record; md5s in assets/hrtf/NOTICE)
+./target/release/ae-tool model wreck robot_shred_to_pieces --deform 30 --shred 60 --preview wreck.ppm games/skirmish/content/models/stan.aemodel stan_wreck.aemodel   # a model's wreck: deform 30% of its surface, break off 60% of the rest (`model wreck list`: the workflows; docs/wrecks.md)
 cargo run --release -p ae-client                                         # Skirmish on the mesas (games/skirmish/maps/mesas), 10,000 foxes a side (WASD, wheel, right-drag)
 cargo run --release -p ae-client -- --package path/to/map                # Skirmish on another map package (a directory or an .aemap)
 ./target/release/ae-tool map-export coast 768 target/coast                # one of the sim tests' generated maps as a package (land, water or coast; they name no tileset: plain colours)

@@ -20,6 +20,8 @@ ae-tool model info FILE.aemodel                    # parts, textures, clips, loa
 - `crates/ae_gltf`: the converter, used by `ae-tool`. It pulls the image decoders, MikkTSpace, the
   Basis Universal transcoder (C++) and meshoptimizer (C++, the `meshopt` crate), so the client and
   renderer never build them.
+- `crates/ae_wreck`: a model's wreck or corpse made from the model (`ae-tool model wreck`,
+  [wrecks.md](wrecks.md)).
 
 ## The format
 

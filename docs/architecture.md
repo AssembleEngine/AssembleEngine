@@ -698,6 +698,7 @@ rows below.
    ae_vfs               layered mounts, manifests, dependency order, content hash
    ae_catalog  ae_map    defs as data → component bytes; .aemap ↔ nav terrain
    ae_model  ae_gltf    the one skinned model format; the offline glTF converter
+   ae_wreck             offline: a model's wreck or corpse from the model (docs/wrecks.md)
 
  WORLDS
    ae_sim               runtime, schedule, crew, commands, events, digest, stream
