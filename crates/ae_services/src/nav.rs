@@ -61,7 +61,7 @@ use ae_abi::engine::{
 };
 use ae_abi::{name_id, query};
 use ae_ground::out::GroundOut;
-use ae_ground::version::GroundStore;
+use ae_ground::version::{GroundStore, GroundVersion};
 use ae_nav::math::WorldPos;
 use ae_nav::nav::{MovementProfile, min_clearance_cells, profiles_for, water_profiles};
 use ae_nav::scenario::{self, Plan};
@@ -429,7 +429,8 @@ impl HostPlugin for NavPlugin {
         }
         // The world's ground: its commits start from the service's start
         // ground, sharing its pages. `nav` and `ground` hold the one store.
-        let store = Arc::new(Mutex::new(GroundStore::new(Arc::clone(&service.terrain.ground))));
+        let start_ground = Arc::clone(&service.terrain.ground);
+        let store = Arc::new(Mutex::new(GroundStore::new(Arc::clone(&start_ground))));
         let handoff = crate::ground::Handoff::default();
         let obstacles = crate::obstacles::Handoff::default();
         let geom = &service.terrain.geom;
@@ -474,6 +475,8 @@ impl HostPlugin for NavPlugin {
                     }
                     "map_props" => Box::new(MapProps {
                         props: self.props.clone(),
+                        ground: Arc::clone(&start_ground),
+                        cell_size,
                     }),
                     "map_starts" => Box::new(Starts {
                         starts: self.starts.clone(),
@@ -522,6 +525,22 @@ impl HostSystem for Starts {
 /// `map_props`: one [`MapProp`] per prop of the map, at tick 0, in order.
 struct MapProps {
     props: Option<Arc<ae_map::props::Props>>,
+    /// As the map starts.
+    ground: Arc<GroundVersion>,
+    cell_size: f32,
+}
+
+impl MapProps {
+    /// Where prop `p` is drawn: its model's origin's height and the level part
+    /// of its up. As the client's `loadStill` (`units_common.glsl`).
+    fn stands(&self, &ae_map::props::Prop(_, x, y, _, radius, sink, lean): &ae_map::props::Prop) -> [f32; 3] {
+        let at = |x: f32, y: f32| ae_ground::sample::height(&self.ground, self.cell_size, x, y);
+        let reach = radius.max(0.5 * self.cell_size);
+        let sx = (at(x + reach, y) - at(x - reach, y)) / (2.0 * reach) * lean;
+        let sz = (at(x, y + reach) - at(x, y - reach)) / (2.0 * reach) * lean;
+        let len = ae_math::sqrt(sx * sx + 1.0 + sz * sz);
+        [at(x, y) - sink, -sx / len, -sz / len]
+    }
 }
 
 impl HostSystem for MapProps {
@@ -537,6 +556,7 @@ impl HostSystem for MapProps {
         let Some(props) = &self.props else { return Ok(()) };
         let kinds: Vec<u64> = props.kinds.iter().map(|k| name_id(k)).collect();
         for (index, p) in props.props.iter().enumerate() {
+            let [foot, nx, nz] = self.stands(p);
             ctx.emit(
                 MAP_PROP,
                 bytes_of(&MapProp {
@@ -546,7 +566,9 @@ impl HostSystem for MapProps {
                     x: p.1,
                     y: p.2,
                     turn: p.3,
-                    reserved: 0,
+                    foot,
+                    nx,
+                    nz,
                 }),
             )?;
         }

@@ -262,15 +262,15 @@ impl WeaponDef {
     }
 
     /// What of its `collide` stops it on the way to its target as it is
-    /// fired: not the surface it dives through, nor the ground it climbs
-    /// over.
+    /// fired: not the surface it dives through, nor the ground and the rocks
+    /// (`NEUTRAL`) it climbs over.
     pub fn line(&self) -> u32 {
         let mut mask = collide::ALL & !collide::PROJECTILE;
         if self.dives() {
             mask &= !collide::WATER;
         }
         if self.flight.is_some_and(|f| f.climbs) {
-            mask &= !(collide::GROUND | collide::WATER);
+            mask &= !(collide::GROUND | collide::WATER | collide::NEUTRAL);
         }
         mask
     }

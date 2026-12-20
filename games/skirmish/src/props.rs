@@ -4,34 +4,48 @@
 //! Each is an entity of its own: a [`Prop`] (which of the map's `props.json`
 //! it is, the one the clients draw), a `Position`, a `Health` and an
 //! `Obstacle` (`ae_sdk::nav`), as strong as its health. It has no `Team`,
-//! `Body` or `Volume`: no unit targets it, no shot meets it, and no search for
-//! units finds it.
+//! `Body` or `Volume`: no unit targets it and no search for units finds it.
+//!
+//! A rock is also a `Cover` (`ae_sdk::spatial`): shots and beams end on it,
+//! and a unit does not fire while one is in its line of fire
+//! ([`stops`](crate::stops)). And it holds the ground it stands on
+//! (`Obstacle::holds`): no crater digs it out. Shots pass a tree.
 //!
 //! [`place_props`] spawns them in the first tick from the map's `MapProp`s.
 //! `host(nav_obstacles)` and `host(nav)` hold units off those they may not
 //! crush (`MovementClass::crush` against the strength) and say which ones a
-//! unit went through (`Crushed`); [`crush`] fells those: the entity stays
-//! without its `Obstacle` and `Health`, and with a [`Felled`], which a player
-//! is shown once their side sees the place (`view::view_props`).
+//! unit went through (`Crushed`); [`crush`] fells those. [`on_hit_props`] takes
+//! the tick's explosions off the health of those they reach, and the strength
+//! goes with it: a rock shot half to pieces gives way to a heavy unit. At 0
+//! it is felled too. The entity of a felled prop stays with its [`Prop`],
+//! `Position` and a [`Felled`], which a player is shown once their side sees
+//! the place (`view::view_props`).
 //!
 //! What a kind is like is content (`content/data/props.json`):
 //!
 //! ```json
-//! "log": {"health": 2.0, "half": 0.7, "radius": 0.24, "turn": 176, "at": [-0.04, 0.0], "effect": "wood_crushed"}
+//! "slab": {"health": 45.0, "radius": 0.485, "half": 0.45, "turn": 174, "at": [0.05, -0.05],
+//!          "effect": "rock_crushed", "height": 0.73,
+//!          "cover": {"at": [-0.01, 0.33, 0.04], "half": [0.54, 0.38, 0.92], "turn": 96}}
 //! ```
 //!
 //! `health` a square metre of the drawn radius squared, so that a rock twice
 //! as wide is four times as strong. The rest is where its model stands on the
 //! ground, in drawn radii (measured on the models, `ae_services`'
 //! `props` test): a capsule `radius` wide about a line of `half` to either side
-//! of `at` (the model's x and z), turned `turn` degrees. `effect` is shown
-//! where one is crushed.
+//! of `at` (the model's x and z), turned `turn` degrees; how high it is; and
+//! for one that stops shots the ellipsoid that does, its middle (the model's x,
+//! y, z), its half axes and their turn. `effect` is shown where one is
+//! felled.
 
 use crate::{Felled, Health, Prop, data, effect};
 use ae_sdk::abi::name_id;
+use ae_sdk::aim::Orientation;
 use ae_sdk::fx;
 use ae_sdk::nav::{Body, Crushed, MapProp, Obstacle, Position};
-use ae_sdk::{Run, Spawn, add, remove, system};
+use ae_sdk::spatial::{Cover, VOLUME_ELLIPSOID};
+use ae_sdk::weapons::{Explosion, Reach, collide, tick_share};
+use ae_sdk::{Entity, Run, Spawn, add, remove, system};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -59,6 +73,17 @@ struct KindFile {
     #[serde(default)]
     at: [f32; 2],
     effect: String,
+    height: f32,
+    cover: Option<CoverFile>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct CoverFile {
+    at: [f32; 3],
+    half: [f32; 3],
+    #[serde(default)]
+    turn: f32,
 }
 
 /// A kind of prop.
@@ -73,6 +98,13 @@ pub struct Kind {
     turn: f32,
     at: [f32; 2],
     effect: u32,
+    height: f32,
+    cover: Option<CoverFile>,
+}
+
+fn rad(degrees: f32) -> f32 {
+    let turns = degrees / 360.0;
+    (turns - ae_sdk::math::floor(turns)) * core::f32::consts::TAU
 }
 
 impl Kind {
@@ -80,10 +112,6 @@ impl Kind {
     /// stands, and how strong it is.
     pub fn stand(&self, x: f32, y: f32, turn: f32, radius: f32) -> (Position, Obstacle) {
         // The renderer turns a model about +y: its x toward its -z.
-        let rad = |degrees: f32| {
-            let turns = degrees / 360.0;
-            (turns - ae_sdk::math::floor(turns)) * core::f32::consts::TAU
-        };
         let (cos, sin) = crate::cos_sin(rad(turn));
         let (dx, dy) = crate::cos_sin(rad(self.turn - turn));
         let at = [self.at[0] * radius, self.at[1] * radius];
@@ -99,8 +127,34 @@ impl Kind {
                 dx,
                 dy,
                 strength,
+                holds: self.cover.is_some() as u32,
             },
         )
+    }
+
+    /// What of prop `p`, which stands at `at`, stops shots, as it is drawn:
+    /// turned, then leaning along the slope.
+    pub fn cover(&self, p: &MapProp, at: Position) -> Option<Cover> {
+        let c = self.cover?;
+        let up = ae_sdk::math::sqrt((1.0 - p.nx * p.nx - p.nz * p.nz).max(0.0));
+        // The shortest arc from +y to its up, after a turn about +y.
+        let len = ae_sdk::math::sqrt(p.nz * p.nz + p.nx * p.nx + (1.0 + up) * (1.0 + up));
+        let turned = |degrees: f32| {
+            let (cos, sin) = crate::cos_sin(0.5 * rad(degrees));
+            let (tx, tz, tw) = (p.nz / len, -p.nx / len, (1.0 + up) / len);
+            Orientation {
+                rot: [tx * cos - tz * sin, tw * sin, tz * cos + tx * sin, tw * cos],
+            }
+        };
+        let middle = turned(p.turn).to_world(c.at.map(|v| v * p.radius));
+        let own = turned(p.turn + c.turn);
+        Some(Cover {
+            rot: own.rot,
+            centre: own.to_unit([p.x - at.x + middle[0], middle[1], p.y - at.y + middle[2]]),
+            half: c.half.map(|v| v * p.radius),
+            foot: p.foot,
+            shape: VOLUME_ELLIPSOID,
+        })
     }
 }
 
@@ -111,12 +165,18 @@ pub fn parse(file: &[u8], effect: impl Fn(&str) -> Option<u32>) -> Result<Vec<Ki
         return Err(format!("{PROPS}: version {} (this game reads {VERSION})", file.version));
     }
     let kinds = file.kinds.iter().map(|(name, k)| {
-        let shape = [k.half, k.turn, k.at[0], k.at[1]];
-        if !(k.health > 0.0 && k.radius > 0.0 && k.half >= 0.0 && shape.iter().all(|v| v.is_finite())) {
+        let shape = [k.half, k.turn, k.at[0], k.at[1], k.height];
+        if !(k.health > 0.0 && k.radius > 0.0 && k.half >= 0.0 && k.height > 0.0 && shape.iter().all(|v| v.is_finite()))
+        {
             return Err(format!(
-                "{PROPS}: `{name}`: health {}, radius {}, half {}",
-                k.health, k.radius, k.half
+                "{PROPS}: `{name}`: health {}, radius {}, half {}, height {}",
+                k.health, k.radius, k.half, k.height
             ));
+        }
+        if let Some(c) = k.cover
+            && !(c.half.iter().all(|&h| h > 0.0) && c.at.iter().chain(&c.half).chain([&c.turn]).all(|v| v.is_finite()))
+        {
+            return Err(format!("{PROPS}: `{name}`: its cover {c:?}"));
         }
         let effect = effect(&k.effect).ok_or_else(|| format!("{PROPS}: `{name}`: no effect `{}`", k.effect))?;
         Ok(Kind {
@@ -127,6 +187,8 @@ pub fn parse(file: &[u8], effect: impl Fn(&str) -> Option<u32>) -> Result<Vec<Ki
             turn: k.turn,
             at: k.at,
             effect,
+            height: k.height,
+            cover: k.cover,
         })
     });
     kinds.collect()
@@ -151,49 +213,116 @@ pub fn place_props(run: &Run) {
         let kind = kinds().iter().position(|k| k.name == p.kind);
         let kind = kind.unwrap_or_else(|| panic!("the map's prop {} is of a kind {PROPS} lacks", p.index));
         let (position, obstacle) = kinds()[kind].stand(p.x, p.y, p.turn, p.radius);
-        Spawn::new()
+        let mut prop = Spawn::new()
             .with(&Prop {
                 index: p.index,
                 kind: kind as u32,
+                foot: p.foot,
+                top: p.foot + kinds()[kind].height * p.radius,
             })
             .with(&position)
             .with(&obstacle)
             .with(&Health {
                 hp: obstacle.strength,
                 max: obstacle.strength,
-            })
-            .submit();
+            });
+        if let Some(cover) = kinds()[kind].cover(p, position) {
+            prop = prop.with(&cover);
+        }
+        prop.submit();
     }
+}
+
+/// Prop `e` is gone, pushed along `way` (nav x, y; as long as it likes).
+fn fell(tick: u64, e: Entity, prop: &Prop, p: &Position, o: &Obstacle, way: [f32; 2]) {
+    let len = ae_sdk::math::sqrt(way[0] * way[0] + way[1] * way[1]);
+    let [dx, dy] = match len > 0.1 {
+        true => way.map(|v| v / len),
+        false => [1.0, 0.0],
+    };
+    let kind = &kinds()[prop.kind as usize];
+    remove::<Obstacle>(e);
+    remove::<Health>(e);
+    if kind.cover.is_some() {
+        remove::<Cover>(e);
+    }
+    add(e, &Felled { tick, dx, dy });
+    let seed = fx::seed(e, tick, kind.effect as u64, 0);
+    // As large as it is drawn.
+    let scale = o.radius / kind.radius;
+    effect::spawn(tick, kind.effect, effect::At::new([p.x, 0.0, p.y], scale, seed));
 }
 
 /// The obstacles units went through this tick, felled: the way the unit
 /// went.
 #[system(get(Prop, Position, Obstacle, Body), reads_events(Crushed))]
 pub fn crush(run: &Run) {
-    let tick = run.tick();
     for c in run.events::<Crushed>() {
         let e = c.obstacle;
-        let (Some(prop), Some(p), Some(o)) = (
+        if let (Some(prop), Some(p), Some(o)) = (
             run.get_of::<Prop>(e),
             run.get_of::<Position>(e),
             run.get_of::<Obstacle>(e),
-        ) else {
+        ) {
+            let way = run.get_of::<Body>(c.by).map_or([0.0; 2], |b| [b.vx, b.vy]);
+            fell(run.tick(), e, &prop, &p, &o, way);
+        }
+    }
+}
+
+/// How far `point` is from a prop: from what stands in units' way, as high as
+/// the prop is.
+fn off(point: [f32; 3], prop: &Prop, p: &Position, o: &Obstacle) -> f32 {
+    let (x, y) = (point[0] - p.x, point[2] - p.y);
+    let along = (x * o.dx + y * o.dy).clamp(-o.half, o.half);
+    let (x, y) = (x - along * o.dx, y - along * o.dy);
+    let side = (ae_sdk::math::sqrt(x * x + y * y) - o.radius).max(0.0);
+    let up = (prop.foot - point[1]).max(point[1] - prop.top).max(0.0);
+    ae_sdk::math::sqrt(side * side + up * up)
+}
+
+/// The tick's explosions off the props they reach: the shots that ended on
+/// one in full, the blasts by their falloff, of every weapon that collides
+/// with what is nobody's (`collide::NEUTRAL`). One with no health left is
+/// felled, away from what hit it hardest.
+#[system(read(Prop, Position), write(Health, Obstacle), reads_events(Explosion))]
+pub fn on_hit_props(run: &Run) {
+    let all = run.events::<Explosion>();
+    if all.is_empty() {
+        return;
+    }
+    let (props, positions, ids) = (run.read::<Prop>(), run.read::<Position>(), run.entities());
+    let (healths, obstacles) = (run.write::<Health>(), run.write::<Obstacle>());
+    let reach = Reach::new(all);
+    let mut hits = Vec::new();
+    for i in run.rows() {
+        let (prop, p, o) = (&props[i], &positions[i], obstacles[i]);
+        let centre = [p.x, prop.foot, p.y];
+        reach.hits_neutral(ids[i], centre, o.half + o.radius, |at| off(at, prop, p, &o), &mut hits);
+        let mut total = 0u32;
+        let mut hardest = (0, [0.0; 2]);
+        for h in &hits {
+            let x = &h.x;
+            if x.handled != 0 || x.flags & collide::NEUTRAL == 0 {
+                continue;
+            }
+            let amount = match x.beam {
+                0 => h.amount(),
+                n => tick_share(h.amount(), n, ae_sdk::tick_hz()),
+            };
+            total = total.saturating_add(amount);
+            if amount > hardest.0 {
+                hardest = (amount, [p.x - x.point[0], p.y - x.point[2]]);
+            }
+        }
+        if total == 0 {
             continue;
-        };
-        let (vx, vy) = run.get_of::<Body>(c.by).map_or((0.0, 0.0), |b| (b.vx, b.vy));
-        let speed = ae_sdk::math::sqrt(vx * vx + vy * vy);
-        let (dx, dy) = if speed > 0.1 {
-            (vx / speed, vy / speed)
-        } else {
-            (1.0, 0.0)
-        };
-        remove::<Obstacle>(e);
-        remove::<Health>(e);
-        add(e, &Felled { tick, dx, dy });
-        let kind = &kinds()[prop.kind as usize];
-        let seed = fx::seed(e, tick, kind.effect as u64, 0);
-        // As large as it is drawn.
-        let scale = o.radius / kind.radius;
-        effect::spawn(tick, kind.effect, effect::At::new([p.x, 0.0, p.y], scale, seed));
+        }
+        let hp = healths[i].hp.saturating_sub(total);
+        healths[i].hp = hp;
+        obstacles[i].strength = hp;
+        if hp == 0 {
+            fell(run.tick(), ids[i], prop, p, &o, hardest.1);
+        }
     }
 }

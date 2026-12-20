@@ -253,8 +253,11 @@ pub struct MapStart {
 /// Prop `index` of the loaded map (its place in `props.json`, which the
 /// clients draw it from): a thing of `kind` (the `name_id` of its name) at
 /// `(x, y)`, turned `turn` degrees about the vertical and drawn `radius` wide.
-/// The nav plugin's `map_props` host system emits them once, at tick 0, in
-/// order; what stands there in the sim is the game's to spawn.
+/// `foot` is the world height its model's origin is drawn at, sunk into the
+/// ground there, and `(nx, nz)` the level part (world x and z) of the unit
+/// vector its up is drawn along, leaning with the slope. The nav plugin's
+/// `map_props` host system emits them once, at tick 0, in order; what stands
+/// there in the sim is the game's to spawn.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 #[component(event)]
@@ -265,7 +268,9 @@ pub struct MapProp {
     pub x: f32,
     pub y: f32,
     pub turn: f32,
-    pub reserved: u32,
+    pub foot: f32,
+    pub nx: f32,
+    pub nz: f32,
 }
 
 /// Something that stands in units' way at its entity's [`Position`]: what is
@@ -280,6 +285,10 @@ pub struct MapProp {
 /// pass. `host(nav_obstacles)` reads the rows each tick; collision and
 /// steering go by them at once, the routes after a repair, as for a
 /// [`TerrainEdit`]. A row that is `Dying` is not there.
+///
+/// With `holds` not 0 it **holds the ground** it stands on: the corners of
+/// every cell it touches keep their height through [`TerrainEdit`]s and
+/// [`TerrainCrater`]s (`host(ground)`), for as long as the row is there.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
 pub struct Obstacle {
@@ -288,6 +297,7 @@ pub struct Obstacle {
     pub dx: f32,
     pub dy: f32,
     pub strength: u32,
+    pub holds: u32,
 }
 
 /// An event the nav service emits when a unit goes through an [`Obstacle`]
@@ -356,7 +366,8 @@ pub struct TerrainEdit {
 /// same spot widen into a basin, as deep as the ground around allows at
 /// that slope; a crater that cannot keep the limit even at a quarter of its
 /// depth leaves the ground as it was. Give `max_step` below the movement
-/// classes' `max_slope`. The corners of blocked cells stay as they are. Values out of
+/// classes' `max_slope`. The corners of blocked cells and of what holds
+/// its ground ([`Obstacle::holds`]) stay as they are. Values out of
 /// range or unknown `flags` stop the tick with an error.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]

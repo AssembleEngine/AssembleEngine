@@ -11,6 +11,7 @@ use ae_nav::math::{CellPos, WorldPos};
 use ae_nav::nav::hierarchy::NavHierarchy;
 use ae_nav::obstacles::{Obstacles, Shape};
 use ae_sdk::nav::{Obstacle, Position};
+use ae_sdk::spatial::Cover;
 use ae_services::catalog::CatalogPlugin;
 use ae_services::model::ModelPlugin;
 use ae_services::nav::{NavPlugin, classes};
@@ -67,6 +68,152 @@ fn rows<T: Copy>(rt: &Runtime, world: &World, name: &str) -> Result<BTreeMap<u64
     Ok(rt.rows(world, name)?.into_iter().map(read).collect())
 }
 
+/// The game's `Prop`.
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+struct Prop {
+    index: u32,
+    _kind: u32,
+    foot: f32,
+    top: f32,
+}
+
+/// A prop's model's triangles as the client draws them, on the ground `v`: as
+/// `loadStill` (`units_common.glsl`), worked out on its own.
+fn drawn(
+    model: &ae_model::Model,
+    p: &ae_map::props::Prop,
+    v: &ae_ground::version::GroundVersion,
+) -> Vec<[[f32; 3]; 3]> {
+    let &ae_map::props::Prop(_, x, z, turn, radius, sink, lean) = p;
+    let ground = |x: f32, z: f32| ae_ground::sample::height(v, 8.0, x, z);
+    let reach = radius.max(4.0);
+    let slope = [
+        (ground(x + reach, z) - ground(x - reach, z)) / (2.0 * reach),
+        (ground(x, z + reach) - ground(x, z - reach)) / (2.0 * reach),
+    ];
+    let n = [-slope[0] * lean, 1.0, -slope[1] * lean];
+    let len = ae_math::sqrt(n.iter().map(|c| c * c).sum::<f32>());
+    let n = n.map(|c| c / len);
+    let (sin, cos) = (ae_math::sin(turn.to_radians()), ae_math::cos(turn.to_radians()));
+    let scale = radius / model.footprint();
+    let place = |v: [f32; 3]| {
+        let [a, b, c] = v.map(|c| c * scale);
+        // Turned about +y, then by the shortest arc from +y to `n`.
+        let (a, c) = (a * cos + c * sin, c * cos - a * sin);
+        let axis = [n[2], 0.0, -n[0]];
+        let cross = [-axis[2] * b, axis[2] * a - axis[0] * c, axis[0] * b];
+        let dot = (axis[0] * a + axis[2] * c) / (1.0 + n[1]);
+        [
+            x + a * n[1] + cross[0] + axis[0] * dot,
+            ground(x, z) - sink + b * n[1] + cross[1],
+            z + c * n[1] + cross[2] + axis[2] * dot,
+        ]
+    };
+    let mut out = Vec::new();
+    for p in &model.primitives {
+        let of = &model.indices[p.first_index as usize..][..p.index_count as usize];
+        let at = |i: u32| place(model.vertices[(p.first_vertex + i) as usize].position);
+        out.extend(of.as_chunks::<3>().0.iter().map(|t| t.map(at)));
+    }
+    out
+}
+
+/// Whether the segment from `a` along `d` meets a triangle.
+fn meets(t: &[[f32; 3]; 3], a: [f32; 3], d: [f32; 3]) -> bool {
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: [f32; 3], b: [f32; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let (e, f, o) = (sub(t[1], t[0]), sub(t[2], t[0]), sub(a, t[0]));
+    let (p, q) = (cross(d, f), cross(o, e));
+    let det = dot(e, p);
+    if det.abs() < 1e-9 {
+        return false;
+    }
+    let (u, v, w) = (dot(o, p) / det, dot(d, q) / det, dot(f, q) / det);
+    u >= 0.0 && v >= 0.0 && u + v <= 1.0 && (0.0..=1.0).contains(&w)
+}
+
+/// A shot ends on the rocks that are drawn: of level lines past a rock that
+/// meet it or its cover above the ground, most meet both. Every rock is cover
+/// and holds its ground; a tree and a log are neither.
+#[test]
+fn rocks_stop_shots_where_they_are_drawn() -> Result<()> {
+    let (mut rt, props, nav) = game(1)?;
+    let mut world = rt.world_for(0, 1)?;
+    rt.tick(&mut world, 1)?;
+    let kinds: BTreeMap<u64, Prop> = rows(&rt, &world, "Prop")?;
+    let covers: BTreeMap<u64, Cover> = rows(&rt, &world, "Cover")?;
+    let places: BTreeMap<u64, Position> = rows(&rt, &world, "Position")?;
+    let obstacles: BTreeMap<u64, Obstacle> = rows(&rt, &world, "Obstacle")?;
+    let entity: BTreeMap<u32, u64> = kinds.iter().map(|(e, p)| (p.index, *e)).collect();
+    let ground = &nav.start_terrain().ground;
+    for (k, kind) in props.kinds.iter().enumerate() {
+        let rock = !kind.contains("tree") && kind != "log";
+        let file = games().join(format!("content/models/props/{kind}.aemodel"));
+        let model = ae_model::Model::from_bytes(&std::fs::read(file)?)?;
+        let of_kind = props.props.iter().enumerate().filter(|p| p.1.0 == k as u32);
+        let (mut both, mut either) = (0, 0);
+        for (i, p) in of_kind.step_by(60).take(12) {
+            let e = entity[&(i as u32)];
+            let drawn = drawn(&model, p, ground);
+            // Leaning, its highest point is a little off.
+            let top = drawn.iter().flatten().fold(f32::MIN, |m, v| m.max(v[1]));
+            ensure!(
+                (kinds[&e].top - top).abs() < 0.45 * p.4 && kinds[&e].foot < top,
+                "{kind} {i}: {:?}, drawn up to {top}",
+                kinds[&e]
+            );
+            ensure!(covers.contains_key(&e) == rock && (obstacles[&e].holds != 0) == rock);
+            if !rock {
+                continue;
+            }
+            let (c, at) = (&covers[&e], places[&e]);
+            let solid = ae_spatial::solid::Solid {
+                ground: [at.x, c.foot, at.y],
+                rot: c.rot,
+                centre: c.centre,
+                shape: ae_spatial::solid::Shape::Ellipsoid(c.half),
+            };
+            // Level lines through a grid over it, from all sides.
+            for n in 0..8 * 15 * 9 {
+                let (way, across, up) = (n % 8, n / 8 % 15, n / 120);
+                let turn = way as f32 * std::f32::consts::PI / 8.0 + 0.1;
+                let (sin, cos) = (ae_math::sin(turn), ae_math::cos(turn));
+                let off = (across as f32 - 7.0) / 7.0 * 1.2 * p.4;
+                let h = top - (up as f32 + 0.5) / 9.0 * 1.4 * p.4;
+                let d = [cos * 4.0 * p.4, 0.0, sin * 4.0 * p.4];
+                let from = [p.1 - sin * off - 0.5 * d[0], h, p.2 + cos * off - 0.5 * d[2]];
+                let to = [from[0] + d[0], h, from[2] + d[2]];
+                let cover = solid.enter(from, to);
+                let mesh = drawn.iter().any(|t| meets(t, from, d));
+                // Not what the ground hides.
+                let nearest = cover.unwrap_or(0.5);
+                if h < ae_ground::sample::height(ground, 8.0, from[0] + d[0] * nearest, from[2] + d[2] * nearest) {
+                    continue;
+                }
+                either += usize::from(mesh || cover.is_some());
+                both += usize::from(mesh && cover.is_some());
+            }
+        }
+        if rock {
+            eprintln!("{kind}: of {either} lines that meet it or its cover, {both} meet both");
+            let least = if kind == "cliff" { 60 } else { 72 };
+            ensure!(
+                either > 200 && both * 100 >= either * least,
+                "{kind}: {both} of {either}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// What stands in the way is what is drawn: at the height of a unit, nearly
 /// all of each rock and log is in its obstacle, and the obstacle reaches no
 /// farther than it. (A tree's is its trunk.)
@@ -75,10 +222,10 @@ fn obstacles_are_where_the_models_are() -> Result<()> {
     let (mut rt, props, _) = game(1)?;
     let mut world = rt.world_for(0, 1)?;
     rt.tick(&mut world, 1)?;
-    let kinds: BTreeMap<u64, [u32; 2]> = rows(&rt, &world, "Prop")?;
+    let kinds: BTreeMap<u64, Prop> = rows(&rt, &world, "Prop")?;
     let obstacles: BTreeMap<u64, Obstacle> = rows(&rt, &world, "Obstacle")?;
     let places: BTreeMap<u64, Position> = rows(&rt, &world, "Position")?;
-    let entity: BTreeMap<u32, u64> = kinds.iter().map(|(e, p)| (p[0], *e)).collect();
+    let entity: BTreeMap<u32, u64> = kinds.iter().map(|(e, p)| (p.index, *e)).collect();
     for (k, kind) in props.kinds.iter().enumerate() {
         let file = games().join(format!("content/models/props/{kind}.aemodel"));
         let model = ae_model::Model::from_bytes(&std::fs::read(file)?)?;
@@ -138,7 +285,7 @@ fn the_mesas_props_stand_and_leave_a_way() -> Result<()> {
     for _ in 0..3 {
         rt.tick(&mut world, 4)?;
     }
-    let kinds: BTreeMap<u64, [u32; 2]> = rows(&rt, &world, "Prop")?;
+    let kinds: BTreeMap<u64, Prop> = rows(&rt, &world, "Prop")?;
     let health: BTreeMap<u64, [u32; 2]> = rows(&rt, &world, "Health")?;
     let obstacles: BTreeMap<u64, Obstacle> = rows(&rt, &world, "Obstacle")?;
     let places: BTreeMap<u64, Position> = rows(&rt, &world, "Position")?;
@@ -147,10 +294,10 @@ fn the_mesas_props_stand_and_leave_a_way() -> Result<()> {
     let mut all = Vec::new();
     for (e, o) in &obstacles {
         let p = places[e];
-        let of = props.props[kinds[e][0] as usize];
+        let of = props.props[kinds[e].index as usize];
         let off = WorldPos::new(p.x, p.y).dist(WorldPos::new(of.1, of.2));
-        ensure!(off <= 0.2 * of.4, "prop {} stands {off} m off", kinds[e][0]);
-        ensure!(health[e] == [o.strength; 2], "prop {}: {:?}", kinds[e][0], health[e]);
+        ensure!(off <= 0.2 * of.4, "prop {} stands {off} m off", kinds[e].index);
+        ensure!(health[e] == [o.strength; 2], "prop {}: {:?}", kinds[e].index, health[e]);
         let shape = Shape {
             id: *e,
             pos: WorldPos::new(p.x, p.y),
@@ -202,6 +349,72 @@ fn the_mesas_props_stand_and_leave_a_way() -> Result<()> {
             c.name
         );
     }
+    Ok(())
+}
+
+/// Where both sides' units go to meet: a field of big rocks at a mesa's foot.
+const MEET: [f32; 2] = [4975.0, 3880.0];
+
+/// A battle among rocks and trees: blasts fell trees and wear rocks down, a
+/// prop is always as strong as it is healthy, units shoot round the rocks and
+/// not at them, and all of it is the same at any number of workers.
+#[test]
+fn a_battle_wears_the_props_down() -> Result<()> {
+    let mut digests = Vec::new();
+    for workers in [4, 1] {
+        let (mut rt, props, _) = game(workers)?;
+        let mut world = rt.world_for(PARAM, workers)?;
+        let stream = name_id("UnitCommand");
+        let mut sent: Vec<u64> = Vec::new();
+        while world.tick < 9000 {
+            let mut bundle = TickBundle::new(world.tick);
+            if world.tick == 40 {
+                let teams: BTreeMap<u64, u32> = rows(&rt, &world, "Team")?;
+                for e in rows::<[f32; 2]>(&rt, &world, "NavAgent")?.keys() {
+                    let [x, y] = MEET;
+                    bundle
+                        .commands
+                        .push(unit_command(teams[e], stream, *e, ae_bot::ATTACK, false, x, y));
+                    sent.push(*e);
+                }
+            }
+            rt.tick_with(&mut world, workers, &bundle)?;
+            if !world.tick.is_multiple_of(250) {
+                continue;
+            }
+            let health: BTreeMap<u64, [u32; 2]> = rows(&rt, &world, "Health")?;
+            for (e, o) in rows::<Obstacle>(&rt, &world, "Obstacle")? {
+                ensure!(health[&e][0] == o.strength && o.strength > 0, "{e:#x}: {o:?}");
+            }
+        }
+        digests.push(rt.digest(&world)?.total);
+        if workers == 1 {
+            break;
+        }
+        let kinds: BTreeMap<u64, Prop> = rows(&rt, &world, "Prop")?;
+        let health: BTreeMap<u64, [u32; 2]> = rows(&rt, &world, "Health")?;
+        let kind = |e: &u64| props.kinds[props.props[kinds[e].index as usize].0 as usize].as_str();
+        let mut worn: BTreeMap<&str, u32> = BTreeMap::new();
+        for (e, _) in kinds.iter().filter(|(e, _)| health.get(e).is_some_and(|h| h[0] < h[1])) {
+            *worn.entry(kind(e)).or_default() += 1;
+        }
+        let mut felled: BTreeMap<&str, u32> = BTreeMap::new();
+        for e in rows::<Felled>(&rt, &world, "Felled")?.keys() {
+            *felled.entry(kind(e)).or_default() += 1;
+        }
+        let there = rows::<[f32; 2]>(&rt, &world, "NavAgent")?;
+        let (units, left) = (sent.len(), sent.iter().filter(|e| there.contains_key(e)).count());
+        let covers = rows::<Cover>(&rt, &world, "Cover")?.len();
+        eprintln!("{left} of {units} units left; worn {worn:?}, felled {felled:?}; {covers} rocks stop shots");
+        ensure!(left * 10 < units * 8, "a battle: {left} of {units} left");
+        ensure!(felled.keys().any(|k| k.contains("tree")), "trees fell: {felled:?}");
+        let rocks: u32 = (worn.iter().chain(&felled))
+            .filter(|(k, _)| !k.contains("tree") && **k != "log")
+            .map(|(_, n)| n)
+            .sum();
+        ensure!(rocks >= 4, "rocks are worn: {worn:?}, {felled:?}");
+    }
+    ensure!(digests[0] == digests[1], "4 workers and 1: {digests:x?}");
     Ok(())
 }
 
@@ -328,11 +541,11 @@ fn units_fell_what_they_can_and_go_round_the_rest() -> Result<()> {
             break;
         }
         let felled: BTreeMap<u64, Felled> = rows(&rt, &world, "Felled")?;
-        let kinds: BTreeMap<u64, [u32; 2]> = rows(&rt, &world, "Prop")?;
+        let kinds: BTreeMap<u64, Prop> = rows(&rt, &world, "Prop")?;
         let mut by_kind: BTreeMap<&str, u32> = BTreeMap::new();
         for (e, f) in &felled {
             *by_kind
-                .entry(&props.kinds[props.props[kinds[e][0] as usize].0 as usize])
+                .entry(&props.kinds[props.props[kinds[e].index as usize].0 as usize])
                 .or_default() += 1;
             ensure!((WorldPos::new(f.dir[0], f.dir[1]).length() - 1.0).abs() < 1e-3, "{f:?}");
         }

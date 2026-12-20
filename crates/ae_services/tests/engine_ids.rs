@@ -44,6 +44,7 @@ fn engine_ids_match_the_sdk_types() {
     component::<life::Dying>(engine::DYING);
     component::<rotation::RotationSnap>(engine::ROTATION_SNAP);
     component::<spatial::Volume>(engine::VOLUME);
+    component::<spatial::Cover>(engine::COVER);
     component::<shots::Shot>(engine::SHOT);
     component::<shots::ShotMotion>(engine::SHOT_MOTION);
     event::<shots::ShotImpact>(engine::SHOT_IMPACT);

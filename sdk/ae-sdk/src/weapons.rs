@@ -388,7 +388,8 @@ pub mod blocked {
     /// An ally the weapon's shots would hit is in the way, and it avoids
     /// allies.
     pub const ALLY: u32 = 1;
-    /// The ground is in the way, before the target.
+    /// The ground, or what stands on it as cover, is in the way, before the
+    /// target.
     pub const GROUND: u32 = 2;
     /// The water's surface is in the way: the target is under it, or the
     /// muzzle is. No other place above (or under) the water helps.
@@ -416,7 +417,7 @@ pub mod outcome {
     pub const ENEMY: u32 = 2;
     /// An ally (only a weapon that collides with allies).
     pub const ALLY: u32 = 3;
-    /// A unit of no allyteam.
+    /// A unit of no allyteam, or cover (`ae_sdk::spatial::Cover`).
     pub const NEUTRAL: u32 = 4;
     /// The ground.
     pub const GROUND: u32 = 5;
@@ -594,8 +595,8 @@ pub mod medium {
 pub struct Explosion {
     /// Who fired it (for attribution only: it may be gone).
     pub owner: Entity,
-    /// The entity hit directly (0: none): the shot's target, or the unit a
-    /// shot along a ray hit first.
+    /// The entity hit directly (0: none): the shot's target, or the unit or
+    /// cover a shot along a ray hit first.
     pub direct: Entity,
     /// The weapon (the `name_id` of its definition's name).
     pub weapon: u64,
@@ -754,6 +755,25 @@ impl<'a> Reach<'a> {
     /// sphere at `centre` (world nav x, height, nav y) of radius `r`, with
     /// its [`falloff`].
     pub fn hits(&self, e: Entity, ally: u32, centre: [f32; 3], r: f32, out: &mut Vec<Hit>) {
+        self.find(e, Some(ally), centre, r, |p| distance(p, centre, r), out);
+    }
+
+    /// [`Reach::hits`] for what is of no allyteam ([`collide::NEUTRAL`]) and
+    /// not a sphere: `off` is how far a point is from it, and `r` around
+    /// `centre` holds it across the nav plane.
+    pub fn hits_neutral(&self, e: Entity, centre: [f32; 3], r: f32, off: impl Fn([f32; 3]) -> f32, out: &mut Vec<Hit>) {
+        self.find(e, None, centre, r, off, out);
+    }
+
+    fn find(
+        &self,
+        e: Entity,
+        ally: Option<u32>,
+        centre: [f32; 3],
+        r: f32,
+        off: impl Fn([f32; 3]) -> f32,
+        out: &mut Vec<Hit>,
+    ) {
         out.clear();
         let from = self.direct.partition_point(|h| h.0 < e.0);
         for &(_, k) in self.direct[from..].iter().take_while(|h| h.0 == e.0) {
@@ -773,14 +793,15 @@ impl<'a> Reach<'a> {
             let at = self.cells.partition_point(|c| c.0 < lo);
             for &(_, k) in self.cells[at..].iter().take_while(|c| c.0 <= hi) {
                 let x = &self.all[k as usize];
-                if x.direct == e || x.flags & collide::relation(x.owner, x.ally, e, ally) == 0 {
+                let relation = crate::abi::collide::relation(x.owner.0, x.ally, e.0, ally);
+                if x.direct == e || x.flags & relation == 0 {
                     continue;
                 }
                 // In several cells both squares touch: taken once.
                 if out[direct..].iter().any(|h| h.index == k) {
                     continue;
                 }
-                if let Some(frac) = falloff(x.radius, x.edge, distance(x.point, centre, r)) {
+                if let Some(frac) = falloff(x.radius, x.edge, off(x.point)) {
                     out.push(Hit { x: *x, index: k, frac });
                 }
             }

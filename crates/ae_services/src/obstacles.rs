@@ -50,6 +50,17 @@ pub struct Gather {
     strengths: Vec<Option<u32>>,
 }
 
+/// The obstacle of a row.
+pub fn shape(entity: u64, p: &Position, o: &Obstacle) -> Shape {
+    Shape {
+        id: entity,
+        pos: WorldPos::new(p.x, p.y),
+        dir: WorldPos::new(o.dx, o.dy),
+        half: o.half,
+        radius: o.radius,
+    }
+}
+
 impl Gather {
     pub fn new(extent: f32, handoff: Handoff) -> Self {
         Self {
@@ -58,16 +69,6 @@ impl Gather {
             now: Arc::default(),
             place_of: Vec::new(),
             strengths: Vec::new(),
-        }
-    }
-
-    fn shape(entity: u64, p: &Position, o: &Obstacle) -> Shape {
-        Shape {
-            id: entity,
-            pos: WorldPos::new(p.x, p.y),
-            dir: WorldPos::new(o.dx, o.dy),
-            half: o.half,
-            radius: o.radius,
         }
     }
 
@@ -133,7 +134,7 @@ impl HostSystem for Gather {
         let mut same_shapes = true;
         for (e, p, o) in rows() {
             let place = self.place_of.get(e as u32 as usize).copied().unwrap_or(NONE);
-            if place == NONE || shapes[place as usize] != Self::shape(e, p, o) {
+            if place == NONE || shapes[place as usize] != shape(e, p, o) {
                 same_shapes = false;
                 break;
             }
@@ -153,7 +154,7 @@ impl HostSystem for Gather {
             let mut all = Vec::new();
             for (e, p, o) in rows() {
                 self.check(e, p, o)?;
-                all.push((Self::shape(e, p, o), o.strength));
+                all.push((shape(e, p, o), o.strength));
             }
             let next = Obstacles::new(all);
             self.place(&next);

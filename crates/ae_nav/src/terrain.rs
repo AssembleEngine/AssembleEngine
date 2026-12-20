@@ -5,7 +5,7 @@
 use crate::math::{CellPos, Rect, WorldGeometry, WorldPos};
 use crate::obstacles::Obstacles;
 use crate::rng::{fbm, hash2, Rng};
-use ae_ground::edit::apply_ground;
+use ae_ground::edit::{apply_ground, Held};
 use ae_ground::version::GroundVersion;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -692,7 +692,7 @@ impl Terrain {
     pub fn apply_patch(&mut self, patch: TerrainPatch) -> TerrainPatch {
         if patch.changes_ground() {
             let ground = Arc::make_mut(&mut self.ground);
-            apply_ground(ground, &patch.cells, &patch.craters);
+            apply_ground(ground, &patch.cells, &patch.craters, &Held::new());
         }
         self.apply_costs(patch)
     }

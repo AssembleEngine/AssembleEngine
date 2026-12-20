@@ -36,6 +36,29 @@ pub struct Volume {
 
 const _: () = assert!(<Volume as Component>::ID == abi::engine::VOLUME);
 
+/// A solid that stands still and stops shots: a rock, a wall. Of `shape`
+/// (as [`Volume`]'s, but [`VOLUME_FIT`]) and `half`, turned by the unit
+/// quaternion `rot`, its middle `centre` from the point at its entity's
+/// `Position` and the world height `foot`, in its own frame. The height is its
+/// own and not the ground's: what stands on ground that may change holds it
+/// (`ae_sdk::nav::Obstacle::holds`).
+///
+/// `host(cover)` gathers them and `host(spatial)` answers for them: a ray or a
+/// shot with [`collide::NEUTRAL`] ends on one ([`HIT_COVER`]), but for one it
+/// starts inside (a gun pushed into a rock shoots out of it). No search for
+/// units finds them.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
+pub struct Cover {
+    pub rot: [f32; 4],
+    pub centre: [f32; 3],
+    pub half: [f32; 3],
+    pub foot: f32,
+    pub shape: u32,
+}
+
+const _: () = assert!(<Cover as Component>::ID == abi::engine::COVER);
+
 /// What a ray may hit ([`Ray::flags`]): a mask of these bits, a weapon's
 /// `collide` as it is (`ae_sdk::weapons::collide` re-exports them).
 pub use abi::collide;
@@ -46,14 +69,15 @@ pub const HIT_GROUND: u32 = abi::query::HIT_GROUND;
 pub const HIT_WATER: u32 = abi::query::HIT_WATER;
 pub const HIT_NEAR: u32 = abi::query::HIT_NEAR;
 pub const HIT_SHOT: u32 = abi::query::HIT_SHOT;
+pub const HIT_COVER: u32 = abi::query::HIT_COVER;
 
 /// A segment from `from` to `to` (world points), never hitting `skip` (the
 /// shooter; `Entity(0)`: none), hitting what `flags` allows ([`collide`]
 /// bits): a unit only when its relation to the shooter, of allyteam `ally`,
 /// is in it ([`collide::relation`]: a unit of `ally` is
 /// [`collide::ALLY`], one of another allyteam [`collide::ENEMY`], one of
-/// none [`collide::NEUTRAL`]; `skip` is never hit, so [`collide::OWN`]
-/// matches nothing).
+/// none [`collide::NEUTRAL`], as [`Cover`] is; `skip` is never hit, so
+/// [`collide::OWN`] matches nothing).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Ray {

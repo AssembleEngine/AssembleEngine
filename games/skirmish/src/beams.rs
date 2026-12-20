@@ -13,7 +13,7 @@ use ae_sdk::life::Dying;
 use ae_sdk::nav::{Body, Ground, Position, TerrainCrater};
 use ae_sdk::spatial::{HIT_GROUND, HIT_NONE, HIT_UNIT, Ray, RayHit};
 use ae_sdk::weapons::{Arms, Explosion, collide, medium, target};
-use ae_sdk::{Entity, Run, despawn, emit, shots, system};
+use ae_sdk::{Run, despawn, emit, shots, system};
 
 /// How long a beam digs in one place before the ground gives way there,
 /// seconds (sooner if it burns elsewhere or goes off, later if that is not
@@ -143,7 +143,8 @@ pub fn beams(run: &Run) {
         let on_unit = hit.kind == HIT_UNIT;
         let mut x = Explosion {
             owner: b.owner,
-            direct: if on_unit { hit.entity } else { Entity(0) },
+            // A unit or a rock (the ground is no entity).
+            direct: hit.entity,
             weapon: b.weapon,
             // Just short of the ground or the water, as a shot's.
             point: match on_unit {

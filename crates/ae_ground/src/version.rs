@@ -29,7 +29,7 @@ use std::sync::Arc;
 use xxhash_rust::xxh3::{Xxh3, xxh3_64};
 
 use crate::crater::Crater;
-use crate::edit::{CellEdit, apply_ground};
+use crate::edit::{CellEdit, Held, apply_ground};
 use crate::page::{PAGE, PAGE_CELLS, Page, Paged, Pages, in_page};
 
 /// The water level of a dry map.
@@ -527,6 +527,11 @@ impl GroundStore {
     /// version as it is; any other bumps `seq`. Pages that older versions
     /// still hold are copied before they are written.
     pub fn commit(&mut self, cells: &[CellEdit], craters: &[Crater]) -> Commit {
+        self.commit_holding(cells, craters, &Held::new())
+    }
+
+    /// [`Self::commit`] with the corners `held` left as they are.
+    pub fn commit_holding(&mut self, cells: &[CellEdit], craters: &[Crater], held: &Held) -> Commit {
         if craters.is_empty() && !cells.iter().any(CellEdit::changes_ground) {
             return Commit {
                 version: Arc::clone(&self.current),
@@ -534,7 +539,7 @@ impl GroundStore {
             };
         }
         let v = Arc::make_mut(&mut self.current);
-        let written = apply_ground(v, cells, craters);
+        let written = apply_ground(v, cells, craters, held);
         v.seq += 1;
         for &p in written.cells.pages() {
             self.cells_hash[p] = v.cells_hash(p);
@@ -803,14 +808,14 @@ mod tests {
             blocked: Some(true),
             ..edit(2, 2)
         };
-        apply_ground(&mut v, &[raise], &[]);
+        apply_ground(&mut v, &[raise], &[], &Held::new());
         assert_derived(&v, "a rock");
         assert!((0..5).all(|y| (0..5).all(|x| (x, y) == (2, 2) || v.cell_slope(x, y) == CellSlope::default())));
         let open = CellEdit {
             blocked: Some(false),
             ..edit(2, 2)
         };
-        apply_ground(&mut v, &[open], &[]);
+        apply_ground(&mut v, &[open], &[], &Held::new());
         assert_derived(&v, "the rock opened");
         assert_eq!(v.cell_slope(1, 2).x, 4000);
     }
@@ -1079,6 +1084,7 @@ mod tests {
                 },
             ],
             &[],
+            &Held::new(),
         );
         assert_eq!(
             (0..5).map(|x| v.material(x, 0)).collect::<Vec<_>>(),
@@ -1129,6 +1135,7 @@ mod tests {
                 ..edit(0, 0)
             }),
             &[],
+            &Held::new(),
         );
         each(&|x, y, on| {
             assert_eq!(
@@ -1143,7 +1150,7 @@ mod tests {
             lower: Some(7),
             ..edit(0, 0)
         });
-        apply_ground(&mut dug, &[lower.clone(), lower].concat(), &[]);
+        apply_ground(&mut dug, &[lower.clone(), lower].concat(), &[], &Held::new());
         each(&|x, y, on| {
             let want = base.corner(x, y) - if on { 140 } else { 0 };
             assert_eq!(dug.corner(x, y), want, "({x}, {y})");
@@ -1151,12 +1158,33 @@ mod tests {
         assert_derived(&dug, "a dig");
     }
 
+    /// A held corner stays through height edits and craters, and the ground
+    /// around it is open.
+    #[test]
+    fn held_corners_keep_their_height() {
+        let start = GroundVersion::from_cells(20, 20, &[500; 400], &[0; 400], &[0; 400], NO_WATER, false);
+        let mut store = GroundStore::new(Arc::new(start));
+        let held = Held::from([(10, 10), (11, 10)]);
+        let pad = |x, y| CellEdit {
+            height: Some(900),
+            ..edit(x, y)
+        };
+        let v = store.commit_holding(&[pad(10, 10)], &[], &held).version;
+        assert_eq!((v.corner(10, 10), v.corner(11, 10)), (5000, 5000));
+        assert_eq!((v.corner(10, 11), v.corner(11, 11)), (9000, 9000));
+        assert_derived(&v, "a pad beside what is held");
+        let v = store.commit_holding(&[], &[crater(10.0, 8.0, 20, 20)], &held).version;
+        assert_eq!((v.corner(10, 10), v.corner(11, 10)), (5000, 5000));
+        assert!(v.corner(10, 8) < 5000 && v.corner_open(10, 10));
+        assert_derived(&v, "a crater beside what is held");
+    }
+
     /// The corners of a blocked cell stay where a crater digs.
     #[test]
     fn a_crater_leaves_the_corners_of_blocked_cells() {
         let mut v = GroundVersion::from_cells(20, 20, &[500; 400], &[0; 400], &[0; 400], NO_WATER, false);
         v.blocked_field_mut().set(10, 10, 1);
-        apply_ground(&mut v, &[], &[crater(10.0, 10.0, 20, 20)]);
+        apply_ground(&mut v, &[], &[crater(10.0, 10.0, 20, 20)], &Held::new());
         for (x, y) in [(10, 10), (11, 10), (10, 11), (11, 11)] {
             assert!(!v.corner_open(x, y));
             assert_eq!(v.corner(x, y), 5000, "({x}, {y})");
@@ -1168,7 +1196,7 @@ mod tests {
     fn every_written_page_is_noted() {
         let base = version(130, 130, 260, true);
         let mut v = base.clone();
-        let w = apply_ground(&mut v, &[], &[crater(64.0, 63.0, 130, 130)]);
+        let w = apply_ground(&mut v, &[], &[crater(64.0, 63.0, 130, 130)], &Held::new());
         assert_ne!(v.corners.to_flat(), base.corners.to_flat());
         let noted = |s: &PageSet, p| s.contains(p);
         for p in 0..base.corner_page_count() {

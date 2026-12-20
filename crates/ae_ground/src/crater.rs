@@ -19,8 +19,9 @@
 //! rest: no corner digs deeper or piles higher than `max_step` a step of
 //! distance from the ring allows. If the evening out cannot meet the limit
 //! anyway, the crater is tried at half and a quarter of its depth, and
-//! otherwise left out. The corners of blocked cells are left as they are and
-//! take no part in the evening out.
+//! otherwise left out. Held corners ([`GroundCorners::is_held`]) stay too, and
+//! the bowl slopes up to them. The corners of blocked cells are left as they
+//! are and take no part in the evening out.
 //! Ground stays within 0..=2400 decimetres; the water surface stays.
 
 use serde::{Deserialize, Serialize};
@@ -33,6 +34,11 @@ use crate::version::CM_PER_DM;
 pub trait GroundCorners {
     /// Whether no cell around corner `(x, y)` is blocked.
     fn is_open(&self, x: i32, y: i32) -> bool;
+    /// Whether corner `(x, y)` keeps its height: something holds the ground
+    /// there. The ground around it is open, and slopes up to it.
+    fn is_held(&self, _x: i32, _y: i32) -> bool {
+        false
+    }
     /// The ground's height at corner `(x, y)`, under any water,
     /// centimetres.
     fn height(&self, x: i32, y: i32) -> i16;
@@ -162,8 +168,8 @@ impl Crater {
     }
 
     /// Apply the crater to `terrain`: the shape, kept within the bounds
-    /// the window's fixed border ring allows ([`bounds`]), then the evening
-    /// out. If a step is still steeper than the limit and than before, it
+    /// the window's fixed border ring and the held corners allow
+    /// ([`bounds`]), then the evening out. If a step is still steeper than the limit and than before, it
     /// is tried again at half and a quarter of its depth and rim, and
     /// otherwise left out: a crater never leaves such a step.
     pub fn apply(&self, terrain: &mut impl GroundCorners) {
@@ -178,7 +184,10 @@ impl Crater {
             })
             .collect();
         let fixed: Vec<bool> = (0..w * h)
-            .map(|k| k % w == 0 || k / w == 0 || k % w == w - 1 || k / w == h - 1)
+            .map(|k| {
+                let (x, y) = corner(k);
+                k % w == 0 || k / w == 0 || k % w == w - 1 || k / w == h - 1 || terrain.is_held(x, y)
+            })
             .collect();
         let before: Vec<i32> = (0..w * h)
             .map(|k| {
@@ -367,6 +376,7 @@ mod tests {
         cells: i32,
         height: Vec<i16>,
         blocked: Vec<u8>,
+        held: Vec<(i32, i32)>,
     }
 
     impl Terrain {
@@ -378,6 +388,9 @@ mod tests {
     impl GroundCorners for Terrain {
         fn is_open(&self, x: i32, y: i32) -> bool {
             self.blocked[self.index(x, y)] == 0
+        }
+        fn is_held(&self, x: i32, y: i32) -> bool {
+            self.held.contains(&(x, y))
         }
         fn height(&self, x: i32, y: i32) -> i16 {
             self.height[self.index(x, y)]
@@ -396,6 +409,7 @@ mod tests {
             cells,
             height: vec![height; n],
             blocked: vec![0; n],
+            held: Vec::new(),
         }
     }
 
@@ -494,6 +508,31 @@ mod tests {
             crater(&t, 36.0 + x as f32 / 100.0, 36.0 + y as f32 / 100.0).apply(&mut t);
         }
         assert_eq!(steep(&t, 60), 0, "a front of craters");
+    }
+
+    /// What is held stands on a hill in the end, with no step up to it that a
+    /// unit could not climb, and once let go it is dug as the rest.
+    #[test]
+    fn craters_slope_up_to_what_is_held() {
+        let mut t = flat(96, 2000);
+        t.held = vec![(48, 48), (49, 48), (48, 49), (49, 49)];
+        let dig = |t: &mut Terrain| {
+            for k in 0..500 {
+                // All round it, out to 5 cells.
+                let c = crater(t, 43.5 + (k % 11) as f32, 43.5 + (k / 11 % 11) as f32);
+                c.apply(t);
+            }
+        };
+        dig(&mut t);
+        for (x, y) in t.held.clone() {
+            assert_eq!(t.height(x, y), 20_000, "({x}, {y})");
+        }
+        assert!(t.height(45, 48) < 19_000, "{} beside it", t.height(45, 48));
+        assert_eq!(steep(&t, 60), 0, "a step up to it");
+        t.held.clear();
+        dig(&mut t);
+        assert!(t.height(48, 48) < 19_000, "let go: {}", t.height(48, 48));
+        assert_eq!(steep(&t, 60), 0);
     }
 
     /// Ground steeper than the limit before the crater stays as steep, no

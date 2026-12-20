@@ -31,7 +31,8 @@
 //! * Small fights on a level spot ([`fight`]): what blocks a line of fire
 //!   and what a blocked unit does about it (moves for a clear one, goes
 //!   back, gives up and takes the next target), allies in the way of
-//!   weapons that hit them and of those that do not, the water, the spread,
+//!   weapons that hit them and of those that do not, the water, rocks that
+//!   stop shots, wear down and hold their ground, the spread,
 //!   shots that fly (their hits and splash, lead, arcs, lifetimes);
 //!   and weapon files the game refuses.
 //! * Ten thousand foxes stand in their disc while a few enemies circle it:
@@ -250,7 +251,14 @@ struct Game {
     nav: NavPlugin,
     /// The workers a [`fight`] runs on.
     workers: usize,
+    /// What stands on a [`fight`]'s spot.
+    rocks: Vec<Rock>,
 }
+
+/// A prop of a [`fight`]: its kind, its place (metres east and south of the
+/// spot's middle), its turn in degrees and its radius.
+#[derive(Clone, Copy, Debug)]
+struct Rock(&'static str, (f32, f32), f32, f32);
 
 impl Game {
     fn new() -> Result<Self> {
@@ -289,7 +297,15 @@ impl Game {
             models: shared.models.clone(),
             nav: shared.nav.clone(),
             workers: 1,
+            rocks: Vec::new(),
         })
+    }
+
+    fn with_rocks(self, rocks: &[Rock]) -> Self {
+        Self {
+            rocks: rocks.to_vec(),
+            ..self
+        }
     }
 
     /// The content's model `id` (a `Layers.model`) and what the game's
@@ -932,7 +948,7 @@ fn at_the_golden(winner: u32, at: u64, d: u128, parts: &Parts) -> Result<()> {
         parts_table(parts)
     );
     ensure!(
-        (winner, at, d) == (1, 28364, 0x56e4_0a94_672e_f6d2_f98e_ac86_d5cf_9fe0),
+        (winner, at, d) == (1, 28364, 0xd910_92d9_4229_73d8_5182_4382_6c32_edec),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     Ok(())
@@ -958,6 +974,7 @@ const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
     ("Volume", 0x0476a8f1edc7e329c2d0b1e473491862, 121),
     ("Weapons", 0xbe0f565a185865f1bb92629358aeba8d, 120),
     ("ShotLook", 0x77d4aed82f37f860f42bb240a4ce37f7, 19),
+    ("Cover", 0x00000000000000000000000000000000, 0),
     ("Obstacle", 0x00000000000000000000000000000000, 0),
     ("Shot", 0x609e541cd1b6b23c7a5ca2d496ea366c, 19),
     ("Felled", 0x00000000000000000000000000000000, 0),
@@ -987,7 +1004,7 @@ const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
     ("Visibility", 0xb994d4abf312da6d750af53187c77256, 1),
     ("Match", 0x5cc127b32519e0d0adfa54e6f31e9e11, 1),
     ("(hierarchy)", 0x7aaf51bc0103eba58ecd1608e1f8d404, 13),
-    ("(events)", 0xf9946622c8b367a5d93bb5fb42d399f8, 1),
+    ("(events)", 0x7bc0ee67a3ade4ab312f4cf6d936e804, 1),
     ("(host catalog_spawn)", 0x2cf1e9d1301c1ccee650ef552092fe41, 5),
     ("(host ground)", 0xf999bb4f8155ceebcd105d0121a421fc, 6),
     ("(host nav)", 0x42da7470defcf015fc172e179dc4fa78, 8),
@@ -1368,6 +1385,11 @@ struct Fight {
     beams: Vec<BTreeMap<u64, [[f32; 3]; 2]>>,
     /// The most the ground sank near the spot's middle, metres.
     dug: f32,
+    /// The health of each [`Game::rocks`] after each tick (0: gone).
+    rocks: Vec<Vec<u32>>,
+    /// How far the ground sank at the corners of the cell each is in, at the
+    /// least and at the most, metres.
+    sank: Vec<[f32; 2]>,
 }
 
 impl Fight {
@@ -1555,6 +1577,21 @@ fn fight_with(
                 ..NavPlugin::new(map, cells)
             };
             let c = centre(at);
+            if !game.rocks.is_empty() {
+                let mut props = ae_map::props::Props {
+                    version: ae_map::props::VERSION,
+                    kinds: Vec::new(),
+                    props: Vec::new(),
+                };
+                for &Rock(kind, (x, y), turn, radius) in &game.rocks {
+                    let of = props.kinds.len() as u32;
+                    props.kinds.push(kind.into());
+                    props
+                        .props
+                        .push(ae_map::props::Prop(of, c.0 + x, c.1 + y, turn, radius, 0.0, 0.0));
+                }
+                game.nav.props = Some(Arc::new(props));
+            }
             places.extend(fighters.iter().map(|f| (c.0 + f.at.0, c.1 + f.at.1)));
             at
         }
@@ -1711,6 +1748,8 @@ fn fight_with(
         aloft: Vec::new(),
         beams: Vec::new(),
         dug: 0.0,
+        rocks: Vec::new(),
+        sank: Vec::new(),
     };
     let mut bundle = TickBundle::new(world.tick);
     for (f, &e) in fighters.iter().zip(&who) {
@@ -1756,9 +1795,29 @@ fn fight_with(
         seen.aloft.push(aloft.map(|(e, b)| (e, decode(&b))).collect());
         let beams = rt.rows(&world, "BeamLine")?.into_iter();
         seen.beams.push(beams.map(|(e, b)| (e, decode(&b))).collect());
+        let mut health = vec![0; game.rocks.len()];
+        if !health.is_empty() {
+            let of: BTreeMap<u64, Vec<u8>> = rt.rows(&world, "Health")?.into_iter().collect();
+            for (e, prop) in rt.rows(&world, "Prop")? {
+                health[decode::<u32>(&prop) as usize] = of.get(&e).map_or(0, |h| decode(h));
+            }
+        }
+        seen.rocks.push(health);
     }
     let start = &game.nav.start_terrain().ground;
     if let Some((now, _)) = out.take() {
+        let c = centre(middle);
+        seen.sank.extend(game.rocks.iter().map(|&Rock(_, (x, y), ..)| {
+            let (x, y) = (((c.0 + x) / CELL) as i32, ((c.1 + y) / CELL) as i32);
+            let sank = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(i, j)| {
+                let by = start.corner(x + i, y + j) - now.corner(x + i, y + j);
+                by as f32 / 100.0
+            });
+            [
+                sank.into_iter().fold(f32::MAX, f32::min),
+                sank.into_iter().fold(f32::MIN, f32::max),
+            ]
+        }));
         for (i, j) in (-16..=16).flat_map(|j| (-16..=16).map(move |i| (i, j))) {
             let (x, y) = (middle.0 + i, middle.1 + j);
             if (0..start.cells_x).contains(&x) && (0..start.cells_y).contains(&y) {
@@ -1820,6 +1879,203 @@ fn a_unit_blocked_by_a_hill_finds_a_place_and_hits() -> Result<()> {
             ensure!(f.last(2).health == f.start[2].health, "the ally is not");
         }
     }
+    Ok(())
+}
+
+/// A rock in the line of fire is as a hill: the unit holds its fire, goes
+/// where its line is clear, and hits its target with every shot.
+#[test]
+fn a_unit_blocked_by_a_rock_finds_a_place_and_hits() -> Result<()> {
+    let who = [
+        Fighter::new("fox_gun", 0, (-65.0, 0.0)),
+        Fighter::new("fox_gun", 1, (65.0, 0.0)).passive(),
+    ];
+    // Across the line: 7 m high, 26 m long.
+    let game = Game::of_rays()?.with_rocks(&[Rock("outcrop", (0.0, 0.0), 90.0, 14.0)]);
+    let f = fight(game, Spot::Level(0.0, 0.0), &who, true, 400)?;
+    let blocked_at = f.when(0, |f| f.arms.blocked[0] == blocked::GROUND);
+    let went_at = f.when(0, |f| f.seek != 0);
+    let shots = f.shots(0);
+    println!("blocked at {blocked_at:?}, went at {went_at:?}, {shots:?}");
+    let (Some(b), Some(w), Some(&(k, _))) = (blocked_at, went_at, shots.first()) else {
+        anyhow::bail!("blocked, went and fired: {:?}", f.last(0));
+    };
+    ensure!(b < w && w < k && f.strayed(0, k) > 8.0, "{} m", f.strayed(0, k));
+    ensure!(shots.iter().all(|s| s.1 == outcome::TARGET), "{shots:?}");
+    ensure!(f.last(1).health < f.start[1].health, "its target is hurt");
+    ensure!(
+        f.rocks.iter().all(|r| r[0] == f.rocks[0][0] && r[0] > 0),
+        "nothing hit the rock"
+    );
+    Ok(())
+}
+
+/// Right behind a rock, where the nearest places are in it, a unit goes past
+/// its end and not into it.
+#[test]
+fn no_place_to_shoot_from_is_in_a_rock() -> Result<()> {
+    let who = [
+        Fighter::new("fox_gun", 0, (-24.0, 0.0)),
+        Fighter::new("fox_gun", 1, (80.0, 0.0)).passive(),
+    ];
+    // 35 m deep on the line, 64 m across it.
+    let game = Game::of_rays()?.with_rocks(&[Rock("outcrop", (0.0, 0.0), 90.0, 34.0)]);
+    let f = fight(game, Spot::Level(0.0, 0.0), &who, true, 500)?;
+    let places: Vec<[f32; 2]> = f.seeks(0).into_iter().filter_map(|s| s.2).collect();
+    let shots = f.shots(0);
+    println!("places {places:?}, {shots:?}");
+    ensure!(!places.is_empty(), "it looks for a place");
+    for [x, y] in places {
+        // The ellipse of its cover.
+        let (u, v) = (x / 17.3, y / 31.6);
+        ensure!(u * u + v * v > 0.9, "{x}, {y} is in the rock");
+    }
+    ensure!(
+        !shots.is_empty() && shots.iter().all(|s| s.1 == outcome::TARGET),
+        "{shots:?}"
+    );
+    Ok(())
+}
+
+/// The shots that stray into a rock beside the line end on it, those along
+/// rays, those that fly and a beam, and each takes its damage off it.
+#[test]
+fn shots_end_on_rocks() -> Result<()> {
+    let who = [
+        Fighter::new("big_fox_gun", 0, (-60.0, 0.0)).rooted(),
+        Fighter::new("gunner_gun", 1, (70.0, 0.0)).passive(),
+    ];
+    let wide = |w: &mut serde_json::Value| {
+        let gun = &mut w["weapons"]["big_fox_gun"];
+        (gun["spread_h"], gun["spread_v"]) = (serde_json::json!(0.2), serde_json::json!(0.0));
+        (gun["damage"], gun["reload"]) = (serde_json::json!(10), serde_json::json!(0.4));
+        gun["explosion"] = serde_json::json!({});
+    };
+    let rocks = [
+        Rock("boulder_b", (0.0, 12.0), 0.0, 7.0),
+        Rock("boulder_b", (0.0, -12.0), 0.0, 7.0),
+    ];
+    for flies in [false, true] {
+        let game = Game::with_weapons(if flies { "stray_shells" } else { "stray_rays" }, |w| {
+            match flies {
+                // Flat, or they go over.
+                true => {
+                    shells(w);
+                    w["weapons"]["big_fox_gun"]["speed"] = serde_json::json!(300.0);
+                }
+                false => {
+                    of_rays(w);
+                    w["weapons"]["big_fox_mg"]["range"] = serde_json::json!(0.0);
+                }
+            }
+            wide(w);
+        })?;
+        let f = fight(game.with_rocks(&rocks), Spot::Level(0.0, 0.0), &who, false, 600)?;
+        let shots = f.shots(0);
+        let met = shots.iter().filter(|s| s.1 == outcome::NEUTRAL).count();
+        let lost: u32 = (0..2).map(|k| f.rocks[0][k] - f.rocks.last().unwrap()[k]).sum();
+        // Where the shells ended short of the enemy, above the ground.
+        let ended = f
+            .flights()
+            .iter()
+            .filter(|l| (l.1[0] - f.middle[0]).abs() < 14.0)
+            .count();
+        println!(
+            "flies {flies}: {} shots, {met} on a rock, {ended} of them flew; {lost} off the rocks",
+            shots.len()
+        );
+        ensure!(lost >= 50 && lost.is_multiple_of(10), "{lost} off the rocks");
+        match flies {
+            true => ensure!(ended as u32 * 10 >= lost, "{ended} ended there"),
+            false => ensure!(met as u32 * 10 == lost, "{met} met them"),
+        }
+    }
+    // A beam that follows its target behind one.
+    let game = Game::with_weapons("beam_on_rock", |w| {
+        beam(w, serde_json::json!({"duration": 4.0, "sweep": 3.0, "damage": 60}));
+    })?;
+    let who = [
+        Fighter::new("gunner_gun", 0, (-60.0, 0.0)).rooted().passive(),
+        Fighter::new("fox_gun", 1, (60.0, -60.0)).passive(),
+    ];
+    let game = game.with_rocks(&[Rock("outcrop", (0.0, 0.0), 90.0, 14.0)]);
+    let f = fight_with(
+        game,
+        Spot::Level(0.0, 0.0),
+        &who,
+        false,
+        300,
+        &mut |seen| match seen.ticks.len() {
+            0 => vec![Order::Move(1, (60.0, 0.0))],
+            5 => vec![Order::Stance(0, Stance::AT_WILL, Stance::HOLD_POSITION)],
+            _ => Vec::new(),
+        },
+    )?;
+    let lost = f.rocks[0][0] - f.rocks.last().unwrap()[0];
+    // Ticks a beam ended on the rock: before its middle, off the ground.
+    let on = (f.beams.iter().flat_map(|b| b.values()))
+        .filter(|l| (l[1][0] - f.middle[0]).abs() < 14.0 && (l[1][2] - f.middle[1]).abs() < 14.0)
+        .count();
+    println!("a beam: {on} ticks on the rock, {lost} off it");
+    ensure!(on > 5 && (2 * on as i64 - lost as i64).abs() <= 2, "60 a second");
+    Ok(())
+}
+
+/// Shells that burst on a unit fell a dead tree beside it and wear a boulder
+/// down. The ground under the boulder stays as it is while all round is dug,
+/// until the boulder is gone.
+#[test]
+fn blasts_fell_props_and_rocks_hold_their_ground() -> Result<()> {
+    let who = [
+        Fighter::new("big_fox_gun", 0, (-80.0, 0.0)).rooted(),
+        Fighter::new("gunner_gun", 1, (60.0, 0.0)).passive(),
+    ];
+    let (mut runs, mut small) = (Vec::new(), None);
+    // The small one on four workers too: the same in every tick.
+    for (radius, workers) in [(4.0, 1), (1.6, 1), (1.6, 4)] {
+        let game = Game::with_weapons("shells_dig", |w| {
+            shells(w);
+            let gun = &mut w["weapons"]["big_fox_gun"];
+            gun["damage"] = serde_json::json!(15);
+            gun["reload"] = serde_json::json!(0.5);
+            gun["explosion"]["radius"] = serde_json::json!(14.0);
+            gun["explosion"]["crater"]["radius"] = serde_json::json!(16.0);
+            gun["explosion"]["crater"]["depth"] = serde_json::json!(1.0);
+        })?;
+        let rocks = [
+            Rock("boulder_b", (60.0, -8.0), 0.0, radius),
+            Rock("dead_tree_a", (60.0, 8.0), 0.0, 5.0),
+        ];
+        let game = Game {
+            workers,
+            ..game.with_rocks(&rocks)
+        };
+        let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 700)?;
+        let gone = |k: usize| f.rocks.iter().position(|r| r[k] == 0);
+        println!(
+            "a boulder of {radius} m: {} hits, its health {} to {}, gone at {:?}, the tree's at {:?}; the ground sank {:?}",
+            f.hurts(1).len(),
+            f.rocks[0][0],
+            f.rocks.last().unwrap()[0],
+            gone(0),
+            gone(1),
+            f.sank
+        );
+        ensure!(gone(1).is_some(), "the tree stands");
+        ensure!(f.rocks.last().unwrap()[0] < f.rocks[0][0], "the boulder is worn");
+        if workers == 4 {
+            ensure!(small == Some((f.ticks, f.rocks, f.sank)), "another fight on 4 workers");
+            break;
+        }
+        runs.push((gone(0).is_some(), f.sank.clone()));
+        small = Some((f.ticks, f.rocks, f.sank));
+    }
+    let [(false, big), (true, small)] = &runs[..] else {
+        anyhow::bail!("the big boulder stands, the small one is gone: {runs:?}");
+    };
+    ensure!(big[0] == [0.0, 0.0], "under the boulder: {big:?}");
+    ensure!(big[1][1] > 0.5, "beside it: {big:?}");
+    ensure!(small[0][1] > 0.5, "where the small one was: {small:?}");
     Ok(())
 }
 

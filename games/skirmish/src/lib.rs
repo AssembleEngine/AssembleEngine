@@ -98,7 +98,7 @@
 //! * `fire` → `on_hit`, `blasts`: a weapon slot off cooldown whose aim the
 //!   script has answered shoots at its target's chest, unless something
 //!   its shot would hit blocks its line of fire from the muzzle (the
-//!   ground, the water, an ally it avoids: it holds its fire, the unit
+//!   ground, a rock, the water, an ally it avoids: it holds its fire, the unit
 //!   looks for a place to shoot from, and after [`PATIENCE`], or twice that
 //!   on its way to one, the slot gives up on the target for
 //!   [`GIVE_UP_FOR`]): a shot along a ray
@@ -138,7 +138,8 @@
 //!   their last in the same tick it is a draw (`DRAW`).
 //! * `place_props`, `crush` ([`props`]): the map's props, spawned as entities
 //!   that stand in units' way, and felled when a unit strong enough walks
-//!   through one.
+//!   through one; `on_hit_props`, after `fire`: the explosions off their
+//!   health. `host(cover)`: the rocks, which stop shots.
 //! * `expire`: lasting effects' entities whose time is up are despawned.
 //! * `host(sensors)`: what each allyteam sees now and has seen
 //!   ([`Visibility`]), from where the tick left everyone.
@@ -170,7 +171,7 @@ use ae_sdk::nav::{
 };
 use ae_sdk::script::{self, Callins, Either, Script, Unit, callin, join, race};
 use ae_sdk::shots::{self, Launch, Shot, ShotMotion};
-use ae_sdk::spatial::{HIT_GROUND, HIT_NONE, HIT_UNIT, HIT_WATER, Ray, RayHit};
+use ae_sdk::spatial::{HIT_COVER, HIT_GROUND, HIT_NONE, HIT_UNIT, HIT_WATER, Ray, RayHit};
 use ae_sdk::weapons::{
     Arms, Attacked, Ctx, Engage, Explosion, Loadout, Reach, Stance, arc, blocked, collide, domain, medium, outcome,
     shot_hash, spread, target, turned,
@@ -263,7 +264,7 @@ use beams::{beam_aims, beams};
 use flight::{guide, impacts, incoming, shoot_down};
 use hooks::hooks;
 use near::Near;
-use props::{crush, place_props};
+use props::{crush, on_hit_props, place_props};
 use view::{view_beams, view_bones, view_fx, view_fx_lasting, view_props, view_rows, view_shots, view_singles};
 
 // `Look`: only content sets it; no system names it. Its record goes in this
@@ -1856,7 +1857,7 @@ fn clear_lines(
             from: eye,
             to: aim_point(run, cache, p, tick, || dips.then_some(eye[1])),
             skip: who,
-            flags: w.collide & w.line() & (!collide::UNITS | w.avoid),
+            flags: w.collide & w.line() & (!collide::UNITS | w.avoid | collide::NEUTRAL),
             ally,
         })
         .collect();
@@ -2536,16 +2537,16 @@ fn fire(run: &Run) {
                     }
                 }
             }
-            HIT_GROUND | HIT_WATER => {
+            HIT_GROUND | HIT_WATER | HIT_COVER => {
                 // Just short of the surface, on the side the shot came from.
                 let d = sub3(ray.to, ray.from);
                 let k = SURFACE_BACKOFF / ae_sdk::math::sqrt(dot3(d, d));
-                f.x.direct = Entity(0);
+                f.x.direct = h.entity;
                 f.x.point = [h.point[0] - d[0] * k, h.point[1] - d[1] * k, h.point[2] - d[2] * k];
-                if h.kind == HIT_GROUND {
-                    outcome::GROUND
-                } else {
-                    outcome::WATER
+                match h.kind {
+                    HIT_GROUND => outcome::GROUND,
+                    HIT_WATER => outcome::WATER,
+                    _ => outcome::NEUTRAL,
                 }
             }
             _ => {
@@ -2658,6 +2659,8 @@ fn fire(run: &Run) {
             let (end, on, met) = match f.outcome {
                 _ if f.at_shot => ([f.end[0] + on[0], f.end[1] + on[1], f.end[2] + on[2]], [0.0; 3], None),
                 outcome::LOST => (f.end, on, None),
+                // Nothing a client has a row of.
+                _ if f.x.hit == HIT_COVER => (f.end, on, Some(Entity(0))),
                 _ => (f.end, on, Some(f.x.direct)),
             };
             effect::line(tick, trace, (ids[i], m.world), end, on, met, seed);
@@ -2706,15 +2709,15 @@ fn go_off(run: &Run, x: &mut Explosion) {
     // ship on the surface, a walker on the bed), not the height of its chest;
     // one on a shot, where that was.
     let y = match run.get_of::<Position>(x.direct) {
-        Some(_) => at.ground,
-        None => x.point[1],
+        Some(_) if x.hit != HIT_COVER => at.ground,
+        _ => x.point[1],
     };
     x.medium = match x.hit {
         // The ground and the water a ray met are the map's as they stand, not
         // `site`'s: what it hit says where it went off.
         HIT_WATER => medium::WATER,
-        HIT_GROUND if at.surface.is_some_and(|s| y < s) => medium::UNDERWATER,
-        HIT_GROUND => medium::GROUND,
+        HIT_GROUND | HIT_COVER if at.surface.is_some_and(|s| y < s) => medium::UNDERWATER,
+        HIT_GROUND | HIT_COVER => medium::GROUND,
         _ => medium::of(y, at.ground, at.surface, x.radius),
     };
     emit(x);
@@ -2894,8 +2897,8 @@ impl Paths {
 /// Why a shot along `ray` (muzzle to aim point, with the weapon's collide
 /// mask as its flags) that first meets `h` would not get there, for a
 /// weapon that avoids `avoid` (an `ae_sdk::weapons::blocked`): an avoided
-/// unit, or the ground or the water more than [`LOF_SLACK`] before the
-/// point. An enemy in the way is as good a target.
+/// unit, or the ground, a rock or the water more than [`LOF_SLACK`] before
+/// the point. An enemy in the way is as good a target.
 fn blocks(run: &Run, ray: &Ray, h: &RayHit, last: bool, avoid: u32) -> Option<u32> {
     match h.kind {
         HIT_UNIT => {
@@ -2907,12 +2910,12 @@ fn blocks(run: &Run, ray: &Ray, h: &RayHit, last: bool, avoid: u32) -> Option<u3
     }
 }
 
-/// [`blocks`], of the ground and the water alone. `last`: `ray` ends at the
+/// [`blocks`], of the ground (a rock counts as it) and the water alone. `last`: `ray` ends at the
 /// point; on an earlier piece of an arc they are in the way wherever they are
 /// met.
 fn stops(ray: &Ray, h: &RayHit, last: bool) -> Option<u32> {
     match h.kind {
-        HIT_GROUND | HIT_WATER => {
+        HIT_GROUND | HIT_WATER | HIT_COVER => {
             let d = sub3(ray.to, ray.from);
             let len = ae_sdk::math::sqrt(dot3(d, d));
             let why = if h.kind == HIT_WATER {
@@ -3009,9 +3012,10 @@ fn find_spots(run: &Run, seekers: &[Seeker]) -> Vec<Option<(u32, [f32; 2])>> {
         .map(|&(n, [x, y], _)| Ray {
             from: [x, SKY, y],
             to: [x, -SKY, y],
+            // (`NEUTRAL`: a rock.)
             flags: match seekers[n].afloat {
-                true => collide::GROUND | collide::WATER,
-                false => collide::GROUND,
+                true => collide::GROUND | collide::WATER | collide::NEUTRAL,
+                false => collide::GROUND | collide::NEUTRAL,
             },
             ..seekers[n].line
         })
@@ -3020,13 +3024,15 @@ fn find_spots(run: &Run, seekers: &[Seeker]) -> Vec<Option<(u32, [f32; 2])>> {
     if !down.is_empty() {
         ae_sdk::spatial::rays(&down, &mut grounds);
     }
-    // Off the map there is no ground.
+    // Off the map there is no ground, and in a rock no room: a line of fire
+    // from inside one would pass it.
+    let stands = |g: &RayHit| !matches!(g.kind, HIT_NONE | HIT_COVER);
     let mut k = 0;
     places.retain(|_| {
         k += 1;
-        grounds[k - 1].kind != HIT_NONE
+        stands(&grounds[k - 1])
     });
-    grounds.retain(|g| g.kind != HIT_NONE);
+    grounds.retain(stands);
     let mut lines = Paths::default();
     for (&(n, [x, y], _), g) in places.iter().zip(&grounds) {
         let who = &seekers[n];
@@ -3139,6 +3145,7 @@ fn on_hit(run: &Run) {
 /// handles (`handled` 0), in event order: one without a direct target, or
 /// with a radius, shows its weapon's effect for its [`medium`] at its point
 /// (a direct hit of radius 0 shows only the victim's impact, `on_hit`'s);
+/// so does one on a rock, where the shot met it;
 /// one with a crater that met dry ground, or that met no surface and whose
 /// point is within the crater's radius of the ground, on dry ground
 /// ([`site`]), digs it ([`impact_crater`]), for
@@ -3147,14 +3154,30 @@ fn on_hit(run: &Run) {
 fn blasts(run: &Run) {
     let tick = run.tick();
     let percent = crater_percent(run.param2());
-    for (k, x) in run.events::<Explosion>().iter().enumerate() {
+    let all = run.events::<Explosion>();
+    // How high on the rocks the shots met them: above the ground there.
+    let down = |x: &Explosion| Ray {
+        from: x.point,
+        to: [x.point[0], -SKY, x.point[2]],
+        flags: collide::GROUND,
+        ..Ray::default()
+    };
+    let on_rock: Vec<Ray> = all.iter().filter(|x| x.hit == HIT_COVER).map(down).collect();
+    let mut grounds = vec![RayHit::default(); on_rock.len()];
+    if !on_rock.is_empty() {
+        ae_sdk::spatial::rays(&on_rock, &mut grounds);
+    }
+    let mut grounds = grounds.iter();
+    for (k, x) in all.iter().enumerate() {
+        let under = (x.hit == HIT_COVER).then(|| grounds.next()).flatten();
         if x.handled != 0 {
             continue;
         }
         let blast = &data::weapon(x.weapon).explosion;
-        let effect = ((x.direct == Entity(0) || x.radius > 0.0) && beam_shows(x.beam, BEAM_SHOWN))
-            .then(|| blast.effect(x.medium))
-            .flatten();
+        let effect = ((x.direct == Entity(0) || x.radius > 0.0 || x.hit == HIT_COVER)
+            && beam_shows(x.beam, BEAM_SHOWN))
+        .then(|| blast.effect(x.medium))
+        .flatten();
         if effect.is_none() && blast.crater.is_none() {
             continue;
         }
@@ -3164,6 +3187,10 @@ fn blasts(run: &Run) {
             // under the water, its depth below the surface.
             let base = at.surface.unwrap_or(at.ground);
             let (height, depth) = match (x.medium, at.surface) {
+                (medium::GROUND, _) if under.is_some() => {
+                    let met = under.filter(|g| g.kind == HIT_GROUND);
+                    (met.map_or(0.0, |g| x.point[1] - g.point[1]), 0.0)
+                }
                 (medium::UNDERWATER, Some(s)) => (0.0, s - x.point[1]),
                 // On the surface a shot met, as it stands.
                 _ if matches!(x.hit, HIT_GROUND | HIT_WATER) => (0.0, 0.0),
@@ -3646,6 +3673,7 @@ schedule!(
     crush,
     host(ground_units),
     host(ground_fixed),
+    host(cover),
     host(spatial),
     scan,
     incoming,
@@ -3666,6 +3694,7 @@ schedule!(
     beams,
     shoot_down,
     on_hit,
+    on_hit_props,
     craters,
     blasts,
     census,

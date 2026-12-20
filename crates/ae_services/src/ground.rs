@@ -6,6 +6,8 @@
 //! 1. turns the `TerrainEdit` and `TerrainCrater` events since its last run
 //!    into one terrain patch (event order; a later edit of a cell wins; the
 //!    craters after the edits), see [`terrain_patch`] and [`crater`];
+//!    the corners under an `Obstacle` that holds its ground keep their
+//!    height ([`held`]);
 //! 2. commits the patch's ground part (heights, blocking, materials,
 //!    craters) to the store, and hands `nav` the patch with the version
 //!    that made, which nav's service queues for its repair (costs and
@@ -35,12 +37,13 @@
 //! depends on its own position alone, so the split changes no bit.
 
 use crate::nav::{crater, terrain_patch};
-use ae_abi::engine::{GROUND, NAV_AGENT, POSITION, TERRAIN_CRATER, TERRAIN_EDIT};
+use ae_abi::engine::{DYING, GROUND, NAV_AGENT, OBSTACLE, POSITION, TERRAIN_CRATER, TERRAIN_EDIT};
+use ae_ground::edit::Held;
 use ae_ground::out::GroundOut;
 use ae_ground::version::{GroundStore, GroundVersion};
 use ae_nav::par::Par;
 use ae_nav::terrain::TerrainPatch;
-use ae_sdk::nav::{Ground as GroundRow, NavAgent, Position, TerrainCrater, TerrainEdit};
+use ae_sdk::nav::{Ground as GroundRow, NavAgent, Obstacle, Position, TerrainCrater, TerrainEdit};
 use ae_sim::host::{HostCtx, HostDecl, HostSystem};
 use ae_store::Access;
 use anyhow::Result;
@@ -57,9 +60,12 @@ pub const FIXED: &str = "ground_fixed";
 /// `nav` to queue. `ground` fills it, `nav` empties it, in that order.
 pub type Handoff = Arc<Mutex<Option<(TerrainPatch, Arc<GroundVersion>)>>>;
 
-/// `ground`'s declaration: no query; reads the terrain edit streams.
+/// `ground`'s declaration: reads the terrain edit streams, and the rows that
+/// hold the ground (in a module that has `Obstacle`s).
 pub fn decl() -> HostDecl {
     let mut d = HostDecl::new(NAME);
+    d.query = vec![(POSITION, Access::Read), (DYING, Access::Without)];
+    d.optional = vec![OBSTACLE];
     d.reads_events = vec![TERRAIN_EDIT, TERRAIN_CRATER];
     d
 }
@@ -251,6 +257,58 @@ impl Ground {
     }
 }
 
+/// The corners that `patch` may move and that stay as they are: those of
+/// every cell that an obstacle which holds the ground touches. Found anew for
+/// each commit, so what is gone holds nothing.
+fn held(ctx: &HostCtx<'_>, patch: &TerrainPatch, cell_size: f32) -> Held {
+    /// Cells a side of the blocks that sort the rows near the patch out.
+    const BLOCK: i32 = 8;
+    let blocks = |[x0, y0, x1, y1]: [i32; 4]| {
+        let of = |c: i32| c.div_euclid(BLOCK);
+        (of(y0)..=of(y1)).flat_map(move |y| (of(x0)..=of(x1)).map(move |x| (x, y)))
+    };
+    let mut held = Held::new();
+    // The blocks with a corner that the patch may move: a cell has the
+    // corners after it too.
+    let moved = (patch.cells.iter().filter(|e| e.moves_corners()).map(|e| e.cells()))
+        .chain(patch.craters.iter().map(|c| c.window));
+    let mut near: Vec<(i32, i32)> = moved
+        .flat_map(|(x0, y0, x1, y1)| blocks([x0 - 1, y0 - 1, x1, y1]))
+        .collect();
+    near.sort_unstable();
+    near.dedup();
+    if near.is_empty() {
+        return held;
+    }
+    for chunk in ctx.chunks() {
+        let Some(obstacles) = chunk.optional::<Obstacle>(OBSTACLE) else {
+            continue;
+        };
+        // SAFETY: the query's first term, only read.
+        let positions = unsafe { &*chunk.column::<Position>(0) };
+        for ((p, o), &id) in positions.iter().zip(obstacles).zip(chunk.entities) {
+            if o.holds == 0 {
+                continue;
+            }
+            let shape = crate::obstacles::shape(id, p, o);
+            let cell = |v: f32| ae_math::floor(v / cell_size) as i32;
+            let at @ [x0, y0, x1, y1] = shape.bounds(0.0).map(cell);
+            if !blocks(at).any(|b| near.binary_search(&b).is_ok()) {
+                continue;
+            }
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let side = |c: i32| c as f32 * cell_size;
+                    if shape.touches([side(x), side(y), side(x + 1), side(y + 1)]) {
+                        held.extend([(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)]);
+                    }
+                }
+            }
+        }
+    }
+    held
+}
+
 impl HostSystem for Ground {
     fn save(&self) -> Result<Vec<u8>> {
         anyhow::ensure!(
@@ -291,13 +349,14 @@ impl HostSystem for Ground {
         if patch.is_empty() {
             return Ok(());
         }
+        let held = held(ctx, &patch, self.cell_size);
         let (commit, changed) = {
             let mut store = self
                 .store
                 .lock()
                 .map_err(|_| anyhow::anyhow!("the ground store's lock is poisoned"))?;
             let before = store.current().seq;
-            let commit = store.commit(&patch.cells, &patch.craters);
+            let commit = store.commit_holding(&patch.cells, &patch.craters, &held);
             let changed = commit.version.seq != before;
             (commit, changed)
         };

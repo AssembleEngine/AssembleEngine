@@ -11,7 +11,7 @@ use crate::{
 use ae_sdk::life::Dying;
 use ae_sdk::nav::{Body, CELL_SIZE, Ground, Position, start_ground, start_water};
 use ae_sdk::shots::{self, Shot, ShotImpact, ShotMotion};
-use ae_sdk::spatial::{HIT_NONE, HIT_SHOT, HIT_UNIT, HIT_WATER};
+use ae_sdk::spatial::{HIT_COVER, HIT_NONE, HIT_SHOT, HIT_UNIT, HIT_WATER};
 use ae_sdk::weapons::{Explosion, amount, collide, domain, falloff, medium};
 use ae_sdk::{Entity, Run, despawn, emit, fx, system};
 
@@ -345,7 +345,7 @@ pub fn impacts(run: &Run) {
             &mut Explosion {
                 owner: shot.owner,
                 // A fuse went off beside what it met.
-                direct: if matches!(i.kind, HIT_UNIT | HIT_SHOT) {
+                direct: if matches!(i.kind, HIT_UNIT | HIT_SHOT | HIT_COVER) {
                     i.hit
                 } else {
                     Entity(0)

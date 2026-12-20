@@ -2,7 +2,7 @@
 //! a traversal cost, which is nav's (`ae_nav::terrain::TerrainPatch` holds
 //! the edits and nav applies the costs); [`apply_ground`] ignores it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -61,6 +61,10 @@ impl CellEdit {
     }
 }
 
+/// Corners `(x, y)` that keep their height through a commit: what stands
+/// there holds the ground under it.
+pub type Held = BTreeSet<(i32, i32)>;
+
 /// Highest ground (decimetres) a height edit sets.
 const MAX_GROUND: i16 = 2400;
 
@@ -87,13 +91,17 @@ pub struct Written {
 /// least 0), and a corner takes the mean of what the edited cells around it
 /// ask for. So a rectangle of equal edits is flat to its border, or lowered
 /// by the same everywhere, however many of its cells share a corner.
-pub fn apply_ground(v: &mut GroundVersion, cells: &[CellEdit], craters: &[Crater]) -> Written {
+///
+/// The corners in `held` stay as they are: height edits pass them over, and
+/// craters slope down from them ([`Crater::apply`]).
+pub fn apply_ground(v: &mut GroundVersion, cells: &[CellEdit], craters: &[Crater], held: &Held) -> Written {
     let written = Written {
         cells: PageSet::new(v.page_count()),
         corners: PageSet::new(v.corner_page_count()),
     };
     let mut w = Recording {
         v,
+        held,
         written,
         changed: None,
         rects: Vec::new(),
@@ -138,6 +146,9 @@ pub fn apply_ground(v: &mut GroundVersion, cells: &[CellEdit], craters: &[Crater
         }
     }
     for (&(cy, cx), &(sum, n)) in &asked {
+        if held.contains(&(cx, cy)) {
+            continue;
+        }
         w.set_height(cx, cy, ((2 * sum + n) / (2 * n)) as i16);
         w.note();
     }
@@ -158,6 +169,7 @@ type Rect = (i32, i32, i32, i32);
 /// it moves.
 struct Recording<'a> {
     v: &'a mut GroundVersion,
+    held: &'a Held,
     written: Written,
     /// Around the corners moved since the last [`Recording::note`].
     changed: Option<Rect>,
@@ -192,6 +204,9 @@ impl Recording<'_> {
 impl GroundCorners for Recording<'_> {
     fn is_open(&self, x: i32, y: i32) -> bool {
         self.v.corner_open(x, y)
+    }
+    fn is_held(&self, x: i32, y: i32) -> bool {
+        self.held.contains(&(x, y))
     }
     fn height(&self, x: i32, y: i32) -> i16 {
         self.v.corner(x, y)

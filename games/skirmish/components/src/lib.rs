@@ -356,6 +356,9 @@ pub struct Prop {
     pub index: u32,
     /// Its kind, an index into the game's `data/props.json` (by name).
     pub kind: u32,
+    /// The world heights of its foot and its top.
+    pub foot: f32,
+    pub top: f32,
 }
 
 /// A [`Prop`] that was destroyed: when, and the way it was pushed (a unit
