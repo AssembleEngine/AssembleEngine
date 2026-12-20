@@ -349,10 +349,12 @@ pub struct Terrain {
     index_count: u32,
 }
 
-/// The CBT's depth for a map whose root square is `root` cells.
+/// The CBT's depth for a map whose root square is `root` cells: the deepest
+/// leaves' vertices are a quarter of a cell apart, where triangles are off a
+/// cell's bilinear ground by a 64th of its twist.
 pub fn max_depth(root: u32) -> u32 {
     let k = root.trailing_zeros();
-    (2 * k - 1).clamp(13, 30)
+    (2 * k + 1).clamp(13, 30)
 }
 
 impl Terrain {
@@ -384,7 +386,13 @@ impl Terrain {
         );
         let snap = g.buffer("terrain.snapshot", bytes(4 * cbt.bits.len()), storage, Class::State);
         let capacity = MAX_DRAW_LEAVES.min(1 << max_depth);
-        let leaves = g.buffer("terrain.leaves", capacity as u64 * LEAF_BYTES, storage, Class::State);
+        // TRANSFER_SRC for the engine's GPU test, which reads them back.
+        let leaves = g.buffer(
+            "terrain.leaves",
+            capacity as u64 * LEAF_BYTES,
+            storage | vk::BUFFER_TRANSFER_SRC,
+            Class::State,
+        );
         let indirect = g.buffer(
             "terrain.indirect",
             4 * IND_WORDS as u64,

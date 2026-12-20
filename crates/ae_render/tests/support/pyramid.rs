@@ -14,16 +14,17 @@ pub const PYRAMID_BASE_LEVEL: u32 = 2;
 /// Per-block statistics over the map padded to a power-of-two square of `root_cells`.
 /// Level L block = (min height, max height, E_L, max E_{L-2} over the block), where E_L is
 /// the max deviation of the true heights from either triangulation of the block
-/// corners, i.e. the geometric error of a mesh with vertex spacing 2^L.
+/// corners, i.e. the geometric error of a mesh with vertex spacing 2^L, at least
+/// E_0 of its cells ([`cell_error`]).
 /// `levels[i]` is level `PYRAMID_BASE_LEVEL + i`, `(root_cells >> L)^2` texels.
 #[derive(Clone)]
 pub struct Pyramid {
     pub root_cells: usize,
     pub levels: Vec<Vec<[f32; 4]>>,
-    /// `errors[i]` = E_l for l = i + 1 (blocks of 2^l cells, `(root_cells >> l)^2` values):
-    /// the exact error of a mesh with vertex spacing 2^l inside each block. Lets the LOD
+    /// `errors[i]` = (E_l, max E_0 of its cells) for l = i + 1 (blocks of 2^l cells,
+    /// `(root_cells >> l)^2` values). Lets the LOD
     /// test look only at the blocks a triangle actually overlaps.
-    pub errors: Vec<Vec<f32>>,
+    pub errors: Vec<Vec<[f32; 2]>>,
 }
 
 impl Pyramid {
@@ -32,6 +33,12 @@ impl Pyramid {
         let [lo, hi, _, _] = self.levels.last().expect("the pyramid has a top level")[0];
         [lo, hi]
     }
+}
+
+/// E_0 of cell `(x, y)`: how far its bilinear ground is from either diagonal
+/// split, at its middle.
+fn cell_error(h: &impl Fn(usize, usize) -> f32, x: usize, y: usize) -> f32 {
+    ((h(x, y) - h(x + 1, y)) - (h(x, y + 1) - h(x + 1, y + 1))).abs() * 0.25
 }
 
 /// The corner heights of the level-`l` block `(bx, by)` of a map of
@@ -139,6 +146,25 @@ pub fn build_pyramid(cells: (usize, usize), h: impl Fn(usize, usize) -> f32 + Sy
         });
         stats.push(out);
     }
+    // The largest E_0 per block, which its E_l is at least.
+    let n = root_cells;
+    for (i, s) in stats[0].iter_mut().enumerate() {
+        s[2] = cell_error(&h, i % n, i / n);
+    }
+    let mut cell_errors = vec![stats[0].iter().map(|s| s[2]).collect::<Vec<f32>>()];
+    for l in 1..=k as usize {
+        let (n, fine) = (root_cells >> l, &cell_errors[l - 1]);
+        let most = |i: usize| {
+            let (x, y) = (2 * (i % n), 2 * (i / n));
+            let at = |dx: usize, dy: usize| fine[(y + dy) * 2 * n + x + dx];
+            at(0, 0).max(at(1, 0)).max(at(0, 1)).max(at(1, 1))
+        };
+        let coarse: Vec<f32> = (0..n * n).map(most).collect();
+        for (s, &e) in stats[l].iter_mut().zip(&coarse) {
+            s[2] = s[2].max(e);
+        }
+        cell_errors.push(coarse);
+    }
 
     let levels = (PYRAMID_BASE_LEVEL..=k)
         .map(|l| {
@@ -149,7 +175,9 @@ pub fn build_pyramid(cells: (usize, usize), h: impl Fn(usize, usize) -> f32 + Sy
                 .collect()
         })
         .collect();
-    let errors = stats[1..].iter().map(|l| l.iter().map(|s| s[2]).collect()).collect();
+    let errors = (stats[1..].iter().zip(&cell_errors[1..]))
+        .map(|(l, cells)| l.iter().zip(cells).map(|(s, &e)| [s[2], e]).collect())
+        .collect();
     Pyramid {
         root_cells,
         levels,

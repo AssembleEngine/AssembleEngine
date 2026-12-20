@@ -2,13 +2,14 @@
 //! ground's heights, per block of 2^l x 2^l cells (the map padded to a
 //! square of `ground.root` cells) its lowest and highest world height and
 //! E_l, the largest deviation of its samples from either diagonal split of
-//! its corners (`ground_pyramid.comp`), into two images the terrain's LOD,
+//! its corners (`ground_pyramid.comp`; at least E_0 of its cells, which is
+//! how far a cell's bilinear ground is from its two triangles), into two images the terrain's LOD,
 //! the units' shadows and the mirror's cull sample:
 //!
 //! | Image | Format | Mip m |
 //! |---|---|---|
 //! | `ground pyramid` | RGBA32F, `root/4` a side | level m+2: (min, max, E_l, max E_{l-2} of its 4x4 sub-blocks) |
-//! | `ground errors` | R32F, `root/2` a side | level m+1: E_l |
+//! | `ground errors` | RG32F, `root/2` a side | level m+1: (E_l, max E_0 of its cells) |
 //!
 //! The pass writes each mip through its own storage handle
 //! (`Indices::storage_image_mip`). Level 2 (with its level-1 sub-blocks
@@ -165,7 +166,7 @@ impl Pyramid {
         );
         let errors = g.image(
             "ground errors",
-            mipped(vk::FORMAT_R32_SFLOAT, root >> 1, top),
+            mipped(vk::FORMAT_R32G32_SFLOAT, root >> 1, top),
             Class::State,
         );
         let mut offsets = Vec::new();

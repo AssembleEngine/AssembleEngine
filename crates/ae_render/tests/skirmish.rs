@@ -716,7 +716,7 @@ impl RenderApp for App {
                         vk::Format::R16G16B16A16_SFLOAT => 8,
                         vk::Format::R32G32B32A32_SFLOAT => 16,
                         vk::Format::R16G16_SFLOAT => 4,
-                        vk::Format::R32G32_UINT => 8,
+                        vk::Format::R32G32_UINT | vk::Format::R32G32_SFLOAT => 8,
                         f => {
                             assert!(
                                 matches!(
@@ -3502,7 +3502,7 @@ fn auto_exposure_holds_the_key_across_sunlight() {
 
 /// The pyramid and errors the module read back from a probe: the pyramid's
 /// mips (level 2 up), the errors' (level 1 up), as world heights.
-type GpuPyramid = (Vec<Vec<[f32; 4]>>, Vec<Vec<f32>>);
+type GpuPyramid = (Vec<Vec<[f32; 4]>>, Vec<Vec<[f32; 2]>>);
 
 fn gpu_pyramid(app: &mut App, root: usize) -> GpuPyramid {
     let floats = |bytes: Vec<u8>| -> Vec<f32> {
@@ -3527,8 +3527,9 @@ fn gpu_pyramid(app: &mut App, root: usize) -> GpuPyramid {
     let errs = (1..=top)
         .map(|l| {
             let n = root >> l;
-            let rest = errors.split_off(n * n);
-            std::mem::replace(&mut errors, rest)
+            let rest = errors.split_off(n * n * 2);
+            let mip = std::mem::replace(&mut errors, rest);
+            mip.as_chunks::<2>().0.to_vec()
         })
         .collect();
     assert!(
@@ -3540,7 +3541,7 @@ fn gpu_pyramid(app: &mut App, root: usize) -> GpuPyramid {
 
 /// The largest difference between the GPU's pyramid and the CPU
 /// reference's, over every texel of every mip (min, max, E_l, max E_{l-2};
-/// E_l), and how many values differ in any bit.
+/// E_l, max E_0), and how many values differ in any bit.
 fn pyramid_difference(gpu: &GpuPyramid, cpu: &pyramid_reference::Pyramid) -> (f32, usize) {
     assert_eq!(gpu.0.len(), cpu.levels.len());
     assert_eq!(gpu.1.len(), cpu.errors.len());
@@ -3556,7 +3557,9 @@ fn pyramid_difference(gpu: &GpuPyramid, cpu: &pyramid_reference::Pyramid) -> (f3
         })
         .chain(gpu.1.iter().zip(&cpu.errors).flat_map(|(g, c)| {
             assert_eq!(g.len(), c.len());
-            g.iter().zip(c).map(|(x, y)| (*x, *y))
+            g.iter()
+                .zip(c)
+                .flat_map(|(a, b)| a.iter().zip(b).map(|(x, y)| (*x, *y)))
         }));
     pairs.fold((0.0f32, 0), |(worst, differ), (a, b)| {
         (
@@ -3564,6 +3567,79 @@ fn pyramid_difference(gpu: &GpuPyramid, cpu: &pyramid_reference::Pyramid) -> (f3
             differ + usize::from(a.to_bits() != b.to_bits()),
         )
     })
+}
+
+/// The ground is drawn where the sim has it (`ae_ground::sample`): bilinear
+/// over each cell. On cells whose corners are far from one plane, as where a
+/// cliff turns, two triangles a cell stand metres off it, and shots the ground
+/// lets by went through what was drawn; near the camera the mesh divides such
+/// cells until it is on the ground to within a pixel or so. Validation stays
+/// clean.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn the_ground_is_drawn_where_the_sim_has_it() {
+    use ae_render::terrain::cells::corner_world;
+    use ae_render::thread::Headless;
+    const CELL: f32 = 8.0;
+    let gpu = gpu();
+    let cells = (64usize, 64usize);
+    // A plateau's edge, in steps along the diagonal.
+    let ground = CellArray::new(cells, |x, y| if x + y > 64 { 45.0 } else { 5.0 }, |_, _| 0);
+    let source = Arc::new(TerrainSource::cells(Arc::new(ground), CELL, None, None));
+    let (scale, offset) = (source.info.height_scale, source.info.height_offset);
+    let ground = CellArray::new(cells, |x, y| if x + y > 64 { 45.0 } else { 5.0 }, |_, _| 0);
+    let height = |p: glam::Vec2| {
+        let c = p.floor().min(glam::Vec2::splat(63.0));
+        let (f, x, y) = (p - c, c.x as usize, c.y as usize);
+        let at = |dx, dy| corner_world(&ground, scale, offset, x + dx, y + dy);
+        let row = |dy| at(0, dy) + (at(1, dy) - at(0, dy)) * f.x;
+        row(0) + (row(1) - row(0)) * f.y
+    };
+    let mut app = App::new(source.clone())
+        .with_probe("terrain.leaves")
+        .with_probe("terrain.indirect");
+    let middle = glam::Vec2::splat(32.5 * CELL);
+    {
+        let view = app.view();
+        let mut view = view.lock().unwrap();
+        view.camera.target = middle;
+        view.camera.yaw = 0.8;
+        view.camera.pitch = 0.5;
+        view.camera.distance = 80.0;
+    }
+    let mut run = Headless::new(&gpu, &mut app, target(640, 400), config()).unwrap();
+    run.frames(&mut app, 40).unwrap();
+    run.wait().unwrap();
+    let words = |bytes: Vec<u8>| -> Vec<i32> {
+        let (words, _) = bytes.as_chunks::<4>();
+        words.iter().map(|&b| i32::from_le_bytes(b)).collect()
+    };
+    // `terrain_common.glsl`: the draw's instances, and a leaf's corners on the
+    // LEB's lattice.
+    let drawn = words(app.probed_named("terrain.indirect").expect("the draw"))[4] as usize;
+    let leaves = words(app.probed_named("terrain.leaves").expect("the leaves"));
+    let to_cells = source.info.root_cells as f32 / (1 << 20) as f32;
+    let (mut worst, mut near) = (0.0f32, 0);
+    for leaf in leaves.as_chunks::<8>().0.iter().take(drawn) {
+        let corner = |k: usize| glam::Vec2::new(leaf[2 * k] as f32, leaf[2 * k + 1] as f32) * to_cells;
+        let v = [corner(0), corner(1), corner(2)];
+        if v.iter().all(|v| (*v * CELL).distance(middle) > 40.0) {
+            continue;
+        }
+        near += 1;
+        // Its triangles' longest sides, a quarter of its own each: the
+        // farthest of a triangle from a bilinear patch is at their middles.
+        for k in 0..4 {
+            let at = |q: usize| v[0].lerp(v[2], q as f32 / 4.0);
+            let (a, b) = (at(k), at(k + 1));
+            worst = worst.max((0.5 * (height(a) + height(b)) - height(0.5 * (a + b))).abs());
+        }
+    }
+    run.finish().unwrap();
+    RenderApp::destroy(&mut app, &gpu);
+    eprintln!("{near} leaves near the camera of {drawn}: at most {worst} m off the ground");
+    assert!(near > 0 && worst < 0.3, "the drawn ground is {worst} m off the sim's");
+    assert_clean(&gpu);
 }
 
 /// The LOD's error pyramid and errors are built on the GPU by the module
@@ -3677,12 +3753,15 @@ fn ground_pyramid_is_built_on_the_gpu() {
     run.finish().unwrap();
     RenderApp::destroy(&mut app, &gpu);
 
-    let bits = |p: &GpuPyramid| -> (Vec<Vec<[u32; 4]>>, Vec<Vec<u32>>) {
+    type Bits<const N: usize> = Vec<Vec<[u32; N]>>;
+    let bits = |p: &GpuPyramid| -> (Bits<4>, Bits<2>) {
         (
             p.0.iter()
                 .map(|m| m.iter().map(|t| t.map(f32::to_bits)).collect())
                 .collect(),
-            p.1.iter().map(|m| m.iter().map(|v| v.to_bits()).collect()).collect(),
+            p.1.iter()
+                .map(|m| m.iter().map(|t| t.map(f32::to_bits)).collect())
+                .collect(),
         )
     };
     // Built whole from the edited cells (the start's scale and offset), and

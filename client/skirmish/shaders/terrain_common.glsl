@@ -106,7 +106,7 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) BUF_QUAL buffer Indi
 #endif
 #define pyramid AE_S2D(0, 0)    // (min, max, E_L, max E_{L-2}) per block
 #define heightTex AE_S2D(1, 1)  // normalised heights, linear filtering
-#define errorTex AE_S2D(2, 0)   // mip m: E_(m+1), exact error at spacing 2^(m+1)
+#define errorTex AE_S2D(2, 0)   // mip m: E_(m+1), the error at spacing 2^(m+1); max E_0 of its cells
 #define materialTex AE_US2D(3, 0) // material id per cell (FLAG_MATERIALS), else 1x1
 // The ground's slopes along world x and z per corner (slopes.rs), linear
 // filtering.
@@ -301,9 +301,12 @@ float edgeDist(vec2 p, vec2 p0, vec2 p1, vec2 inner) {
 
 // Max of E_l (error of a mesh with spacing 2^l) over the level-l blocks that overlap the
 // triangle (c0, c1, c2); with `useTri` false, over all blocks overlapping its box [a, b].
+// E_0, the error of a mesh that has every sample, is not 0: the ground of a cell is
+// bilinear, as the sim's is, and two triangles are off it by a quarter of its twist (metres
+// where a cliff turns). It is kept per level-1 block.
 float levelError(int l, vec2 c0, vec2 c1, vec2 c2, vec2 a, vec2 b, bool useTri) {
-    if (l <= 0) return 0.0; // E_0 = 0: the mesh is the samples
-    l = min(l, findMSB(int(u.map.z)));
+    bool cells = l <= 0;
+    l = clamp(l, 1, findMSB(int(u.map.z)));
     float ts = float(1 << l);
     int n = int(u.map.z) >> l;
     ivec2 t0 = clamp(ivec2(floor(a / ts)), ivec2(0), ivec2(n - 1));
@@ -315,7 +318,8 @@ float levelError(int l, vec2 c0, vec2 c1, vec2 c2, vec2 a, vec2 b, bool useTri) 
             vec2 c = (vec2(x, y) + 0.5) * ts;
             if (useTri && (edgeDist(c, c0, c1, c2) < -r || edgeDist(c, c1, c2, c0) < -r
                     || edgeDist(c, c2, c0, c1) < -r)) continue;
-            e = max(e, texelFetch(errorTex, ivec2(x, y), l - 1).r);
+            vec2 block = texelFetch(errorTex, ivec2(x, y), l - 1).rg;
+            e = max(e, cells ? block.g : block.r);
         }
     }
     return e;
@@ -325,8 +329,10 @@ float levelError(int l, vec2 c0, vec2 c1, vec2 c2, vec2 a, vec2 b, bool useTri) 
 // spacing leg / SUBMESH_DENOM): E at that spacing, interpolated between the two power-of-two
 // levels around it. Legs shrink by sqrt(2) per LEB depth, so every depth gets a distinct
 // error (bounding boxes can't tell an axis-aligned triangle from its diagonal children).
+// Within a cell the error goes with the spacing squared.
 float meshError(float leg, vec2 c0, vec2 c1, vec2 c2, vec2 a, vec2 b, bool useTri) {
     float ls = log2(max(leg / float(SUBMESH_DENOM), 1e-3));
+    if (ls <= 0.0) return levelError(0, c0, c1, c2, a, b, useTri) * exp2(2.0 * ls);
     int l0 = int(floor(ls));
     float e0 = levelError(l0, c0, c1, c2, a, b, useTri);
     float e1 = levelError(l0 + 1, c0, c1, c2, a, b, useTri);

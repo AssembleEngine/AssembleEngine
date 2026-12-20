@@ -4,11 +4,13 @@
 // `root` cells, its lowest and highest world height and E_l, the largest
 // deviation of its samples from either diagonal split of its corners
 // (`scan` in the GPU tests' CPU reference,
-// crates/ae_render/tests/support/pyramid.rs). Block b at level l reads the corners b*2^l ..= b*2^l + 2^l,
+// crates/ae_render/tests/support/pyramid.rs), at least E_0 of its cells: the
+// ground of a cell is bilinear, so even a mesh that has every sample is off it
+// by a quarter of the cell's twist. Block b at level l reads the corners b*2^l ..= b*2^l + 2^l,
 // fetched clamped to the map, and scans its samples up to its far corners
 // clipped to the map (a block past the map's edge scans the edge's copies).
 // The pyramid holds (min, max, E_l, max E_{l-2} of its 4x4 sub-blocks) of
-// level l at mip l-2; the errors hold E_l at mip l-1.
+// level l at mip l-2; the errors hold (E_l, max E_0) at mip l-1.
 //
 // Every block a dispatch covers is recomputed whole from the heights, so a
 // rebuild and an edit's update give the same bits. Arithmetic is `precise`
@@ -40,7 +42,7 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(rgba32f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform image2D ae_pyramid_images[];
-layout(r32f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform image2D ae_error_images[];
+layout(rg32f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform image2D ae_error_images[];
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer Scratch {
     uint words[];
 } ae_scratch[];
@@ -129,22 +131,31 @@ vec3 blockStats(int l, ivec2 b) {
     return vec3(lo, hi, err);
 }
 
+// E_0 of cell c: how far its bilinear ground is from either diagonal, at
+// its middle.
+float cellError(ivec2 c) {
+    precise float d = (height(c) - height(c + ivec2(1, 0))) - (height(c + ivec2(0, 1)) - height(c + ivec2(1, 1)));
+    precise float e = abs(d) * 0.25;
+    return e;
+}
+
 void base(ivec2 b) {
     vec3 st = blockStats(2, b);
     float e0 = 0.0;
-    for (int y = 0; y < 4; y++) {
-        for (int x = 0; x < 4; x++) {
-            e0 = max(e0, blockStats(0, b * 4 + ivec2(x, y)).z);
-        }
-    }
     for (int y = 0; y < 2; y++) {
         for (int x = 0; x < 2; x++) {
             ivec2 c = b * 2 + ivec2(x, y);
-            imageStore(ERRORS_OUT, c, vec4(blockStats(1, c).z));
+            float own = 0.0;
+            for (int k = 0; k < 4; k++) {
+                own = max(own, cellError(c * 2 + ivec2(k & 1, k >> 1)));
+            }
+            imageStore(ERRORS_OUT, c, vec4(max(blockStats(1, c).z, own), own, 0.0, 0.0));
+            e0 = max(e0, own);
         }
     }
+    st.z = max(st.z, e0);
     imageStore(PYRAMID_OUT, b, vec4(st, e0));
-    imageStore(ERRORS_2, b, vec4(st.z));
+    imageStore(ERRORS_2, b, vec4(st.z, e0, 0.0, 0.0));
 }
 
 void main() {
@@ -202,15 +213,15 @@ void main() {
             mx = max(mx, s.y);
         }
     }
-    float e2 = 0.0;
+    vec2 e2 = vec2(0.0);
     for (int y = 0; y < 4; y++) {
         for (int x = 0; x < 4; x++) {
-            e2 = max(e2, imageLoad(ERRORS_IN, b * 4 + ivec2(x, y)).x);
+            e2 = max(e2, imageLoad(ERRORS_IN, b * 4 + ivec2(x, y)).xy);
         }
     }
     uint at = ae.words2.w + uint(b.y * n + b.x);
-    float e = uintBitsToFloat(SCRATCH[at]);
+    float e = max(uintBitsToFloat(SCRATCH[at]), e2.y);
     SCRATCH[at] = 0u;
-    imageStore(PYRAMID_OUT, b, vec4(mn, mx, e, e2));
-    imageStore(ERRORS_OUT, b, vec4(e));
+    imageStore(PYRAMID_OUT, b, vec4(mn, mx, e, e2.x));
+    imageStore(ERRORS_OUT, b, vec4(e, e2.y, 0.0, 0.0));
 }
