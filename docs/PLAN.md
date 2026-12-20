@@ -15707,8 +15707,23 @@ the golden match and the archives' run keep their digests.
 - The golden match with stand-in wrecks for all 8 models plays out (851 killed, winner 1 at tick 30,824), the same on one worker and on several.
 - Tests: `units_go_round_a_wreck_or_over_it` and `no_wreck_of_a_unit_walked_over_as_it_died` (`ae_services --test skirmish`),
   `a_crowd_gets_out_from_among_new_wrecks` (`ae_nav --test obstacles`).
-- **Not measured:** the cost. Each tick in which a wreck comes or goes, `Obstacles` makes its index anew over all obstacles (13,098 props on the Mesas), and the next repair
-  redoes the cells round the wrecks. If it shows in a battle, the wrecks get an index of their own, which the routes read too.
+- **The cost: about 0.7 ms a tick in a battle**, nearly all of it the obstacles' index made anew. Measured on 2026-12-20: bots, 5,000 a side on the Mesas, 10,500 ticks,
+  8 workers, `--par-stats` on, the `powersave` governor, stand-in wrecks of 60 s, three runs of each in turn (the same digest each time). The fight is ticks 5,000 to 10,500:
+
+  | | no wrecks | wrecks not in the way | wrecks in the way |
+  |---|---|---|---|
+  | `host(nav_obstacles)`, mean | 0.075 ms | 0.074 to 0.082 ms | 0.66 to 0.70 ms |
+  | Whole tick, mean | 6.9 to 7.0 ms | 6.9 to 7.4 ms | 7.6 to 8.1 ms |
+  | Whole tick, p99 | 15.3 to 15.9 ms | 15.5 to 16.7 ms | 16.1 to 17.5 ms |
+  | Repairs of the routes, whole run | 134, 1.3 s | 134, 1.3 to 1.4 s | 134, 1.4 to 1.5 s |
+  | Most wrecks at once | 0 | 2,208 | 241 |
+
+  - The three are different battles, so the whole ticks only show the order of it; the first row is the measurement.
+  - An index over about 13,000 obstacles takes 1.05 ms (2.0 at most) on one thread, at most once a tick; 61% of the fight's ticks made one. `set_obstacles` adds about 0.05 ms each time.
+  - Repairs are no more than before: craters ask for one every 2 s as it is. Avoidance and physics show no clear difference, with at most 241 wrecks.
+- Far fewer wrecks lie about when they are in the way. Probably they are walked over: the planned strengths of the fox's (40) and the gunner's (55) are below the scouts' crush (60).
+- Open: an index of their own for the wrecks, which the routes read too, so that the props' is not made anew. And whether those two should be stronger (60 or more stops scouts);
+  then more wrecks lie about, and the steering's cost has to be measured again.
 
 ### Hard ground (2026-12-20)
 
