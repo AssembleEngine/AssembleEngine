@@ -15217,37 +15217,47 @@ bank of cloud inlined at its end (`applyVision`), the shading slowed in every lo
 (not confirmed with a shader profiler; a build without the cloud code shows the effect). D costs what
 C does, to within 0.04 ms.
 
-- **The passes.** Every look is drawn over the main view's terrain by `terrain fog of war`
-  (`fog_look.comp`), right after the terrain's shading, in place, over the same list of pixels; the
-  shading itself has no fog of war code. It has a pipeline a look (a specialization constant). Ground
-  no look changes (well in sight, off radar's outline) is neither read nor written. Under MSAA it goes
-  over the listed samples, before their resolve. Before it, in looks C and D, `terrain fog clouds`
-  (`fog_clouds.comp`) makes the bank from the prepass's depth at half the view's resolution (RGBA16F);
-  the look reads it with one bilinear fetch. Beside the sky the bank goes on for a texel, so the
-  ground's last pixels do not fade. The water and the mirror's terrain draw their own
-  (`applyVision`): they blend over the scene or go to an image of their own.
-- **Measured** on an RTX 3060 Ti at 3840x1600, `--bench-vision`, 150 frames, the 10th-percentile
-  frame summed over the passes, medians of two interleaved rounds after a discarded one, on a desktop
-  in use (OBS, a browser). `D, clouds apart` had only the bank in a pass, and the rest of the look
-  still in the terrain's shading; **the pass for every look is not measured yet**:
+- **The pass.** `terrain fog clouds` (`fog_clouds.comp`) makes the bank before the terrain's shading,
+  from the prepass's depth, at half the view's resolution (RGBA16F), in looks C and D. The shading
+  reads it with one bilinear fetch and draws the rest of the look itself (`applyVision`), branching on
+  the frame's look. Beside the sky the bank goes on for a texel, so the ground's last pixels do not
+  fade. The water and its mirror still make their own (`fogClouds`).
+- **Measured** at 3840x1600 with `--bench-vision`, 150 frames, the 10th-percentile frame summed over
+  the passes, in ms. `clouds apart` (8ddd5b30) is the present state; `own pass` (81a7310a, since
+  undone) drew every look in place after the terrain's shading, in a full-resolution pass. RTX 3060
+  Ti: medians of two interleaved rounds after a discarded one, on a quiet desktop (a browser open).
+  DGX Spark (GB10): one round after a discarded one, which it repeated to within 0.5% in the passes
+  compared.
 
-  | Scene | no fog | D before | D, clouds apart |
-  |---|---|---|---|
-  | `live-mech`, 500 m | 11.11 ms | 11.86 ms | 11.42 ms |
-  | `live-mech`, 2,500 m | 7.86 ms | 8.74 ms | 8.35 ms |
-  | `army` | 5.21 ms | 5.53 ms | 5.51 ms |
-  | `army`, at the edge of sight | 5.64 ms | 6.11 ms | 6.05 ms |
-  | `army`, over ground never seen | 6.06 ms | 6.63 ms | 6.57 ms |
+  | RTX 3060 Ti | no fog | D, clouds apart | D, own pass | `Today`, clouds apart | `Today`, own pass |
+  |---|---|---|---|---|---|
+  | `live-mech`, 500 m | 10.89 | 11.37 | 11.52 | 11.08 | 11.31 |
+  | `live-mech`, 2,500 m | 7.86 | 8.34 | 8.60 | 7.98 | 8.40 |
+  | `army` | 5.21 | 5.51 | 5.76 | 5.26 | 5.56 |
+  | `army`, over ground never seen | 6.06 | 6.57 | 6.96 | 6.14 | 6.59 |
 
-  The bank's pass is 0.14 to 0.21 ms of it, the distance field (`fog of war`) 0.045 ms.
+  | DGX Spark | no fog | D, clouds apart | D, own pass | `Today`, clouds apart | `Today`, own pass |
+  |---|---|---|---|---|---|
+  | `live-mech`, 500 m | 16.95 | 17.97 | 17.53 | 17.43 | 17.31 |
+  | `live-mech`, 2,500 m | 12.73 | 13.71 | 13.38 | 13.07 | 13.14 |
+  | `army` | 8.52 | 8.62 | 8.99 | 8.21 | 8.79 |
+  | `army`, over ground never seen | 9.99 | 10.28 | 10.83 | 9.64 | 10.48 |
+
+  The bank's pass is 0.13 to 0.20 ms of D on the 3060 Ti, the distance field (`fog of war`) 0.045 ms.
+  Against the bank inlined in the shading (an earlier session, the desktop in use), D in a fight went
+  from 11.86 to 11.42 ms at 500 m and from 8.74 to 8.35 ms at 2,500 m; `army` gained 0.02 to 0.06 ms.
+- **Tried: every look in its own pass.** The pass was 0.33 to 0.61 ms on the 3060 Ti (0.34 to 0.57 on
+  the Spark), and the terrain's shading went back to within 0.1 ms of its cost without fog. On the
+  3060 Ti that gave back less than the pass took: 0.15 to 0.45 ms slower in all. On the Spark it was
+  0.3 to 0.4 ms faster in a fight in D, and 0.4 to 0.8 ms slower in the still scenes.
+- **Tried: a terrain shader a look** (a specialization constant, so no look's code is in another's).
+  On the 3060 Ti the frame was 0.13 ms (1%) faster in the near fight in D and the same over ground
+  never seen, but the shading's 8 pipelines became 48, built one after another: a short capture run
+  went from 3.1 to 16.5 s, and from 12 to 33 s without the driver's shader cache. Once one look is
+  chosen, the others' code and the branches go with them.
 - **The picture.** At 1920x800, at most about 470 pixels of 1.5 million differ by more than 1% from
-  D before, along ridges, where the half-size bank blends near and far. Moving the looks to their own
-  pass changed no pixel by more than 1/255 (3/255 under MSAA 4x), in all five looks, over water and
-  with radar's fill.
-- **Expected cost.** A first version, with the bank too at full resolution in this pass, cost 0.44 to
-  0.70 ms for the pass and took the terrain's shading back to its cost without fog: against D before,
-  0.2 to 0.5 ms faster in a fight, 0.2 ms slower in a still scene. The looks share one pass for the
-  code's consistency, not for speed.
+  the bank inlined, along ridges, where the half-size bank blends near and far. `Today` is the same to the
+  bit.
 - **`--bench-vision`** draws the observer's fog of war in a GPU bench scene. Without it the scenes,
   and so every committed baseline, have none.
 - **Not built yet:** the water's surface, its bed and the mirror reading a half-size bank; they still
