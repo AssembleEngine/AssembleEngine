@@ -15347,7 +15347,7 @@ picture had.
   triangles are at most 0.16 m off the bilinear ground (at least 2.5 m before).
 - Not measured: the frame time and the number of triangles.
 
-## Props (2026-12-19, design; steps 1, 2 and 4 built)
+## Props (2026-12-19, design; steps 1 to 4 built)
 
 Rocks, trees, wrecks and cliff dressing for Skirmish, and with them a better Mesas. Decided by the user on
 2026-12-19:
@@ -15366,7 +15366,7 @@ user, 2026-12-19): **props** are the sim's, **decor** is the client's.
 | | Prop | Decor |
 |---|---|---|
 | What | rocks, trees, fallen trunks, crashed ships; wrecks | stones under 1.5 m in radius; grass, bushes, branches, tumbleweeds |
-| In the sim | an entity with health, solid or crushed | nothing: units walk over it, shots pass through it |
+| In the sim | an entity with health, solid or crushed; a rock stops shots and holds its ground | nothing: units walk over it, shots pass through it |
 | Named in | the map's `props.json`, what each kind is like in `content/data/props.json` | the map's `decor.json`, which the sim never reads |
 | Models in | `content/models/props/` | `content/client/decor/`, which the lockstep hash leaves out |
 | Placed by | the map, one by one; a death script (wrecks) | the map, one by one |
@@ -15384,7 +15384,7 @@ makes, with a cap and a lifetime.
   crush need two classes, each with a navigation hierarchy of its own.
 - A prop's row has an `Obstacle { radius, half, dx, dy, strength }`, an `ae-sdk` component that `host(nav_obstacles)` reads for nav.
   It is a capsule, not a disc as first designed: a log is four times as long as it is wide, a slab twice, a cliff piece five times.
-  The game is to keep `strength` equal to the remaining health, so that a damaged rock becomes crushable (step 3).
+  The game keeps `strength` equal to the remaining health, so a damaged rock becomes crushable.
 - The rule, everywhere: the prop gives way if `crush > strength`, and is solid otherwise (equal: solid). A failed
   push does no damage.
 - `host(nav)` emits `Crushed { obstacle, by }` for each prop a unit overlaps and may crush, in a fixed order, and
@@ -15434,17 +15434,17 @@ between them.
 
 ### Damage, shots and the ground
 
-- Props carry no `Team`. `on_hit` skips such rows today, so a system of their own (`on_hit_props`) takes blasts and
+- Props carry no `Team`, so `on_hit` skips them and a system of their own (`on_hit_props`) takes blasts and
   direct hits on rows with `Prop` and `Health`. Giving them a neutral allyteam instead would clash with `Seen`,
-  which uses allies 2 and 3 for shots. Units do not pick props as targets; a player may order it.
-- A def says whether it is **cover**. Rocks and crashed ships stop shots, and `blocks` (the line of fire) must count
-  them: it looks only at allies now, and units would fire into a rock for ever. Trees and bushes stop nothing and
+  which uses allies 2 and 3 for shots. Units do not pick props as targets.
+- A kind says whether it is **cover** (`content/data/props.json`): the rocks, and later the crashed ships. It stops shots, and the line of fire counts it
+  as the ground: a unit holds its fire, looks for a clear place, and an arc may go over it. Trees and logs stop nothing and
   are hurt by blasts and crushing.
-- Props do not go into `host(spatial)`'s grids, which are rebuilt every tick. They get a static index, changed only
+- Cover does not go into `host(spatial)`'s grids, which are rebuilt every tick. It has an index of its own (`host(cover)`), changed only
   when a prop goes.
-- **Immovable props hold the ground.** A per-cell `held` mask in `ae_ground` keeps the corners under the prop as
-  they are, for craters (which already spare the corners of blocked cells) and for height edits; it is released
-  when the prop is destroyed. It joins the ground's digest. A def sets it: boulders and crashed ships.
+- **What is cover holds the ground.** The corners of every cell its obstacle touches stay as they are, for craters and for height
+  edits, until it is destroyed. They are found from the `Obstacle` rows (`holds`) at each commit: there is no mask to keep, to save or to
+  put in the digest, as first designed. A crater slopes up to them, as it does to its window's border.
 
 ### What a client knows
 
@@ -15550,7 +15550,7 @@ It refuses a map whose bases `Heavy` cannot walk between. That every class finds
 1. **Rocks on the map:** the converter's option, six to eight rock models, `props.json`, the static list and its drawing,
    `mesas.py`'s feet, rims and flats. Units still walk through them.
 2. **Solid and crushable:** `Obstacle`, `crush`, the three layers, `Crushed`; props as sim rows, the streaming of their end.
-3. **Damage:** `on_hit_props`, cover and the line of fire, the `held` mask.
+3. **Damage:** `on_hit_props`, cover and the line of fire, held ground.
 4. **Trees and grass** on the banks, dead wood, tumbleweeds. Built on 2026-12-19, before steps 2 and 3.
 5. **Wrecks and crashed ships.**
 
@@ -15621,12 +15621,37 @@ units finds them. Nav knows them only from those rows.
 - On the Mesas 10,038 props are solid to `Scout`, 4,124 to `Heavy`, 8,400 to `Amphibious`, all to `Hover`. They close 0.1 to 0.3% of the cells open to a class;
   each one's bases stay connected.
 - The golden bot match (a map without props) kept its winner, its tick (28,364) and the hash of every part but the events', which name the reading systems
-  by their place in the schedule. Re-pinned: `73410e9c…`, the archives' run `43f871bf…`.
+  by their place in the schedule.
 - Tests: `ae_nav --test obstacles` (one gives way or is gone around, a row of trees, 150 units through 420 obstacles at 1, 2 and 5 threads, slots),
   `ae_nav --lib obstacles` (the grid against a search of all, local repairs against full builds), `ae_services --test props` (on the Mesas: the obstacles are where the models are,
   the bases connected, 60 units through the groves at 1 and 4 workers, what each side is told).
 - Not measured: what it costs a tick and the start (the routes are built once more with the props in).
 - Open: the same small rock may stop a unit and not its larger neighbour, and nothing on the screen says so. No unit has a `Ship` or `Hover` class; their crush is 0.
+
+### Step 3, built (2026-12-20)
+
+- **Cover** (`ae_sdk::spatial::Cover`, `ae_services::cover`): a solid at a `Position` and a height of its own. A ray or a shot with `neutral` in its
+  weapon's `collide` (the default) ends on it: `HIT_COVER`, with the entity. One that a ray starts inside is passed, so a gun pushed into a rock shoots out of it.
+  A place to shoot from is never in one (`find_spots`).
+- Each rock's is one ellipsoid, fitted to its model's outline from 12 sides: it and the outline share 84 to 92% for boulders, slabs and outcrops, 76% for the
+  cliff pieces, which stand against a wall. Boxes were no better for any but the cliffs, by 0.3 points. On the Mesas 75 to 90% of the level lines that meet a rock or its
+  cover above the ground meet both (`ae_services --test props`).
+- `MapProp` carries the height and the lean a prop is drawn with (`foot`, `nx`, `nz`), worked out as the client does. Props have no `Ground` row: rocks hold
+  theirs, so their height stays right, and a tree's matters only to blasts.
+- **Damage** (`on_hit_props`): a shot that ends on a rock in full, a blast by its falloff to the prop's capsule as high as the prop. No armour. At 0 the
+  prop is felled away from what hit it hardest, as by a unit.
+- Seen on the Mesas with bases put beside a field of rocks, 120 a side: a boulder of 4.9 m went from 1,446 to 598 in 23 s, and a fifth or less of
+  the slots with a target were blocked at a time, by hills too. The bots' own battles there are on the flats, where cover changes neither the losses nor the blocked
+  lines (300 a side, 9,000 ticks).
+- The golden bot match and the archives' run (no props) keep every part but the events', against the build before step 2 too. Re-pinned: `f56d96e1…`, `a7a89722…`.
+- Tests: duels with rocks in the line, beside it and under shells (`ae_services --test skirmish -- rock`: seeking a place, rays, shells and a beam, held and released
+  ground, 1 and 4 workers), a battle of 60 a side among groves and rocks at 1 and 4 workers (`--test props`), craters about what is held (`ae_ground`).
+- The ellipsoids were fitted once, by a script that is not kept. The test on the Mesas says when a model no longer fits.
+- Not measured: nav's obstacles made anew in each tick a prop's strength changes (a beam on a rock does that every tick; all 13,098 are walked), the rays' second
+  index, `on_hit_props` over all props in each tick with an explosion, the rows read for each commit.
+- Not built: an order to shoot at a prop. Clients draw props from the map and know no entity to name, and the units have no attack on a place.
+- Open: a worn rock looks like a whole one. Every rock holds its ground, the 1.6 m ones too, by whole cells of 8 m: a field of them stays nearly flat under fire. A leaning
+  rock is drawn by the slope as it is now, up to its radius away, and its cover keeps the lean of the start: craters beside it may turn the one and not the other.
 
 Later: reclaiming, restoring, buildings as `Obstacle` rows (units walk through factories today).
 
