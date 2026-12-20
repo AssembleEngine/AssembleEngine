@@ -553,6 +553,40 @@ impl MovementClass {
     pub const fn on_surface(&self) -> bool {
         self.hover || self.min_depth > 0
     }
+
+    /// Whether its units may stand in cell `(x, y)` as the map starts
+    /// (content, as [`start_ground`]) and find a way from it: the square of
+    /// its clearance around the cell is on the map, open, of a depth it may
+    /// enter and no steeper than it climbs (`nav:fits`). [`Obstacle`]s are the
+    /// game's to check.
+    pub fn fits(&self, x: i32, y: i32) -> bool {
+        let words = [
+            x as u32,
+            y as u32,
+            self.clearance_cells,
+            self.max_slope,
+            self.min_depth,
+            self.max_depth,
+            self.hover as u32,
+        ];
+        let mut input = [0u8; 28];
+        for (to, w) in input.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+            *to = w.to_le_bytes();
+        }
+        let mut out = [0u8; 4];
+        let op = crate::abi::name_id(crate::abi::query::NAV_FITS);
+        let n = unsafe {
+            crate::host::ae_query(
+                op,
+                input.as_ptr() as usize as u32,
+                28,
+                out.as_mut_ptr() as usize as u32,
+                4,
+            )
+        };
+        assert!(n == 4, "the engine has no nav service (`ae_query` {n})");
+        out[0] != 0
+    }
 }
 
 /// [`MovementClass::max_depth`]: no limit.

@@ -34,7 +34,8 @@
 //! Systems, in schedule order:
 //! * `map_starts` (host, tick 0): the map's start points.
 //! * `start` (tick 0): each allyteam's factory at its base and its
-//!   starting units ([`FACTIONS`]) in a disc around it ([`place`]), as
+//!   starting units ([`FACTIONS`]) in a disc around it ([`place`]; places a
+//!   unit cannot stand in are left out), as
 //!   `SpawnRequest`s, and the `Match` (with the bases); the
 //!   engine's catalogue service spawns the defs (`content/defs/`). The
 //!   starting units hold their places until ordered.
@@ -167,8 +168,8 @@ use ae_sdk::expire::{Expires, despawn_expired};
 use ae_sdk::fx;
 use ae_sdk::life::{Dying, Fate};
 use ae_sdk::nav::{
-    ANY_DEPTH, Body, CELL_SIZE, Ground, MapStart, MoveOrder, MovementClass, NavAgent, NavMode, Obstacle, Position,
-    Team, TerrainCrater, mode, start_ground, start_water,
+    ANY_DEPTH, Body, CELL_SIZE, Ground, MapProp, MapStart, MoveOrder, MovementClass, NavAgent, NavMode, Obstacle,
+    Position, Team, TerrainCrater, mode, start_ground, start_water,
 };
 use ae_sdk::script::{self, Callins, Either, Script, Unit, callin, join, race};
 use ae_sdk::shots::{self, Launch, Shot, ShotMotion};
@@ -266,7 +267,7 @@ use beams::{beam_aims, beams};
 use flight::{guide, impacts, incoming, shoot_down};
 use hooks::hooks;
 use near::Near;
-use props::{crush, on_hit_props, place_props, settle};
+use props::{Solids, crush, on_hit_props, place_props, settle};
 use view::{
     view_beams, view_bones, view_fx, view_fx_lasting, view_props, view_rows, view_shots, view_singles, view_wrecks,
 };
@@ -315,6 +316,9 @@ pub const START_UNITS: u64 = 6;
 pub struct Faction {
     pub factory: &'static str,
     pub roster: [&'static str; 6],
+    /// The roster's movement classes ([`MOVERS`]): the defs'
+    /// `NavAgent::profile`.
+    pub classes: [usize; 6],
 }
 
 /// Each allyteam's faction: allyteam 0 fields the mechs, allyteam 1 the
@@ -326,10 +330,12 @@ pub const FACTIONS: [Faction; ALLIES as usize] = [
     Faction {
         factory: "factory",
         roster: ["fox", "gunner", "big_fox", "fox", "marsh_fox", "gunner"],
+        classes: [0, 0, 1, 0, 4, 0],
     },
     Faction {
         factory: "den",
         roster: ["alien", "demon", "orc", "alien", "frog", "demon"],
+        classes: [0, 0, 1, 0, 4, 0],
     },
 ];
 
@@ -527,7 +533,33 @@ fn spawn(def: &str, ally: u32, x: f32, y: f32) {
     });
 }
 
-#[system(reads_events(MapStart), emits(SpawnRequest))]
+/// How many of [`place`]'s places in a row may be none for a unit before it is
+/// put in the first of them after all: some 430 m around the base.
+const PLACES: u64 = 4096;
+
+/// Which of [`place`]'s places each starting unit of an army takes: the next
+/// one its class can stand in (`fits(class, x, y)`), so none starts in a
+/// cliff, a rock or water too deep for it. `classes`: the units'.
+fn places(classes: impl Iterator<Item = usize>, fits: impl Fn(usize, f32, f32) -> bool) -> Vec<(f32, f32)> {
+    let (mut next, mut nowhere) = (0, [false; MOVERS.len()]);
+    let mut out = Vec::new();
+    for class in classes {
+        let free = match nowhere[class] {
+            true => None,
+            false => (next..next + PLACES).find(|&i| {
+                let (x, y) = place(i);
+                fits(class, x, y)
+            }),
+        };
+        nowhere[class] = free.is_none();
+        let i = free.unwrap_or(next);
+        out.push(place(i));
+        next = i + 1;
+    }
+    out
+}
+
+#[system(reads_events(MapStart, MapProp), emits(SpawnRequest))]
 fn start(run: &Run) {
     if run.tick() != 0 {
         return;
@@ -552,14 +584,22 @@ fn start(run: &Run) {
         base_x: at.map(|b| b.0),
         base_y: at.map(|b| b.1),
     });
+    let solids = Solids::new(run);
     for ally in 0..ALLIES {
         let (bx, by) = at[ally as usize];
         let faction = &FACTIONS[ally as usize];
         spawn(faction.factory, ally, bx, by);
-        for i in 0..count[ally as usize] {
-            let (dx, dy) = place(i);
-            let roster = &faction.roster;
-            spawn(roster[i as usize % roster.len()], ally, bx + dx, by + dy);
+        let class = |i: u64| faction.classes[i as usize % faction.classes.len()];
+        let fits = |class: usize, dx: f32, dy: f32| {
+            let (class, x, y) = (&MOVERS[class], bx + dx, by + dy);
+            let cell = |v: f32| ae_sdk::math::floor(v / CELL_SIZE) as i32;
+            class.fits(cell(x), cell(y)) && solids.clear(x, y, class)
+        };
+        for (i, (dx, dy)) in places((0..count[ally as usize]).map(class), fits)
+            .into_iter()
+            .enumerate()
+        {
+            spawn(faction.roster[i % faction.roster.len()], ally, bx + dx, by + dy);
         }
     }
 }

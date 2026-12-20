@@ -289,6 +289,38 @@ impl NavPlugin {
         Ok(game)
     }
 
+    /// Answers [`query::NAV_FITS`].
+    fn fits(&self, input: &[u8], out: &mut [u8]) -> Result<usize> {
+        let name = query::NAV_FITS;
+        ensure!(
+            input.len() == 28 && out.len() >= 4,
+            "{name}: {} bytes in, {} out",
+            input.len(),
+            out.len()
+        );
+        let word = |k: usize| u32::from_le_bytes(input[4 * k..4 * k + 4].try_into().unwrap());
+        let [x, y, clearance, slope, min, max, hover] = [0, 1, 2, 3, 4, 5, 6].map(word);
+        let bad = || format!("{name}: clearance {clearance}, slope {slope}, depths {min} to {max}, hover {hover}");
+        ensure!(clearance <= 16 && hover <= 1, "{}", bad());
+        let class = MovementProfile {
+            id: 0,
+            name: String::new(),
+            clearance_cells: clearance as i32,
+            max_slope: i16::try_from(slope).ok().with_context(bad)?,
+            unit_radius: 0.0,
+            base_speed: 0.0,
+            medium: Medium {
+                min_depth: depth(min).with_context(bad)?,
+                max_depth: depth(max).with_context(bad)?,
+                hover: hover == 1,
+            },
+            crush: 0,
+        };
+        let fits = class.fits(self.start_terrain(), ae_nav::math::CellPos::new(x as i32, y as i32));
+        out[..4].copy_from_slice(&(fits as u32).to_le_bytes());
+        Ok(4)
+    }
+
     /// World extent in world units (the map is square, from the origin).
     pub fn extent(&self) -> f32 {
         self.map_cells as f32 * ae_nav::service::NavConfig::default().cell_size
@@ -377,10 +409,17 @@ impl HostPlugin for NavPlugin {
     }
 
     fn queries(&self) -> Vec<u64> {
-        vec![name_id(query::NAV_GROUND), name_id(query::NAV_WATER)]
+        vec![
+            name_id(query::NAV_GROUND),
+            name_id(query::NAV_WATER),
+            name_id(query::NAV_FITS),
+        ]
     }
 
     fn query(&self, op: u64, input: &[u8], out: &mut [u8]) -> Result<usize> {
+        if op == name_id(query::NAV_FITS) {
+            return self.fits(input, out);
+        }
         let water = op == name_id(query::NAV_WATER);
         ensure!(water || op == name_id(query::NAV_GROUND), "query {op:#x} is not nav's");
         let name = if water { query::NAV_WATER } else { query::NAV_GROUND };
@@ -1174,6 +1213,14 @@ pub fn crater(c: &TerrainCrater, cell_size: f32, cells_x: i32, cells_y: i32) -> 
     }))
 }
 
+/// A movement class's depth ([`ANY_DEPTH`]: no limit); `None` out of range.
+fn depth(d: u32) -> Option<i16> {
+    match d {
+        ANY_DEPTH => Some(i16::MAX),
+        d => i16::try_from(d).ok().filter(|&d| d < i16::MAX),
+    }
+}
+
 /// The movement classes a module declares (`ae_sdk::movement_classes!`, the
 /// `nav.classes` data record), as nav profiles with ids in declaration
 /// order; `None` without the declaration. Checked: 1..=255 classes, unique
@@ -1208,15 +1255,8 @@ pub fn classes(schema: &Schema) -> Result<Option<Vec<MovementProfile>>> {
         let [clearance, slope, radius, speed, min_depth, max_depth, hover, crush] =
             [32, 36, 40, 44, 48, 52, 56, 60].map(|at| word(c, at));
         let (radius, speed) = (f32::from_bits(radius), f32::from_bits(speed));
-        let depth = |d: u32| -> Result<i16> {
-            if d == ANY_DEPTH {
-                return Ok(i16::MAX);
-            }
-            i16::try_from(d)
-                .ok()
-                .filter(|&d| d < i16::MAX)
-                .with_context(|| format!("movement class `{name}`: depth {d} decimetres out of range"))
-        };
+        let depth =
+            |d: u32| depth(d).with_context(|| format!("movement class `{name}`: depth {d} decimetres out of range"));
         let medium = Medium {
             min_depth: depth(min_depth)?,
             max_depth: depth(max_depth)?,

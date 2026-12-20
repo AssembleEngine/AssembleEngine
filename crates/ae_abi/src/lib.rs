@@ -751,6 +751,14 @@ pub mod query {
     /// (`i32`), 0 on dry ground or a map without water. A cell off the
     /// map is clamped to it.
     pub const NAV_WATER: &str = "nav:water";
+    /// Whether units of a movement class may stand in a cell as the map
+    /// starts (content, as [`NAV_GROUND`]): the square of the class's
+    /// clearance around it is on the map, open, of a depth it may enter and
+    /// no steeper than it climbs. Input: the cell's x and y (2 × `i32`), then
+    /// the class's clearance (cells, at most 16), steepest climb, least and
+    /// most depth (decimetres) and whether it hovers (5 × `u32`, as in the
+    /// `nav.classes` record). Output: 1 or 0 (`u32`).
+    pub const NAV_FITS: &str = "nav:fits";
     /// A content file's bytes (`ae_services::catalog`: the files under
     /// `data/` the catalogue loaded with its defs; content, so in the
     /// content hash). Input: the byte offset (`u64`), then the path (UTF-8,

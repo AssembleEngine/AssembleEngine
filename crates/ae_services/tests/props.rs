@@ -58,14 +58,23 @@ fn no_wrecks() -> Result<ae_vfs::Vfs> {
 }
 
 /// The game of this content on the Mesas.
-fn game_of(mut vfs: ae_vfs::Vfs, workers: usize) -> Result<(Runtime, Props, NavPlugin)> {
+fn game_of(vfs: ae_vfs::Vfs, workers: usize) -> Result<(Runtime, Props, NavPlugin)> {
+    game_from(vfs, workers, None)
+}
+
+/// [`game_of`], its bases where `starts` says.
+fn game_from(
+    mut vfs: ae_vfs::Vfs,
+    workers: usize,
+    starts: Option<Vec<[f32; 2]>>,
+) -> Result<(Runtime, Props, NavPlugin)> {
     vfs.mount_dir(games().join("maps/mesas"))?;
     let map = GameMap::load(&vfs)?;
     let terrain = Arc::new(map.to_terrain());
     let props = Props::load(&vfs, PROPS_JSON, terrain.geom.world_width())?.context("the map's props")?;
     let nav = NavPlugin {
         props: Some(Arc::new(props.clone())),
-        ..NavPlugin::loaded(terrain, map.info.starts.clone())
+        ..NavPlugin::loaded(terrain, starts.unwrap_or(map.info.starts.clone()))
     };
     let wasm = ae_sim::build::game("skirmish")?;
     let schema = ae_sim::schema::Schema::from_module(&wasm)?;
@@ -679,5 +688,44 @@ fn units_fell_what_they_can_and_go_round_the_rest() -> Result<()> {
         ensure!(going == 0, "{going} units did not get there");
     }
     ensure!(digests[0] == digests[1], "4 workers and 1: {digests:x?}");
+    Ok(())
+}
+
+/// Armies whose bases are in the river and among rocks and trees start where
+/// each unit can stand, and stay there: nothing pushes or moves one away.
+#[test]
+fn starting_units_stand_where_they_can() -> Result<()> {
+    const BASES: [[f32; 2]; 2] = [[4800.0, 3600.0], [4600.0, 3900.0]];
+    let mut vfs = ae_vfs::Vfs::new();
+    vfs.mount_dir(games().join("content"))?;
+    let (mut rt, _, nav) = game_from(vfs, 4, Some(BASES.to_vec()))?;
+    let schema = ae_sim::schema::Schema::from_module(&ae_sim::build::game("skirmish")?)?;
+    let profiles = classes(&schema)?.context("the game's classes")?;
+    let terrain = nav.start_terrain();
+    let mut world = rt.world_for(120 << 40, 4)?;
+    let mut first: BTreeMap<u64, [f32; 2]> = BTreeMap::new();
+    while world.tick < 60 {
+        let bundle = TickBundle::new(world.tick);
+        rt.tick_with(&mut world, 4, &bundle)?;
+        let agents: BTreeMap<u64, [u32; 2]> = rows(&rt, &world, "NavAgent")?;
+        let at: BTreeMap<u64, [f32; 2]> = rows(&rt, &world, "Position")?;
+        for (e, [_, profile]) in agents {
+            let [x, y] = at[&e];
+            let [x0, y0] = *first.entry(e).or_insert([x, y]);
+            let (class, cell) = (
+                &profiles[profile as usize],
+                terrain.cell_of_world(WorldPos::new(x0, y0)),
+            );
+            ensure!(
+                class.fits(terrain, cell),
+                "a {} starts at ({x0}, {y0}), {} dm deep",
+                class.name,
+                terrain.depth(cell.x, cell.y)
+            );
+            let moved = WorldPos::new(x, y).dist(WorldPos::new(x0, y0));
+            ensure!(moved < 0.5, "a {} went {moved} m from ({x0}, {y0})", class.name);
+        }
+    }
+    ensure!(first.len() == 240, "{} units", first.len());
     Ok(())
 }

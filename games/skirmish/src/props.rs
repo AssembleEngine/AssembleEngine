@@ -244,13 +244,56 @@ fn kinds() -> &'static [Kind] {
     })
 }
 
-/// The map's props, spawned in their order (tick 0). One of a kind the content
-/// does not have stops the match there.
+/// The kind of one of the map's props. One the content does not have stops the
+/// match there.
+fn kind_of(p: &MapProp) -> usize {
+    let kind = kinds().iter().position(|k| k.name == p.kind);
+    kind.unwrap_or_else(|| panic!("the map's prop {} is of a kind {PROPS} lacks", p.index))
+}
+
+/// The map's props as what units cannot start in, by the [`SQUARE`]s each
+/// reaches into.
+pub struct Solids(BTreeMap<(i32, i32), Vec<(Position, Obstacle)>>);
+
+impl Solids {
+    fn square(v: f32) -> i32 {
+        ae_sdk::math::floor(v / SQUARE) as i32
+    }
+
+    pub fn new(run: &Run) -> Self {
+        let mut all: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for p in run.events::<MapProp>() {
+            let (at, o) = kinds()[kind_of(p)].stand(p.x, p.y, p.turn, p.radius);
+            let by = o.radius + o.half;
+            for y in Self::square(at.y - by)..=Self::square(at.y + by) {
+                for x in Self::square(at.x - by)..=Self::square(at.x + by) {
+                    all.entry((x, y)).or_default().push((at, o));
+                }
+            }
+        }
+        Self(all)
+    }
+
+    /// Whether a unit of `class` at `(x, y)` is in none that is solid to it.
+    pub fn clear(&self, x: f32, y: f32, class: &ae_sdk::nav::MovementClass) -> bool {
+        let r = class.radius;
+        let squares = (Self::square(y - r)..=Self::square(y + r))
+            .flat_map(|sy| (Self::square(x - r)..=Self::square(x + r)).map(move |sx| (sx, sy)));
+        squares.filter_map(|s| self.0.get(&s)).flatten().all(|(at, o)| {
+            let (dx, dy) = (x - at.x, y - at.y);
+            let along = (dx * o.dx + dy * o.dy).max(-o.half).min(o.half);
+            let (dx, dy) = (dx - along * o.dx, dy - along * o.dy);
+            let reach = o.radius + r;
+            o.strength < class.crush || dx * dx + dy * dy >= reach * reach
+        })
+    }
+}
+
+/// The map's props, spawned in their order (tick 0).
 #[system(reads_events(MapProp))]
 pub fn place_props(run: &Run) {
     for p in run.events::<MapProp>() {
-        let kind = kinds().iter().position(|k| k.name == p.kind);
-        let kind = kind.unwrap_or_else(|| panic!("the map's prop {} is of a kind {PROPS} lacks", p.index));
+        let kind = kind_of(p);
         let (position, obstacle) = kinds()[kind].stand(p.x, p.y, p.turn, p.radius);
         let stand = Stand {
             x: p.x,
