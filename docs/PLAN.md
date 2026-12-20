@@ -10462,7 +10462,7 @@ The units' virtual shadow map has three nested clipmap levels centred on the cam
 doubling a level (2,048 texels across, pages of 64, a pool of 2,048 pages). Pages are addressed in
 each level's own light space from its snapped origin (no toroidal wrap). When the focus distance
 crosses an octave, every level doubles; `finest_weight` fades level 0 out over the last tenth of an
-octave before.
+octave before (since 2026-12-20 over the whole octave, `shadows.fade`; § Props, Drawing).
 
 What changed:
 
@@ -15473,6 +15473,16 @@ and are walked, sorted and uploaded every tick.
   what it does to the picture (the user, 2026-12-19). Its blades are painted dark toward the root instead (`plants.py`'s `root`), and the green has the
   painted grass's hue. Now that stays within 7% from 30 to 90 m and falls to two fifths by 1,000 m without a step. The rest is cover: 6.6% of the
   ground at 60 m, 4.8% at 170 m, 2.3% at 1,200 m (at one meadow's edge). Open: it is lost at the full level too, so not by the levels.
+- **Dry bushes popped** (the user, 2026-12-20) for three reasons, the largest not their levels: with the full level alone they jumped at the same places.
+  - The finest shadow level handed over to the next within a tenth of an octave before the cascades double, and by the narrow blend band in a few
+    percent of zoom. What is a few texels tall loses much of its shade with each doubling. `shadows.fade` (1: the whole octave) spreads it, linearly,
+    and `ShadowLod::floor` undoes the band there. This is for every caster. More receivers look up two levels: the cost is not measured.
+  - The masked textures' mips kept their cover counted at the texels, not as a sampler sees it between them: a bush lost 20 to 32% of its twigs
+    at its first mips, a tumbleweed 12%, leaves and grass 2 to 4% (`ae_gltf::levels`' `passing`). All nine plants are converted again.
+  - The bush's first simpler level came at about 250 m; its errors are twice as large now.
+
+  What the decor does to the picture over a field of 32 bushes (mean difference of 255 against none, 1600x900): before 0.59, 0.47, 0.37, 0.34, 0.23 and 0.18 at
+  78, 81, 161, 300, 360 and 500 m, with the steps in between; now 0.54, 0.53, 0.46, 0.41, 0.43 and 0.35.
 - Each piece of decor fades by its own size on the screen (`units_common.glsl`'s `decorShown`): whole while it is more than about
   1.6 pixels in radius, gone under about 0.6, both limits moved by up to 1.4 times either way from one to the next, so a field
   thins out over a long way. Over ten steps of zoom from 400 to 943 m every strip of the screen had its share of decor.
