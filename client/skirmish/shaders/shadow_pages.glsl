@@ -84,8 +84,8 @@ float shadowLodBand(vec4 lod) {
 // matches the receiver's pixel, levels doubling their texel from the
 // finest's, `finestTexel` metres. When the focus distance crosses an
 // octave every level's texel doubles (shadows.rs's `cascades`): the
-// finest level fades out over the last tenth of an octave before
-// (`finestWeight` 1 to 0) and the receivers
+// finest level fades out over the octave before (`finestWeight` 1 to 0;
+// shadows.rs's ShadowLod::fade and floor) and the receivers
 // reach into the new coarsest over the first half after (lod.y 0 to 1,
 // linear: the texel at the ceiling moves at twice the zoom's rate). The
 // clamps 1 - finestWeight and 1 + lod.y follow them, so the texel picked

@@ -59,8 +59,10 @@ pub struct Cascades {
     pub origin: [Vec3; CASCADES],
     pub scale: [Vec3; CASCADES],
     pub tinted: bool,
-    /// The finest level's share over the last tenth of an octave of the
-    /// focus distance before the cascades double: 1 to 0.
+    /// The finest level's share as the focus distance nears where the
+    /// cascades double: 1 to 0 over [`ShadowLod::fade`] of an octave
+    /// ([`cascades`]); 1 - the receivers' lowest level of detail
+    /// ([`ShadowLod::floor`]) in the frame's ([`frame_cascades`]).
     pub finest_weight: f32,
     /// How far the receivers' level of detail reaches into the coarsest
     /// level (`shadowLodAt`'s ceiling): 0 to 1, linear over the first half
@@ -101,12 +103,19 @@ impl Cascades {
 ///   drew 3.20M casters' vertices at 0.125 against 4.83M at 0.5, before
 ///   the coarse pages were derived); wider, the detail changes over more
 ///   of the zoom;
+/// - `shadows.fade`: the part of an octave of the focus distance, before the
+///   cascades double, over which the finest level hands over to the next
+///   (0.01 to 1). What is only a few texels tall (a bush, a stone, a twig)
+///   shades less at each level, as the lookup's offset is in texels, so this
+///   is how much zoom its shadow takes to fade; over a tenth of an octave it
+///   was seen to pop;
 /// - `shadows.stats`: 1 has the sun mask count its fallbacks, misses and
 ///   pages read into the history's stats and write each pixel's level
 ///   shares (`sun mask.levels`; the tests'; its debug build).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShadowLod {
     pub band: f32,
+    pub fade: f32,
     pub stats: bool,
 }
 
@@ -117,11 +126,14 @@ const LOD_STATS: u32 = 1;
 const MIN_BAND: f32 = 0.01;
 /// `shadows.blend`'s default.
 const DEFAULT_BAND: f32 = 0.125;
+/// `shadows.fade`'s default.
+const DEFAULT_FADE: f32 = 1.0;
 
 impl Default for ShadowLod {
     fn default() -> Self {
         Self {
             band: DEFAULT_BAND,
+            fade: DEFAULT_FADE,
             stats: false,
         }
     }
@@ -131,8 +143,20 @@ impl ShadowLod {
     pub fn new(env: &Env) -> Self {
         Self {
             band: env.setting_or("shadows.blend", DEFAULT_BAND).clamp(MIN_BAND, 1.0),
+            fade: env.setting_or("shadows.fade", DEFAULT_FADE).clamp(0.01, 1.0),
             stats: env.setting_or("shadows.stats", 0u8) != 0,
         }
+    }
+
+    /// The lowest level of detail at which the next level's share
+    /// ([`blend_share`]) is at least `share`: the share rises over `band`
+    /// alone, and the finest level's fade is to show it all the way.
+    pub fn floor(&self, share: f32) -> f32 {
+        if share <= 0.0 {
+            return 0.0;
+        }
+        let band = self.band.clamp(MIN_BAND, 1.0);
+        0.5 - 0.5 * band + BLEND_SLACK + share * (band - BLEND_SLACK)
     }
 
     /// `CascadeUniforms::lod` for a camera of projection `proj` (Vulkan
@@ -168,9 +192,11 @@ pub fn lod_at(lod: [f32; 4], z: f32, finest_texel: f32, finest_weight: f32) -> f
 /// coarse level's share at `frac` of a level's step, rising over `band`
 /// (`MIN_BAND` or more: wider than the slack).
 pub fn blend_share(frac: f32, band: f32) -> f32 {
-    let slack = 2.0 * 1.0e-3;
-    ((frac - (0.5 - 0.5 * band) - slack) / (band - slack)).clamp(0.0, 1.0)
+    ((frac - (0.5 - 0.5 * band) - BLEND_SLACK) / (band - BLEND_SLACK)).clamp(0.0, 1.0)
 }
+
+/// Twice `shadow_pages.glsl`'s `SHADOW_LEVEL_SLACK`.
+const BLEND_SLACK: f32 = 2.0e-3;
 
 fn light_basis(sun: Vec3) -> (Vec3, Vec3) {
     let helper = if sun.y.abs() < 0.99 { Vec3::Y } else { Vec3::Z };
@@ -179,7 +205,8 @@ fn light_basis(sun: Vec3) -> (Vec3, Vec3) {
 }
 
 /// The cascades for a camera (master's `shadow::cascades`).
-pub fn cascades(eye: Vec3, forward: Vec3, tan_half: (f32, f32), focus: f32, sun: Vec3) -> Cascades {
+/// `fade`: [`ShadowLod::fade`].
+pub fn cascades(eye: Vec3, forward: Vec3, tan_half: (f32, f32), focus: f32, sun: Vec3, fade: f32) -> Cascades {
     let sun = sun.normalize();
     let (right, up) = light_basis(sun);
     let diagonal = tan_half.0.hypot(tan_half.1);
@@ -188,8 +215,7 @@ pub fn cascades(eye: Vec3, forward: Vec3, tan_half: (f32, f32), focus: f32, sun:
     let size_log = (coverage * 1.05).log2();
     let octave = size_log.ceil();
     let outer_radius = octave.exp2();
-    let t = ((octave - size_log) / 0.1).clamp(0.0, 1.0);
-    let finest_weight = t * t * (3.0 - 2.0 * t);
+    let finest_weight = ((octave - size_log) / fade).clamp(0.0, 1.0);
     let coarsest_weight = (2.0 * (size_log - (octave - 1.0))).clamp(0.0, 1.0);
     let cz = focus_point.dot(sun);
     let depth_snap = outer_radius * 2.0 / LEVEL_PAGES as f32;
@@ -239,10 +265,12 @@ pub fn frame_cascades(f: &FrameData, tinted: bool, sun_angle: f32, lod: &ShadowL
         (tan * f.clip[2], tan),
         f.focus[3],
         sun_direction(),
+        lod.fade,
     );
     Cascades {
         tinted,
         tan_half: (0.5 * sun_angle.max(0.0).to_radians()).tan(),
+        finest_weight: 1.0 - lod.floor(1.0 - c.finest_weight),
         lod: lod.uniform(&f.proj, height, c.coarsest_weight),
         ..c
     }
@@ -672,7 +700,7 @@ mod tests {
         let tan = (0.5 * fov).tan();
         let eye = Vec3::new(0.0, focus * 0.96, focus * 0.27);
         let forward = -eye.normalize();
-        let c = cascades(eye, forward, (tan * aspect, tan), focus, sun_direction());
+        let c = cascades(eye, forward, (tan * aspect, tan), focus, sun_direction(), DEFAULT_FADE);
         let mut u = lod_uniform(&ShadowLod::default(), fov, height);
         u[1] = c.coarsest_weight;
         let lod = lod_at(u, ratio * focus, c.texel[0], c.finest_weight);
@@ -682,7 +710,7 @@ mod tests {
     /// Zooming moves the picked texel smoothly, also as the cascades
     /// double at each octave of the focus distance: the floor
     /// 1 - finest_weight hands the finest level's share to the next before
-    /// the jump (over a tenth of an octave),
+    /// the jump (over the octave before it),
     /// and the ceiling 1 + coarsest_weight lets the new coarsest level in
     /// after it (over half an octave). At every resolution and depth, the
     /// clamps included.
@@ -700,11 +728,10 @@ mod tests {
                     worst = worst.max((texel / last).log2().abs());
                     last = texel;
                 }
-                // 0.1% of zoom moves a texel by 0.0014 octaves; a level's
-                // fade (a smoothstep over a tenth of an octave) at most 15
-                // times that.
+                // 0.1% of zoom moves a texel by 0.0014 octaves, at the
+                // ceiling by twice that.
                 assert!(
-                    worst < 0.03,
+                    worst < 0.005,
                     "{height} px, ratio {ratio}: the picked texel jumps {worst} octaves"
                 );
             }
@@ -719,7 +746,14 @@ mod tests {
         let texel = |focus: f32| {
             let tan = (0.5 * fov).tan();
             let eye = Vec3::new(0.0, focus * 0.96, focus * 0.27);
-            let c = cascades(eye, -eye.normalize(), (tan * aspect, tan), focus, sun_direction());
+            let c = cascades(
+                eye,
+                -eye.normalize(),
+                (tan * aspect, tan),
+                focus,
+                sun_direction(),
+                DEFAULT_FADE,
+            );
             let u = lod_uniform(&ShadowLod::default(), fov, height);
             c.texel[0] * lod_at(u, ratio * focus, c.texel[0], c.finest_weight).exp2()
         };
@@ -774,11 +808,29 @@ mod tests {
         assert_eq!(blend_share(0.7, 0.25), 1.0);
     }
 
+    /// The finest level's fade shows all the way, at any band: the lowest
+    /// level of detail gives the coarse level the share it asks for.
+    #[test]
+    fn the_floor_gives_the_coarse_level_its_share() {
+        for band in [0.01, 0.125, 0.5, 1.0] {
+            let lod = ShadowLod {
+                band,
+                ..ShadowLod::default()
+            };
+            assert_eq!(lod.floor(0.0), 0.0);
+            for share in [0.01, 0.3, 0.7, 1.0] {
+                let got = blend_share(lod.floor(share), band);
+                assert!((got - share).abs() < 1e-3, "band {band}: {got}, not {share}");
+            }
+        }
+    }
+
     #[test]
     fn modes_reach_the_uniform() {
         let lod = ShadowLod {
             band: 0.25,
             stats: true,
+            ..ShadowLod::default()
         };
         let u = lod_uniform(&lod, 0.8, 240);
         assert_eq!(u[3] as u32, LOD_STATS);

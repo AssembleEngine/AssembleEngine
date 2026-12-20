@@ -5070,22 +5070,24 @@ fn shadow_levels_follow_the_receiver() {
         let diagonal = (tan * w as f32 / h as f32).hypot(tan);
         let size_log = (camera.distance * 1.8f32.hypot(2.8 * diagonal) * 1.05).log2();
         let octave = size_log.ceil();
-        let smooth = |t: f32| {
-            let t = t.clamp(0.0, 1.0);
-            t * t * (3.0 - 2.0 * t)
-        };
         let finest = 2.0 * (octave.exp2() / 4.0) / 2048.0;
         let coarsest = (2.0 * (size_log - (octave - 1.0))).clamp(0.0, 1.0);
-        (finest, smooth((octave - size_log) / 0.1), coarsest)
+        (finest, (octave - size_log).clamp(0.0, 1.0), coarsest)
     };
     // A camera's view-projection, as the renderer builds it.
     let view_proj = |camera: &Camera| lod_view(&source, camera, extent.width, extent.height).view_proj;
-    // `shadowLodAt` for a ground point.
-    let expected_lod = |camera: &Camera, vp: &Mat4, p: Vec3| -> f32 {
+    // `shadowLodAt` for a ground point, at a blend (the floor: `shadows.rs`'s
+    // `ShadowLod::floor`, the level whose coarse share is the fade's).
+    let expected_lod = |camera: &Camera, vp: &Mat4, p: Vec3, band: f32| -> f32 {
         let (finest, fw, cw) = cascades(camera);
         let z = (*vp * p.extend(1.0)).w;
         let pixel = 2.0 * (camera.fov_y * 0.5).tan() / h as f32 * z;
-        (pixel / finest).log2().clamp(1.0 - fw, 1.0 + cw)
+        let slack = 2.0e-3;
+        let floor = match fw < 1.0 {
+            true => 0.5 - 0.5 * band + slack + (1.0 - fw) * (band - slack),
+            false => 0.0,
+        };
+        (pixel / finest).log2().clamp(floor, 1.0 + cw)
     };
 
     // Ground points on a 1 m grid 200 m around the target (past the finest
@@ -5298,7 +5300,7 @@ fn shadow_levels_follow_the_receiver() {
                 }
                 sums += 1;
                 worst_sum = worst_sum.max((shot.weights[i].iter().sum::<f32>() - 1.0).abs());
-                let want = expected_lod(camera, vp, p);
+                let want = expected_lod(camera, vp, p, band);
                 let reach = finest * 1024.0 * want.floor().exp2();
                 // The blend's band (`shadowBlendShare`): the coarse share
                 // rising over its middle of the step.
@@ -5427,7 +5429,7 @@ fn shadow_levels_follow_the_receiver() {
     let behind = points
         .iter()
         .filter_map(|&p| pixel(&base_vp, p).map(|i| (p, i)))
-        .filter(|&(p, i)| shot.ground[i] && expected_lod(&base, &base_vp, p) >= 1.5)
+        .filter(|&(p, i)| shot.ground[i] && expected_lod(&base, &base_vp, p, 0.125) >= 1.5)
         .map(|(_, i)| level(shot.weights[i]))
         .fold(0.0f32, f32::max);
     println!(
