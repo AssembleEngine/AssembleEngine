@@ -650,6 +650,11 @@ pub fn wreck(source: &Model, recipe: &Recipe) -> Result<(Model, Report)> {
     recipe.check()?;
     source.validate()?;
     let mut source = source.clone();
+    // A scan's normal map holds the model's normals as it stood. A piece that
+    // was turned would be lit from the wrong side, so its own normals shade it.
+    for m in source.materials.iter_mut().filter(|m| m.object_normals) {
+        (m.object_normals, m.normal_texture) = (false, None);
+    }
     source.merge_primitives();
     ensure!(!source.indices.is_empty(), "the model has no triangles");
     let scale = source.footprint();

@@ -225,15 +225,6 @@ void main() {
     roughness = max(roughness, 0.04);
 
     vec3 v = normalize(UNIT_VIEW_POS - inWorld);
-    if (m.pbr.z > 0.5 || m.pbr.w > 0.0) {
-        // A scan's normals turn away from the eye along its outline and
-        // around its cracks (a leaf's anywhere), where the light model has no
-        // diffuse light left
-        // (brdfDiffuse): black specks, others at every level. The eye is
-        // taken no farther round than this; the sun's cosine stays.
-        const float FACING = 0.3;
-        v = normalize(v + n * max(FACING - dot(n, v), 0.0));
-    }
     vec3 tint;
     float units = unitSunAt(inWorld, surfaceNormal, tint);
     // Illuminance (lux) before the cosine; the particles' tint colours the

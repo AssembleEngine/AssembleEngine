@@ -639,6 +639,35 @@ fn ears_cover_a_concave_polygon() {
     assert!((sum - 3.0f32).abs() < 1e-6);
 }
 
+/// A rock's scan is shaded by its vertices once its chunks have turned, and a
+/// tree's leaves still let light through.
+#[test]
+fn props_wreck() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content/models/props");
+    let wrecked = |name: &str, workflow: &str| {
+        let source = Model::from_bytes(&std::fs::read(format!("{dir}/{name}.aemodel")).unwrap()).unwrap();
+        let (model, _) = wreck(&source, &Recipe::workflow(workflow).unwrap()).unwrap();
+        model.validate().unwrap();
+        (source, model)
+    };
+    for name in ["boulder_a", "boulder_b", "boulder_c"] {
+        let (source, model) = wrecked(name, "rock_shatter");
+        assert!(source.materials[0].object_normals);
+        assert!(
+            model
+                .materials
+                .iter()
+                .all(|m| !m.object_normals && m.normal_texture.is_none())
+        );
+        assert!(model.textures.len() < source.textures.len(), "{name}");
+    }
+    let leaves = |m: &Model| m.materials.iter().any(|m| m.transmission > 0.0);
+    for name in ["tree_a", "tree_b"] {
+        let (source, model) = wrecked(name, "tree_fell");
+        assert!(leaves(&source) && leaves(&model), "{name}");
+    }
+}
+
 /// The game's models through every workflow.
 #[test]
 fn the_content_models_wreck() {

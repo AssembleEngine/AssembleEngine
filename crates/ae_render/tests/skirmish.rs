@@ -7523,17 +7523,6 @@ fn a_scans_normals_turn_with_its_prop() {
     println!("{off} pixels differ from the leaning plate, {plain} the upright one's");
     assert!(plain > 1500, "the normal shows: {plain}");
     assert!(off * 50 < plain, "{off} pixels of {plain}");
-    // Leaning away from the eye, a scan keeps light that the light model takes
-    // from a surface turned from the eye: lighter, and nowhere darker.
-    let vertices = frame("scan-vertices-away", 130.0, plate(leaning, false));
-    let map = frame("scan-map-away", 130.0, plate(glam::Vec3::Y, true));
-    let (mut darker, mut most) = (0, 0);
-    for (a, b) in map.iter().zip(&vertices) {
-        darker += usize::from(a.saturating_add(4) < *b);
-        most = most.max(a.saturating_sub(*b));
-    }
-    println!("leaning away: {darker} channels darker, at most {most} lighter");
-    assert!(darker == 0 && most > 30, "{darker} darker, {most} lighter");
     assert_clean(&gpu);
 }
 
