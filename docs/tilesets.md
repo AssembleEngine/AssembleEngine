@@ -216,6 +216,11 @@ another set (`--tileset`) such a material is drawn as that set's first, and the 
 knows two materials by their place: it shows a cell it blocks as the fourth of the list, and one it opens
 again as the first.
 
+A type's `hardness` (1 to 255; without it 1, ordinary ground) is how many times as hard to dig it is: at 20 a shell's crater is a
+twentieth as deep, and where softer ground beside it is dug away the hard side hardly slumps. For rock, the foot and the rim of a wall, and
+under what should not sink (a rock stands on the ground as it is and goes down with it). Its material is drawn as any other, so
+it does not show.
+
 `tools/maps/paint.py` suggests a material per cell from the land's shape, for maps made by a script:
 ripples on the open floor of low ground, broken rock on medium slopes and in lobes out from the feet of
 steep ones, stones in patches on level ground beside slopes and on high ground. `tools/maps/mesas.py`

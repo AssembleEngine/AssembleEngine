@@ -2608,7 +2608,7 @@ Archives and packages (`ae_vfs`):
 
 Map packages (`ae_map`) and games from archives:
 - A map package (kind `map`) is `map.json` (version, side in cells, terrain seed, water level in
-  dm or none, a terrain-type table of name / cost / solid / material, start points, description) and
+  dm or none, a terrain-type table of name / cost / solid / hardness / material, start points, description) and
   two PNGs an image editor opens: `height.png` (16-bit greyscale, a pixel per
   corner of the cell grid, ground height in cm, 0..=24000, under any water) and `types.png` (8-bit, indices into the type table). Colour and normal detail stay
   in the shared tilesets. Loading checks sizes, bit depths, height range, type indices, materials and
@@ -15366,7 +15366,7 @@ user, 2026-12-19): **props** are the sim's, **decor** is the client's.
 | | Prop | Decor |
 |---|---|---|
 | What | rocks, trees, fallen trunks, crashed ships; wrecks | stones under 1.5 m in radius; grass, bushes, branches, tumbleweeds |
-| In the sim | an entity with health, solid or crushed; a rock stops shots and holds its ground | nothing: units walk over it, shots pass through it |
+| In the sim | an entity with health, solid or crushed; a rock stops shots | nothing: units walk over it, shots pass through it |
 | Named in | the map's `props.json`, what each kind is like in `content/data/props.json` | the map's `decor.json`, which the sim never reads |
 | Models in | `content/models/props/` | `content/client/decor/`, which the lockstep hash leaves out |
 | Placed by | the map, one by one; a death script (wrecks) | the map, one by one |
@@ -15441,10 +15441,8 @@ between them.
   as the ground: a unit holds its fire, looks for a clear place, and an arc may go over it. Trees and logs stop nothing and
   are hurt by blasts and crushing.
 - Cover does not go into `host(spatial)`'s grids, which are rebuilt every tick. It has an index of its own (`host(cover)`), changed only
-  when a prop goes.
-- **What is cover holds the ground.** The corners of every cell its obstacle touches stay as they are, for craters and for height
-  edits, until it is destroyed. They are found from the `Obstacle` rows (`holds`) at each commit: there is no mask to keep, to save or to
-  put in the digest, as first designed. A crater slopes up to them, as it does to its window's border.
+  when a prop goes or sinks.
+- **No prop holds the ground** (the user, 2026-12-20; § Hard ground). Where something should not sink the map has hard ground under it.
 
 ### What a client knows
 
@@ -15549,7 +15547,7 @@ It refuses a map whose bases `Heavy` cannot walk between. That every class finds
 1. **Rocks on the map:** the converter's option, six to eight rock models, `props.json`, the static list and its drawing,
    `mesas.py`'s feet, rims and flats. Units still walk through them.
 2. **Solid and crushable:** `Obstacle`, `crush`, the three layers, `Crushed`; props as sim rows, the streaming of their end.
-3. **Damage:** `on_hit_props`, cover and the line of fire, held ground.
+3. **Damage:** `on_hit_props`, cover and the line of fire. (Rocks held their ground at first: § Hard ground.)
 4. **Trees and grass** on the banks, dead wood, tumbleweeds. Built on 2026-12-19, before steps 2 and 3.
 5. **Wrecks and crashed ships.**
 
@@ -15635,22 +15633,21 @@ units finds them. Nav knows them only from those rows.
 - Each rock's is one ellipsoid, fitted to its model's outline from 12 sides: it and the outline share 84 to 92% for boulders, slabs and outcrops, 76% for the
   cliff pieces, which stand against a wall. Boxes were no better for any but the cliffs, by 0.3 points. On the Mesas 75 to 90% of the level lines that meet a rock or its
   cover above the ground meet both (`ae_services --test props`).
-- `MapProp` carries the height and the lean a prop is drawn with (`foot`, `nx`, `nz`), worked out as the client does. Props have no `Ground` row: rocks hold
-  theirs, so their height stays right, and a tree's matters only to blasts.
+- `MapProp` carries the height and the lean a prop is drawn with (`foot`, `nx`, `nz`), worked out as the client does. Props have no `Ground` row:
+  `settle` moves them with the ground (§ Hard ground).
 - **Damage** (`on_hit_props`): a shot that ends on a rock in full, a blast by its falloff to the prop's capsule as high as the prop. No armour. At 0 the
   prop is felled away from what hit it hardest, as by a unit.
 - Seen on the Mesas with bases put beside a field of rocks, 120 a side: a boulder of 4.9 m went from 1,446 to 598 in 23 s, and a fifth or less of
   the slots with a target were blocked at a time, by hills too. The bots' own battles there are on the flats, where cover changes neither the losses nor the blocked
   lines (300 a side, 9,000 ticks).
 - The golden bot match and the archives' run (no props) keep every part but the events', against the build before step 2 too. Re-pinned: `f56d96e1…`, `a7a89722…`.
-- Tests: duels with rocks in the line, beside it and under shells (`ae_services --test skirmish -- rock`: seeking a place, rays, shells and a beam, held and released
-  ground, 1 and 4 workers), a battle of 60 a side among groves and rocks at 1 and 4 workers (`--test props`), craters about what is held (`ae_ground`).
+- Tests: duels with rocks in the line, beside it and under shells (`ae_services --test skirmish -- rock`: seeking a place, rays, shells and a beam,
+  1 and 4 workers), a battle of 60 a side among groves and rocks at 1 and 4 workers (`--test props`).
 - The ellipsoids were fitted once, by a script that is not kept. The test on the Mesas says when a model no longer fits.
 - Not measured: nav's obstacles made anew in each tick a prop's strength changes (a beam on a rock does that every tick; all 13,098 are walked), the rays' second
-  index, `on_hit_props` over all props in each tick with an explosion, the rows read for each commit.
+  index, `on_hit_props` over all props in each tick with an explosion.
 - Not built: an order to shoot at a prop. Clients draw props from the map and know no entity to name, and the units have no attack on a place.
-- Open: a worn rock looks like a whole one. Every rock holds its ground, the 1.6 m ones too, by whole cells of 8 m: a field of them stays nearly flat under fire. A leaning
-  rock is drawn by the slope as it is now, up to its radius away, and its cover keeps the lean of the start: craters beside it may turn the one and not the other.
+- Open: a worn rock looks like a whole one.
 
 ### Wrecks, prepared (2026-12-20)
 
@@ -15691,8 +15688,37 @@ Not built yet, of step 5:
   for routes: the wrecks need an index of their own that the routes leave out.
 - A wreck as `Cover`, health for it, a cap in the sim, crashed ships, sounds.
 - A player who looks away forgets a wreck until they look again.
-- **TODO: what holds the ground** (the user, 2026-12-20). Not every rock is to reinforce the ground under it, as now. On the Mesas the top edge and the bottom edge of
-  each plateau are to hold instead. That is a matter of place and not of a prop's kind: the map has to say where, or a prop of its own.
+
+### Hard ground (2026-12-20)
+
+The map says how hard the ground is, not what stands on it, and as a number (the user, 2026-12-20). Rocks held their ground at first, and then cells were
+either ordinary or not to be moved at all; both are gone.
+
+- A terrain type has a `hardness`, 1 to 255 (`map.json`, `ae_map::TerrainType`): how many times as hard to dig as ordinary ground. A crater's depth at a corner is
+  divided by that of the hardest cell around it, its rim and ejecta shrink as its bowl does, and an edit's `lower` is divided too. An edit's `height` is set as asked.
+- Where a step is too steep the two corners share the move by their hardness (`crater.rs`'s `even_out`): the soft side of an edge slumps, the hard one hardly.
+- It is a byte a cell on the `GroundVersion`, the map's and the same in every version: not in the digest, nothing to save. A shell digs whole centimetres: one of 0.2 m digs
+  nothing from a hardness of about 40 on.
+- **On the Mesas** (`tools/maps/mesas.py`, `HARD`) the mesas are of 20 from wall to wall, with their ramps, and so are the cells beside every wall (the hills', the banks' and the
+  causeway's too) and those under the rims of the open scans (`cliff`, `outcrop`: hollow, so a rim should not show): 30% of the map. Heights, props and decor are the same files.
+- 6,000 shells on 240 m of a mesa's edge, metres dug of the open ground of the mesa (but for that beside a wall), and beside its walls:
+
+  | Hardness | Mesa, mean | most | Beside walls, most |
+  |---|---|---|---|
+  | 1 | 2.04 | 5.20 | 6.67 |
+  | 5 | 0.54 | 1.19 | 1.36 |
+  | 10 | 0.36 | 0.78 | 0.75 |
+  | 20 | 0.21 | 0.43 | 0.39 |
+  | 50 | 0.04 | 0.14 | 0.13 |
+
+  With 1 the rim was left standing as a thin wall: a wall's own corners never move.
+- **Props go down with their ground** (`props::settle`): where an edit or a crater landed this tick, five rays each find the ground as the client samples it, and the prop's
+  foot, top, lean and `Cover` follow, when they are off by more than 5 cm. A boulder of 4 m that sank up to 8 m under shells was within a millimetre of its ground.
+- The golden match and the archives' run keep every part but the events' (a system more reads the craters). Re-pinned: `d99ef3a1…`, `e296c899…`.
+- Tests: `hard_ground_is_dug_less` and `hard_ground_is_lowered_less` (`ae_ground`), `the_mesas_are_the_same_for_both_sides` (`ae_map`: every open cell by a wall is hard),
+  `blasts_fell_props_and_rocks_sink_with_their_ground` (`ae_services --test skirmish`, 1 and 4 workers).
+- Not measured: `settle`'s rays, and the index of all cover made anew in each tick a rock sinks.
+- Open: a rock that sinks is harder to hit: a 1.6 m boulder outlived the shells that felled it when it held its ground.
 
 Later: reclaiming, restoring, buildings as `Obstacle` rows (units walk through factories today).
 
