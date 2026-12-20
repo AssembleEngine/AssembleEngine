@@ -143,6 +143,7 @@ dependencies = [
  "ae_sim",
  "ae_vfs",
  "ae_wasm",
+ "ae_wreck",
  "anyhow",
  "ash",
  "chull",
@@ -531,6 +532,19 @@ dependencies = [
  "serde",
  "wasmparser",
  "wasmtime",
+]
+
+[[package]]
+name = "ae_wreck"
+version = "0.1.0"
+dependencies = [
+ "ae_model",
+ "anyhow",
+ "glam 0.30.10",
+ "libm",
+ "meshopt",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

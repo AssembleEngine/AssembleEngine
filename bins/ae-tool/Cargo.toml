@@ -13,6 +13,7 @@ ae_wasm.workspace = true
 ae_catalog.workspace = true
 ae_gltf.workspace = true
 ae_model.workspace = true
+ae_wreck.workspace = true
 ae_vfs.workspace = true
 ae-ui-sdk.workspace = true
 ae_map.workspace = true

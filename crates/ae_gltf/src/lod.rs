@@ -75,6 +75,9 @@ const KEEP: f32 = 0.75;
 /// target (a sloppy candidate far under it left a near-duplicate rung, or
 /// a floor of 20 triangles).
 const WINDOW: (f64, f64) = (0.8, 1.25);
+/// [`WINDOW`] for a pile of loose parts ([`generate_debris`]): pruning drops
+/// whole parts there, and lands well under a rung's target or not at all.
+const DEBRIS_WINDOW: (f64, f64) = (0.4, 1.25);
 /// A level keeps the UV folds unless that strays more than this many times
 /// as far from the full mesh as the simplifier across them.
 const FOLD_COST: f32 = 1.25;
@@ -178,6 +181,16 @@ pub fn generate(model: &mut Model) -> Vec<Rung> {
 
 /// [`generate`] with at most `max_rungs` levels past the full one.
 pub fn generate_with(model: &mut Model, max_rungs: usize) -> Vec<Rung> {
+    generate_in(model, max_rungs, WINDOW)
+}
+
+/// [`generate`] for a wreck: a pile of loose parts, whose levels may fall
+/// further short of their rungs.
+pub fn generate_debris(model: &mut Model) -> Vec<Rung> {
+    generate_in(model, MAX_RUNGS, DEBRIS_WINDOW)
+}
+
+fn generate_in(model: &mut Model, max_rungs: usize, window: (f64, f64)) -> Vec<Rung> {
     model.lods.clear();
     let palette = ae_model::pose::rest_palette(model);
     // Per primitive: rest positions and the full triangle list.
@@ -254,8 +267,8 @@ pub fn generate_with(model: &mut Model, max_rungs: usize) -> Vec<Rung> {
             let triangles: usize = lists.iter().map(|l| l.len() / 3).sum();
             let duplicate = tried.iter().find(|(_, l, _)| *l == lists);
             let fits = triangles > 0
-                && triangles as f64 >= WINDOW.0 * target as f64
-                && triangles as f64 <= WINDOW.1 * target as f64
+                && triangles as f64 >= window.0 * target as f64
+                && triangles as f64 <= window.1 * target as f64
                 && triangles as f32 <= KEEP * previous as f32;
             let (deviation, is_duplicate) = match duplicate {
                 Some((_, _, d)) => (*d, true),

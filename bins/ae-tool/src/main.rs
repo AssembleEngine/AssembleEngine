@@ -11,6 +11,7 @@
 //! ae-tool unpack-list FILE             # an archive's files and content hash
 //! ae-tool model convert [--rotation-deg 3 --linear-pct 1 --linear-floor 1e-4 --min-spacing 0.0167] IN.gltf|IN.glb OUT.aemodel  # glTF 2.0 to the engine model (M11)
 //! ae-tool model info FILE.aemodel      # its parts, sizes and load time
+//! ae-tool model wreck [WORKFLOW] [--recipe FILE.json] [--seed N] [--deform PCT] [--shred PCT] [--set FIELD=VALUE]... [--preview FILE.ppm] IN.aemodel OUT.aemodel  # a model's wreck or corpse (docs/wrecks.md); `model wreck list` names the workflows
 //! ae-tool capture-diff DIR-A DIR-B      # compare AE_TEST_CAPTURE_DIR PPMs byte for byte
 //! ae-tool render-graph [MODULE] [...]  # a render module's baked frame graph as .dot, no GPU
 //! ae-tool hrir SOFA OUT.bin [--taps 257|513]  # SADIE II D1's HRIRs to the set ae_audio embeds
@@ -34,6 +35,7 @@ mod hrir;
 mod render_graph;
 mod sounds;
 mod tileset;
+mod wreck;
 
 const USAGE: &str = "usage:
   ae-tool bench list
@@ -46,6 +48,8 @@ const USAGE: &str = "usage:
   ae-tool unpack-list FILE
   ae-tool model convert [--rotation-deg D] [--linear-pct P] [--linear-floor F] [--min-spacing S] IN.gltf|IN.glb OUT.aemodel
   ae-tool model info FILE.aemodel
+  ae-tool model wreck list
+  ae-tool model wreck [WORKFLOW] [--recipe FILE.json] [--seed N] [--deform PCT] [--shred PCT] [--set FIELD=VALUE]... [--preview FILE.ppm] IN.aemodel OUT.aemodel
   ae-tool capture-diff DIR-A DIR-B
   ae-tool render-graph [MODULE] [--map DIR] [--units N] [--water-quality off|m7|reflect|refract|full]
       [--no-shadows] [--no-particles] [--no-decals] [--readback] [--hdr hdr10|scrgb] [--size WxH] [--set KEY=VALUE]... [--out FILE.dot]
@@ -96,7 +100,7 @@ fn catalog_fmt(files: &[String]) -> Result<()> {
 
 /// `model convert [--rotation-deg D] [--linear-pct P] [--linear-floor F]
 /// [--min-spacing S] [--stance CLIP] [--footprint R] IN OUT` / `model info
-/// FILE`. The first four flags are the cook's tolerances for cubic-spline
+/// FILE` / `model wreck ...` ([`wreck`]). The first four flags are the cook's tolerances for cubic-spline
 /// clips (`ae_gltf::cook::Tolerances`).
 fn model(args: &[String]) -> Result<()> {
     if args.first().is_some_and(|c| c == "convert") {
@@ -129,9 +133,14 @@ fn model(args: &[String]) -> Result<()> {
         };
         return convert_model(input, output, &tol, stance.as_deref(), footprint);
     }
+    if args.first().is_some_and(|c| c == "wreck") {
+        return wreck::wreck(&args[1..]);
+    }
     match args {
         [cmd, file] if cmd == "info" => model_info(file),
-        _ => bail!("usage: ae-tool model convert [flags] IN OUT | ae-tool model info FILE"),
+        _ => bail!(
+            "usage: ae-tool model convert [flags] IN OUT | ae-tool model info FILE | ae-tool model wreck [WORKFLOW] [flags] IN OUT"
+        ),
     }
 }
 

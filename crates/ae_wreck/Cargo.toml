@@ -1,0 +1,19 @@
+[package]
+name = "ae_wreck"
+description = "Offline: a model's wreck or corpse made from the model itself (ae_model in, ae_model out): the pose baked, parts cut, dented, broken off and laid on the ground, materials dulled and stained. Used by ae-tool."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ae_model.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# The same bits on every CPU, as the converter (ae_gltf): scalar lanes and
+# libm's transcendentals, so a wreck made on one machine is the wreck made on
+# another.
+glam = { version = "0.30", features = ["scalar-math", "libm"] }
+libm = "0.2.16"
+# The simplifying towards a budget, as the levels of detail (ae_gltf).
+meshopt = "0.7.0"
