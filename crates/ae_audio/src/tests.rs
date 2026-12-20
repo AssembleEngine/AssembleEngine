@@ -145,6 +145,8 @@ fn dropping_an_instance_ends_its_voices_and_only_its() {
     // The same handle in each instance names its own voice.
     a.submit(&[play(1, quarter, 1.0, LOOP)]);
     b.submit(&[play(1, half, 1.0, LOOP)]);
+    // A loop rises over its first 10 ms.
+    render(&mut mixer, FRAME);
     assert!(render(&mut mixer, FRAME).iter().all(|&s| s == 0.75));
     assert_eq!(mixer.playing(), 2);
 
@@ -286,6 +288,8 @@ fn a_gain_or_offset_not_finite_ends_the_play_and_the_mix_stays_finite() {
         far,
     ]);
     assert_eq!(ended(&mut sink), [2, 3, 4], "refused at the sink");
+    // A loop rises over its first 10 ms.
+    render(&mut mixer, FRAME);
     assert!(render(&mut mixer, FRAME).iter().all(|&s| s == 0.25));
 
     // Past the sink, the mixer silences a sample that is not finite rather

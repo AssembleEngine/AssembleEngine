@@ -28,13 +28,17 @@
 //!
 //! A voice reads its sound at its pitch (linear interpolation between
 //! samples; at pitch 1 a plain copy) and its gain ramps linearly when a
-//! `Gain` fades it. Each instance has its own state of the three buses
-//! (gain, its fade, pause), so a reload's two instances do not share a
-//! pause: a voice is multiplied by its instance's bus gain, and a voice on
-//! a paused bus stands still once the pause has faded in (a stopped one
-//! ends at once). The buses are then summed with the user's volumes and
-//! the master gain ([`Audio::set_volume`](crate::Audio::set_volume)),
-//! limited and soft-clipped ([`limit`](crate::limit)).
+//! `Gain` fades it. One that starts inside its sound (a loop, whose ends
+//! meet at any level, or an `offset`) rises from silence over
+//! [`START_RISE`], as its first sample would else be a step, heard as a
+//! click; a one-shot played from its start keeps its attack whole. Each
+//! instance has its own state of the three buses (gain, its fade, pause),
+//! so a reload's two instances do not share a pause: a voice is multiplied
+//! by its instance's bus gain, and a voice on a paused bus stands still
+//! once the pause has faded in (a stopped one ends at once). The buses are
+//! then summed with the user's volumes and the master gain
+//! ([`Audio::set_volume`](crate::Audio::set_volume)), limited and
+//! soft-clipped ([`limit`](crate::limit)).
 //!
 //! The pool holds [`VOICES`] voices that play, plus [`SPARE`] that only
 //! fade out (stopped, replaced, stolen). A `Play` with the voice limit
@@ -63,6 +67,11 @@ pub const REPLACE_FADE: f32 = 0.005;
 pub const CLOSE_FADE: f32 = 0.05;
 /// A stolen voice fades over this long.
 pub const STEAL_FADE: f32 = 0.005;
+/// A voice that starts inside its sound rises over this long.
+pub const START_RISE: f32 = 0.01;
+/// [`START_RISE`] in samples. A voice's first frame holds it whole.
+const RISE: usize = (START_RISE * RATE as f32) as usize;
+const _: () = assert!(RISE <= FRAME);
 /// A bus's pause and resume fade over at least this long.
 pub const PAUSE_FADE: f32 = 0.005;
 /// Pool places beyond [`VOICES`] for voices that only fade out.
@@ -324,6 +333,14 @@ impl Hub {
     }
 }
 
+/// The share of itself a voice that starts inside its sound plays at sample
+/// `i` of its first frame: a smooth step from 0 to 1 over [`RISE`].
+#[inline]
+fn rise(i: usize) -> f32 {
+    let t = (i as f32 / RISE as f32).min(1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// No slot.
 const NO_SLOT: usize = usize::MAX;
 
@@ -454,6 +471,11 @@ impl Voice {
         (a.0 + (b.0 - a.0) * self.frac, a.1 + (b.1 - a.1) * self.frac)
     }
 
+    /// Its first frame, begun inside its sound: it rises ([`rise`]).
+    fn rises(&self) -> bool {
+        self.fresh && (self.looped || self.at > 0)
+    }
+
     /// Past one output sample: the gain's ramp, the fade, the position;
     /// whether the voice ended (faded out or played out).
     #[inline]
@@ -542,8 +564,12 @@ impl Voice {
             out.fill(0.0);
             return true;
         }
+        let rises = self.rises();
         for i in 0..out.len() {
-            let s = self.current(&sound, frames, true).0;
+            let mut s = self.current(&sound, frames, true).0;
+            if rises {
+                s *= rise(i);
+            }
             out[i] = s * self.gain * self.env * curve[i];
             if self.advance(frames) {
                 out[i + 1..].fill(0.0);
@@ -1325,13 +1351,17 @@ impl Mixer {
         if frames == 0 {
             return true;
         }
+        let rises = v.rises();
         // Heard from now on: a steal fades it.
         v.fresh = false;
         let curve = &self.curves[v.lane * FRAME..(v.lane + 1) * FRAME];
         let bus = &mut self.buses[v.bus * FRAME * 2..(v.bus + 1) * FRAME * 2];
-        for (out, c) in bus.as_chunks_mut::<2>().0.iter_mut().zip(curve) {
+        for (i, (out, c)) in bus.as_chunks_mut::<2>().0.iter_mut().zip(curve).enumerate() {
             let (l, r) = v.current(&sound, frames, v.mono);
-            let g = v.gain * v.env * c;
+            let mut g = v.gain * v.env * c;
+            if rises {
+                g *= rise(i);
+            }
             out[0] += l * g;
             out[1] += r * g;
             if v.advance(frames) {

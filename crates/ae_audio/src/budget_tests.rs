@@ -518,7 +518,8 @@ fn a_paused_bus_holds_its_voices_and_resumes_where_it_stopped() {
     let (ui_level, b_level) = (0.125, 0.0625);
     let near = |a: f32, b: f32| (a - b).abs() < 1e-6;
     let out = left(&mix(&mut r, FRAME));
-    assert!(near(out[10], value(10) + ui_level + b_level));
+    // Past the loops' rise, over their first 10 ms.
+    assert!(near(out[500], value(500) + ui_level + b_level));
 
     // The pause fades over 5 ms (240 samples), then WORLD stands still.
     r.sink.submit(&[bus(BUS_WORLD, 1.0, 0.0, true)]);

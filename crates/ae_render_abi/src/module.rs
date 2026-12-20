@@ -592,7 +592,9 @@ pub mod audio {
         pub pitch: f32,
         /// For stealing (above): 0 or more (0 never steals).
         pub priority: f32,
-        /// Seconds into the sound (a late start).
+        /// Seconds into the sound (a late start). A voice with one, or a
+        /// [`LOOP`], rises over its first 10 ms, so it does not click; a
+        /// one-shot from its start is heard whole.
         pub offset: f32,
         /// Metres from the listener (not `FLAT`): full gain within `near`,
         /// silent from `far` on ([`distance_gain`]). A `near` of 0 or

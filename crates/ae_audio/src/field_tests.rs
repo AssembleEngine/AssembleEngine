@@ -4,7 +4,7 @@
 
 use super::space_tests::{Rig, alone, at, click, ended, energy, listener, noise, render, rigs};
 use super::*;
-use abi::Move;
+use abi::{Move, Play};
 use field::{SPEAKERS, feeds, speakers};
 
 /// `holders` silent voices 1 m around the listener at gain 1: they rank
@@ -339,5 +339,41 @@ fn two_instances_share_the_field_each_from_its_own_listener() {
     for i in 0..4 * FRAME {
         assert!((l[i] - al[i] - bl[i]).abs() < 1e-5, "left {i}");
         assert!((rr[i] - ar[i] - br[i]).abs() < 1e-5, "right {i}");
+    }
+}
+
+#[test]
+fn a_voice_that_starts_inside_its_sound_starts_with_no_step() {
+    // A 200 Hz sine from its crest (a quarter period in): looped there by
+    // its offset, a loop whose own first sample is the crest, and a one-shot
+    // started late. Heard whole from the first sample, it started with a
+    // step (4.7× the steady one through `hrtf`): a click at each hum that
+    // began.
+    let sine = sine(32 * FRAME + 60);
+    let crest = &sine[60..60 + 240 * 64];
+    let late = 60.0 / RATE as f32;
+    for (binaural, flags) in [(true, 0), (false, 0), (false, abi::FLAT)] {
+        for (file, offset, looped) in [(0, late, abi::LOOP), (1, 0.0, abi::LOOP), (0, late, 0)] {
+            let (mut r, sounds) = held(0, &[&sine, crest], binaural);
+            let Command::Play(play) = at(99, sounds[file], [3.0, 0.0, -4.0], 0.5) else {
+                unreachable!()
+            };
+            r.sink.submit(&[Command::Play(Play {
+                offset,
+                flags: flags | looped,
+                ..play
+            })]);
+            let (left, right) = render(&mut r.mixer, 8 * FRAME);
+            for x in [left, right] {
+                let whole: Vec<f32> = std::iter::once(0.0).chain(x).collect();
+                let steady = step(&whole, 4 * FRAME..8 * FRAME);
+                let start = step(&whole, 0..2 * FRAME) / steady;
+                assert!(steady > 0.0);
+                assert!(
+                    start <= 1.25,
+                    "binaural {binaural}, flags {flags}, file {file}, looped {looped}: the start's step is {start}×"
+                );
+            }
+        }
     }
 }
