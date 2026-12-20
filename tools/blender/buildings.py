@@ -313,6 +313,11 @@ o.data.materials.clear()
 o.data.materials.append(m)
 for f in o.data.polygons:
     f.material_index = 0
+if kind == "station":
+    # The GPU's positions are half floats, twice as coarse from 4 units on: the
+    # 4.7 units tall station goes under that. The game sizes a model by its
+    # footprint, so it is drawn as large as before.
+    o.data.transform(Matrix.Scale(0.8, 4))
 o.name = o.data.name = kind
 bpy.ops.object.select_all(action="DESELECT")
 o.select_set(True)
