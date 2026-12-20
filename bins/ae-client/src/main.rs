@@ -74,8 +74,8 @@
 //! (`games/skirmish`, built on first use; `--game NAME` for a test guest)
 //! with `--units` (default 10000, 0 for none) foxes a side on the
 //! same map, `--workers` sim workers, ticked at 30 Hz on its own thread.
-//! Units are drawn by look (the content's Fox for the foxes, the engine's
-//! placeholder model for the factory, in its class colour; enemies tinted red), interpolated between ticks; the observer's
+//! Units and buildings are drawn by look (the content's model of each,
+//! `LOOK_MODELS`), interpolated between ticks; the observer's
 //! own units, the enemies it sees, and radar blips. The terrain shows at
 //! once, the units once the world is built. The renderer has room for the
 //! starting units, the factories and [`sim::PRODUCTION_ROOM`] more.
@@ -1170,9 +1170,8 @@ fn print_channel_stats(channels: &ae_store::channel::Channels, reset: bool) {
 
 /// The skirmish game's setup: two allyteams, its content
 /// (`games/skirmish/content` unless packages or `--content` give it), and,
-/// with `models` and no `--model`, the content's model of each unit look
-/// ([`LOOK_MODELS`]), own and, with `enemy_looks`, enemy; the factory (0)
-/// keeps its box.
+/// with `models` and no `--model`, the content's model of each look
+/// ([`LOOK_MODELS`]), own and, with `enemy_looks`, enemy.
 fn skirmish_defaults(o: &mut Options, models: bool, enemy_looks: bool) -> Result<()> {
     o.teams = o.teams.max(2);
     if o.content.is_none() && o.mounts.is_empty() {
@@ -1226,10 +1225,12 @@ const BRIDGE_BASES: [[f32; 2]; 2] = [[2308.0, 2996.0], [5884.0, 5196.0]];
 /// `--battle2`'s camera: over the causeway's middle, both bases in view.
 const BRIDGE_CAMERA: [f32; 5] = [4096.0, 4096.0, 4200.0, -0.55, 0.95];
 
-/// The skirmish unit looks' models: the `Look.class` and `Layers.model`
-/// of each def (`content/defs/units.json`). Enemies' looks are the own
+/// The skirmish looks' models: the `Look.class` of each def
+/// (`content/defs/units.json`) and, for the units, its `Layers.model` (the
+/// buildings have none: nothing poses them). Enemies' looks are the own
 /// ones plus [`OWN_LOOKS`] (with an observer).
-const LOOK_MODELS: [(&str, u32); 8] = [
+const LOOK_MODELS: [(&str, u32); 10] = [
+    ("station", 0),
     ("leela", 1),
     ("mike", 2),
     ("george", 3),
@@ -1238,7 +1239,10 @@ const LOOK_MODELS: [(&str, u32); 8] = [
     ("orc", 6),
     ("frog", 7),
     ("demon", 8),
+    ("altar", 9),
 ];
+/// The looks of [`LOOK_MODELS`] that are buildings.
+const BUILDINGS: [&str; 2] = ["station", "altar"];
 const OWN_LOOKS: u32 = sim::SKIRMISH_LOOKS.len() as u32;
 
 /// The content's Fox for every unit look, own and enemy, named as each
@@ -1251,6 +1255,7 @@ fn fox_looks(content: &[std::path::PathBuf]) -> Result<Vec<models::ClassModel>> 
         .model;
     Ok(LOOK_MODELS
         .iter()
+        .filter(|(name, _)| !BUILDINGS.contains(name))
         .flat_map(|&(name, look)| [look, look + OWN_LOOKS].map(|class| (name, class)))
         .map(|(name, class)| models::ClassModel {
             class: Some(class),

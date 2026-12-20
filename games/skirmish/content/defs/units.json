@@ -60,6 +60,9 @@
           "builds_2": "orc",
           "builds_3": "frog",
           "builds_4": "demon"
+        },
+        "Look": {
+          "class": 9
         }
       }
     },

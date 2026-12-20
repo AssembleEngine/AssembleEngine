@@ -126,3 +126,15 @@ fn orc() -> Result<()> {
 fn frog() -> Result<()> {
     converted("frog", &format!("{Q}/monsters/frog.glb"), Some("Idle"), Some(0.811))
 }
+
+#[test]
+#[ignore = "converts a whole model: run after a converter, format or model change"]
+fn station() -> Result<()> {
+    converted("station", "assets/models/buildings/station.glb", None, None)
+}
+
+#[test]
+#[ignore = "converts a whole model: run after a converter, format or model change"]
+fn altar() -> Result<()> {
+    converted("altar", "assets/models/buildings/altar.glb", None, None)
+}
