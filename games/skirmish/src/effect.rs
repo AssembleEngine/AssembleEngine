@@ -3,11 +3,17 @@
 //! player sees it that tick) or an entity of its own ([`Fx`] and an
 //! `Expires`) that the stream systems send once the player sees it, for
 //! as long as it lasts.
+//!
+//! A script [`hold`]s an effect that has no end of its own (`held` in
+//! `effects.json`): it is on for as long as the script keeps the [`Held`],
+//! so what drops the script's part (a race lost, its unit's death) ends it.
 
 use crate::data;
-use crate::{FX_ATTACHED, FX_CHANNEL, FX_LINE, FX_MISSED, Fx, FxRecord};
+use crate::{FX_ATTACHED, FX_BONE_SHIFT, FX_CHANNEL, FX_HELD, FX_JOINT, FX_LINE, FX_MISSED, Fx, FxRecord, FxSlots};
 use ae_sdk::expire::Expires;
-use ae_sdk::{Entity, Spawn};
+use ae_sdk::nav::Position;
+use ae_sdk::script::{self, Unit};
+use ae_sdk::{Entity, Run, Spawn, despawn, system};
 
 /// Where an effect starts and what varies it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,6 +35,8 @@ pub struct At {
     /// ([`crate::FX_ATTACHED`]); the client places it from the unit as
     /// drawn, and at `pos` when the unit is not drawn.
     pub local: Option<[f32; 3]>,
+    /// And there on this bone, `dir` from it ([`crate::FX_JOINT`]).
+    pub bone: Option<u16>,
 }
 
 impl At {
@@ -42,6 +50,7 @@ impl At {
             from: Entity(0),
             to: Entity(0),
             local: None,
+            bone: None,
         }
     }
 
@@ -54,8 +63,19 @@ impl At {
         }
     }
 
+    /// It stays on `bone` as that moves, `offset` from it (metres, in the
+    /// unit's axes at rest); for an effect with a fire.
+    pub fn joint(self, bone: u16, offset: [f32; 3]) -> Self {
+        Self {
+            bone: Some(bone),
+            dir: offset,
+            ..self
+        }
+    }
+
     fn flags(&self) -> u32 {
-        if self.local.is_some() { FX_ATTACHED } else { 0 }
+        let on = if self.local.is_some() { FX_ATTACHED } else { 0 };
+        on | self.bone.map_or(0, |b| FX_JOINT | (b as u32) << FX_BONE_SHIFT)
     }
 }
 
@@ -93,7 +113,8 @@ pub fn line(
 /// Start effect `effect` (an index, [`data::effect_id`]) at `tick`. A
 /// system that starts a lasting one issues a spawn command.
 pub fn spawn(tick: u64, effect: u32, at: At) {
-    let life = data::effect(effect).life;
+    let data::EffectDef { life, held } = *data::effect(effect);
+    assert!(!held, "a script holds a `held` effect");
     if life == 0 {
         ae_sdk::channel::send_value(
             FX_CHANNEL,
@@ -119,30 +140,93 @@ pub fn spawn(tick: u64, effect: u32, at: At) {
     lasting(tick, tick + life, effect, at);
 }
 
-/// Start lasting effect `effect` at `tick` so far into it that it ends at
-/// `ends` (one shorter than that ends sooner).
-pub fn spawn_until(tick: u64, ends: u64, effect: u32, at: At) {
-    let life = data::effect(effect).life;
-    assert!(life > 0, "an effect of no `life` ends as it starts");
-    let start = ends.saturating_sub(life).min(tick);
-    lasting(start, start + life, effect, at);
+/// An effect that is on for as long as the script keeps this.
+#[must_use = "dropped, it stops at once"]
+pub struct Held {
+    slot: usize,
+}
+
+/// Start `held` effect `effect` on `u`, until the script drops what this
+/// gives. With a `life` it is started so far into it that it has run its
+/// whole `life` in `ms`: for one that builds up to something. At most
+/// [`FX_SLOTS`](crate::FX_SLOTS) at once.
+pub fn hold(u: Unit, effect: u32, at: At, ms: u32) -> Held {
+    let data::EffectDef { life, held } = *data::effect(effect);
+    assert!(held, "an effect a script holds is `held` in effects.json");
+    let (slot, count) = u.update(|s: &mut FxSlots| {
+        let free = s.counts.iter().position(|c| c & 1 == 0);
+        let slot = free.expect("a script holds more effects than it has slots for");
+        s.counts[slot] = s.counts[slot].wrapping_add(1);
+        (slot, s.counts[slot])
+    });
+    let start = match life {
+        0 => u.tick(),
+        life => (u.tick() + ae_sdk::ms_ticks(ms)).saturating_sub(life).min(u.tick()),
+    };
+    Spawn::new()
+        .with(&Fx {
+            from: u.entity(),
+            flags: at.flags() | FX_HELD,
+            slot: slot as u32,
+            count: count as u32,
+            ..made(start, effect, at)
+        })
+        .submit();
+    Held { slot }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        // Dropped after its unit went, it has ended with that.
+        if script::polling() {
+            let slot = self.slot;
+            Unit::default().update(|s: &mut FxSlots| s.counts[slot] = s.counts[slot].wrapping_add(1));
+        }
+    }
+}
+
+/// The held effects go with their owners, and end when their scripts let go of
+/// them or the owners are gone.
+#[system(write(Fx), get(FxSlots, Position))]
+pub fn held(run: &Run) {
+    let (effects, ids) = (run.write::<Fx>(), run.entities());
+    for i in run.rows() {
+        let e = &mut effects[i];
+        if e.flags & FX_HELD == 0 {
+            continue;
+        }
+        let slots = run.get_of::<FxSlots>(e.from);
+        if slots.is_none_or(|s| s.counts[e.slot as usize] as u32 != e.count) {
+            despawn(ids[i]);
+        } else if e.flags & FX_ATTACHED != 0
+            && let Some(p) = run.get_of::<Position>(e.from)
+        {
+            (e.pos[0], e.pos[2]) = (p.x, p.y);
+        }
+    }
 }
 
 fn lasting(start: u64, ends: u64, effect: u32, at: At) {
     Spawn::new()
-        .with(&Fx {
-            start,
-            pos: at.pos,
-            scale: at.scale,
-            dir: at.dir,
-            depth: at.depth,
-            from: at.from,
-            to: at.to,
-            effect,
-            seed: at.seed,
-            flags: at.flags(),
-            local: at.local.unwrap_or_default(),
-        })
+        .with(&made(start, effect, at))
         .with(&Expires { at: ends })
         .submit();
+}
+
+fn made(start: u64, effect: u32, at: At) -> Fx {
+    Fx {
+        start,
+        pos: at.pos,
+        scale: at.scale,
+        dir: at.dir,
+        depth: at.depth,
+        from: at.from,
+        to: at.to,
+        effect,
+        seed: at.seed,
+        flags: at.flags(),
+        local: at.local.unwrap_or_default(),
+        slot: 0,
+        count: 0,
+    }
 }

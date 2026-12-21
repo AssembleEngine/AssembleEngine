@@ -282,6 +282,13 @@ fn cx() -> &'static PollCx {
     unsafe { &*p }
 }
 
+/// Whether a script is being polled: what a script's value does as it is
+/// dropped may reach its [`Unit`] only then. (A script whose unit is gone is
+/// dropped later, outside any poll.)
+pub fn polling() -> bool {
+    CX.with(|c| !c.get().is_null())
+}
+
 /// This instance's tag (the address of a thread-local: one per instance).
 pub fn instance_tag() -> u32 {
     TAG.with(|t| t as *const u8 as usize as u32)

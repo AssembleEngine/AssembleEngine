@@ -10,7 +10,7 @@
 //! ([`broken`]); a system only tells its script so, by a callin.
 
 use crate::wrecks::{self, Lies, kind};
-use crate::{WRECK_SINKS_MS, WRECK_SMOKE, WRECKS_STAY, Wreck, between, data, effect};
+use crate::{FxSlots, WRECK_SINKS_MS, WRECK_SMOKE, WRECKS_STAY, Wreck, between, data, effect};
 use ae_sdk::nav::{Crushed, Ground, Position};
 use ae_sdk::script::{self, Callins, Either, Script, Unit, callin, race};
 use ae_sdk::{Run, despawn, fx, ms_ticks, system};
@@ -40,7 +40,7 @@ enum End {
 }
 
 /// Every wreck's script.
-#[system(read(Position, Ground), write(Wreck, Script, Callins))]
+#[system(read(Position, Ground), write(Wreck, Script, Callins, FxSlots))]
 pub fn wreck_scripts(run: &Run) {
     script::resume(run, wreck);
 }
@@ -88,8 +88,8 @@ async fn cook_off(w: Unit) {
         w.sleep(COOKS_FROM_MS).await;
         let cooks = between(w, COOKS_MS, 2);
         let fire = data::effect_id(FIRE);
-        let ends = w.tick() + ms_ticks(cooks);
-        effect::spawn_until(w.tick(), ends, fire, at(w, fire, (0.35 * r).clamp(0.8, 2.5)));
+        // (Shot apart meanwhile, it stops burning.)
+        let _fire = effect::hold(w, fire, at(w, fire, (0.35 * r).clamp(0.8, 2.5)), cooks);
         w.sleep(cooks).await;
         w.update(|x: &mut Wreck| x.breaks = x.breaks.min(w.tick()));
     }

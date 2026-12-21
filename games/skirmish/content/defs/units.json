@@ -292,6 +292,7 @@
           "weapon": "unit_death"
         },
         "Engage": {},
+        "FxSlots": {},
         "Ground": {},
         "NavAgent": {},
         "Orientation": {},

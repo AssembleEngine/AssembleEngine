@@ -57,7 +57,7 @@ fn main() {
         "particles_packets_dense.comp",
         "EFFECT_OIT,SPLIT",
     );
-    for effect in ["rays", "bolts", "rockets", "flares", "sparks", "sweep"] {
+    for effect in ["rays", "bolts", "rockets", "flares", "sparks", "sweep", "fires"] {
         s = s.variant(&format!("{effect}.frag"), &format!("{effect}_oit.frag"), "EFFECT_OIT");
     }
     s = s.variant("particles_packets.comp", "particles_packets_oit.comp", "EFFECT_OIT");

@@ -12,7 +12,7 @@
 // targets as storage images, 14..16 the lights.
 #define AE_LIGHT_BASE 14
 
-#define MAX_EFFECTS 16
+#define MAX_EFFECTS 32
 
 layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame {
     mat4 viewProj;

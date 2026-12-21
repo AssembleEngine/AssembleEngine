@@ -9,7 +9,10 @@
 //!   each a burst or an emitter of a kind, a scorch mark or a blast in the
 //!   waves, with an optional delay and the surfaces it shows on.
 //!
-//! The sim reads the same file for each effect's name and `life`.
+//! An effect a script holds (`held`) may have emitters with no `duration`:
+//! they run until it lets go of it.
+//!
+//! The sim reads the same file for each effect's name, `life` and `held`.
 
 use crate::colorspace::Gamut;
 use serde::Deserialize;
@@ -89,6 +92,7 @@ pub enum LayerKind {
     Blast(f32),
     /// A shot's line, drawn as a beam.
     Line(Line),
+    Fire(Fire),
     /// A beam burns here: says no more than where (`flares::Flares::burns`).
     Burns,
 }
@@ -535,6 +539,9 @@ pub struct Burst {
     pub heat: Option<Heat>,
 }
 
+/// The most kinds of particles the catalogue names (the size of the GPU's
+/// table: `MAX_EFFECTS` in `particles_common.glsl`).
+pub const MOST_KINDS: usize = 32;
 /// The most bursts and kinds of spark the catalogue names.
 pub const MOST_BURSTS: usize = 8;
 pub const MOST_SPARKS: usize = 12;
@@ -630,6 +637,21 @@ pub enum Shows {
     Bolt { speed: f32, length: f32, plasma: u8 },
 }
 
+/// Flames on a joint of a unit (`fires.frag`), for as long as the effect is held.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fire {
+    /// Half as wide as its foot, and how high it burns, metres.
+    pub width: f32,
+    pub height: f32,
+    /// How far round it the armour is burnt, metres, and glows (0: not).
+    pub wound: f32,
+    pub glow: f32,
+    /// The light it gives: candela, how far it reaches (metres).
+    pub light: f32,
+    pub range: f32,
+}
+
 /// One layer of an effect.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layer {
@@ -647,7 +669,7 @@ pub struct Layer {
     /// Seconds after the effect starts.
     pub delay: f32,
     /// An emitter: particles a second for `duration` seconds (`rate` 0: a
-    /// burst).
+    /// burst; infinite: until its script lets go of it).
     pub rate: f32,
     pub duration: f32,
     /// [`surface`] bits it shows on.
@@ -785,6 +807,8 @@ struct EffectSpec {
     name: String,
     #[serde(default)]
     life: f32,
+    #[serde(default)]
+    held: bool,
     layers: Vec<LayerSpec>,
 }
 
@@ -819,6 +843,7 @@ struct LayerSpec {
     scar: Option<f32>,
     blast: Option<f32>,
     line: Option<LineSpec>,
+    fire: Option<Fire>,
     #[serde(default)]
     count: u32,
     #[serde(default)]
@@ -831,8 +856,7 @@ struct LayerSpec {
     delay: f32,
     #[serde(default)]
     rate: f32,
-    #[serde(default)]
-    duration: f32,
+    duration: Option<f32>,
     on: Option<Vec<String>>,
     #[serde(default)]
     follow: bool,
@@ -848,6 +872,10 @@ impl Catalogue {
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
         let f: FileSpec = serde_json::from_slice(bytes).map_err(|e| format!("{FILE}: {e}"))?;
         let mut c = Catalogue::default();
+        let most = MOST_KINDS;
+        if f.particles.len() > most {
+            return Err(format!("{FILE}: more than {most} kinds of particles"));
+        }
         for k in &f.particles {
             let gamut = match k.gamut.as_str() {
                 "bt709" => Gamut::Bt709,
@@ -969,14 +997,17 @@ impl Catalogue {
             let mut layers = Vec::new();
             for l in &e.layers {
                 let at = |what: &str| format!("{FILE}: effect `{}`: {what}", e.name);
-                let kind = match (&l.particles, l.scar, l.blast, &l.line) {
-                    (None, None, None, None) if l.burns => LayerKind::Burns,
-                    (Some(p), None, None, None) => {
+                let kind = match (&l.particles, l.scar, l.blast, &l.line, l.fire) {
+                    (None, None, None, None, None) if l.burns => LayerKind::Burns,
+                    (Some(p), None, None, None, None) => {
                         LayerKind::Particles(c.kind(p).ok_or_else(|| at(&format!("no particle kind `{p}`")))?)
                     }
-                    (None, Some(s), None, None) => LayerKind::Scar(s),
-                    (None, None, Some(b), None) => LayerKind::Blast(b),
-                    (None, None, None, Some(l)) => LayerKind::Line(Line {
+                    (None, Some(s), None, None, None) => LayerKind::Scar(s),
+                    (None, None, Some(b), None, None) => LayerKind::Blast(b),
+                    (None, None, None, None, Some(f)) if e.held && f.width > 0.0 && f.height > 0.0 => {
+                        LayerKind::Fire(f)
+                    }
+                    (None, None, None, Some(l), None) => LayerKind::Line(Line {
                         width: l.width,
                         color: l.color.unwrap_or(LINE_COLOR),
                         bursts: ends(&l.muzzle, &l.impact)?,
@@ -997,7 +1028,11 @@ impl Catalogue {
                             }
                         },
                     }),
-                    _ => return Err(at("a layer is one of `particles`, `scar`, `blast` or `line`")),
+                    _ => {
+                        return Err(at(
+                            "a layer is one of `particles`, `scar`, `blast`, `line` or (held) `fire`",
+                        ));
+                    }
                 };
                 let on = match &l.on {
                     None => surface::ALL,
@@ -1012,6 +1047,16 @@ impl Catalogue {
                         )
                     })?,
                 };
+                let duration = match l.duration {
+                    _ if l.rate <= 0.0 => 0.0,
+                    Some(d) => d,
+                    None if e.held => f32::INFINITY,
+                    None => {
+                        return Err(at(
+                            "an emitter has a `duration` when no script holds the effect (`held`)",
+                        ));
+                    }
+                };
                 layers.push(Layer {
                     kind,
                     count: l.count,
@@ -1021,7 +1066,7 @@ impl Catalogue {
                     y: l.y,
                     delay: l.delay,
                     rate: l.rate,
-                    duration: if l.rate > 0.0 { l.duration } else { 0.0 },
+                    duration,
                     on,
                     follow: l.follow,
                     along: l.along,
@@ -1074,7 +1119,7 @@ mod tests {
     #[test]
     fn the_games_file_parses_with_its_kinds_and_layers() {
         let c = game();
-        assert_eq!(c.kinds.len(), 16);
+        assert_eq!(c.kinds.len(), 17);
         assert_eq!(c.kind("flash"), Some(0));
         let e = &c.effects[c.effect("explosion").unwrap() as usize];
         assert_eq!(e.life, 1.5);

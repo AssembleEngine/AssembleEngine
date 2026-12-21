@@ -561,8 +561,15 @@ impl SceneModule for Scene {
             None
         };
         let exposure = post::exposure(g);
+        let fires = beams::Fires::new(g);
+        if let Some(u) = &units {
+            u.declare_fires(g, fires, |s: &mut Scene| {
+                let burning = s.beams.as_ref().map_or(0, |b| b.burning());
+                (s.units.as_ref().expect("units"), burning)
+            });
+        }
         let draw_beams =
-            |g: &mut Graph<Scene>| beams::Beams::declare(g, targets, ground.slopes, exposure, capture, beams_of);
+            |g: &mut Graph<Scene>| beams::Beams::declare(g, targets, ground.slopes, exposure, capture, fires, beams_of);
         let mut beams = capture.map(|_| draw_beams(g));
         if let Some(p) = &particles {
             if refraction.is_none() {
@@ -926,7 +933,15 @@ impl SceneModule for Scene {
             p.update(c, f, ix, tint, clouds, &mut self.lights.dynamic, up);
         }
         if let Some(b) = self.beams.as_mut() {
-            b.update(c, f, &self.started.lines, ix, &mut self.lights.dynamic, up);
+            b.update(
+                c,
+                f,
+                &self.started.lines,
+                &self.started.fires,
+                ix,
+                &mut self.lights.dynamic,
+                up,
+            );
             if let Some(p) = self.particles.as_mut() {
                 p.effects_drawn = b.capturing();
             }

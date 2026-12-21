@@ -31,7 +31,7 @@
 
 use crate::props::{CoverFile, damage, off, rad};
 use crate::wreck_scripts::SINKS_MS;
-use crate::{Health, Prop, Remains, Wreck, data};
+use crate::{FxSlots, Health, Prop, Remains, Wreck, data};
 use ae_sdk::abi::name_id;
 use ae_sdk::aim::Orientation;
 use ae_sdk::nav::{Crushed, Ground, Obstacle, Position};
@@ -314,6 +314,7 @@ fn scripted(wreck: &Wreck, at: &Position, ground: &Ground) -> Spawn {
         .with(ground)
         .with(&Script::default())
         .with(&Callins::default())
+        .with(&FxSlots::default())
 }
 
 /// Wreck `e`, which was `w` and whose ground is at `foot`, is a `next` one

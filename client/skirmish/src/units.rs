@@ -912,6 +912,46 @@ impl Units {
         g.add_pass(pose.executes(move |m: &mut M, r| get(m).record_pose(r)));
     }
 
+    /// Put the fires (`count` of them, `beams.rs`) on their joints, after the
+    /// pose.
+    pub fn declare_fires<M: 'static>(
+        &self,
+        g: &mut Graph<M>,
+        fires: crate::beams::Fires,
+        get: impl Fn(&mut M) -> (&Units, u32) + Copy + 'static,
+    ) {
+        let (mi, cs) = (self.models, ShaderStage::Compute);
+        let place = g.pipeline(&Pipeline::Compute {
+            name: "fires place",
+            code: spirv!("fires_place.comp"),
+            flags: 0,
+            spec: Vec::new(),
+        });
+        let pass = Pass::compute("fires place")
+            .read(fires.asked, cs)
+            .discard(fires.placed, Role::StorageBufferWrite(cs))
+            .read_write(fires.kept, cs)
+            .read(self.instances, cs)
+            .read(self.palette, cs)
+            .read(mi.rows, cs)
+            .read(mi.anim, cs)
+            .read(mi.classes, cs)
+            .uniform(self.frame, cs)
+            .uniform(self.table, cs);
+        let pass = self.ground.sampled_heights(pass, cs);
+        g.add_pass(pass.executes(move |m: &mut M, r| {
+            let (units, count) = get(m);
+            if count == 0 || units.rows == 0 {
+                return;
+            }
+            let [asked, placed, kept] = [fires.asked, fires.placed, fires.kept].map(|b| r.storage_buffer(b));
+            let words = [asked, count, placed, kept];
+            r.bind(place);
+            r.push(&units.with_words(words));
+            r.dispatch(count.div_ceil(64), 1, 1);
+        }));
+    }
+
     /// A raster pass's reads of the models (the shadow casters).
     pub fn model_draw_reads<M>(&self, pass: Pass<M>) -> Pass<M> {
         self.camera_model_reads(pass, false, ShaderStage::Vertex, ShaderStage::Graphics)

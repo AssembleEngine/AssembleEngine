@@ -50,7 +50,9 @@
 //! blips drift instead of jittering. One this puts past the edge of sight or
 //! of radar the client draws on the near side of it (`radar_dots.vert`).
 
-use crate::{Beam, BeamLine, FX_CHANNEL, FX_LINE, FX_MISSED, FX_WATER, Fx, FxHeld, FxRecord, fx_read, fx_write};
+use crate::{
+    Beam, BeamLine, FX_CHANNEL, FX_HELD, FX_LINE, FX_MISSED, FX_WATER, Fx, FxHeld, FxRecord, fx_read, fx_write,
+};
 use crate::{Felled, Prop, ShotLook, Visibility, Wreck};
 use ae_sdk::anim::BoneId;
 use ae_sdk::channel;
@@ -297,8 +299,10 @@ fn water_flag(pos: [f32; 3]) -> u32 {
 /// it has only on radar as radar records (the first [`RADAR_FX_TICK`]),
 /// and what has expired leaves it (an effect of no lifetime stays one
 /// stream). A new observer empties it: [`view_fx_lasting`] adds what it
-/// sees again, and the client starts those part way.
-#[system(stream, serial, single(Visibility))]
+/// sees again, and the client starts those part way. A held effect
+/// ([`FX_HELD`]) leaves it as it ends or goes out of sight, which stops it on
+/// the client.
+#[system(stream, serial, get(Fx), single(Visibility))]
 pub fn view_fx(run: &Run) {
     let Some(mut turn) = channel::begin(FX_CHANNEL) else {
         return;
@@ -310,11 +314,14 @@ pub fn view_fx(run: &Run) {
         header.observer = ally.wrapping_add(1);
         records.clear();
     }
-    records.retain(|r| r.expires >= now);
-    // Sends of ticks no stream took (a sim that ran ahead) are past.
-    let sent: Vec<FxRecord> = turn.sent_values::<FxRecord>().filter(|r| r.expires >= now).collect();
     let vision = run.single::<Visibility>();
     let at = |p: [f32; 3]| sight(vision, ally, [p[0], p[2]]);
+    // (Here and not where the lasting ones are added: with none left, that
+    // system does not run.)
+    let on = |r: &FxRecord| run.get_of::<Fx>(Entity(r.id)).is_some_and(|e| at(e.pos) == Sight::Seen);
+    records.retain(|r| r.expires >= now && (r.flags & FX_HELD == 0 || on(r)));
+    // Sends of ticks no stream took (a sim that ran ahead) are past.
+    let sent: Vec<FxRecord> = turn.sent_values::<FxRecord>().filter(|r| r.expires >= now).collect();
     let mut radar = 0;
     for r in &sent {
         // A shot's line is seen from its far end too, as a beam is.
@@ -343,16 +350,16 @@ pub fn view_fx(run: &Run) {
 /// way when it came into sight late. One it has only on radar joins as a
 /// radar record while the buffer holds fewer than [`RADAR_FX_HELD`], and
 /// is replaced in place by its full record, unacknowledged, when it comes
-/// into sight. Runs after [`view_fx`] (which keeps the buffer's
+/// into sight. A held one ([`FX_HELD`]) is only seen, never on radar. Runs after [`view_fx`] (which keeps the buffer's
 /// observer).
-#[system(stream, serial, read(Fx, Expires), single(Visibility))]
+#[system(stream, serial, read(Fx), get(Expires), single(Visibility))]
 pub fn view_fx_lasting(run: &Run) {
-    let (effects, expires, ids) = (run.read::<Fx>(), run.read::<Expires>(), run.entities());
+    let (effects, ids) = (run.read::<Fx>(), run.entities());
     let (vision, ally) = (run.single::<Visibility>(), run.observer());
     let covered: Vec<(usize, Sight)> = run
         .rows()
         .map(|i| (i, sight(vision, ally, [effects[i].pos[0], effects[i].pos[2]])))
-        .filter(|(_, s)| *s != Sight::None)
+        .filter(|&(i, s)| s == Sight::Seen || (s == Sight::Radar && effects[i].flags & FX_HELD == 0))
         .collect();
     if covered.is_empty() {
         return;
@@ -371,7 +378,7 @@ pub fn view_fx_lasting(run: &Run) {
         let full = FxRecord {
             id,
             start: e.start,
-            expires: expires[i].at,
+            expires: run.get_of::<Expires>(ids[i]).map_or(u64::MAX, |e| e.at),
             ack: 0,
             pos: e.pos,
             scale: e.scale,

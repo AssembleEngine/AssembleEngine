@@ -567,6 +567,23 @@
         "life": 1.2,
         "flicker": 0.35
       }
+    },
+    {
+      "name": "damage_soot",
+      "gamut": "bt709",
+      "color_start": [0.05, 0.047, 0.044, 0.3],
+      "color_end": [0.16, 0.154, 0.147, 0.0],
+      "size": [0.9, 4.6],
+      "life": [1.8, 3.2],
+      "speed": [1.8, 4.0],
+      "up": 0.78,
+      "spread": 0.45,
+      "gravity": -1.6,
+      "drag": 0.6,
+      "emissive": false,
+      "emission": [0.0, 0.0],
+      "cover": 0.0,
+      "fade_in": 0.04
     }
   ],
   "plasmas": {
@@ -1104,21 +1121,33 @@
       "life": 0.0,
       "layers": [
         {
-          "particles": "sparks",
-          "count": 7,
-          "scale": 0.12
+          "particles": "flash",
+          "count": 1,
+          "scale": 0.1
         },
         {
           "particles": "sparks",
-          "count": 4,
-          "scale": 0.1,
+          "count": 14,
+          "scale": 0.22
+        },
+        {
+          "particles": "sparks",
+          "count": 8,
+          "scale": 0.18,
           "delay": 0.18,
           "seed": 2135587861
         },
         {
+          "particles": "flash",
+          "count": 1,
+          "scale": 0.1,
+          "delay": 0.55,
+          "seed": 2654435769
+        },
+        {
           "particles": "sparks",
-          "count": 9,
-          "scale": 0.12,
+          "count": 14,
+          "scale": 0.22,
           "delay": 0.55,
           "seed": 2654435769
         }
@@ -1127,36 +1156,32 @@
     {
       "name": "damage_smoke",
       "life": 0.0,
+      "held": true,
       "layers": [
         {
-          "particles": "black_smoke",
-          "rate": 7.0,
-          "duration": 2.2,
-          "scale": 0.2
+          "particles": "damage_soot",
+          "rate": 24.0,
+          "scale": 1.1
         }
       ]
     },
     {
       "name": "damage_fire",
       "life": 0.0,
+      "held": true,
       "layers": [
         {
-          "particles": "wreck_flame",
-          "rate": 12.0,
-          "duration": 1.8,
-          "scale": 0.16
+          "fire": {"width": 0.3, "height": 1.0, "wound": 1.0, "glow": 1.0, "light": 30000.0, "range": 8.0}
         },
         {
-          "particles": "black_smoke",
-          "rate": 6.0,
-          "duration": 2.4,
-          "scale": 0.24,
+          "particles": "damage_soot",
+          "rate": 26.0,
           "seed": 625341585
         },
         {
           "particles": "sparks",
-          "count": 5,
-          "scale": 0.1,
+          "rate": 3.0,
+          "scale": 0.08,
           "seed": 2135587861
         }
       ]
@@ -1164,18 +1189,17 @@
     {
       "name": "wood_fire",
       "life": 0.0,
+      "held": true,
       "layers": [
         {
           "particles": "wreck_flame",
           "rate": 9.0,
-          "duration": 3.0,
-          "scale": 0.28
+          "scale": 0.32
         },
         {
           "particles": "smoke",
           "rate": 3.0,
-          "duration": 3.4,
-          "scale": 0.16,
+          "scale": 0.2,
           "seed": 625341585
         }
       ]
@@ -1183,6 +1207,7 @@
     {
       "name": "wreck_fire",
       "life": 3.4,
+      "held": true,
       "layers": [
         {
           "particles": "wreck_flame",

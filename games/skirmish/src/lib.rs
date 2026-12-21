@@ -274,6 +274,7 @@ pub mod wreck_scripts;
 pub mod wrecks;
 use beams::{beam_aims, beams};
 use deaths::buildings;
+use effect::held;
 use flight::{guide, impacts, incoming, shoot_down};
 use hooks::hooks;
 use near::Near;
@@ -2141,7 +2142,7 @@ const WADE: f32 = 0.1;
 /// Every unit's script and, once it is killed, its death.
 #[system(
     read(Position, Body, Orientation, Layers, Death, Arms, Health),
-    write(Script, Callins, Weapons),
+    write(Script, Callins, Weapons, FxSlots),
     get(BoneId, BoneAnim, Remains, Upright, Ground, Obstacle, Blow),
     emits(AnimCmd)
 )]
@@ -3728,6 +3729,7 @@ schedule!(
     burning_props,
     thin_wrecks,
     wreck_scripts,
+    held,
     animate,
     bones,
     impacts,

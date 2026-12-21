@@ -47,8 +47,8 @@
 //! felled.
 
 use crate::{
-    BLOW_BEAM, BLOW_BLAST, BLOW_CRUSHED, BLOW_SHOT, BROKEN, Blow, Felled, Health, Prop, RUBBLE, Stand, between, data,
-    effect, hooks,
+    BLOW_BEAM, BLOW_BLAST, BLOW_CRUSHED, BLOW_SHOT, BROKEN, Blow, Felled, FxSlots, Health, Prop, RUBBLE, Stand,
+    between, data, effect, hooks,
 };
 use ae_sdk::abi::name_id;
 use ae_sdk::aim::Orientation;
@@ -493,6 +493,7 @@ fn fell(run: &Run, e: Entity, max: u32, prop: &Prop, p: &Position, o: &Obstacle,
     if broken.is_none() && kind.burns && catches_fire(e, tick, blow) {
         add(e, &Script::default());
         add(e, &Callins::default());
+        add(e, &FxSlots::default());
     }
     let seed = fx::seed(e, tick, kind.effect as u64, 0);
     // As large as it is drawn.
@@ -511,7 +512,7 @@ fn catches_fire(e: Entity, tick: u64, blow: &Blow) -> bool {
 }
 
 /// The scripts of the props that have one: those something happens to.
-#[system(read(Prop, Position, Felled, Stand), write(Script, Callins))]
+#[system(read(Prop, Position, Felled, Stand), write(Script, Callins, FxSlots))]
 pub fn burning_props(run: &Run) {
     script::resume(run, burning);
 }
@@ -526,8 +527,8 @@ pub async fn burning(w: Unit) {
         let effect = data::effect_id(WOOD_FIRE);
         let seed = fx::seed(w.entity(), w.tick(), effect as u64, k);
         let at = [p.x + along * f.dx, 0.3, p.y + along * f.dy];
-        effect::spawn(w.tick(), effect, effect::At::new(at, (0.2 * r).clamp(0.6, 1.6), seed));
-        w.sleep(between(w, [800, 2000], 3)).await;
+        let _fire = effect::hold(w, effect, effect::At::new(at, (0.2 * r).clamp(0.6, 1.6), seed), 0);
+        w.sleep(between(w, [2500, 5000], 3)).await;
     }
 }
 

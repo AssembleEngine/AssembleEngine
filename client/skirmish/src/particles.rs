@@ -42,7 +42,7 @@ use ae_render_sdk::{spirv, vk};
 use glam::{Vec2, Vec3};
 
 pub const MAX_CAPACITY: u32 = 1 << 16;
-pub const MAX_EFFECTS: usize = 16;
+pub const MAX_EFFECTS: usize = crate::effects::MOST_KINDS;
 pub const MAX_BURSTS: usize = 1024;
 const STATE_BYTES: u64 = 48;
 const SORT_BLOCKS: u32 = 4;

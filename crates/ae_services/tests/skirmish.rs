@@ -961,18 +961,25 @@ fn the_bot_match_is_the_same_at_one_worker() -> Result<()> {
         }
         rt.tick_with(&mut world, 1, &bundle)?;
         if let Some((winner, at)) = match_over(&rt, &world)? {
-            // The loser's factories left their ruins.
+            let digest = rt.digest(&world)?;
+            at_the_golden(winner, at, digest.total, &digest.parts)?;
+            // It ends as the loser's last factory begins to die; within 3 s
+            // that leaves its ruin.
             let ruins = [
                 name_id("station"),
                 name_id("altar"),
                 name_id("station_heap"),
                 name_id("altar_heap"),
             ];
-            let left = rt.rows(&world, "Wreck")?;
-            let left = left.iter().filter(|w| ruins.contains(&decode::<Wreck>(&w.1).model));
-            ensure!(left.count() > 0, "a factory's wreck");
-            let digest = rt.digest(&world)?;
-            return at_the_golden(winner, at, digest.total, &digest.parts);
+            for _ in 0..90 {
+                let bundle = TickBundle::new(world.tick);
+                rt.tick_with(&mut world, 1, &bundle)?;
+                let left = rt.rows(&world, "Wreck")?;
+                if left.iter().any(|w| ruins.contains(&decode::<Wreck>(&w.1).model)) {
+                    return Ok(());
+                }
+            }
+            anyhow::bail!("no factory left a wreck");
         }
     }
     anyhow::bail!("no winner by tick {MATCH_CAP} at 1 worker")
@@ -1010,7 +1017,7 @@ fn at_the_golden(winner: u32, at: u64, d: u128, parts: &Parts) -> Result<()> {
         parts_table(parts)
     );
     ensure!(
-        (winner, at, d) == (1, 33199, 0x442a_3b8b_f487_9422_994f_b3c2_1d28_18cb),
+        (winner, at, d) == (1, 29832, 0x6383_77bd_ed72_589b_eea4_376e_308a_c220),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     Ok(())
@@ -1021,58 +1028,60 @@ type Parts = Vec<(String, u128, u64)>;
 
 /// The golden bot match's digest parts, in digest order.
 const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
-    ("Stance", 0x4b4baf99937c2ad96c5bfa48c9f8ccc5, 110),
-    ("Arms", 0x099a86debee1f218e16442a02843911b, 110),
-    ("Fx", 0x53ac5968cbb529d338d48fcc5e4289b9, 3),
-    ("BoneId", 0xd363dcae2365ae0ae9cb046fbf8356ac, 3),
-    ("NavAgent", 0x1f914a3b44f7d24bc6ecd51965b57c40, 110),
-    ("Attacked", 0xdb3d6d89b80f6e959ca46a75fa06ab93, 111),
-    ("NavMode", 0xd038c6589b7e6d633781a593609431f4, 110),
-    ("Team", 0x642b726e2f21312dbfb448619ad80d55, 111),
-    ("BoneAnim", 0x67936a488573d4f0314c82d2368a279d, 3),
-    ("Orientation", 0x1c80278f1cb3e100c2d27cdd809b0bc6, 110),
-    ("Look", 0x4807e7ee59b0f91b08a5e40a0a1659c5, 111),
-    ("Seek", 0x4d040d8a03b449ff137ad851fd9b0aed, 110),
-    ("Volume", 0x02618c42e437a39273fbb573beeae762, 111),
-    ("Weapons", 0xb7a9360b0ccfe26c4f488cb4775083ac, 110),
-    ("ShotLook", 0xd52bcd08c2ecced7ae27a1c11a4eca74, 7),
-    ("Cover", 0x35af2be7e83a65f0d8c1988e4cea6e12, 1),
-    ("Obstacle", 0x2ffce62de8713d7dc6978c07bd444c7d, 20),
-    ("Shot", 0xb8ad163c343d09957c0d13a9dda92b37, 7),
+    ("Stance", 0x45c8db3a42f6710d55ed1b7bded29c09, 119),
+    ("Arms", 0x5816ddb26b1d8ea7dab794d3b59a07e8, 119),
+    ("Fx", 0x438fcf65f2df4c30c0cd7676e53b347d, 1),
+    ("BoneId", 0x0cd8c91745d9d8d6d75e8b99b566460c, 6),
+    ("NavAgent", 0x7b1e1b5b84243f49039e562149f1c54a, 119),
+    ("Attacked", 0xe2a0d2a298dece398ed95551235e9ee4, 121),
+    ("NavMode", 0x6da89b1f11bfab52ec43840e4c59809e, 119),
+    ("Team", 0x96376b6dbcd7d32e37323d54ae62b262, 121),
+    ("BoneAnim", 0x5a19c90f6f6b12f1a46a38da2a50ffe5, 6),
+    ("Orientation", 0x47d411584878973c7132f50cca24a07a, 119),
+    ("Look", 0xbb76bfb3e17416457e0b72c6c3d20f7b, 121),
+    ("Seek", 0x9a2a7cb0924cc7294200f8371a41d7ed, 119),
+    ("Volume", 0x3be1b8cc1d6750ca2f4e23d0c5e61b82, 121),
+    ("Weapons", 0xe054cf2a317d01152189ce42572761df, 119),
+    ("ShotLook", 0x8b7761a14ce3bd7305848143d9610dd1, 15),
+    ("Cover", 0x00000000000000000000000000000000, 0),
+    ("Obstacle", 0xc3f1ab8705ff9a0ad9944fbf6e9b8a26, 15),
+    ("Shot", 0xa72852e5d715f6f0c4e936036a5da944, 15),
     ("Felled", 0x00000000000000000000000000000000, 0),
-    ("Upright", 0x706c184e0cacea0aa141db8f45db7869, 110),
-    ("Script", 0x04e7b1ba286c993ff4a8425efb59404a, 110),
-    ("Wreck", 0xc35e9475cc03132aa2e39532709655d8, 26),
-    ("Ground", 0x4635c3252972fa1564c6ca26bd00008d, 137),
+    ("Upright", 0xc9191a71755b28477bbae81d73b0e078, 119),
+    ("FxSlots", 0x2eb067dc71194999ea41fba3029cbb09, 139),
+    ("Script", 0x05c62a7a9f5d823565bd5ed5b35cfae1, 141),
+    ("Wreck", 0xf4393f6c7924baa36a2fdecfbf8468da, 20),
+    ("Ground", 0xad189ccf8858d6ce2e8c77179f84a4d2, 141),
     ("Beam", 0x00000000000000000000000000000000, 0),
     ("Stand", 0x00000000000000000000000000000000, 0),
     ("Prop", 0x00000000000000000000000000000000, 0),
-    ("Callins", 0xdf6443f969994907c994e419142c77ff, 111),
-    ("Death", 0x83f10ca7b6388c1e6b906367c31c096b, 111),
-    ("Health", 0xcfe1668b669429f3a053a4d4b5d46a24, 137),
+    ("Callins", 0x0b97ce8021074da0fa8c2532c636edec, 141),
+    ("Death", 0x6129e8cb833eadacab4a10279d75b4bb, 121),
+    ("Health", 0x851d6434952eee3b8e194a10ab6ac9c1, 139),
     ("BeamLine", 0x00000000000000000000000000000000, 0),
-    ("Position", 0xea5d2ed9c832bdcbff5dd7d623014658, 137),
-    ("Remains", 0xad5b969d5d1140e79df1845d4a14069c, 111),
+    ("Position", 0xc0536e9ba034e9f4a68999f39c37cc2c, 141),
+    ("Remains", 0xc1c0df0f4d04665a116d39c6b7beca45, 121),
     ("Goal", 0x00000000000000000000000000000000, 0),
-    ("Queue", 0x615701c6f6666afeb988afc960598c59, 110),
-    ("Factory", 0x2d7265943f33aeeb98b5cc39292fd949, 1),
-    ("Sensor", 0x82b35d51732d6e5d9556393b95c829d4, 111),
-    ("Expires", 0x3f2c01ba2f573809b0175f79b4b99a15, 28),
-    ("Layers", 0xf090f8fb4e85e4d0c44463d09f371e79, 110),
-    ("Def", 0x2ba4b5e50081d7f2bb2ae3a4a18ce816, 111),
-    ("Engage", 0x20cd463092d5ef94b9b652cee0b2dcac, 110),
-    ("Dying", 0x00000000000000000000000000000000, 0),
-    ("Loadout", 0x175755418f72c04d48a3c852d0299c46, 110),
-    ("Armor", 0xe667098490c83de552d5ac09fcabd367, 111),
-    ("Body", 0x8b46e73cdd8b7429fce538960aa5469c, 111),
-    ("ShotMotion", 0x9c5a396b7241d53687baab0380ef2b13, 7),
-    ("Visibility", 0x9d782676ea9f6ef86febe13f7cf62d53, 1),
-    ("Match", 0xfa290920658b85d64890bfa49d02bc0a, 1),
-    ("(hierarchy)", 0x9802e0092f1f06cac070efb491ebf3b0, 3),
-    ("(events)", 0x347628343746a635d2c3f852d2d38d84, 0),
-    ("(host catalog_spawn)", 0x79405d0751e9548a112e83084c00e562, 5),
-    ("(host ground)", 0xf2c705324ed4d477e4214a6a8a7265a5, 6),
-    ("(host nav)", 0x054d2c3cdb70b793eecdb9c2aeafd4b9, 8),
+    ("Queue", 0x4aed172fd3f11e88574c3fba44c3f675, 119),
+    ("Factory", 0x051874d5fda127230073d29a865f6aed, 2),
+    ("Sensor", 0x39a6c8731d064c574711a062c221db85, 121),
+    ("Expires", 0xa77c8f0f365270f272638ccdf5401837, 1),
+    ("Layers", 0x1504bd7307324afbef8a42f0feec3a79, 119),
+    ("Def", 0xec24b3a6f4f1d6b7f7f3b87b0a3479f6, 121),
+    ("Engage", 0xbccb584635d2083c835106bd46478cdf, 119),
+    ("Dying", 0xb7bcfad6fdcebd51ff1ddfb8841823d1, 2),
+    ("Loadout", 0x7807ce2d325ea8b92052a8ac213e3ad1, 119),
+    ("Blow", 0x7bba39ade969b3ab1b5bcebc316322a6, 2),
+    ("Armor", 0xf20326468b655ca6892c02169e08f715, 121),
+    ("Body", 0x6775d45efa166d890799846af30865f5, 121),
+    ("ShotMotion", 0x807e2436e15a19e2e135b558a245775e, 15),
+    ("Visibility", 0x09792899b8bc51cdde74fe97ee83738a, 1),
+    ("Match", 0x505c283c3898276c03414add34b9d450, 1),
+    ("(hierarchy)", 0x45709638ced86d13c4027f5e82ddaa5a, 6),
+    ("(events)", 0xecc4c542ac7d6efb56cf3c6caa9c7f08, 2),
+    ("(host catalog_spawn)", 0xb9b04b61013c247a7b6047190712a832, 5),
+    ("(host ground)", 0x7ee49a5309ee57873dcb22faa53d5c7a, 6),
+    ("(host nav)", 0xbd3ce04c7967c4977686569932b7bd2a, 8),
 ];
 
 /// One line for each part of `parts` that differs from `pinned`, by
@@ -5226,13 +5235,31 @@ fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
     Ok(())
 }
 
+/// The effects that scripts hold on (`Fx` rows with `FX_HELD`), by entity:
+/// each one's name, its owner and the tick it started at.
+fn held(rt: &Runtime, world: &World, fx: &FxTap) -> Result<BTreeMap<u64, (String, u64, u64)>> {
+    let u64_at = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+    let u32_at = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    Ok((rt.rows(world, "Fx")?.into_iter())
+        .filter(|(_, b)| u32_at(b, 64) & 32 != 0)
+        .map(|(e, b)| {
+            let name = fx.names[u32_at(&b, 56) as usize].clone();
+            (e, (name, u64_at(&b, 40), u64_at(&b, 0)))
+        })
+        .collect())
+}
+
 /// In a battle at close quarters the machines that are hurt spark, smoke or
-/// burn now and then, and the beasts do not; and a building that is destroyed
+/// burn now and then, and the beasts do not; the smoke and the fire go out in a
+/// while, or as the machine dies, and a wreck's as it breaks; and a building that is destroyed
 /// goes in a chain of blasts, still there but dying, before its wreck stands in
 /// its place.
 #[test]
 fn the_hurt_and_the_dying_show_it() -> Result<()> {
     let _turn = turn();
+    let lives = |rt: &Runtime, world: &World, e: u64| -> Result<bool> {
+        Ok(rt.rows(world, "NavAgent")?.iter().any(|r| r.0 == e))
+    };
     let run = |workers: usize| -> Result<(BTreeMap<String, usize>, u128)> {
         let game = Game::new()?;
         let fx = FxTap::new(&game.vfs)?;
@@ -5253,8 +5280,13 @@ fn the_hurt_and_the_dying_show_it() -> Result<()> {
             let y = 400.0f32 + (i % 40 / 4) as f32 * 14.0;
             rt.poke(&mut world, id, "Position", "x", x.to_bits())?;
             rt.poke(&mut world, id, "Position", "y", y.to_bits())?;
-            // The beasts lose, so that hurt machines live on.
-            rt.poke(&mut world, id, "Health", "hp", if teams[&id] == 1 { 20 } else { 70 })?;
+            // Every second machine lives on, hurt, and the others soon die.
+            let hp = match (teams[&id], i % 2) {
+                (1, _) => 130,
+                (_, 0) => 75,
+                _ => 30,
+            };
+            rt.poke(&mut world, id, "Health", "hp", hp)?;
         }
         // Allyteam 1's building, nearly gone, in reach of 0's units.
         let factories = rt.rows(&world, "Factory")?;
@@ -5263,6 +5295,8 @@ fn the_hurt_and_the_dying_show_it() -> Result<()> {
         rt.poke(&mut world, den, "Position", "y", 350f32.to_bits())?;
         rt.poke(&mut world, den, "Health", "hp", 30)?;
         let mut shown: BTreeMap<String, usize> = BTreeMap::new();
+        let mut on: BTreeMap<u64, (String, u64, u64)> = BTreeMap::new();
+        let mut dead = BTreeSet::new();
         let (mut dying, mut gone) = (None, None);
         for _ in 0..900 {
             rt.tick(&mut world, workers)?;
@@ -5275,7 +5309,40 @@ fn the_hurt_and_the_dying_show_it() -> Result<()> {
                     *shown.entry("over the den".into()).or_default() += 1;
                 }
             }
-            if dying.is_none() && rt.rows(&world, "Dying")?.iter().any(|r| r.0 == den) {
+            let deaths: BTreeSet<u64> = rt.rows(&world, "Dying")?.into_iter().map(|r| r.0).collect();
+            let wrecks: BTreeMap<u64, Vec<u8>> = rt.rows(&world, "Wreck")?.into_iter().collect();
+            let now = held(&rt, &world, &fx)?;
+            for (e, (name, owner, _)) in &now {
+                if on.contains_key(e) {
+                    // (A unit is told it dies a tick before its script is.)
+                    ensure!(
+                        !name.starts_with("damage_") || !dead.contains(owner),
+                        "{name} on the dead {owner:#x}"
+                    );
+                    ensure!(name != "wreck_fire" || wrecks.contains_key(owner), "a fire on no wreck");
+                    continue;
+                }
+                if name.starts_with("damage_") {
+                    ensure!(teams.get(owner) == Some(&0), "a beast shows {name}");
+                }
+                *shown.entry(name.clone()).or_default() += 1;
+            }
+            for (e, (name, owner, start)) in &on {
+                if !now.contains_key(e) && name.starts_with("damage_") {
+                    let died = deaths.contains(owner) || !lives(&rt, &world, *owner)?;
+                    let lasted = world.tick - start;
+                    ensure!(
+                        died || (120..=275).contains(&lasted),
+                        "{name} went out after {lasted} ticks"
+                    );
+                    *shown
+                        .entry(if died { "out as it died" } else { "out by itself" }.into())
+                        .or_default() += 1;
+                }
+            }
+            on = now;
+            dead = deaths;
+            if dying.is_none() && dead.contains(&den) {
                 dying = Some(world.tick);
             }
             if gone.is_none() && !rt.rows(&world, "Factory")?.iter().any(|r| r.0 == den) {
@@ -5297,7 +5364,15 @@ fn the_hurt_and_the_dying_show_it() -> Result<()> {
     let one = run(1)?;
     ensure!(one.0.get("over the den").is_some_and(|&n| n >= 3), "{:?}", one.0);
     ensure!(
-        one.0.contains_key("damage_sparks") && one.0.contains_key("damage_smoke"),
+        [
+            "damage_sparks",
+            "damage_fire",
+            "out as it died",
+            "out by itself",
+            "wreck_fire"
+        ]
+        .iter()
+        .all(|&k| one.0.contains_key(k)),
         "{:?}",
         one.0
     );

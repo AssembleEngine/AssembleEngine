@@ -134,6 +134,15 @@ pub const FX_LINE: u32 = 8;
 /// With [`FX_LINE`]: the shot met nothing, so its far end is only a point in
 /// the air, and seeing that shows no line.
 pub const FX_MISSED: u32 = 16;
+/// A script holds it ([`FxSlots`]): it runs until its record leaves the
+/// channel, not for a time of its own.
+pub const FX_HELD: u32 = 32;
+/// With [`FX_ATTACHED`]: a fire on a joint of its unit. The flags' bits from
+/// [`FX_BONE_SHIFT`] up are the bone and `dir` is where from it, metres in the
+/// unit's axes as the bone is at rest: the client keeps it on the joint as the
+/// unit moves.
+pub const FX_JOINT: u32 = 64;
+pub const FX_BONE_SHIFT: u32 = 16;
 
 /// An effect as the sim and the client module pass it on the
 /// [`FX_CHANNEL`]: sent in the tick for an effect of no lifetime, or made
@@ -186,7 +195,7 @@ impl FxRecord {
             from: 0,
             to: 0,
             local: [0.0; 3],
-            flags: (self.flags & !(FX_ATTACHED | FX_LINE | FX_MISSED)) | FX_RADAR,
+            flags: (self.flags & !(FX_ATTACHED | FX_LINE | FX_MISSED | FX_JOINT) & ((1 << FX_BONE_SHIFT) - 1)) | FX_RADAR,
             ..*self
         }
     }
@@ -314,9 +323,26 @@ pub struct Fx {
     pub to: Entity,
     pub effect: u32,
     pub seed: u32,
-    /// [`FX_ATTACHED`] (or 0), and its `local`, as [`FxRecord`]'s.
+    /// [`FX_ATTACHED`] and [`FX_HELD`] (or 0), and its `local`, as
+    /// [`FxRecord`]'s.
     pub flags: u32,
     pub local: [f32; 3],
+    /// With [`FX_HELD`]: which of `from`'s [`FxSlots`] holds it, and that
+    /// slot's count then.
+    pub slot: u32,
+    pub count: u32,
+}
+
+/// The most effects one script holds at once.
+pub const FX_SLOTS: usize = 4;
+
+/// The effects an entity's script holds: a slot's count is odd while it holds
+/// one, and goes up as it starts and as it stops. Its [`Fx`] ends once its
+/// slot's count is another, or this is gone.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
+pub struct FxSlots {
+    pub counts: [u16; FX_SLOTS],
 }
 
 /// A beam that is on: whose, and what it does where it meets something, as
