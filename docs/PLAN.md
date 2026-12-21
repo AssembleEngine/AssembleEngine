@@ -9042,8 +9042,8 @@ driver 620.85.2), release, `AE_BENCH_MACHINE=rtx3060ti`, the machine otherwise i
 - **Visibility buffer** (`R32G32_UINT`, a transient image; `visibility.glsl`), written from the
   provoking vertex through a flat varying (no geometry shader, so no `gl_PrimitiveID`). 64 bits
   (branch `feat/vis-layout`): x holds the kind (bit 31: 0 terrain, 1 model), a spare bit, the
-  normal's first octahedral coordinate (10 bits) and the object (20 bits); y three spare bits,
-  the wireframe bit, the normal's second coordinate (10 bits) and the triangle (18 bits). The
+  normal's first octahedral coordinate (10 bits) and the object (20 bits); y the
+  triangle (21 bits), the normal's second coordinate (10 bits) and the wireframe bit. The
   prepass clears it to all ones, the sky; a surface's spare bit in x is 0, so none reads as the
   sky.
   - terrain: the object and the triangle hold the CBT leaf (20 bits, and the rest of its up to
@@ -15952,8 +15952,17 @@ the digest is the same.
 
 Where it comes from, commit by commit (`close` and `overview`):
 
-- **The terrain pass, +0.39 ms in every scene**, also where no prop is in view and with master's map. 0.12 is from the twelve ground materials (`c1895dc8`; eight before). 0.27 is from `9fa4a424`,
-  which gave way to wrecks: **the cause is not found**. Its one change to what that pass reads is the visibility texel (21 bits for the triangle instead of 18, so the normal's bits moved).
+- **The terrain pass, +0.39 ms in every scene**, also where no prop is in view and with master's map. 0.12 is from the twelve ground materials (`c1895dc8`; eight before). 0.27 was from `9fa4a424`,
+  **and is gone**: to give the triangle 21 bits it had put the visibility texel's wireframe flag in y's top bit, and with the test of that bit NVIDIA's compiler makes slower code of the whole pass. Swapping that one shader file between the
+  builds before and after moved the cost with it (3.16 and 3.43 ms, both ways); leaving out the test, or moving the flag, gave it back. The flag is y's lowest bit now and the triangle its top 21 (`visibility.glsl`).
+- With that and `f6984c69`'s terrain shader (two rounds in turn, within 0.3%):
+
+  | Scene | before | after | terrain pass | over master |
+  |---|---|---|---|---|
+  | `overview` | 7.06 | 6.71 | 3.45 → 3.10 | +16% (was +23%) |
+  | `battle-mech` | 8.71 | 8.37 | 3.10 → 2.77 | +10% (was +15%) |
+  | `close` | 4.94 | 4.66 | 3.40 → 3.11 | +2% (was +9%) |
+
 - The materials' shares are picked without a varying index since `f6984c69`: 3.43 to 3.40 ms, no more. Eight materials instead of twelve would give 3.33. The debug view's layer colours cost nothing.
 - **The props and decor themselves**: the depth prepass +0.27 ms with `5fee9f22` and +0.12 with the cliff pieces (`overview`), the shadow pages about +0.12.
 - **The shadow levels' longer hand-over** (`e66d3fdb`): the sun mask +0.17 ms (`overview`). It is what stopped the shadows' popping.
@@ -15971,7 +15980,7 @@ only: `ae_nav`, `ae_services`, `ae-headless`, the client module's and the 86 sce
 
 - `ae-headless --script bot` plays only with `--record` or `--connect`: a plain run takes it and does nothing, so nobody fights. The runs above used a build that does.
 - Not measured: the frames at 10,000 a side with fires, the start of a match, the Spark's sim.
-- Open: the 0.27 ms of `9fa4a424`.
+- The visibility texel's new layout: the 86 scene GPU tests pass on x86; not run on ARM.
 
 ### Starting units stand where they can (2026-12-20)
 
