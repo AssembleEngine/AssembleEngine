@@ -15599,7 +15599,7 @@ file: units walk through everything. Captures at 1280x720 to 2560x1440 show no v
   `a_leafs_normal_holds_from_both_sides` the leaves.
 - TODO: a scene without units (`--units 0`, and the benchmarks' terrain scenes) draws no rocks, as the units' renderer
   draws them.
-- Open: the decor's bushes reach 3 m in radius and its stones 1.5 m, and units will walk through them.
+- The decor's bushes reach 3 m in radius and its stones 1.5 m, and units walk through them: as they should (the user, 2026-12-22: "small props are fine to walk over").
 - The plants' levels against the full one, at 1280x720 (4x4 blocks of pixels whose mean changes by more than 16 of 255, of 57,600): the
   pond's shore 3, 35, 120 and 338 at 60, 120, 240 and 480 m; a dead grove 7 to 62; the mesas' feet 21 to 137.
 - The frame's cost, with 112,852 rows culled each frame: § What the props branch costs. The committed GPU baseline is of the Mesas without rocks.
@@ -15733,7 +15733,8 @@ enough objects we want wrecks of wrecks").
   - Healths as planned: 40 (leela, alien), 55 (stan, demon), 65 (george, frog), 130 (mike, orc). New: 800 and 1,000 for the factories' ruins.
   - **A body does not lie where the unit stood**: the `Death` clips throw it 1.1 to 2.1 radii off, the mechs ahead and the monsters behind. The wreck's `Position` is where it lies (`at`); the
     dying unit is in the way where it stood until then.
-  - Buildings have no script: `demolish` takes those at 0 health off the map and leaves their ruin. It is in nobody's way, as units walk through a living factory too.
+  - Buildings have no script: `demolish` takes those at 0 health off the map and leaves their ruin. It is in nobody's way (a living factory is since 2026-12-22:
+    § Factories let their units out).
 - **Rocks.** A kind may have `"broken": {"above": 3.5, "health": 0.4, "height": 0.9}`: one drawn at least that wide is in chunks first, which stand in the way and stop shots with that share of its
   health and height (`Felled::degree` 1), then rubble (2). The boulders from 3.5 m, the outcrops from 4 m, every cliff piece. Smaller ones, slabs, trees and logs are gone at once, as
   before, but now leave rubble or the trunk.
@@ -15931,6 +15932,32 @@ What a hurt monster (alien, demon, orc, frog) shows, from the second part of its
 - Open: a wound can spill onto an arm close to it; purple aliens show it least; a monster that aims far to its side turns its chest up to 180° in one joint, which
   pinches its waist (older than this); drops do not mark where they land, the stains come by themselves.
 
+### Factories let their units out (2026-12-22)
+
+The user (2026-12-22): "factories need to be exit only", with units made inside that walk out (rather than a solid factory with a door at its edge).
+
+- **One-way obstacles** (`ae_nav`, for any game): an `Obstacle` with `lets_out` 1 is solid as any other. A unit added inside one (deepest in, if several) gets a
+  `collision::Pass` on its `Body`: the obstacle's id and an exit point, straight out from the axis through where it was added, half a cell past the edge. The
+  obstacle push, avoidance and crushing (`Obstacles::solid_near` and `crushed` take the id to leave out) let it be; its routes start from the exit point
+  (`Unit::nav_pos`), so a unit whose nav cell is not its own walks there first, as one pushed off the grid does. The pass goes after the physics step in which the
+  body is clear of the obstacle, or the obstacle is gone. It is saved with the body and, only when a unit has one, hashed.
+- A pass is given only when a unit is added, never to a unit that comes in: a crowd pressed against the obstacle cannot get one.
+- An obstacle that does not let out still pushes a unit added inside it out (`a_unit_in_a_rock_is_put_beside_it`).
+- **Skirmish**: the factory def has an `Obstacle` (radius 20, as its body; strength 1,000,000; `lets_out` 1), so units go round factories. `produce` makes each unit
+  inside, halfway to the edge on the side of its allyteam's rally point (220 m toward the enemy); its first order takes it there. Before, units walked through
+  factories and came into the world 12 m past a corner. Every weapon reaches 160 m or more, so a factory can still be shot from beside it.
+- The ruins (`station`, `altar`) stay out of units' way: a unit that was in the factory when it fell would be pushed out of a solid ruin.
+- **Tests**: `units_made_in_a_building_walk_out_and_stay_out` (both classes, one at the middle and one whose way out is on the far side; no step longer than a run;
+  a save halfway out restores the same) and `nobody_gets_into_a_building` (36 units sent to its middle and 8 through it) in `ae_nav --test obstacles`;
+  `a_factory_lets_its_units_out_and_none_in` (`ae_services --test skirmish`: bots, tick 3,600; 56 units made, all out within 10 s, none in again).
+- **What it changed**: the golden match is another battle, won by allyteam 0 at tick 17,712 (allyteam 1 at 28,878 before) with 427 killed (783): the bots send
+  their units at the enemy's base, whose middle is now closed, and shots blocked by the ground went from 122 to 1,379. Re-pinned, with one part fewer (no custom
+  bones at its end); the archive's run too. A battle among rocks (`a_battle_wears_the_props_down`) wears or fells 2 rocks where it did 4, which was its bound:
+  now 2. The radar fight of `skirmish_stream` saw no lasting radar record come into sight in 3,000 ticks; it runs 4,000 (22 do).
+- Checked: the workspace's tests (798, x86), clippy and the guests', `check-math`, the module's 137 host tests; on the DGX Spark (ARM) `ae_nav`'s,
+  `ae_services`' and `ae-headless`' (191), so the pinned matches agree. Not run: the GPU tests (no module or renderer change).
+- Open: units of the bots' attacks crowd the open cells nearest the enemy factory's middle.
+
 ### What the props branch costs (2026-12-21)
 
 Master (`cd0f192a`) against the branch (`da935261`), and the branch after `f6984c69`. Both machines were idle but for a desktop.
@@ -16068,7 +16095,7 @@ either ordinary or not to be moved at all; both are gone.
 - Not measured: `settle`'s rays, and the index of all cover made anew in each tick a rock sinks.
 - Open: a rock that sinks is harder to hit: a 1.6 m boulder outlived the shells that felled it when it held its ground.
 
-Later: reclaiming, restoring, buildings as `Obstacle` rows (units walk through factories today).
+Later: reclaiming, restoring.
 
 ## TODO (open, not a priority now)
 

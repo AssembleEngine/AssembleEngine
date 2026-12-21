@@ -506,7 +506,9 @@ What stands in units' way is rows too: `host(nav_obstacles)` gives the service e
 `Obstacle` (a capsule on the ground and a strength), when one came, went or changed (`ae_nav::obstacles`). One whose strength
 is under the unit's class's `crush` gives way, and nav emits `Crushed` for it; any other is solid: collision pushes
 bodies out of it, avoidance takes the nearest five as constraints the other units' give way to, and routes keep out of the cells where the class does
-not fit (the passability grid, with the repair that also lands terrain edits).
+not fit (the passability grid, with the repair that also lands terrain edits). One that **lets out** (`lets_out`, Skirmish's factories) is solid as
+any other, but a unit added inside it gets a pass (`ae_nav::collision::Pass`): the push, avoidance and crushing leave that obstacle out for it and its
+routes start outside, until it is clear of it.
 
 After `nav`, the plugin's `ground_units` and `ground_fixed` give every body its `Ground`: the
 height and normal of what it stands on, sampled on the store's current version as the client
