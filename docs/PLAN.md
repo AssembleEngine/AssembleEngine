@@ -15844,7 +15844,7 @@ and went, and the client made up its fire and blast on its own.
   `props.json`: the trees and the log) that a blast or a beam felled, and half of what a shot did, burns for 1 to 3 fires along where it fell.
 - **Damaged machines** (the user's wish; `games/skirmish/src/damage.rs`, a second part of the unit's script): from 70% of the health down sparks fly
   off it, from 50% it also smokes, from 30% it burns (where and how: § Scripts hold effects). One hit in three starts it, or it starts by itself after 1.5 to 5 s, with a chance of nothing.
-  Smoke and fire last 4 to 9 s and go out, or stop as it dies. An unhurt machine's part only waits. Beasts show nothing.
+  Smoke and fire last 4 to 9 s and go out, or stop as it dies. An unhurt machine's part only waits. Beasts bleed: § Beasts bleed.
 - A capture at a tick (`--ticks`) misses effects sent before it: `--capture-seconds` plays on and shows them.
 - Checked: `the_hurt_and_the_dying_show_it` (the same on 1 and 4 workers), five tests of deaths, wrecks and props, the guests' clippy, captures with
   no validation message. No test covers wood burning. Not measured: the cost.
@@ -15889,6 +15889,33 @@ A script starts an effect and stops it: `let fire = effect::hold(u, effect, at, 
   times come from those. With the old entities in their place the match ends at 30,459 too, and only `Fx`, `FxSlots`, `Script` and the events' part differ.
 - The render plans gain one pass, `fires place`, with its buffer.
 - Not measured: the cost, of many fires on the GPU, of many smoking machines on the particles (65,536 at most) and of the longer channel buffer.
+
+### Beasts bleed (2026-12-21)
+
+What a hurt monster (alien, demon, orc, frog) shows, from the second part of its script (`games/skirmish/src/damage.rs`, `wounded`).
+
+- **Wounds**: at 50, 30 and 15% of its health one more opens (`wound_open`, the last `wound_dire`), held until it dies, at one of five spots of the beasts' own.
+  A wound is the `fire` layer's `"look": "flesh"`: torn hide and wet flesh of its `tint`, with blood that runs down the hide.
+- **A hit**: one in two (`SPLASHES`) throws blood (`wound_spurt`): ragged sheets that tear apart and a fine spray.
+- **Between hits** a few thin drops fall from each wound, 2.5 a second (4.5 from the last), at uneven times (`"uneven"`), and it leaves a trail of stains.
+- **Wet particles** (`"shape"` of a kind: `streak`, drawn out along its way on the screen, or `splash`) have a shape made in the shader
+  (`client/skirmish/shaders/wet.glsl`). Light from close by is held down on them, as a blast turned dark blood bright pink.
+- **Stains** (a `stain` layer: `radius`, `color`, `life`) are decals of a new blend, their shape from the same noise: they spread as they land, shine, and dry over 25 s. They
+  use no texture. At most 384 lie at once (`MOST_STAINS`; the oldest go first), so that they do not push out the explosions' scars, and where two lie already a third adds nothing.
+- **Transparency**: the wounds go through the effects' lists as the fires do, the particles are sorted against those lists, and the stains are part of the ground's colour.
+- **How it got there**: the user chose flesh and blood over a glowing ichor and hide that turns to ash. A steady drip looked like a hose, then like teardrops hung in the
+  air. In the games looked at (screenshots of Total War: Warhammer; write-ups of others) nothing drips: blood is a burst at the hit, patches on the body and stains on the ground.
+  Of three versions of that (nothing between hits, wounds that pump, thin drops) the user chose the last.
+- **Fixed with it**: an effect's offset was applied in its bone's own axes, which on the monsters' rigs (centimetres, z up) put it metres off (`fires_place.comp`,
+  `restTurn`). A held emitter of fewer than 2 a second never made anything. Fires that give no light no longer take a place among the 128 that do.
+- Tests: `the_hurt_and_the_dying_show_it` (only beasts bleed, their wounds stay open while they live), `a_wound_drips_and_stains_the_ground` (the client module).
+- Re-pinned: `68a2b6c2…` (the golden bot match: the same winner, at tick 31,484 instead of 29,832) and `66e5184e…` (the archives' run). The bleeding adds entities and draws
+  on the scripts' random numbers, and the three effects move the numbers of those after them in `effects.json`. Without the bleeding and with the effects as they were, both are the old ones.
+- `effects_on_radar_only_reach_the_buffer_as_radar_records` fights with 250 units a side, not 200: in the new fight of 200 no explosion known by radar came into sight, which it wants to
+  see once. Its checks of each tick held.
+- Not measured: the cost of many stains on the ground's shading, and of the blood on the particles.
+- Open: a wound can spill onto an arm close to it; purple aliens show it least; a monster that aims far to its side turns its chest up to 180° in one joint, which
+  pinches its waist (older than this); drops do not mark where they land, the stains come by themselves.
 
 ### Starting units stand where they can (2026-12-20)
 
