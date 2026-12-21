@@ -735,13 +735,15 @@ pub fn read() -> (Vec<Row<'static>>, Vec<BoneRow<'static>>) {
 
     let (position, position_prev) = ids::<Position>();
     let (orientation, orientation_prev) = ids::<Orientation>();
-    let mut rows = Vec::new();
+    let chunks = Query::new(&[position, position_prev, Team::ID]).chunks();
+    // Sized once: pushed one by one, the rows were copied at each growth.
+    let mut rows = Vec::with_capacity(chunks.iter().map(|c| c.entities().len()).sum());
     // Each chunk's first row in `rows`, by the address of its entity ids.
     // A chunk is one page of one archetype, and its ids are the same
     // column whichever query finds it, so each optional component's chunks
     // find their rows by it (no per-row search).
-    let mut firsts: Vec<(usize, usize)> = Vec::new();
-    for chunk in Query::new(&[position, position_prev, Team::ID]).chunks() {
+    let mut firsts: Vec<(usize, usize)> = Vec::with_capacity(chunks.len());
+    for chunk in chunks {
         firsts.push((chunk.entities().as_ptr() as usize, rows.len()));
         // SAFETY: the columns hold these components (the sim's layouts).
         let (pos, prev, team) = unsafe {

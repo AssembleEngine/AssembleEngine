@@ -223,6 +223,73 @@ struct Ray {
     impact: End,
 }
 
+/// Sorted cells, (row, column), and where they lie close enough together
+/// ([`Cells::TABLE_PER_CELL`] a cell at most) a table of where each one's run
+/// starts: a lookup is two reads. Else a row's run is found by binary search,
+/// so time and memory follow the number of cells and not how far apart they
+/// lie.
+struct Cells {
+    keys: Vec<(i32, i32)>,
+    first: (i32, i32),
+    last: (i32, i32),
+    /// The table's first column and its columns (0: no table).
+    column: i32,
+    columns: usize,
+    start: Vec<u32>,
+}
+
+impl Cells {
+    const TABLE_PER_CELL: i64 = 8;
+    const TABLE_MIN: i64 = 1 << 12;
+
+    /// `keys` ascending, at least one.
+    fn new(keys: Vec<(i32, i32)>) -> Self {
+        let (first, last) = (keys[0], keys[keys.len() - 1]);
+        let (lo, hi) = (keys.iter()).fold((i32::MAX, i32::MIN), |(lo, hi), k| (lo.min(k.1), hi.max(k.1)));
+        let (rows, columns) = (last.0 as i64 - first.0 as i64 + 1, hi as i64 - lo as i64 + 1);
+        let most = (keys.len() as i64 * Self::TABLE_PER_CELL).max(Self::TABLE_MIN);
+        let mut cells = Self {
+            first,
+            last,
+            column: lo,
+            columns: 0,
+            start: Vec::new(),
+            keys,
+        };
+        if rows.saturating_mul(columns) <= most {
+            cells.columns = columns as usize;
+            cells.start = vec![0; rows as usize * cells.columns + 1];
+            for i in 0..cells.keys.len() {
+                let at = cells.of(cells.keys[i]);
+                cells.start[at + 1] += 1;
+            }
+            for i in 1..cells.start.len() {
+                cells.start[i] += cells.start[i - 1];
+            }
+        }
+        cells
+    }
+
+    fn of(&self, (z, x): (i32, i32)) -> usize {
+        (z - self.first.0) as usize * self.columns + (x - self.column) as usize
+    }
+
+    /// The places of the keys in row `z` (within the keys' rows), columns
+    /// `x0..=x1`.
+    fn row(&self, z: i32, x0: i32, x1: i32) -> std::ops::Range<usize> {
+        if self.columns == 0 {
+            let lo = self.keys.partition_point(|&k| k < (z, x0));
+            let hi = self.keys.partition_point(|&k| k <= (z, x1));
+            return lo..hi.max(lo);
+        }
+        let (x0, x1) = (x0.max(self.column), x1.min(self.column + self.columns as i32 - 1));
+        if x0 > x1 {
+            return 0..0;
+        }
+        self.start[self.of((z, x0))] as usize..self.start[self.of((z, x1)) + 1] as usize
+    }
+}
+
 /// The beams that are on, and those that went off a moment ago.
 #[derive(Default)]
 pub struct Rays {
@@ -341,21 +408,28 @@ impl Rays {
         let Some(now) = self.now else { return };
         const CELL: f32 = 32.0;
         let cell = |p: Vec2| ((p.x / CELL).floor() as i32, (p.y / CELL).floor() as i32);
-        let mut ends: BTreeMap<(i32, i32), Vec<(Vec2, &mut End)>> = BTreeMap::new();
-        for r in self.rays.values_mut().filter(|r| r.off.is_none()) {
-            let at = Vec2::new(r.to.x, r.to.z);
-            ends.entry(cell(at)).or_default().push((at, &mut r.impact));
-        }
+        // The ends by cell, (row, column): a row's cells are one run.
+        let mut ends: Vec<((i32, i32), Vec2, &mut End)> = (self.rays.values_mut())
+            .filter(|r| r.off.is_none())
+            .map(|r| {
+                let at = Vec2::new(r.to.x, r.to.z);
+                let (x, z) = cell(at);
+                ((z, x), at, &mut r.impact)
+            })
+            .collect();
         if ends.is_empty() {
             return;
         }
+        ends.sort_unstable_by_key(|e| e.0);
+        let cells = Cells::new(ends.iter().map(|e| e.0).collect());
         let f = |attr: usize, row: usize| f32::from_bits(feed.columns[attr][row]);
+        // Row by row: where several stand at an end, the last is what it met.
         for row in 0..feed.len() {
             let middle = Vec2::new(f(ATTR_X, row), f(ATTR_Y, row));
             let reach = 1.15 * f(ATTR_RADIUS, row) + 0.7;
             let (lo, hi) = (cell(middle - reach), cell(middle + reach));
-            for (x, z) in (lo.0..=hi.0).flat_map(|x| (lo.1..=hi.1).map(move |z| (x, z))) {
-                for (at, end) in ends.get_mut(&(x, z)).into_iter().flatten() {
+            for z in lo.1.max(cells.first.0)..=hi.1.min(cells.last.0) {
+                for (_, at, end) in &mut ends[cells.row(z, lo.0, hi.0)] {
                     if at.distance_squared(middle) < reach * reach {
                         end.stands(now, middle);
                     }
@@ -623,6 +697,33 @@ pub fn show(n: u32, focus: Vec3, now: f32, converge: bool) -> Vec<(u64, [f32; 3]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cells_find_the_keys_of_a_row_by_table_or_by_search() {
+        let mut seed = 7u32;
+        let mut next = |n: i32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as i32 % n - n / 2
+        };
+        // Close together (a table) and far apart (a search).
+        for spread in [40, 1 << 20] {
+            let mut keys: Vec<(i32, i32)> = (0..300).map(|_| (next(spread), next(spread))).collect();
+            keys.sort_unstable();
+            let cells = Cells::new(keys.clone());
+            assert_eq!(cells.columns > 0, spread == 40);
+            for _ in 0..2000 {
+                let (z, x0) = (next(spread).clamp(cells.first.0, cells.last.0), next(spread));
+                let x1 = x0 + next(8).abs();
+                let found: Vec<_> = keys[cells.row(z, x0, x1)].to_vec();
+                let all: Vec<_> = keys
+                    .iter()
+                    .copied()
+                    .filter(|&(kz, kx)| kz == z && (x0..=x1).contains(&kx))
+                    .collect();
+                assert_eq!(found, all, "row {z}, columns {x0}..={x1}");
+            }
+        }
+    }
 
     const LIFE: Life = Life {
         ignite: 0.04,
