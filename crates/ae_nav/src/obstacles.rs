@@ -15,6 +15,11 @@
 //!
 //! The first two read the obstacles as they are now, the third as they were
 //! when the last repair of the routes started (`Terrain::obstacles`).
+//!
+//! One that **lets out** ([`Shape::lets_out`]: a building units are made in)
+//! is solid as any other, but a unit added inside it has a pass
+//! ([`crate::collision::Pass`]): the first two layers leave that one obstacle
+//! out for it, and its routes start outside, until the unit is clear of it.
 use crate::math::{WorldGeometry, WorldPos};
 use std::ops::{Add, Sub};
 use std::sync::{Arc, OnceLock};
@@ -38,6 +43,8 @@ pub struct Shape {
     pub dir: WorldPos,
     pub half: f32,
     pub radius: f32,
+    /// A unit added inside it may walk out (the module doc).
+    pub lets_out: bool,
 }
 
 #[inline]
@@ -326,6 +333,10 @@ impl Obstacles {
                 h.f32_bits(v);
             }
             h.u32(hp);
+            // (Only then: the digests of obstacles that do not stay as they were.)
+            if s.lets_out {
+                h.u32(1);
+            }
         }
         h.finish()
     }
@@ -386,29 +397,63 @@ impl Obstacles {
         self.strength[k] != GONE && self.strength[k] >= crush
     }
 
-    /// Every obstacle solid to `crush` whose box is within `range` of `p`'s.
+    /// Every obstacle solid to `crush` whose box is within `range` of `p`'s,
+    /// but the one with the id `pass` (a unit's [`crate::collision::Pass`]).
     #[inline]
-    pub(crate) fn solid_near(&self, p: WorldPos, range: f32, crush: u32, mut f: impl FnMut(usize, &Shape)) {
+    pub(crate) fn solid_near(
+        &self,
+        p: WorldPos,
+        range: f32,
+        crush: u32,
+        pass: Option<u64>,
+        mut f: impl FnMut(usize, &Shape),
+    ) {
         let at = [p.x - range, p.y - range, p.x + range, p.y + range];
         self.index.each(at, |k, s| {
-            if self.solid(k, crush) {
+            if self.solid(k, crush) && pass != Some(s.id) {
                 f(k, s);
             }
         });
     }
 
+    /// The place of the one with this id, if it is there.
+    pub fn find(&self, id: u64) -> Option<usize> {
+        let k = self.shapes().binary_search_by_key(&id, |s| s.id).ok()?;
+        self.strength(k).map(|_| k)
+    }
+
+    /// Of those that let out and are solid to `crush`, the one a body of
+    /// `radius` at `p` is deepest in (the lowest id of equals), if any.
+    pub(crate) fn letting_out(&self, p: WorldPos, radius: f32, crush: u32) -> Option<&Shape> {
+        let mut best: Option<(f32, usize)> = None;
+        self.solid_near(p, radius, crush, None, |k, s| {
+            let depth = s.radius + radius - s.nearest(p).dist(p);
+            if s.lets_out && depth > 0.0 && best.is_none_or(|(d, _)| depth > d) {
+                best = Some((depth, k));
+            }
+        });
+        best.map(|b| &self.shapes()[b.1])
+    }
+
     /// Whether a body of `radius` at `p` is clear of everything solid to it.
     pub fn clear(&self, p: WorldPos, radius: f32, crush: u32) -> bool {
         let mut clear = true;
-        self.solid_near(p, radius, crush, |_, s| {
+        self.solid_near(p, radius, crush, None, |_, s| {
             clear &= s.nearest(p).dist(p) >= s.radius + radius;
         });
         clear
     }
 
     /// The obstacles that give way to `crush` and that a body of `radius`
-    /// touches on its way from `from` to `to`.
-    pub(crate) fn crushed(&self, from: WorldPos, to: WorldPos, radius: f32, crush: u32, mut f: impl FnMut(usize)) {
+    /// touches on its way from `from` to `to`, but the one with the id `pass`.
+    pub(crate) fn crushed(
+        &self,
+        from: WorldPos,
+        to: WorldPos,
+        radius: f32,
+        (crush, pass): (u32, Option<u64>),
+        mut f: impl FnMut(usize),
+    ) {
         let at = [
             from.x.min(to.x) - radius,
             from.y.min(to.y) - radius,
@@ -416,7 +461,7 @@ impl Obstacles {
             from.y.max(to.y) + radius,
         ];
         self.index.each(at, |k, s| {
-            if self.strength[k] == GONE || self.strength[k] >= crush {
+            if self.strength[k] == GONE || self.strength[k] >= crush || pass == Some(s.id) {
                 return;
             }
             let (a, b) = nearest_points((from, to), s.ends());
@@ -613,6 +658,7 @@ mod tests {
             dir: WorldPos::ZERO,
             half: 0.0,
             radius,
+            lets_out: false,
         }
     }
 
@@ -629,6 +675,7 @@ mod tests {
                     dir: WorldPos::new(ae_math::cos(a), ae_math::sin(a)),
                     half: if long { rng.range(0.5, 14.0) } else { 0.0 },
                     radius: rng.range(0.3, 7.0),
+                    lets_out: false,
                 };
                 (s, rng.range_i32(0, 500) as u32)
             })
@@ -732,7 +779,7 @@ mod tests {
             assert_eq!(o.clear(p, r, crush), want);
             let to = p.add(WorldPos::new(rng.range(-9.0, 9.0), rng.range(-9.0, 9.0)));
             let mut got = Vec::new();
-            o.crushed(p, to, r, crush, |k| got.push(o.shapes()[k].id));
+            o.crushed(p, to, r, (crush, None), |k| got.push(o.shapes()[k].id));
             got.sort_unstable();
             let want: Vec<u64> = all
                 .iter()

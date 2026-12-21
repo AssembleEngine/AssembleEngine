@@ -290,6 +290,10 @@ pub struct MapProp {
 /// pass. `host(nav_obstacles)` reads the rows each tick; collision and
 /// steering go by them at once, the routes after a repair, as for a
 /// [`TerrainEdit`]. A `Dying` unit can be one too.
+///
+/// One that **lets out** (`lets_out` 1: a building units are made in) is solid
+/// as any other, but a unit that comes into the world inside it walks out of
+/// it as if it were not there, until it is clear of it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
 pub struct Obstacle {
@@ -298,6 +302,7 @@ pub struct Obstacle {
     pub dx: f32,
     pub dy: f32,
     pub strength: u32,
+    pub lets_out: u32,
 }
 
 /// An event the nav service emits when a unit goes through an [`Obstacle`]

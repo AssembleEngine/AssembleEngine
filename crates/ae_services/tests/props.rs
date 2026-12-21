@@ -273,6 +273,7 @@ fn obstacles_are_where_the_models_are() -> Result<()> {
                 dir: WorldPos::new(o.dx, o.dy),
                 half: o.half,
                 radius: o.radius,
+                lets_out: o.lets_out != 0,
             };
             // As `loadStill` turns it (`units_common.glsl`).
             let (sin, cos) = (ae_math::sin(p.3.to_radians()), ae_math::cos(p.3.to_radians()));
@@ -319,7 +320,10 @@ fn the_mesas_props_stand_and_leave_a_way() -> Result<()> {
     }
     let kinds: BTreeMap<u64, Prop> = rows(&rt, &world, "Prop")?;
     let health: BTreeMap<u64, [u32; 2]> = rows(&rt, &world, "Health")?;
-    let obstacles: BTreeMap<u64, Obstacle> = rows(&rt, &world, "Obstacle")?;
+    // The props' (the factories are obstacles too).
+    let obstacles: BTreeMap<u64, Obstacle> = (rows(&rt, &world, "Obstacle")?.into_iter())
+        .filter(|(e, _)| kinds.contains_key(e))
+        .collect();
     let places: BTreeMap<u64, Position> = rows(&rt, &world, "Position")?;
     ensure!(kinds.len() == props.props.len(), "{} props", kinds.len());
     ensure!(obstacles.len() == props.props.len(), "{} obstacles", obstacles.len());
@@ -336,6 +340,7 @@ fn the_mesas_props_stand_and_leave_a_way() -> Result<()> {
             dir: WorldPos::new(o.dx, o.dy),
             half: o.half,
             radius: o.radius,
+            lets_out: o.lets_out != 0,
         };
         all.push((shape, o.strength));
     }
@@ -418,7 +423,8 @@ fn a_battle_wears_the_props_down() -> Result<()> {
             // (A dying unit is as strong as its wreck will be.)
             let dying: BTreeMap<u64, Vec<u8>> = rt.rows(&world, "Dying")?.into_iter().collect();
             for (e, o) in rows::<Obstacle>(&rt, &world, "Obstacle")? {
-                if dying.contains_key(&e) {
+                // (A building's strength is its own.)
+                if dying.contains_key(&e) || o.lets_out != 0 {
                     continue;
                 }
                 ensure!(health[&e][0] == o.strength && o.strength > 0, "{e:#x}: {o:?}");
@@ -449,7 +455,8 @@ fn a_battle_wears_the_props_down() -> Result<()> {
             .filter(|(k, _)| !k.contains("tree") && **k != "log")
             .map(|(_, n)| n)
             .sum();
-        ensure!(rocks >= 4, "rocks are worn: {worn:?}, {felled:?}");
+        // (4 before the factories stood in the way, 2 since: the count of one battle.)
+        ensure!(rocks >= 2, "rocks are worn: {worn:?}, {felled:?}");
     }
     ensure!(digests[0] == digests[1], "4 workers and 1: {digests:x?}");
     Ok(())
@@ -606,7 +613,10 @@ fn units_fell_what_they_can_and_go_round_the_rest() -> Result<()> {
                 .filter(|f| f.1.degree[0] == 2)
                 .map(|(&e, &f)| (e, f))
                 .collect();
-            let obstacles: BTreeMap<u64, Obstacle> = rows(&rt, &world, "Obstacle")?;
+            let kinds: BTreeMap<u64, Prop> = rows(&rt, &world, "Prop")?;
+            let obstacles: BTreeMap<u64, Obstacle> = (rows(&rt, &world, "Obstacle")?.into_iter())
+                .filter(|(e, _)| kinds.contains_key(e))
+                .collect();
             ensure!(
                 gone.len() + obstacles.len() == props.props.len(),
                 "a prop is one or the other"
@@ -622,6 +632,7 @@ fn units_fell_what_they_can_and_go_round_the_rest() -> Result<()> {
                     dir: WorldPos::new(o.dx, o.dy),
                     half: o.half,
                     radius: o.radius,
+                    lets_out: o.lets_out != 0,
                 };
                 (shape, o.strength)
             });

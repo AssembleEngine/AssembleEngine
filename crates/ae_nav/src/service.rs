@@ -25,7 +25,7 @@
 //! 7. new navigation jobs are submitted under a fixed per-tick quota, due at
 //!    the next tick boundary.
 use crate::avoidance::{compute_velocities_around, Agent, AvoidanceConfig};
-use crate::collision::{Body, Collider, CollisionConfig, CollisionStats, ContactView};
+use crate::collision::{Body, Collider, CollisionConfig, CollisionStats, ContactView, Pass};
 use crate::math::{CellPos, Rect, SectorPos, WorldPos, TICK_HZ, TICK_SECONDS};
 use crate::nav::crowd::{CrowdMap, Traffic, CROWD_AWARE_MIN_UNITS, UPDATE_TICKS as CROWD_UPDATE_TICKS};
 use crate::obstacles::{Obstacles, Solids};
@@ -324,6 +324,14 @@ pub struct Unit {
     /// Times the give-up timer expired while the goal was still reachable
     /// (see `update_unit_progress`).
     stuck_retries: u8,
+}
+
+impl Unit {
+    /// Where its routes start: its place, or while it walks out of an
+    /// obstacle ([`Pass`]), outside it.
+    pub fn nav_pos(&self) -> WorldPos {
+        self.body.pass.map_or(self.body.pos, |p| p.exit)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1074,11 +1082,45 @@ impl NavService {
         self.next_unit_id += 1;
         let mut u = Self::new_unit(id, spec.pos, spec.radius, spec.max_speed, spec.profile_id);
         u.entity = entity;
+        u.body.pass = self.pass_at(spec.pos, spec.radius, spec.profile_id);
         self.index_of.push(self.units.len() as u32);
         self.entity_index.insert(entity, id);
         self.units.push(u);
         self.physics_rest = None;
         id
+    }
+
+    /// The pass of a body of `radius` and class `profile_id` added at `p`: of
+    /// the obstacle that lets out it is deepest in, if any
+    /// ([`crate::obstacles`]).
+    fn pass_at(&self, p: WorldPos, radius: f32, profile_id: u8) -> Option<Pass> {
+        let crush = self.profiles[profile_id as usize].crush;
+        let s = self.obstacles.as_deref()?.letting_out(p, radius, crush)?;
+        let axis = s.nearest(p);
+        let d = p.dist(axis);
+        let out = if d > 1e-6 {
+            p.sub(axis).scaled(1.0 / d)
+        } else if s.half > 0.0 {
+            WorldPos::new(-s.dir.y, s.dir.x)
+        } else {
+            WorldPos::new(1.0, 0.0)
+        };
+        let exit = axis.add(out.scaled(s.radius + radius + 0.5 * self.cfg.cell_size));
+        Some(Pass { obstacle: s.id, exit })
+    }
+
+    /// Each pass goes once its body is clear of the obstacle, or the obstacle
+    /// is gone.
+    fn drop_passes(&mut self) {
+        let o = self.obstacles.as_deref();
+        for u in &mut self.units {
+            let Some(pass) = u.body.pass else { continue };
+            let b = &u.body;
+            let shape = o.and_then(|o| Some(&o.shapes()[o.find(pass.obstacle)?]));
+            if !shape.is_some_and(|s| s.nearest(b.pos).dist(b.pos) < s.radius + b.radius) {
+                u.body.pass = None;
+            }
+        }
     }
 
     /// Remove `entity`'s unit (see [`Self::remove_units`] for the order).
@@ -1162,6 +1204,7 @@ impl NavService {
                     pos,
                     vel: WorldPos::new(columns.vel_x[i], columns.vel_y[i]),
                     radius: columns.radius[i],
+                    pass: u.body.pass,
                 };
             }
         });
@@ -1207,6 +1250,7 @@ impl NavService {
                 pos,
                 vel: WorldPos::ZERO,
                 radius,
+                pass: None,
             },
             max_speed: speed,
             accel: speed * 4.0,
@@ -2232,7 +2276,7 @@ impl NavService {
             let goal_comp = goal.and_then(|g| self.hierarchy.component_at(pid, g));
             let mut ok = Vec::new();
             for i in idxs {
-                let comp = Self::nav_cell_of(&self.hierarchy, pid, self.units[i].body.pos)
+                let comp = Self::nav_cell_of(&self.hierarchy, pid, self.units[i].nav_pos())
                     .and_then(|c| self.hierarchy.component_at(pid, c));
                 if goal_comp.is_some() && comp == goal_comp {
                     ok.push(i);
@@ -2283,7 +2327,7 @@ impl NavService {
                 if members.is_empty() {
                     continue;
                 }
-                let start = Self::nav_cell_of(&self.hierarchy, pid, self.units[members[0]].body.pos).unwrap_or(goal);
+                let start = Self::nav_cell_of(&self.hierarchy, pid, self.units[members[0]].nav_pos()).unwrap_or(goal);
                 let (guides, skipped) = self.plan_guides(pid, goal, start, &raw_guides, tolerance);
                 // Guides are shared by all profiles of the command: report the
                 // worst profile, not the sum.
@@ -3158,7 +3202,7 @@ impl NavService {
             let Some(&(_, cmd, goal_comp)) = goals.get(&cid) else {
                 continue;
             };
-            let here = Self::nav_cell_of(&h, u.profile_id, u.body.pos).and_then(|p| h.component_at(u.profile_id, p));
+            let here = Self::nav_cell_of(&h, u.profile_id, u.nav_pos()).and_then(|p| h.component_at(u.profile_id, p));
             if goal_comp.is_none() || here != goal_comp {
                 Self::mark_unreachable(&mut self.units[i]);
                 *invalid_by_cmd.entry(cmd).or_insert(0) += 1;
@@ -3468,6 +3512,7 @@ impl NavService {
         ph.avoidance_ms = self.last_avoidance_ms;
         ph.steer_ms = (split() - ph.avoidance_ms).max(0.0);
         self.resolve_physics();
+        self.drop_passes();
         self.find_crushed();
         ph.physics_ms = split();
         self.update_unit_progress(&nav_driven);
@@ -3705,6 +3750,7 @@ impl NavService {
                         } else {
                             0.0
                         },
+                        pass: u.body.pass.map(|p| p.obstacle),
                     };
                 }
             });
@@ -3803,7 +3849,7 @@ impl NavService {
         let tick = self.tick;
         let geom = &h.terrain.geom;
         let u = &self.units[i];
-        let (Some(cid), last_region, pos, stage_idx) = (u.cohort_id, u.last_region, u.body.pos, u.stage_idx) else {
+        let (Some(cid), last_region, pos, stage_idx) = (u.cohort_id, u.last_region, u.nav_pos(), u.stage_idx) else {
             return;
         };
         let Some(c) = self.cohorts.get_mut(&cid) else {
@@ -3976,7 +4022,7 @@ impl NavService {
                         u.last_pos,
                         u.body.pos,
                         u.body.radius,
-                        crush[u.profile_id as usize],
+                        (crush[u.profile_id as usize], u.body.pass.map(|p| p.obstacle)),
                         |k| {
                             out.push((o.shapes()[k].id, u.entity));
                         },
@@ -4310,6 +4356,10 @@ impl NavService {
                 nh.i32(s.x);
                 nh.i32(s.y);
             }
+            // (Only then: the digests of worlds where none had one.)
+            if let Some(p) = u.body.pass {
+                nh.u64(p.obstacle);
+            }
         }
         let mut ch = StateHasher::new();
         for (id, c) in &self.commands {
@@ -4427,7 +4477,7 @@ impl NavService {
     ) -> Option<(&'a Arc<FlowField>, u64)> {
         let c = cohorts.get(&u.cohort_id?)?;
         let st = c.stages.get(u.stage_idx as usize)?;
-        let cell = Self::nav_cell_of(h, u.profile_id, u.body.pos)?;
+        let cell = Self::nav_cell_of(h, u.profile_id, u.nav_pos())?;
         let region = h.region_at(u.profile_id, cell)?;
         let slot = st.slots.get(&region)?.as_ref()?;
         Some((slot.field.as_ref()?, slot.offset))
@@ -4729,7 +4779,7 @@ fn steer_one(env: &SteerEnv, u: &mut Unit, out: &mut SteerOut, chain: &mut Vec<C
     // Look-ahead lines of a crowd-aware cohort avoid dense standing crowds.
     let crowd =
         Some(env.own_crowd.get(&c.command_id).map_or(env.crowd, |m| &**m)).filter(|m| c.crowd_aware && m.version != 0);
-    let Some(nav_cell) = NavService::nav_cell_of(h, pid, u.body.pos) else {
+    let Some(nav_cell) = NavService::nav_cell_of(h, pid, u.nav_pos()) else {
         u.mode = UnitMode::Blocked;
         return Steer::Done(None);
     };
@@ -5427,6 +5477,7 @@ pub fn brush_patch(
 fn same_body(a: &Body, b: &Body) -> bool {
     [a.pos.x, a.pos.y, a.vel.x, a.vel.y, a.radius].map(f32::to_bits)
         == [b.pos.x, b.pos.y, b.vel.x, b.vel.y, b.radius].map(f32::to_bits)
+        && a.pass == b.pass
 }
 
 /// The units' parts the physics step moves, in unit order.

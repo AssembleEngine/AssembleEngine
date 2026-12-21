@@ -31,6 +31,7 @@ pub fn crowd(count: usize) -> Vec<Agent> {
                 avoids: true,
                 moving: k % 5 != 0,
                 horizon: 0.0,
+                pass: None,
             }
         })
         .collect()

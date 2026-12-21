@@ -16,6 +16,20 @@ pub struct Body {
     pub pos: WorldPos,
     pub vel: WorldPos,
     pub radius: f32,
+    /// The obstacle it may walk out of, while it is in it.
+    pub pass: Option<Pass>,
+}
+
+/// A body's leave to walk out of an obstacle that lets out
+/// ([`crate::obstacles::Shape::lets_out`]), given when it is added inside one:
+/// that obstacle is not solid to it until it is clear of it.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Pass {
+    /// The obstacle's id.
+    pub obstacle: u64,
+    /// Where its routes start: outside, straight out from the obstacle's
+    /// axis through where the body was added.
+    pub exit: WorldPos,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -315,7 +329,7 @@ fn push_out(b: &mut Body, terrain: &Terrain, medium: &Medium, restitution: f32) 
 /// as [`push_out`] does of the closed cells. Returns those it was in.
 fn push_aside(b: &mut Body, obstacles: &Obstacles, crush: u32, restitution: f32) -> u32 {
     let mut contacts = 0;
-    obstacles.solid_near(b.pos, b.radius, crush, |_, s| {
+    obstacles.solid_near(b.pos, b.radius, crush, b.pass.map(|p| p.obstacle), |_, s| {
         let nearest = s.nearest(b.pos);
         let (d, r) = (b.pos.dist(nearest), b.radius + s.radius);
         if d >= r {
@@ -696,6 +710,7 @@ mod tests {
                         pos: WorldPos::new(x, y),
                         vel: WorldPos::new(rng.range(-90.0, 90.0), rng.range(-90.0, 90.0)),
                         radius: rng.range(1.0, 6.0),
+                        pass: None,
                     }
                 })
                 .collect();
@@ -758,6 +773,7 @@ mod tests {
                 pos: WorldPos::new(rng.range(0.0, 400.0), rng.range(0.0, 300.0)),
                 vel: WorldPos::ZERO,
                 radius: rng.range(1.5, 4.5),
+                pass: None,
             })
             .collect();
         let max_radius = bodies.iter().fold(0.0, |m: f32, b| m.max(b.radius));

@@ -638,10 +638,14 @@ fn cos_sin(a: f32) -> (f32, f32) {
     }
 }
 
+/// Each factory's production. A unit is made inside it, halfway to its edge
+/// on the side of its allyteam's rally point, and walks out: the factory's
+/// `Obstacle` lets out what is made in it and nothing in.
 #[system(
     serial,
     read(Team, Position, Body),
     write(Factory),
+    single(Match),
     emits(SpawnRequest),
     without(Dying)
 )]
@@ -673,12 +677,18 @@ fn produce(run: &Run) {
             };
             f.next = ((k + 1) % n) as u32;
             let (p, b) = (positions[i], bodies[i]);
+            let rally = run.single::<Match>().and_then(|m| rally_point(m, teams[i].ally));
+            let (dx, dy) = rally.map_or((1.0, 0.0), |(x, y)| {
+                let (dx, dy) = (x - p.x, y - p.y);
+                let d = ae_sdk::math::sqrt(dx * dx + dy * dy);
+                if d > 1e-3 { (dx / d, dy / d) } else { (1.0, 0.0) }
+            });
             emit(&SpawnRequest {
                 def: defs[k],
                 ally: teams[i].ally,
                 reserved: 0,
-                x: p.x + b.radius + 12.0,
-                y: p.y + b.radius + 12.0,
+                x: p.x + dx * 0.5 * b.radius,
+                y: p.y + dy * 0.5 * b.radius,
             });
         } else {
             f.progress += 1;

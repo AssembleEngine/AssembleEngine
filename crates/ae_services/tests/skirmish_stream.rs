@@ -796,6 +796,12 @@ fn streaming_through_removals_and_recycled_indices() -> Result<()> {
 #[test]
 fn effects_on_radar_only_reach_the_buffer_as_radar_records() -> Result<()> {
     let fx_check = radar_fight(250, "20.0", "150.0")?;
+    println!(
+        "{} radar records sent, {} lasting, {} came into sight",
+        fx_check.radar_sent,
+        fx_check.radar_lasting.len(),
+        fx_check.upgrades
+    );
     ensure!(fx_check.transient > 0, "no effect of no lifetime in sight");
     ensure!(fx_check.radar_sent > 0, "no radar record of no lifetime the fight made");
     ensure!(
@@ -838,7 +844,7 @@ fn lasting_radar_records_stop_at_the_held_cap() -> Result<()> {
 /// had in neither. The buffers are checked each tick as in the fight
 /// above ([`FxCheck`]), with the spectator's.
 fn radar_fight(side: u64, life: &str, los: &str) -> Result<FxCheck> {
-    const TICKS: u64 = 3000;
+    const TICKS: u64 = 4000;
     let param: u64 = 500 << 24 | side << 40;
     let content = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/skirmish/content");
     let units = std::fs::read_to_string(content.join("defs/units.json"))?;

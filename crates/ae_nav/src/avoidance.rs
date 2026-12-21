@@ -67,6 +67,8 @@ pub struct Agent {
     /// A unit settling into its slot uses a short one, or the neighbours
     /// already standing in their slots would keep it from closing in.
     pub horizon: f32,
+    /// The obstacle it may walk out of (its body's [`crate::collision::Pass`]).
+    pub pass: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -279,7 +281,7 @@ fn obstacle_lines(a: &Agent, solids: &Solids<'_>, crush: u32, dt: f32, lines: &m
     // (gap, place in the index) ascending; no more than `found` of them.
     let mut near = [(f32::MAX, u32::MAX); MAX_OBSTACLES];
     let mut found = 0;
-    solids.obstacles.solid_near(a.pos, range, crush, |k, s| {
+    solids.obstacles.solid_near(a.pos, range, crush, a.pass, |k, s| {
         let c = (s.nearest(a.pos).dist(a.pos) - s.radius, k as u32);
         if c.0 > range || (found == MAX_OBSTACLES && c >= near[MAX_OBSTACLES - 1]) {
             return;
@@ -559,6 +561,7 @@ mod tests {
             avoids: true,
             moving: true,
             horizon: 0.0,
+            pass: None,
         }
     }
 
@@ -659,6 +662,7 @@ mod timing {
                 avoids: true,
                 moving: k % 5 != 0,
                 horizon: 0.0,
+                pass: None,
             });
         }
         let cfg = AvoidanceConfig::default();

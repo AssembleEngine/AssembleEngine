@@ -988,6 +988,58 @@ fn the_bot_match_is_the_same_at_one_worker() -> Result<()> {
 /// The golden bot match's world parameter.
 const MATCH_PARAM: u64 = EXTENT << 24 | UNITS << 40;
 
+/// A factory makes its units inside it, and they walk out: each unit seen in a
+/// factory came into the world there, is out within 10 s, and none comes in
+/// again; nor does any other.
+#[test]
+fn a_factory_lets_its_units_out_and_none_in() -> Result<()> {
+    let game = Game::new()?;
+    let mut rt = game.runtime(match_config(), None)?;
+    let mut world = rt.world_for(MATCH_PARAM, 4)?;
+    let bots = SkirmishBot::pair(&rt)?;
+    // Each unit's first tick, and the tick it was last in a factory.
+    let (mut born, mut inside): (BTreeMap<u64, u64>, BTreeMap<u64, u64>) = Default::default();
+    let mut out = BTreeSet::new();
+    while world.tick < 3600 {
+        let mut bundle = TickBundle::new(world.tick);
+        for b in &bots {
+            b.commands(&rt, &world, &mut bundle.commands)?;
+        }
+        rt.tick_with(&mut world, 4, &bundle)?;
+        let of = |name: &str| -> Result<BTreeMap<u64, Vec<u8>>> { Ok(rt.rows(&world, name)?.into_iter().collect()) };
+        let places: BTreeMap<u64, [f32; 2]> = of("Position")?.iter().map(|(e, b)| (*e, decode(b))).collect();
+        let bodies = of("Body")?;
+        let factories: Vec<[f32; 2]> = of("Factory")?.keys().map(|e| places[e]).collect();
+        for e in of("NavAgent")?.keys() {
+            let ([x, y], r) = (places[e], decode::<[f32; 3]>(&bodies[e])[2]);
+            born.entry(*e).or_insert(world.tick);
+            let deep = factories
+                .iter()
+                .map(|f| 20.0 + r - ae_math::sqrt((f[0] - x) * (f[0] - x) + (f[1] - y) * (f[1] - y)))
+                .fold(f32::MIN, f32::max);
+            if deep > 0.05 {
+                ensure!(
+                    !out.contains(e),
+                    "{e:#x} back in a factory at tick {}, {deep} m",
+                    world.tick
+                );
+                ensure!(
+                    born[e] + 3 >= world.tick || inside.contains_key(e),
+                    "{e:#x} walked into a factory"
+                );
+                inside.insert(*e, world.tick);
+                ensure!(world.tick < born[e] + 300, "{e:#x} still in its factory after 10 s");
+            } else if deep <= 0.0 && inside.contains_key(e) {
+                out.insert(*e);
+            }
+        }
+    }
+    eprintln!("{} units made in a factory, {} out of it", inside.len(), out.len());
+    ensure!(inside.len() >= 10, "{} made", inside.len());
+    ensure!(out.len() + 2 >= inside.len(), "{} of {} out", out.len(), inside.len());
+    Ok(())
+}
+
 /// Small row ranges, so the parallel systems (`face`, `scripts`) and every
 /// serial one run over many ranges, and up to 4 workers share them.
 fn match_config() -> RuntimeConfig {
@@ -1017,7 +1069,7 @@ fn at_the_golden(winner: u32, at: u64, d: u128, parts: &Parts) -> Result<()> {
         parts_table(parts)
     );
     ensure!(
-        (winner, at, d) == (1, 28878, 0xfae5_77b0_18e0_b8ae_0067_96fa_aee8_1c46),
+        (winner, at, d) == (0, 17712, 0xb03c_1dfe_b2d9_fb6e_a2c1_7d17_eb65_ccdd),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     Ok(())
@@ -1028,60 +1080,59 @@ type Parts = Vec<(String, u128, u64)>;
 
 /// The golden bot match's digest parts, in digest order.
 const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
-    ("Stance", 0xb9f6f522098baaff8f117e51e72467cd, 116),
-    ("Arms", 0x6669032ab4ef223fc67c76521128e6a3, 116),
-    ("Fx", 0x4fc68964ba1fdcb453998f3426ada2d6, 13),
-    ("BoneId", 0x869fe9e46b0b245907c0cb7e21d00970, 9),
-    ("NavAgent", 0xd8870d93e9261b403d38ea47e9cbfadd, 116),
-    ("Attacked", 0xeaf131006d7bce829ef10210204fd3e3, 117),
-    ("NavMode", 0x15149d7f4c487ee8aabc710357748da1, 116),
-    ("Team", 0x7261c9371b2d40b84b8b17284f525f7f, 117),
-    ("BoneAnim", 0xdcfcbba8f97314b6e048478bb8e952c6, 9),
-    ("Orientation", 0xb455c05c062e8f10a21ef5eddc9d7770, 116),
-    ("Look", 0x583de20c60f2dceb282e78b3a83b9bac, 117),
-    ("Seek", 0x92dfc1018149d14366d79a33ee5bafba, 116),
-    ("Volume", 0x5c0a135a172c63853ca66fe5864efa70, 117),
-    ("Weapons", 0x1eb58a3fb402e6853ae0688431e5f5e9, 116),
-    ("ShotLook", 0x292f0bba63705931f6817d5b69b3cd25, 8),
-    ("Cover", 0x936f8c4ca46bcf89547eacb564801ba1, 1),
-    ("Obstacle", 0x0296231b4ee4f98aef8e2c55dc88e955, 22),
-    ("Shot", 0x302aaeea064c36af66d9b3d3bad6e4b6, 8),
+    ("Stance", 0xb6c6fbb3e264af51158c835b596b74a9, 106),
+    ("Arms", 0xdd9c2b8eab104f7f60e1a1b2bbb0d73a, 106),
+    ("Fx", 0x64128b3f8fdf1588d97f45cd23cb1fbc, 6),
+    ("BoneId", 0x00000000000000000000000000000000, 0),
+    ("NavAgent", 0x57bc7bb5e0fdecc4cb8e591f8cc8e5f4, 106),
+    ("Attacked", 0x9f1f98073b67bc00d057170033e9fb9b, 108),
+    ("NavMode", 0x2da089725cdf132aa9096d47cb148d68, 106),
+    ("Team", 0x70f03757d48b1edaae8800be3e6084cc, 108),
+    ("BoneAnim", 0x00000000000000000000000000000000, 0),
+    ("Orientation", 0xaf401b71252411018ba5db3401e00857, 106),
+    ("Look", 0x01cd62a423fb7b3953527e4c117cb365, 108),
+    ("Seek", 0xd3b25875a53fbb7e004b85829a835724, 106),
+    ("Volume", 0x36b40f1919f05f8530bbc553d3633c56, 108),
+    ("Weapons", 0xab6aa51ed1b8c2c1b647e909df310d85, 106),
+    ("ShotLook", 0x69ae220a800663aa5062ba3643822c17, 5),
+    ("Cover", 0x00000000000000000000000000000000, 0),
+    ("Obstacle", 0x9ff5f2b9f6609884f013b401db027547, 13),
+    ("Shot", 0x1ffa1fe4090f9ee39c8f455f5c9d2d5c, 5),
     ("Felled", 0x00000000000000000000000000000000, 0),
-    ("Upright", 0xb4f07dcff1151f0af4e18ba9a84c61f3, 116),
-    ("FxSlots", 0x20a66241100c71b7ddf24fc33aa38c0f, 149),
-    ("Script", 0x306e9f102207002a6a1d2fd2f1f2822d, 150),
-    ("Wreck", 0xf05699a7040fedb5f914ef8f32584b94, 33),
-    ("Ground", 0x3f420b24b74841b338df0d5250df477d, 150),
+    ("Upright", 0x47e868a9c5bd0ec7e946f3dac2b240b6, 106),
+    ("FxSlots", 0x8414448b928fa26c6c83893d95ad5518, 120),
+    ("Script", 0x7863fe20d933463088bc8729e262fea1, 122),
+    ("Wreck", 0xb4f4e31b3a99ca98c14b14368df04c2e, 14),
+    ("Ground", 0x28d41d736bf465d17e5537fdc6016ebc, 122),
     ("Beam", 0x00000000000000000000000000000000, 0),
     ("Stand", 0x00000000000000000000000000000000, 0),
     ("Prop", 0x00000000000000000000000000000000, 0),
-    ("Callins", 0x3efe637b0a058c7f50970149b28cb1cd, 150),
-    ("Death", 0x861c819ad664c9cda0dbe021073912fb, 117),
-    ("Health", 0x334bcd2fa82651666890b575b5ee91a3, 146),
+    ("Callins", 0xae86da2c8060e1eb4109927143628137, 122),
+    ("Death", 0xf94594beb967f5e0c188a5da768e2966, 108),
+    ("Health", 0x2df94ddd3d2ef1e069ff790daa64efef, 121),
     ("BeamLine", 0x00000000000000000000000000000000, 0),
-    ("Position", 0x23290219ad393802db352e88c25fc91c, 150),
-    ("Remains", 0x4cfb7da9055e3bc8e7d3671cf3a175bd, 117),
+    ("Position", 0x5aa0694fc47c4439f40d898aebe78cd8, 122),
+    ("Remains", 0x602d654b14d5620a4b326bf6db597ac2, 108),
     ("Goal", 0x00000000000000000000000000000000, 0),
-    ("Queue", 0xa710b93cb967cefaf715f94af1ee1992, 116),
-    ("Factory", 0x995c1df7ab622d10347b16a84fed93ba, 1),
-    ("Sensor", 0xc1c8b38cbbd173043f6be03c05706cc3, 117),
-    ("Expires", 0x9e1bd4c785dcac353d7045cacb97e095, 2),
-    ("Layers", 0x1882cc432d85b24a2bb94b0464136dbc, 116),
-    ("Def", 0x211ddd5d4e2cf0121eb9cb0f7eeaaaa0, 117),
-    ("Engage", 0xd51440c2ca077e3ff722942833071493, 116),
-    ("Dying", 0x695648d2207b2d2fd1363ce305af20ed, 1),
-    ("Loadout", 0xbc6a37d92a4d5d6a75576057cf4b04c7, 116),
-    ("Blow", 0xede89f086a6c98c92f0f595cec173ff6, 1),
-    ("Armor", 0xf37e2d43a8fd0014ef5bd889b0f40fb0, 117),
-    ("Body", 0x28c0033f3c7b171fb12bfe60cd6fd208, 117),
-    ("ShotMotion", 0x0d97c1c2e21339820f282510d34d27cb, 8),
-    ("Visibility", 0x2727b3ba4839c6eb0b5253603ff96b68, 1),
-    ("Match", 0x86e26331967d144ce71edea0a2694917, 1),
-    ("(hierarchy)", 0xe441fd3869f8db8787aef87c399f66b6, 9),
-    ("(events)", 0xad89c5f16fa5d432e46c196366e91ddb, 1),
-    ("(host catalog_spawn)", 0x645332a8eb03d69e4ede62ad0b27205d, 5),
-    ("(host ground)", 0xb58b59c19792baf3f4b9d286f7d30637, 6),
-    ("(host nav)", 0xee3e27bbaf80a3b2154c1f9633f31a02, 8),
+    ("Queue", 0x3e0ce6fc50b5c5bf07c1f8a515d9767d, 106),
+    ("Factory", 0x612aa83ea64c9218f0023e21cfa72e06, 2),
+    ("Sensor", 0x542f2061ba432aab23957fe1ae7bb4a3, 108),
+    ("Expires", 0x4b01f4ae2ff628f65b05e1273effec5b, 4),
+    ("Layers", 0x2282d8b56e1c9abf2d91ec3031de529f, 106),
+    ("Def", 0xc48957ab7eae736dd26943f607b78f96, 108),
+    ("Engage", 0x5e7213419de9f3fbdd402f714e98d3e6, 106),
+    ("Dying", 0x048918c688265b49983551022eecf385, 2),
+    ("Loadout", 0x365c2df8921b4106ce29036b0f1a017c, 106),
+    ("Blow", 0x89a861005635c09635e234a5cff6d9bc, 2),
+    ("Armor", 0x57b05d2cc3da496d925c1cca4ab32d39, 108),
+    ("Body", 0xe5afcf2f8ef7f36fcb241e1891963340, 108),
+    ("ShotMotion", 0x1593440c2acc3c0421b4921d658e56b8, 5),
+    ("Visibility", 0xb2c68e23b231f36e1aef74637006764e, 1),
+    ("Match", 0x54922a0c2fee8fb279f75589b1f9e59b, 1),
+    ("(events)", 0x0296007b427191ea55ec49207db63282, 1),
+    ("(host catalog_spawn)", 0x11a199f176539a804f8f5037b076d9eb, 5),
+    ("(host ground)", 0xd607b25c36ce94aea3d7705e429b1161, 6),
+    ("(host nav)", 0x521f9b339a24a7d3a4ccdaaf14ac5546, 8),
 ];
 
 /// One line for each part of `parts` that differs from `pinned`, by

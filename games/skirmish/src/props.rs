@@ -166,6 +166,7 @@ impl Kind {
                 dx,
                 dy,
                 strength,
+                lets_out: 0,
             },
         )
     }

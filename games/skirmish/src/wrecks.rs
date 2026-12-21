@@ -175,6 +175,7 @@ impl Kind {
             dx: ahead[0],
             dy: ahead[2],
             strength: self.health,
+            lets_out: 0,
         }
     }
 

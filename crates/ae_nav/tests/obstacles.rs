@@ -127,6 +127,7 @@ fn disc(id: u64, x: f32, y: f32, radius: f32) -> Shape {
         dir: WorldPos::ZERO,
         half: 0.0,
         radius,
+        lets_out: false,
     }
 }
 
@@ -342,4 +343,104 @@ fn a_crowd_gets_out_from_among_new_wrecks() {
         assert!(w.gone.is_empty(), "nobody goes over them");
         assert_eq!(run(5, seed).nav.state_hash(), w.nav.state_hash(), "seed {seed}");
     }
+}
+
+/// A building units are made in: they may walk out of it, and nobody into it.
+fn hall(id: u64, x: f32, y: f32, radius: f32) -> (Shape, u32) {
+    let shape = Shape {
+        lets_out: true,
+        ..disc(id, x, y, radius)
+    };
+    (shape, 1_000_000)
+}
+
+/// Units of both classes made inside a building (one at its middle, one with
+/// its way out on the far side) walk out and on to where they are sent; once
+/// out, they stay out, and the pass goes. Saved halfway out, the world goes on
+/// the same.
+#[test]
+fn units_made_in_a_building_walk_out_and_stay_out() {
+    let units = [(300.0, 300.0, 0), (310.0, 296.0, 1), (284.0, 306.0, 0)];
+    let mut w = World::new(80, 1, vec![hall(1, 300.0, 300.0, 20.0)], &units);
+    assert!(w.nav.units.iter().all(|u| u.body.pass.is_some()), "each has a pass");
+    w.go(1, 520.0, 300.0);
+    let mut out = [false; 3];
+    let mut left = [0; 3];
+    for t in 0..1500 {
+        let was: Vec<WorldPos> = (0..3).map(|i| w.at(i)).collect();
+        w.step();
+        for (i, out) in out.iter_mut().enumerate() {
+            // Walked, not put out: no faster than the light class runs.
+            let moved = w.at(i).dist(was[i]);
+            assert!(moved < 26.0 / 30.0 * 1.5, "unit {i} moved {moved} m at step {t}");
+            let d = w.depth(i);
+            if *out {
+                assert!(d < 0.05, "unit {i} back in at step {t}: {d}");
+            } else if d == 0.0 {
+                *out = true;
+                left[i] = t;
+                assert!(w.nav.units[i].body.pass.is_none(), "unit {i} out with its pass");
+            } else {
+                assert!(w.nav.units[i].body.pass.is_some(), "unit {i} in without a pass");
+            }
+        }
+        if t == 8 {
+            assert!(out.contains(&false), "someone still inside to save");
+            let image = w.nav.save_state().unwrap();
+            let mut restored = NavService::with_terrain(w.nav.cfg.clone(), (*w.nav.terrain).clone(), classes());
+            restored.load_state(&image).unwrap();
+            assert_eq!(restored.state_hash(), w.nav.state_hash());
+            assert_eq!(restored.save_state().unwrap(), image);
+        }
+    }
+    assert_eq!(out, [true; 3]);
+    eprintln!("out at steps {left:?}");
+    assert!(
+        w.nav.units.iter().all(|u| u.arrived),
+        "{:?}",
+        (0..3).map(|i| w.at(i)).collect::<Vec<_>>()
+    );
+}
+
+/// A crowd of both classes sent to a building's middle, and another sent
+/// through it, press against it from all sides: none gets in.
+#[test]
+fn nobody_gets_into_a_building() {
+    let mut units: Vec<(f32, f32, u8)> = (0..36)
+        .map(|k| {
+            let a = k as f32 / 36.0 * std::f32::consts::TAU;
+            (
+                320.0 + 90.0 * ae_math::cos(a),
+                320.0 + 90.0 * ae_math::sin(a),
+                (k % 4 == 0) as u8,
+            )
+        })
+        .collect();
+    units.extend((0..8).map(|k| (120.0, 290.0 + k as f32 * 8.0, (k % 3 == 0) as u8)));
+    let mut w = World::new(80, 2, vec![hall(1, 320.0, 320.0, 20.0)], &units);
+    assert!(
+        w.nav.units.iter().all(|u| u.body.pass.is_none()),
+        "nobody starts inside"
+    );
+    let ring: Vec<u32> = w.nav.units[..36].iter().map(|u| u.id).collect();
+    let through: Vec<u32> = w.nav.units[36..].iter().map(|u| u.id).collect();
+    for (id, ids, (x, y)) in [(1, ring, (320.0, 320.0)), (2, through, (540.0, 320.0))] {
+        w.nav.queue_command_at(CommandPayload {
+            id,
+            unit_ids: ids,
+            kind: CommandKind::MoveTo,
+            requested_point: WorldPos::new(x, y),
+            corridor_tolerance_world: 48.0,
+        });
+    }
+    let mut deepest = 0.0f32;
+    for _ in 0..1500 {
+        w.step();
+        deepest = (0..units.len()).map(|i| w.depth(i)).fold(deepest, f32::max);
+    }
+    assert!(deepest < 0.05, "{deepest} m in");
+    assert!(
+        w.nav.units[36..].iter().all(|u| u.arrived),
+        "those sent through went round"
+    );
 }

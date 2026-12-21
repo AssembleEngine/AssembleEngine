@@ -54,6 +54,7 @@ fn shape(entity: u64, p: &Position, o: &Obstacle) -> Shape {
         dir: WorldPos::new(o.dx, o.dy),
         half: o.half,
         radius: o.radius,
+        lets_out: o.lets_out != 0,
     }
 }
 
