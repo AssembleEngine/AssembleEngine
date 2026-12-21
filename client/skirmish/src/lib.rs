@@ -752,6 +752,10 @@ impl SceneModule for Scene {
         let now = f.lod[1];
         let switched =
             shown.is_some_and(|(tick, alpha, observer)| self.fx.take(tick, alpha, observer, now, water_level));
+        // The wrecks that break where the player sees them.
+        for p in self.wrecks.pops.drain(..) {
+            self.fx.pop(p, now);
+        }
         if switched && let Some(p) = self.particles.as_mut() {
             // A new observer: what it sees starts again, so what the last
             // one saw goes (else it draws twice).
@@ -898,6 +902,8 @@ impl SceneModule for Scene {
         if let (Some(u), Some(feed)) = (self.units.as_mut(), self.feed.as_ref()) {
             u.ride = ride.filter(|_| u.waves.is_some());
             u.change_props(&props, f.upload_copies);
+            u.wreck_breaks.clear();
+            u.wreck_breaks.extend(self.wrecks.breaks());
             u.update(c, f, feed, ix, unit_shadow, clouds, sky, up);
             (self.lights.unit_rows, self.lights.unit_lights) = u.light_rows();
         }

@@ -315,6 +315,9 @@ struct Variant {
 struct WreckFit {
     first: u32,
     joints: u32,
+    /// Each wreck row's tick to break at (`Wrecks::breaks`), written each
+    /// frame.
+    breaks: BufferId,
 }
 
 /// The vertex variants, indexed by bits: riding the waves, then SUB.
@@ -384,6 +387,8 @@ pub struct Units {
     clip_words: Vec<u32>,
     pose_bones: PoseBones,
     wreck_fit: WreckFit,
+    /// Each wreck row's tick to break at, as the frame found them.
+    pub wreck_breaks: Vec<u32>,
     rows: u32,
     jobs: u32,
     writes: u32,
@@ -414,7 +419,7 @@ impl Units {
     ) -> Self {
         let shape = Shape::new(env);
         let feed = feed_shape(env);
-        let props = crate::props::Props::of(env);
+        let mut props = crate::props::Props::of(env);
         // The units' rows, then what stands still.
         let rows = shape.capacity as u64 + props.rows.len() as u64;
         assert!(rows <= 1 << 20, "{rows} rows: the visibility buffer names 1048576");
@@ -422,15 +427,33 @@ impl Units {
         let msaa = crate::settings::msaa(env);
         let capacity = shape.capacity as u64;
         // The clip table, packed from the engine's models (none without a
-        // render world: nothing is posed).
-        let classes: Vec<u64> = feed.models.iter().map(|m| m.map_or(0, |m| m.posed)).collect();
-        let pose_bones = PoseBones::new(feed.max_bones(), (shape.models.palette / PALETTE_ENTRY_BYTES) as u32);
-        let clip_words = match feed.max_bones() {
+        // render world: nothing is posed): the units' classes', and the
+        // wrecks' of units whose models have a clip (their `Break`).
+        let mut classes: Vec<u64> = match feed.max_bones() {
             0 => Vec::new(),
-            _ => crate::pose::pack_clips(&classes, &mut |op, model, args, cap| {
+            _ => feed.models.iter().map(|m| m.map_or(0, |m| m.posed)).collect(),
+        };
+        if props.piece_joints() > 0 {
+            for (&name, &class) in &props.wrecks {
+                let c = class as usize;
+                classes.resize(classes.len().max(c + 1), 0);
+                classes[c] = ae_render_sdk::abi::module::model::still(name);
+            }
+        }
+        let pose_bones = PoseBones::new(feed.max_bones(), (shape.models.palette / PALETTE_ENTRY_BYTES) as u32);
+        let clip_words = match classes.iter().any(|&m| m != 0) {
+            false => Vec::new(),
+            true => crate::pose::pack_clips(&classes, &mut |op, model, args, cap| {
                 ae_render_sdk::model::query(op, model, args, cap)
             }),
         };
+        // `wrecks.break=0`: each lies broken from the start.
+        let breaks = env.setting_or("wrecks.break", 1u8) != 0;
+        props.breaks = (props.wrecks.values())
+            .filter(|_| breaks)
+            .copied()
+            .filter(|&c| crate::pose::first_clip_seconds(&clip_words, c).is_some_and(|s| s > 0.0))
+            .collect();
         let table_cells = feed.table_cells() as u64;
         let storage = vk::BUFFER_STORAGE;
         let upload =
@@ -458,6 +481,12 @@ impl Units {
         let wreck_fit = WreckFit {
             first: pose_bones.scratch + pose_bones.scratch_entries,
             joints: props.piece_joints(),
+            breaks: g.buffer(
+                "units.wrecks.breaks",
+                (props.wreck_rows().1 as u64 * 4).max(16),
+                storage,
+                Class::Upload,
+            ),
         };
         let wreck_entries = wreck_fit.joints as u64 * props.wreck_rows().1 as u64;
         let palette = g.buffer(
@@ -786,6 +815,7 @@ impl Units {
             clip_words,
             pose_bones,
             wreck_fit,
+            wreck_breaks: Vec::new(),
             rows: 0,
             jobs: 0,
             writes: 0,
@@ -877,7 +907,7 @@ impl Units {
         // The wrecks' pieces lie on the ground.
         let pose = match self.wreck_fit.joints {
             0 => pose,
-            _ => self.ground.sampled_heights(pose, cs),
+            _ => self.ground.sampled_heights(pose.read(self.wreck_fit.breaks, cs), cs),
         };
         g.add_pass(pose.executes(move |m: &mut M, r| get(m).record_pose(r)));
     }
@@ -1072,6 +1102,15 @@ impl Units {
         if f.upload_copies > 0 {
             self.props_changed.retain(|_, c| c.1 > 0);
         }
+        // The wrecks' ticks to break at, all of them each frame (a word a
+        // row kept for them).
+        if self.wreck_fit.joints > 0 {
+            let mut breaks = vec![0u32; self.props.wreck_rows().1 as usize];
+            for (b, &t) in breaks.iter_mut().zip(&self.wreck_breaks) {
+                *b = t;
+            }
+            up.write_pod(self.wreck_fit.breaks, 0, &breaks);
+        }
         let mi = &self.models;
         if write_rows {
             up.write_pod(mi.rows, 0, &feed.row_words);
@@ -1210,6 +1249,7 @@ impl Units {
                 ix.storage_buffer(mi.indices),
                 ix.storage_buffer(mi.triangles),
                 ix.storage_buffer(self.received.vision),
+                ix.storage_buffer(self.wreck_fit.breaks),
             ]);
         }
         up.write(self.table, 0, slice_bytes(&handles));

@@ -842,13 +842,15 @@ fn radar_fight(side: u64, life: &str, los: &str) -> Result<FxCheck> {
     let units = units
         .replace(unit, &format!("\"los\": {los},\n          \"radar\": 250.0"))
         .replace(factory, "\"los\": 100.0,\n          \"radar\": 300.0");
-    // The explosion lasts `life` s, so units that come up later see some.
-    let effects = std::fs::read_to_string(content.join("data/effects.json"))?;
-    ensure!(
-        effects.matches("\"life\": 1.5,").count() == 1,
-        "effects.json's explosion moved"
-    );
-    let effects = effects.replace("\"life\": 1.5,", &format!("\"life\": {life},"));
+    // The explosions (a unit's death's and the factory's) last `life` s, so
+    // units that come up later see some.
+    let mut effects = std::fs::read_to_string(content.join("data/effects.json"))?;
+    for name in ["explosion", "unit_blast"] {
+        let at = format!("\"name\": \"{name}\",\n      \"life\": ");
+        let old = format!("{at}1.5,");
+        ensure!(effects.matches(&old).count() == 1, "effects.json's {name} moved");
+        effects = effects.replace(&old, &format!("{at}{life},"));
+    }
     let overlay = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("skirmish_stream_radar_{side}"));
     std::fs::create_dir_all(overlay.join("defs"))?;
     std::fs::create_dir_all(overlay.join("data"))?;

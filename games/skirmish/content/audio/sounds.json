@@ -32,6 +32,22 @@
       "priority": 4.0,
       "budget": 12
     },
+    "unit_blast": {
+      "files": ["audio/explosion.wav"],
+      "level": 0,
+      "near": 200,
+      "far": 5000,
+      "priority": 4.0,
+      "budget": 12
+    },
+    "wreck_burst": {
+      "files": ["audio/explosion.wav"],
+      "level": -4,
+      "near": 150,
+      "far": 3500,
+      "priority": 2.5,
+      "budget": 15
+    },
     "wreck_smoke": {
       "files": ["audio/wreck_smoke.wav"],
       "level": -12,
@@ -82,7 +98,7 @@
       "budget": 15
     }
   },
-  "silent": ["laser_muzzle", "burn", "rock_crushed", "wood_crushed"],
+  "silent": ["laser_muzzle", "burn", "rock_crushed", "wood_crushed", "wreck_fire"],
   "beams": {
     "files": ["audio/beam.wav"],
     "level": -13,

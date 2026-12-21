@@ -37,6 +37,11 @@ use ae_skirmish_components::{
 };
 use glam::{Quat, Vec2, Vec3};
 
+/// A wreck that cooks off blowing up: an explosion's fire and sparks, with
+/// little smoke (many go off where a battle was).
+pub const WRECK_BURST: &str = "wreck_burst";
+/// A wreck that cooks off burning till it blows up.
+pub const WRECK_FIRE: &str = "wreck_fire";
 /// The client's shells: on land, on the water.
 pub const EXPLOSION: &str = "explosion";
 pub const WATER_HIT: &str = "water_hit";
@@ -273,6 +278,9 @@ pub struct Fx {
     bubble: Option<u32>,
     bow_spray: Option<u32>,
     explosion: Option<u32>,
+    /// A wreck cooking off (`crate::props::Pop`).
+    wreck_burst: Option<u32>,
+    wreck_fire: Option<u32>,
     water_hit: Option<u32>,
     /// The records started since the caller last took them, for their
     /// sounds (`sound::Want::of`).
@@ -332,6 +340,8 @@ impl Fx {
             bubble: cat.kind("bubble"),
             bow_spray: cat.kind("bow_spray"),
             explosion: cat.effect(EXPLOSION),
+            wreck_burst: cat.effect(WRECK_BURST),
+            wreck_fire: cat.effect(WRECK_FIRE),
             water_hit: cat.effect(WATER_HIT),
             heard: Vec::new(),
         }
@@ -467,6 +477,28 @@ impl Fx {
                 self.shell(x, z, scale, w[3] & !SHELL_WATER, w[3] & SHELL_WATER != 0, now);
             }
         }
+    }
+
+    /// What a wreck that cooks off shows ([`crate::props::PopKind`]): it
+    /// burns (`wreck_fire`, silent), then blows up (`wreck_burst`, seen and
+    /// heard).
+    pub fn pop(&mut self, p: crate::props::Pop, now: f32) {
+        use crate::props::PopKind;
+        let r = p.radius;
+        let size = (0.35 * r).clamp(0.8, 2.5);
+        let (effect, y, scale, heard, age) = match p.kind {
+            PopKind::Burn { age } => (self.wreck_fire, 0.3 * r, size, false, age),
+            // At the wreck's radius, as the sim shows it where one is destroyed.
+            PopKind::Burst => (self.wreck_burst, 0.3 * r, r, true, 0.0),
+        };
+        let Some(effect) = effect else {
+            return;
+        };
+        let at = Placed::at(p.at[0], y, p.at[1], false, scale, p.seed);
+        if heard {
+            self.heard.push(Heard { effect, at, age: 0.0 });
+        }
+        self.start(effect, at, now - age);
     }
 
     /// A shell at `(x, z)`: an explosion on land, a water hit over `water`.

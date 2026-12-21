@@ -26,7 +26,7 @@
 use ae_render_sdk::scene::Env;
 use ae_sdk::abi::name_id;
 use ae_skirmish_components::{BROKEN, RUBBLE, Wreck};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const PROPS: &str = "props.json";
 pub const DECOR: &str = "decor.json";
@@ -73,10 +73,97 @@ pub struct Props {
     /// what is left of it is drawn as.
     left: BTreeMap<(u32, u32), u32>,
     /// The class of a unit's wreck, by its model's name.
-    wrecks: BTreeMap<u64, u32>,
+    pub(crate) wrecks: BTreeMap<u64, u32>,
     /// Each piece of a wreck of a unit lies on the ground under it
     /// (`units_wrecks_fit.comp`; the setting `wrecks.fit`, default 1).
     fit: bool,
+    /// The wrecks' classes whose models have a clip, their `Break`: such a
+    /// wreck holds its body's pose a while, then flies apart (filled with
+    /// the clip table, `units.rs`).
+    pub(crate) breaks: BTreeSet<u32>,
+    /// The setting `wrecks.break_at` (a tick; captures): each wreck that
+    /// cooks off and came before it breaks from it, as far after it as it
+    /// would after its shortest cooking.
+    break_at: Option<u64>,
+    /// The wrecks, by their models' names, that are corpses: they do not
+    /// burn (`data/wrecks.json`'s `"remains": "rots"`).
+    pub(crate) rots: BTreeSet<u64>,
+}
+
+/// The sim's wrecks (`games/skirmish/src/wrecks.rs`); the client reads
+/// what each leaves.
+pub const WRECKS: &str = "data/wrecks.json";
+
+/// The wrecks of `bytes` (`data/wrecks.json`) that rot, by their names.
+pub fn rotting(bytes: &[u8]) -> BTreeSet<u64> {
+    #[derive(serde::Deserialize)]
+    struct File {
+        wrecks: BTreeMap<String, Kind>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Kind {
+        remains: Option<String>,
+    }
+    let Ok(f) = serde_json::from_slice::<File>(bytes) else {
+        return BTreeSet::new();
+    };
+    (f.wrecks.into_iter())
+        .filter(|(_, k)| k.remains.as_deref() == Some("rots"))
+        .map(|(name, _)| name_id(&name))
+        .collect()
+}
+
+/// How long after it came a wreck that breaks holds its body's pose, at
+/// least and at most: the smoke it came in has thinned. Each its own, so
+/// that a battle's do not break together.
+pub const BREAK_AFTER: [f32; 2] = [2.5, 4.0];
+/// How long after its tick a wreck that breaks while in sight still makes
+/// its pop (one that came into sight later breaks without).
+const POP_LATE_TICKS: u64 = 15;
+
+/// The tick wreck `entity`, come at tick `came`, breaks at: a share of
+/// [`BREAK_AFTER`] from both.
+pub fn breaks_at(entity: u64, came: u64) -> u64 {
+    let seconds = BREAK_AFTER[0] + (BREAK_AFTER[1] - BREAK_AFTER[0]) * share(mix(entity, came));
+    came + (seconds * crate::TICKS_PER_SECOND as f32).round() as u64
+}
+
+/// How long after it came a wreck that cooks off starts to burn.
+const COOK_FROM: f32 = 0.6;
+/// How long `wreck_fire` burns (its layers' longest): a wreck that cooks
+/// off sooner starts it that far into it, so that it ends as it blows up.
+const BURNS: f32 = 3.4;
+
+/// What a wreck shows where the player sees it: its place, the radius of
+/// the body that left it, a seed and what it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pop {
+    pub at: [f32; 2],
+    pub radius: f32,
+    pub seed: u32,
+    pub kind: PopKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PopKind {
+    /// A cooking wreck burns (`wreck_fire`, silent), from `age` seconds
+    /// into it.
+    Burn { age: f32 },
+    /// It blows up and breaks (`wreck_burst`).
+    Burst,
+}
+
+/// A hash of `a` and `b` (splitmix64).
+fn mix(a: u64, b: u64) -> u64 {
+    let mut h = a ^ b.rotate_left(32) ^ 0x9e37_79b9_7f4a_7c15;
+    h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^ (h >> 31)
+}
+
+/// A share in [0, 1) of `h`.
+fn share(h: u64) -> f32 {
+    (h >> 40) as f32 / (1u64 << 24) as f32
 }
 
 /// The most joints of a wreck whose pieces are fitted: `ae_wreck`'s
@@ -139,6 +226,8 @@ impl Props {
         }
         // `wrecks.fit=0`: each wreck lies whole, as its row stands.
         all.fit = env.setting_or("wrecks.fit", 1u8) != 0 && !all.wrecks.is_empty();
+        all.break_at = env.setting("wrecks.break_at").and_then(|t| t.parse().ok());
+        all.rots = ae_render_sdk::content::read(WRECKS).map_or_else(BTreeSet::new, |b| rotting(&b));
         all
     }
 
@@ -310,6 +399,11 @@ impl Fallen {
 pub struct Wrecks {
     /// Whose a row is, and the row as it was last said.
     rows: Vec<(Option<u64>, [f32; 8])>,
+    /// Each row's tick to break at, as the shader counts ticks (0: none, or
+    /// it lies broken), whether its pop is made and whether it burns.
+    breaks: Vec<(u32, bool, bool)>,
+    /// The pops of the ticks since they were last taken.
+    pub pops: Vec<Pop>,
 }
 
 impl Wrecks {
@@ -330,6 +424,7 @@ impl Wrecks {
             *self = Self::default();
         }
         self.rows.resize(rows, (None, EMPTY));
+        self.breaks.resize(rows, (0, false, false));
         seen.retain(|(_, w, _)| props.wrecks.contains_key(&w.model));
         if seen.len() > rows {
             seen.sort_unstable_by_key(|&(e, w, _)| (std::cmp::Reverse(w.tick), e));
@@ -354,13 +449,79 @@ impl Wrecks {
             let free = next.iter_mut().find(|s| s.is_none());
             *free.expect("as many rows as wrecks") = Some((e, w));
         }
-        for (k, (was, next)) in self.rows.iter_mut().zip(next).enumerate() {
+        let rows = self.rows.iter_mut().zip(&mut self.breaks);
+        for (k, ((was, breaks), next)) in rows.zip(next).enumerate() {
             let now = (next.map(|n| n.0), next.map_or(EMPTY, |n| row(n.1)));
             if now.1 != was.1 {
                 out.push((props.props + k as u32, now.1));
             }
+            // A new wreck in the row (or a heap in its place, which does not
+            // break) breaks anew. A machine's first wreck cooks off: it burns
+            // and blows up. One destroyed as it came (crushed while its body
+            // died) lies broken as it sinks, and a corpse rots.
+            let anchor = match next {
+                Some((e, (w, _)))
+                    if props.breaks.contains(&props.wrecks[&w.model])
+                        && !props.rots.contains(&w.model)
+                        && w.ends > w.tick + w.sinks =>
+                {
+                    match props.break_at {
+                        // Each still its own share of the spread.
+                        Some(t) if w.tick < t => {
+                            let least = (BREAK_AFTER[0] * crate::TICKS_PER_SECOND as f32).round() as u64;
+                            t + (breaks_at(e, w.tick) - w.tick).saturating_sub(least)
+                        }
+                        _ => breaks_at(e, w.tick),
+                    }
+                }
+                _ => 0,
+            };
+            if anchor as u32 != breaks.0 || now.0 != was.0 {
+                *breaks = (anchor as u32, false, false);
+            }
+            let Some((e, (w, at))) = next.filter(|_| anchor != 0) else {
+                *was = now;
+                continue;
+            };
+            // It blows up.
+            if !breaks.1 && tick > anchor {
+                breaks.1 = true;
+                // (The frames of tick anchor + 1 draw it from its start.)
+                if tick - anchor <= POP_LATE_TICKS {
+                    self.pops.push(Pop {
+                        at: *at,
+                        radius: w.radius,
+                        seed: (e ^ (e >> 32) ^ anchor) as u32,
+                        kind: PopKind::Burst,
+                    });
+                }
+            }
+            // It burns till then.
+            let rate = crate::TICKS_PER_SECOND as f32;
+            let from = w.tick + (COOK_FROM * rate).round() as u64;
+            // So that it ends as it blows up.
+            let lit = from.max(anchor.saturating_sub((BURNS * rate).round() as u64));
+            if !breaks.2 && tick >= lit && tick < anchor {
+                breaks.2 = true;
+                let skipped = lit.saturating_sub(from) as f32 / rate;
+                self.pops.push(Pop {
+                    at: *at,
+                    radius: w.radius,
+                    seed: (e ^ (e >> 32) ^ w.tick) as u32,
+                    kind: PopKind::Burn {
+                        age: skipped + (tick - lit) as f32 / rate,
+                    },
+                });
+            }
             *was = now;
         }
+    }
+}
+
+impl Wrecks {
+    /// Each row's tick to break at, as `units_wrecks_fit.comp` reads them.
+    pub fn breaks(&self) -> impl Iterator<Item = u32> + '_ {
+        self.breaks.iter().map(|b| b.0)
     }
 }
 
@@ -400,6 +561,21 @@ pub fn felled() -> Vec<(u32, Fell)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_creatures_corpses_rot_and_the_machines_wrecks_burn() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../games/skirmish/content/data/wrecks.json"
+        );
+        let rots = rotting(&std::fs::read(path).unwrap());
+        for name in ["alien", "demon", "frog", "orc", "orc_heap"] {
+            assert!(rots.contains(&name_id(name)), "{name}");
+        }
+        for name in ["leela", "mike", "mike_heap", "station"] {
+            assert!(!rots.contains(&name_id(name)), "{name}");
+        }
+    }
 
     #[test]
     fn a_row_is_its_place_then_its_turn_and_class() {

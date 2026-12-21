@@ -476,6 +476,97 @@
       ],
       "cover": 0.0,
       "fade_in": 0.05
+    },
+    {
+      "name": "black_smoke",
+      "gamut": "bt709",
+      "color_start": [
+        0.03,
+        0.028,
+        0.026,
+        0.9
+      ],
+      "color_end": [
+        0.11,
+        0.105,
+        0.1,
+        0.0
+      ],
+      "size": [
+        3.0,
+        12.0
+      ],
+      "life": [
+        3.0,
+        6.0
+      ],
+      "speed": [
+        2.0,
+        6.0
+      ],
+      "up": 0.9,
+      "spread": 0.6,
+      "gravity": -3.5,
+      "drag": 0.8,
+      "emissive": false,
+      "emission": [
+        0.0,
+        0.0
+      ],
+      "cover": 0.0,
+      "fade_in": 0.1
+    },
+    {
+      "name": "wreck_flame",
+      "gamut": "p3",
+      "color_start": [
+        2.125,
+        0.726,
+        0.145,
+        0.9
+      ],
+      "color_end": [
+        3.784,
+        0.189,
+        0.032,
+        0.0
+      ],
+      "size": [
+        5.0,
+        11.0
+      ],
+      "life": [
+        0.35,
+        0.9
+      ],
+      "speed": [
+        3.0,
+        14.0
+      ],
+      "up": 0.55,
+      "spread": 3.0,
+      "gravity": -9.0,
+      "drag": 2.0,
+      "emissive": true,
+      "emission": [
+        20205.0,
+        3244.0
+      ],
+      "cover": 0.5,
+      "fade_in": 0.08,
+      "light": {
+        "color": [
+          1.95,
+          0.72,
+          0.2
+        ],
+        "intensity": 320000.0,
+        "range": 15.0,
+        "size": 10.0,
+        "height": 4.0,
+        "life": 1.2,
+        "flicker": 0.35
+      }
     }
   ],
   "plasmas": {
@@ -1005,6 +1096,130 @@
           "particles": "red_dust",
           "count": 7,
           "scale": 0.16
+        }
+      ]
+    },
+    {
+      "name": "wreck_fire",
+      "life": 0.0,
+      "layers": [
+        {
+          "particles": "wreck_flame",
+          "rate": 8.0,
+          "duration": 3.4,
+          "scale": 0.45
+        },
+        {
+          "particles": "black_smoke",
+          "rate": 8.0,
+          "duration": 3.4,
+          "scale": 0.5,
+          "seed": 625341585
+        },
+        {
+          "particles": "wreck_flame",
+          "rate": 18.0,
+          "delay": 1.8,
+          "duration": 1.6,
+          "scale": 0.55,
+          "seed": 2654435769
+        },
+        {
+          "particles": "sparks",
+          "rate": 10.0,
+          "delay": 2.2,
+          "duration": 1.2,
+          "scale": 0.2,
+          "seed": 2135587861
+        }
+      ]
+    },
+    {
+      "name": "wreck_burst",
+      "life": 0.0,
+      "layers": [
+        {
+          "particles": "flash",
+          "count": 1,
+          "scale": 0.3
+        },
+        {
+          "particles": "fire",
+          "count": 10,
+          "scale": 0.3,
+          "seed": 2654435769
+        },
+        {
+          "particles": "sparks",
+          "count": 16,
+          "scale": 0.3,
+          "seed": 2135587861
+        },
+        {
+          "particles": "smoke",
+          "count": 3,
+          "scale": 0.3,
+          "seed": 625341585
+        }
+      ]
+    },
+    {
+      "name": "unit_blast",
+      "life": 1.5,
+      "layers": [
+        {
+          "particles": "flash",
+          "count": 2,
+          "scale": 0.4
+        },
+        {
+          "particles": "fire",
+          "count": 24,
+          "seed": 2654435769,
+          "scale": 0.4
+        },
+        {
+          "particles": "sparks",
+          "count": 40,
+          "seed": 2135587861,
+          "scale": 0.4
+        },
+        {
+          "particles": "smoke",
+          "count": 8,
+          "seed": 625341585,
+          "scale": 0.4
+        },
+        {
+          "particles": "bubble",
+          "count": 12,
+          "seed": 768142951,
+          "on": [
+            "underwater"
+          ],
+          "scale": 0.4
+        },
+        {
+          "particles": "splash",
+          "count": 12,
+          "seed": 768142951,
+          "y": 0.7,
+          "on": [
+            "water"
+          ],
+          "scale": 0.4
+        },
+        {
+          "blast": 1.4,
+          "on": [
+            "water"
+          ]
+        },
+        {
+          "scar": 0.5,
+          "on": [
+            "ground"
+          ]
         }
       ]
     }

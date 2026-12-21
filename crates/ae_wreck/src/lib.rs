@@ -469,13 +469,20 @@ pub fn rest_bounds(model: &Model) -> Bounds {
 }
 
 /// How many keys a `Break` track has.
-const BREAK_KEYS: usize = 6;
+const BREAK_KEYS: usize = 12;
+/// How high a piece of the `Break` is thrown over its flight's own arc, in
+/// footprints, at least and at most (each piece its own).
+const BREAK_THROW: [f32; 2] = [0.5, 1.1];
+/// How high the body jolts in the `Break`, in footprints.
+const BREAK_JOLT: f32 = 0.12;
 
 /// The `Break` clip: every bone from where the pose had it to where it
-/// lies. A piece turns about its own centre while that centre flies an arc;
-/// the body only comes down. `places`: a bone, its piece's placement, centre
-/// and foot (where the bone rests, [`foot_bone`]).
-fn break_clip(model: &mut Model, places: &[(u32, Placement, Vec3, Vec3)], seconds: f32) {
+/// lies, thrown. A piece's centre flies a high arc (higher than its flight
+/// needs) while the piece tumbles a whole turn about its own axis on top of
+/// the turn it lies by; the body jolts up and comes down. `places`: a bone,
+/// its piece's placement, centre and foot (where the bone rests,
+/// [`foot_bone`]); `size` the model's footprint.
+fn break_clip(model: &mut Model, places: &[(u32, Placement, Vec3, Vec3)], seconds: f32, size: f32) {
     let mut tracks = Vec::new();
     for &(bone, at, centre, foot) in places {
         // The piece's vertices are the pose's; its bone's is the foot's.
@@ -485,11 +492,25 @@ fn break_clip(model: &mut Model, places: &[(u32, Placement, Vec3, Vec3)], second
         let turn = if at.rotation.w < 0.0 { -at.rotation } else { at.rotation };
         let lands = at.apply(centre);
         let flight = Vec3::new(lands.x - centre.x, 0.0, lands.z - centre.z).length();
-        // The body (bone 1) has no flight.
-        let arc = if bone == 1 { 0.0 } else { 0.5 * flight };
+        // Each piece its own throw and axis, from its bone.
+        let share = ((bone as f32 * 0.618_034).fract() + 0.5).fract();
+        let (arc, tumbles) = if bone == 1 {
+            (BREAK_JOLT * size, false)
+        } else {
+            let throw = BREAK_THROW[0] + (BREAK_THROW[1] - BREAK_THROW[0]) * share;
+            (0.5 * flight + throw * size, true)
+        };
+        let angle = bone as f32 * 2.399_963;
+        let axis = Vec3::new(libm::cosf(angle), 0.35, libm::sinf(angle)).normalize();
         for k in 0..BREAK_KEYS {
             let s = k as f32 / (BREAK_KEYS - 1) as f32;
-            let rotation = Quat::IDENTITY.slerp(turn, s);
+            // A whole turn: it ends where it lies.
+            let spin = if tumbles {
+                Quat::from_axis_angle(axis, std::f32::consts::TAU * s)
+            } else {
+                Quat::IDENTITY
+            };
+            let rotation = Quat::IDENTITY.slerp(turn, s) * spin;
             let flown = centre.lerp(lands, s) + Vec3::Y * (arc * 4.0 * s * (1.0 - s));
             let moved = Mat4::from_rotation_translation(rotation, flown - rotation * centre) * from_bone;
             let (_, rotation, position) = moved.to_scale_rotation_translation();
@@ -569,7 +590,7 @@ fn emit(
             places.push((index, *at, centres[p], foot));
         }
         if recipe.break_seconds > 0.0 {
-            break_clip(&mut model, &places, recipe.break_seconds);
+            break_clip(&mut model, &places, recipe.break_seconds, source.footprint());
         }
     }
 
@@ -674,7 +695,10 @@ fn lowest(mesh: &Mesh, placements: &[Placement]) -> Vec<f32> {
 /// that was (x and z, in footprints): a unit does not die where it stood. Of
 /// a wreck of one bone (`Bones::Collapse`).
 pub fn centre(model: &mut Model) -> Result<[f32; 2]> {
-    ensure!(model.clips.is_empty(), "a wreck with a clip is not centred");
+    ensure!(
+        model.clips.is_empty() || model.bones.len() > 1,
+        "a wreck of one bone with a clip is not centred"
+    );
     let palette = pose::rest_palette(model);
     let (mut sum, mut whole) = (Vec3::ZERO, 0.0f32);
     for p in &model.primitives {
@@ -698,6 +722,19 @@ pub fn centre(model: &mut Model) -> Result<[f32; 2]> {
             b.translation[0] -= middle.x;
             b.translation[2] -= middle.z;
             b.rest = Mat4::from_translation(Vec3::from(b.translation)).to_cols_array();
+        }
+        // Their keys (the `Break` clip's) move with them: a key is the bone's
+        // local in its parent's frame, as its rest is.
+        let moved: Vec<ae_model::Range> = (model.clips.iter())
+            .flat_map(|c| &c.tracks)
+            .filter(|t| t.bone != 0)
+            .map(|t| t.keys)
+            .collect();
+        for r in moved {
+            for k in &mut model.keys[r.offset as usize..][..r.len as usize] {
+                k.position[0] -= middle.x;
+                k.position[2] -= middle.z;
+            }
         }
     }
     model.bounds = rest_bounds(model);

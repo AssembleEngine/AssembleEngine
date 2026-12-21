@@ -387,7 +387,7 @@ pub fn crater_percent(param2: u64) -> u32 {
     }
 }
 /// How long a wreck takes to go into the ground at its end, milliseconds.
-pub const WRECK_SINKS_MS: u32 = 2000;
+pub const WRECK_SINKS_MS: u32 = 6000;
 /// A fallen unit's smoke (`content/data/effects.json`), at the scale of
 /// its radius.
 pub const WRECK_SMOKE: &str = "wreck_smoke";
@@ -3209,7 +3209,7 @@ fn demolish(run: &Run) {
                 turn: turn.map_or([0.0, 1.0], |o| [o.rot[1], o.rot[3]]),
                 lean: 0.0,
             };
-            wrecks::leave(run.tick(), &left, place);
+            wrecks::leave(run.tick(), &left, place, false);
         }
         despawn(ids[i]);
     }
@@ -3636,18 +3636,17 @@ fn in_the_way(u: Unit) -> Option<Obstacle> {
 
 /// `u`, which is down, gives way to its wreck when its def leaves one
 /// ([`Remains`]), for the script to end in the same tick, so that no frame
-/// shows both or neither: where the wreck lies. One that a unit walked over
-/// while it died leaves none.
+/// shows both or neither: where the wreck lies, and whether a unit walked
+/// over it while it died: then it leaves its wreck crushed
+/// ([`wrecks::leave`]), with no blast (only the smoke puff).
 fn leaves_wreck(u: Unit) -> Option<Position> {
     let left = u.get_of::<Remains>(u.entity())?;
     let (at, r) = (u.get::<Position>(), u.get::<Body>().radius);
-    if in_the_way(u).is_some() && u.get_of::<Obstacle>(u.entity()).is_none() {
-        return None;
-    }
+    let crushed = in_the_way(u).is_some() && u.get_of::<Obstacle>(u.entity()).is_none();
     let turn = untilted(u.get::<Orientation>()).rot;
     let turn = [turn[1], turn[3]];
     let lies = wrecks::lies(&left, at, r, turn);
-    let blast = Some(left.blast).filter(|&b| b != 0);
+    let blast = Some(left.blast).filter(|&b| b != 0 && !crushed);
     explode(u.entity(), blast, u.tick(), [lies.x, 0.2 * r, lies.y], r, 0);
     let place = wrecks::Place {
         at,
@@ -3656,7 +3655,7 @@ fn leaves_wreck(u: Unit) -> Option<Position> {
         turn,
         lean: 1.0 - u.get_of::<Upright>(u.entity()).map_or(1.0, |u| u.u.clamp(0.0, 1.0)),
     };
-    wrecks::leave(u.tick(), &left, place);
+    wrecks::leave(u.tick(), &left, place, crushed);
     Some(lies)
 }
 

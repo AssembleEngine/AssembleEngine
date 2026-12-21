@@ -1010,7 +1010,7 @@ fn at_the_golden(winner: u32, at: u64, d: u128, parts: &Parts) -> Result<()> {
         parts_table(parts)
     );
     ensure!(
-        (winner, at, d) == (1, 31071, 0x3745_6b64_0d1c_7d66_74a6_4ddc_da4e_32d4),
+        (winner, at, d) == (1, 33199, 0x442a_3b8b_f487_9422_994f_b3c2_1d28_18cb),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     Ok(())
@@ -1021,58 +1021,58 @@ type Parts = Vec<(String, u128, u64)>;
 
 /// The golden bot match's digest parts, in digest order.
 const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
-    ("Stance", 0xe7cb54d40f161da1a109c49515957674, 115),
-    ("Arms", 0x481a4ae76279accc16dd249a57c4bbf7, 115),
-    ("Fx", 0x3e0d0d87c6a3588242e5b3266d5e61c5, 2),
-    ("BoneId", 0xd36c68eeef1c15e0ea9d604a302fb2bd, 3),
-    ("NavAgent", 0x86226be7aa99fc26014a771e5f2c5a4e, 115),
-    ("Attacked", 0xac7ebb588a61722b6ca5175204b9e2b8, 116),
-    ("NavMode", 0xea00ed13ca991cf418b1997ff956369d, 115),
-    ("Team", 0x2436a3d37dbaccc91d6aeb4a7406adb9, 116),
-    ("BoneAnim", 0x2c0c9718885c17a7f41299dbccf57586, 3),
-    ("Orientation", 0xbfb4e6909ebf139d03c8e6a532e743b7, 115),
-    ("Look", 0x6f7b887be1afa569ee6bf30a78f922bf, 116),
-    ("Seek", 0x92a04e7076ed4d07ada24b29c03cd800, 115),
-    ("Volume", 0xbd8c2aa23da593ddf585d0d263772733, 116),
-    ("Weapons", 0x531cf119e950e13141eee3f33880a943, 115),
-    ("ShotLook", 0xdfb7aca7e72d7bdbf6d6d65e2f7e157c, 8),
-    ("Cover", 0x8665be65ce44b6e2b1a1807b41bb6135, 1),
-    ("Obstacle", 0x4d138dd60af84cb8fc7dff4c842bb59a, 20),
-    ("Shot", 0x8fe6718c90cd66e2ce54765b488bba23, 8),
+    ("Stance", 0x4b4baf99937c2ad96c5bfa48c9f8ccc5, 110),
+    ("Arms", 0x099a86debee1f218e16442a02843911b, 110),
+    ("Fx", 0x53ac5968cbb529d338d48fcc5e4289b9, 3),
+    ("BoneId", 0xd363dcae2365ae0ae9cb046fbf8356ac, 3),
+    ("NavAgent", 0x1f914a3b44f7d24bc6ecd51965b57c40, 110),
+    ("Attacked", 0xdb3d6d89b80f6e959ca46a75fa06ab93, 111),
+    ("NavMode", 0xd038c6589b7e6d633781a593609431f4, 110),
+    ("Team", 0x642b726e2f21312dbfb448619ad80d55, 111),
+    ("BoneAnim", 0x67936a488573d4f0314c82d2368a279d, 3),
+    ("Orientation", 0x1c80278f1cb3e100c2d27cdd809b0bc6, 110),
+    ("Look", 0x4807e7ee59b0f91b08a5e40a0a1659c5, 111),
+    ("Seek", 0x4d040d8a03b449ff137ad851fd9b0aed, 110),
+    ("Volume", 0x02618c42e437a39273fbb573beeae762, 111),
+    ("Weapons", 0xb7a9360b0ccfe26c4f488cb4775083ac, 110),
+    ("ShotLook", 0xd52bcd08c2ecced7ae27a1c11a4eca74, 7),
+    ("Cover", 0x35af2be7e83a65f0d8c1988e4cea6e12, 1),
+    ("Obstacle", 0x2ffce62de8713d7dc6978c07bd444c7d, 20),
+    ("Shot", 0xb8ad163c343d09957c0d13a9dda92b37, 7),
     ("Felled", 0x00000000000000000000000000000000, 0),
-    ("Upright", 0xe1964ad473d6252b0a3863a4c860e1e0, 115),
-    ("Script", 0x2f401229be4fb647c9b4521c8abcccb3, 115),
-    ("Wreck", 0xa40f2877170af94d07147d9e2bd36603, 24),
-    ("Ground", 0x86840a5a5c005066027c4dcc45fc9864, 140),
+    ("Upright", 0x706c184e0cacea0aa141db8f45db7869, 110),
+    ("Script", 0x04e7b1ba286c993ff4a8425efb59404a, 110),
+    ("Wreck", 0xc35e9475cc03132aa2e39532709655d8, 26),
+    ("Ground", 0x4635c3252972fa1564c6ca26bd00008d, 137),
     ("Beam", 0x00000000000000000000000000000000, 0),
     ("Stand", 0x00000000000000000000000000000000, 0),
     ("Prop", 0x00000000000000000000000000000000, 0),
-    ("Callins", 0x6686112d1380e41c9650d346b0d0d2ac, 116),
-    ("Death", 0xa0c3125c29271ca36b16aa3939d21fa7, 116),
-    ("Health", 0x52a6a171eeb8bd7050433de02dc6cc3e, 140),
+    ("Callins", 0xdf6443f969994907c994e419142c77ff, 111),
+    ("Death", 0x83f10ca7b6388c1e6b906367c31c096b, 111),
+    ("Health", 0xcfe1668b669429f3a053a4d4b5d46a24, 137),
     ("BeamLine", 0x00000000000000000000000000000000, 0),
-    ("Position", 0x04240fd40354a9973f0fc753a795057f, 140),
-    ("Remains", 0x05685e91ca67a8c33a6467aa5659d4d8, 116),
+    ("Position", 0xea5d2ed9c832bdcbff5dd7d623014658, 137),
+    ("Remains", 0xad5b969d5d1140e79df1845d4a14069c, 111),
     ("Goal", 0x00000000000000000000000000000000, 0),
-    ("Queue", 0x4d370b7bb867bcd8b6d9bd362f3ebb17, 115),
-    ("Factory", 0xaa99fe4ebe4ad7843d47f354fe5ccae7, 1),
-    ("Sensor", 0x552ee96d4138df107443d5cadbcd9617, 116),
-    ("Expires", 0x4d6ee334762ceda97e4f628bbc3efb56, 25),
-    ("Layers", 0x8c2373dbd0ebfcf1bacb9ae5b0472c4e, 115),
-    ("Def", 0x9389d9fcfbb5bcbcc54e3ec7bce58bde, 116),
-    ("Engage", 0x8f4dd4b47466fcdbc26c39679ad4da29, 115),
-    ("Dying", 0x70ca9df1110bd6cdc29b0b2561658721, 2),
-    ("Loadout", 0x7f68bf16db3ffe39ceffe870d831e5da, 115),
-    ("Armor", 0x3ec84aa94f55f288cee939cea43550e8, 116),
-    ("Body", 0xe4ff4cf824ad063c63cca4ab5f7f11cb, 116),
-    ("ShotMotion", 0x55396e088c63a7958fe6d7d3ec7d6b56, 8),
-    ("Visibility", 0x2210f42ef4ecf91603735da458f6ed68, 1),
-    ("Match", 0x9e667b85b56784cd4a414a9800c53638, 1),
-    ("(hierarchy)", 0xe343e10c9a80281150e0304263034734, 3),
-    ("(events)", 0xc2e08309866acb6e0cad97da697b9859, 1),
-    ("(host catalog_spawn)", 0xa55fca603c4c6ee9f7c55e76733cd113, 5),
-    ("(host ground)", 0x518f72860d720d066891a1b1b5055254, 6),
-    ("(host nav)", 0xc46092bb6177c35f7ade7c1fc9f10e71, 8),
+    ("Queue", 0x615701c6f6666afeb988afc960598c59, 110),
+    ("Factory", 0x2d7265943f33aeeb98b5cc39292fd949, 1),
+    ("Sensor", 0x82b35d51732d6e5d9556393b95c829d4, 111),
+    ("Expires", 0x3f2c01ba2f573809b0175f79b4b99a15, 28),
+    ("Layers", 0xf090f8fb4e85e4d0c44463d09f371e79, 110),
+    ("Def", 0x2ba4b5e50081d7f2bb2ae3a4a18ce816, 111),
+    ("Engage", 0x20cd463092d5ef94b9b652cee0b2dcac, 110),
+    ("Dying", 0x00000000000000000000000000000000, 0),
+    ("Loadout", 0x175755418f72c04d48a3c852d0299c46, 110),
+    ("Armor", 0xe667098490c83de552d5ac09fcabd367, 111),
+    ("Body", 0x8b46e73cdd8b7429fce538960aa5469c, 111),
+    ("ShotMotion", 0x9c5a396b7241d53687baab0380ef2b13, 7),
+    ("Visibility", 0x9d782676ea9f6ef86febe13f7cf62d53, 1),
+    ("Match", 0xfa290920658b85d64890bfa49d02bc0a, 1),
+    ("(hierarchy)", 0x9802e0092f1f06cac070efb491ebf3b0, 3),
+    ("(events)", 0x347628343746a635d2c3f852d2d38d84, 0),
+    ("(host catalog_spawn)", 0x79405d0751e9548a112e83084c00e562, 5),
+    ("(host ground)", 0xf2c705324ed4d477e4214a6a8a7265a5, 6),
+    ("(host nav)", 0x054d2c3cdb70b793eecdb9c2aeafd4b9, 8),
 ];
 
 /// One line for each part of `parts` that differs from `pinned`, by
@@ -2166,10 +2166,11 @@ fn units_go_round_a_wreck_or_over_it() -> Result<()> {
     Ok(())
 }
 
-/// One that a heavy unit walks over while it dies leaves no wreck, and one that
-/// nobody walks over does.
+/// One that a heavy unit walks over while it dies gives way to its wreck at
+/// the same tick as one that nobody walks over, but crushed: with no `next`,
+/// it sinks into the ground at once, where the other lies its time.
 #[test]
-fn no_wreck_of_a_unit_walked_over_as_it_died() -> Result<()> {
+fn a_unit_walked_over_as_it_died_leaves_its_wreck_crushed() -> Result<()> {
     let who = [
         Fighter::new("big_fox_gun", 0, (-9.0, 0.0)).passive(),
         Fighter::new("fox_gun", 1, (0.0, 0.0)).passive().rooted(),
@@ -2203,8 +2204,23 @@ fn no_wreck_of_a_unit_walked_over_as_it_died() -> Result<()> {
     let off = apart(over.ticks[left - 1][0].at, over.ticks[left - 1][1].at);
     println!("dead at {dead:?}, its wreck due at {left}, the heavy unit {off} m off it then, gone at {gone:?}");
     ensure!(off < 7.0, "on it by then: {off} m, 2.5 and 5 m wide");
-    ensure!(gone.is_some_and(|g| g > left), "it lies there its time, and goes");
-    ensure!(over.wrecks.iter().all(|w| w.is_empty()), "one walked over has none");
+    ensure!(gone == Some(left), "its body gives way at the wreck's time");
+    let lying = |f: &Fight| f.wrecks[left].values().map(|w| w.0).collect::<Vec<_>>();
+    let (alone_lying, over_lying) = (lying(&alone), lying(&over));
+    let (&[lies], &[crushed]) = (&alone_lying[..], &over_lying[..]) else {
+        anyhow::bail!("one wreck each: {alone_lying:?}, {over_lying:?}");
+    };
+    println!("left alone {lies:?}, walked over {crushed:?}");
+    ensure!(lies.ends > lies.tick + 1_000, "left alone, it lies its time");
+    ensure!(
+        crushed.sinks > 0 && crushed.ends == crushed.tick + crushed.sinks,
+        "walked over, it sinks at once"
+    );
+    let last = over.wrecks.iter().rposition(|w| !w.is_empty());
+    ensure!(
+        last.is_some_and(|l| l < left + crushed.sinks as usize + 2),
+        "and is gone: last seen {last:?}"
+    );
     ensure!(run(true, 4)?.ticks == over.ticks, "the same on 4 workers");
     Ok(())
 }

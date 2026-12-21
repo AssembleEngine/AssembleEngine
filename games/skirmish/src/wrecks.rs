@@ -25,7 +25,8 @@
 //! At 0 health, or run over, it becomes its `next` one in the same place: a big
 //! thing is destroyed by degrees. One without a `next` goes into the ground.
 //! So does each `lasts_ms` after it came (0: it stays). `effect` is shown where
-//! it breaks.
+//! it breaks, after a puff of smoke; run over, crushed, it shows only the puff. `remains` is the client's: a machine's wreck burns (the
+//! default), a creature's corpse `"rots"`.
 
 use crate::props::{CoverFile, damage, off, rad};
 use crate::{Health, Prop, Remains, WRECK_SINKS_MS, WRECK_SMOKE, Wreck, data, effect};
@@ -45,7 +46,7 @@ pub const WRECKS: &str = "data/wrecks.json";
 /// The data format's version this game reads.
 const VERSION: u32 = 1;
 /// How long a wreck that is destroyed takes to go into the ground.
-const SINKS_MS: u32 = 400;
+const SINKS_MS: u32 = 1800;
 /// How far a wreck's foot must move with its ground, metres, for its cover to
 /// follow (the index of all cover is made anew for one).
 const SETTLES: f32 = 0.05;
@@ -74,6 +75,10 @@ struct KindFile {
     cover: Option<CoverFile>,
     next: Option<String>,
     effect: Option<String>,
+    /// What the client shows of it as it lies (`"burns"`, the default, or
+    /// `"rots"`); not the sim's.
+    #[serde(default, rename = "remains")]
+    _remains: Option<String>,
 }
 
 fn yes() -> bool {
@@ -217,8 +222,10 @@ pub fn lies(remains: &Remains, at: Position, r: f32, turn: [f32; 2]) -> Position
     }
 }
 
-/// A body leaves its wreck at `place`.
-pub fn leave(tick: u64, remains: &Remains, place: Place) {
+/// A body leaves its wreck at `place`. One that a unit walked over while it
+/// died (`crushed`) leaves it as if run over at once (its body's smoke puff
+/// hides the swap): its `next` one, or sinking into the ground.
+pub fn leave(tick: u64, remains: &Remains, place: Place, crushed: bool) {
     let Place {
         at,
         ground,
@@ -226,10 +233,39 @@ pub fn leave(tick: u64, remains: &Remains, place: Place) {
         turn: [sin, cos],
         lean,
     } = place;
-    let kind = kind(remains.wreck);
+    let first = kind(remains.wreck);
     let at = lies(remains, at, radius, [sin, cos]);
+    let mut model = remains.wreck;
+    if crushed {
+        match first.next {
+            Some(next) => model = next,
+            None => {
+                // Into the ground at once.
+                let sinks = ae_sdk::ms_ticks(SINKS_MS);
+                let wreck = Wreck {
+                    model,
+                    tick,
+                    ends: tick + sinks,
+                    sinks,
+                    radius,
+                    sin,
+                    cos,
+                    lean,
+                };
+                let expires = Expires { at: wreck.ends };
+                Spawn::new()
+                    .with(&wreck)
+                    .with(&at)
+                    .with(&ground)
+                    .with(&expires)
+                    .submit();
+                return;
+            }
+        }
+    }
+    let kind = kind(model);
     let wreck = kind.wreck(Wreck {
-        model: remains.wreck,
+        model,
         tick,
         ends: 0,
         sinks: 0,
@@ -268,15 +304,16 @@ impl Kind {
 
 /// Wreck `e` is destroyed: the next of its kind is in its place, or it goes
 /// into the ground.
-fn destroy(tick: u64, e: Entity, w: &Wreck, p: &Position, foot: f32) {
+fn destroy(tick: u64, e: Entity, w: &Wreck, p: &Position, foot: f32, run_over: bool) {
     let was = kind(w.model);
     let show = |name: u32, r: f32| {
         let seed = fx::seed(e, tick, name as u64, 1);
         let at = effect::At::new([p.x, 0.2 * r, p.y], r, seed);
         effect::spawn(tick, name, at);
     };
+    // A puff hides the swap; run over, it is crushed: no more than that.
     show(data::effect_id(WRECK_SMOKE), w.radius);
-    if let Some(effect) = was.effect {
+    if let Some(effect) = was.effect.filter(|_| !run_over) {
         show(effect, w.radius);
     }
     let Some(next) = was.next else {
@@ -329,7 +366,7 @@ pub fn trodden(run: &Run) {
             run.get_of::<Ground>(e),
         );
         if let (Some(w), Some(p), Some(g)) = found {
-            destroy(run.tick(), e, &w, &p, g.y);
+            destroy(run.tick(), e, &w, &p, g.y, true);
         } else if run.get_of::<Prop>(e).is_none() {
             remove::<Obstacle>(e);
         }
@@ -367,7 +404,7 @@ pub fn on_hit_wrecks(run: &Run) {
         let hp = healths[i].hp.saturating_sub(total);
         healths[i].hp = hp;
         if hp == 0 {
-            destroy(run.tick(), ids[i], w, p, foot);
+            destroy(run.tick(), ids[i], w, p, foot, false);
         } else if let Some(o) = run.get_of::<Obstacle>(ids[i]) {
             add(ids[i], &Obstacle { strength: hp, ..o });
         }

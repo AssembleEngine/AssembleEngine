@@ -326,6 +326,26 @@ impl SimOptions {
         Ok(out)
     }
 
+    /// The wrecks of units with a clip (`models/wrecks/*.aemodel`), the
+    /// renderer's alone, by the id the module asks about a still class's
+    /// model by (`ae_render_abi::module::model::still`): their `Break` clips.
+    fn still_models(&self) -> Result<Vec<(u64, Arc<ae_model::Model>)>> {
+        let mut vfs = ae_vfs::Vfs::new();
+        for m in &self.mounts {
+            vfs.mount(m)?;
+        }
+        let mut out = Vec::new();
+        for f in vfs.list("models/wrecks", "aemodel")? {
+            let name = f.trim_start_matches("models/wrecks/").trim_end_matches(".aemodel");
+            let model = ae_model::Model::from_bytes(&vfs.read(&f)?).with_context(|| format!("model {f}"))?;
+            if !model.clips.is_empty() {
+                let id = ae_render_abi::module::model::still(ae_abi::name_id(name));
+                out.push((id, Arc::new(model)));
+            }
+        }
+        Ok(out)
+    }
+
     /// The sim module's bytes: `--wasm`'s, or `games/<game>` built once.
     pub fn module(&mut self) -> Result<Arc<Vec<u8>>> {
         if self.wasm.is_none() {
@@ -339,11 +359,12 @@ impl SimOptions {
     /// models (the scene module asks about them: `ae_model` imports).
     pub fn render_link(&mut self) -> Result<Arc<RenderLink>> {
         let schema = ae_sim::schema::Schema::from_module(&self.module()?)?;
-        let models = self
+        let mut models: std::collections::BTreeMap<_, _> = self
             .models_by_name()?
             .into_iter()
             .map(|(n, m)| (ae_sdk::anim::model_id(&n), m))
             .collect();
+        models.extend(self.still_models()?);
         Ok(Arc::new(
             RenderLink::new(schema.render_components()).with_models(models),
         ))

@@ -541,6 +541,26 @@ fn pieces_keep_their_bones() {
         assert!((half.x - straight.x).abs() < 0.05 && (half.z - straight.z).abs() < 0.05);
         assert!(half.y >= straight.y - 0.05, "{half} under {straight}");
     }
+    // Centred, the clip moves with the rest: it starts as far off the source
+    // and ends where the pieces rest.
+    let mut centred = model.clone();
+    let [x, z] = centre(&mut centred).unwrap();
+    let off = Vec3::new(x, 0.0, z) * model.footprint();
+    let skinned = |m: &Model, time: Option<f32>| -> Vec<Vec3> {
+        let mut pose = Pose::rest(m);
+        if let Some(t) = time {
+            pose.sample(m, 0, t);
+        }
+        let palette = pose::palette(m, &pose::globals(m, &pose.locals(m)));
+        m.vertices.iter().map(|v| pose::skin(v, &palette)).collect()
+    };
+    for (time, rest) in [(Some(0.0), None), (Some(1.5), None), (Some(1.5), Some(()))] {
+        let was = skinned(&model, time);
+        let now = skinned(&centred, if rest.is_some() { None } else { time });
+        for (a, b) in was.iter().zip(&now) {
+            assert!((*a - off - *b).length() < 1e-4, "{time:?}: {a} - {off} != {b}");
+        }
+    }
     // Past the cap, the smallest pieces ride the body's bone.
     let capped = Recipe { max_pieces: 1, ..boned };
     let (few, _) = wreck(&source, &capped).unwrap();

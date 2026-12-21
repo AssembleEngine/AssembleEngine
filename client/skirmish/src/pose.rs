@@ -183,6 +183,14 @@ pub fn pack_clips(classes: &[u64], query: &mut Query<'_>) -> Vec<u32> {
     t
 }
 
+/// The duration of the first clip of class `class`'s model in table `t`
+/// ([`pack_clips`]'s), if it has one.
+pub fn first_clip_seconds(t: &[u32], class: u32) -> Option<f32> {
+    let base = *t.get(class as usize).filter(|&&b| b != NO_MODEL)? as usize;
+    let (bones, clips) = (*t.get(base)? as usize, *t.get(base + 1)?);
+    (clips > 0).then_some(f32::from_bits(*t.get(base + 4 + 12 * bones)?))
+}
+
 fn pad4(t: &mut Vec<u32>) {
     t.resize(t.len().next_multiple_of(4), 0);
 }

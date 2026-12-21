@@ -8,10 +8,27 @@
 // moved up or down by the ground under its foot against the ground under
 // the row, and turned about its foot to the ground's slope there. Each
 // frame, as the ground changes under it (a crater).
+//
+// One whose class has a clip (its `Break`) and whose row has a tick to break
+// at (wreckBreaks, src/props.rs Wrecks) holds the clip's first pose (the
+// body as it died) until that tick, leaning whole with the ground under the
+// row, then plays the clip: its pieces fly apart into where they lie. Over
+// the clip's last part each piece goes from the whole's lean to its own
+// ground; past its end it is as above.
 #define POSE
 #include "units_common.glsl"
 #include "units_models.glsl"
 #include "units_place.glsl"
+#include "units_clips.glsl"
+
+// The tick each wreck row breaks at (0: it lies broken), as the frame's
+// tick (u.anim.x) counts.
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer WreckBreaks { uint breaks[]; } ae_WreckBreaks[];
+#define wreckBreaks ae_WreckBreaks[AE_BUF(26)].breaks
+
+// The share of the clip over which the pieces go from the whole's lean to
+// their own ground.
+const float LANDS_FROM = 0.6;
 
 layout(local_size_x = 64) in;
 
@@ -27,6 +44,45 @@ mat3x4 compose(mat3x4 a, mat3x4 b) {
 // The rotation by unit quaternion q.
 mat3 turnOf(vec4 q) {
     return mat3(rotate(q, vec3(1.0, 0.0, 0.0)), rotate(q, vec3(0.0, 1.0, 0.0)), rotate(q, vec3(0.0, 0.0, 1.0)));
+}
+
+// The shortest arc from up to the ground's normal at xz (its slope over
+// 2 d), in the model's frame (the row only turns about up).
+vec4 slopeTilt(Unit unit, vec2 xz, float d) {
+    vec2 slope = vec2(groundAt(xz + vec2(d, 0.0)) - groundAt(xz - vec2(d, 0.0)),
+                      groundAt(xz + vec2(0.0, d)) - groundAt(xz - vec2(0.0, d))) / (2.0 * d);
+    vec4 back = vec4(-unit.rot.xyz, unit.rot.w);
+    vec3 n = rotate(back, normalize(vec3(-slope.x, 1.0, -slope.y)));
+    return normalize(vec4(n.z, 0.0, -n.x, 1.0 + n.y));
+}
+
+// p -> pivot + rise + tilt (p - pivot), in the model's units.
+mat3x4 fitAbout(vec3 pivot, vec4 tilt, float rise) {
+    mat3 m = turnOf(tilt), r = transpose(m);
+    vec3 shift = pivot + vec3(0.0, rise, 0.0) - m * pivot;
+    return mat3x4(vec4(r[0], shift.x), vec4(r[1], shift.y), vec4(r[2], shift.z));
+}
+
+// Joint j's palette entry (its bone `bone`) at clip time t of the class's
+// first clip, from the clip table at `base` (its bones each the root's
+// child, as ae_wreck makes them).
+mat3x4 breakAt(ModelClass mc, uint base, uint j, uint bone, float t) {
+    uint bones = clipWords[base], clips = clipWords[base + 1u];
+    uint dir = base + 4u + 12u * bones + ((clips + 3u) & ~3u);
+    mat3x4 g = trsRows(restTrs(base, 0u));
+    if (bone != 0u && bone < bones) {
+        Trs p = restTrs(base, bone);
+        uint e = dir + 2u * bone;
+        uint keys = clipWords[e + 1u] & 0xffffffu;
+        if (keys != 0u) {
+            Trs k = sampleTrack(clipWords[e], keys, t);
+            p.t = k.t;
+            p.r = k.r;
+        }
+        g = mul(g, trsRows(p));
+    }
+    uint jw = mc.pose.z + 4u * j;
+    return mul(g, mat3x4(animTable[jw], animTable[jw + 1u], animTable[jw + 2u]));
 }
 
 void main() {
@@ -48,7 +104,24 @@ void main() {
     uint bone = floatBitsToUint(animTable[mc.pose.z + 4u * j + 3u].x);
     uint b = mc.pose.x + 4u * bone;
     vec3 foot = vec3(animTable[b].w, animTable[b + 1u].w, animTable[b + 2u].w);
-    if (unit.size <= 0.0 || bone == 0u) {
+    if (unit.size <= 0.0) {
+        palette[at] = rest;
+        return;
+    }
+    // Breaking: the clip's pose, and how far the pieces have landed.
+    mat3x4 pose = rest;
+    float landed = 1.0;
+    uint anchor = wreckBreaks[slot];
+    uint base = clipWords[rowClass(row)];
+    if (anchor != 0u && base != 0xffffffffu && clipWords[base + 1u] > 0u) {
+        float duration = bitsF(clipWords[base + 4u + 12u * clipWords[base]]);
+        float seconds = localSeconds(anchor);
+        if (seconds < duration) {
+            pose = breakAt(mc, base, j, bone, seconds);
+            landed = smoothstep(LANDS_FROM, 1.0, seconds / duration);
+        }
+    }
+    if (bone == 0u && landed >= 1.0) {
         palette[at] = rest;
         return;
     }
@@ -57,19 +130,16 @@ void main() {
     // Up or down by the ground there against the ground under the row (on
     // which the row stands), within the cull's margin.
     float reach = FIT_REACH * mc.sphere.w * unit.size;
-    float rise = clamp(groundAt(world.xz) - groundAt(unit.pos.xz), -reach, reach);
+    float rise = clamp(groundAt(world.xz) - groundAt(unit.pos.xz), -reach, reach) / scale;
     // The ground's slope over the foot, at least half a cell across.
-    float d = max(0.5 * u.map.x, 0.25 * unit.size);
-    vec2 slope = vec2(groundAt(world.xz + vec2(d, 0.0)) - groundAt(world.xz - vec2(d, 0.0)),
-                      groundAt(world.xz + vec2(0.0, d)) - groundAt(world.xz - vec2(0.0, d))) / (2.0 * d);
-    // The ground's normal in the model's frame (the row only turns about
-    // up), and the shortest arc from up to it.
-    vec4 back = vec4(-unit.rot.xyz, unit.rot.w);
-    vec3 n = rotate(back, normalize(vec3(-slope.x, 1.0, -slope.y)));
-    vec4 tilt = normalize(vec4(n.z, 0.0, -n.x, 1.0 + n.y));
-    // p -> foot + rise + tilt (p - foot), in the model's units.
-    mat3 m = turnOf(tilt), r = transpose(m);
-    vec3 shift = foot + vec3(0.0, rise / scale, 0.0) - m * foot;
-    mat3x4 fit = mat3x4(vec4(r[0], shift.x), vec4(r[1], shift.y), vec4(r[2], shift.z));
-    palette[at] = compose(rest, fit);
+    vec4 lies = slopeTilt(unit, world.xz, max(0.5 * u.map.x, 0.25 * unit.size));
+    if (landed >= 1.0) {
+        palette[at] = compose(rest, fitAbout(foot, lies, rise));
+        return;
+    }
+    // The whole leans with the ground under the row (a body's width of it),
+    // about its origin; each piece goes to its own ground as it lands.
+    vec4 whole = slopeTilt(unit, unit.pos.xz, max(unit.size, 0.5 * u.map.x));
+    vec4 tilt = nlerp(whole, lies, landed);
+    palette[at] = compose(pose, fitAbout(foot * landed, tilt, rise * landed));
 }
