@@ -15775,7 +15775,7 @@ burning and the smoke be plain to see.
   and after it the wreck lies as the fit lays it (as before). The clip helpers moved to `units_clips.glsl`, shared with `units_pose.comp`.
   The wrecks' clips are packed into the clip table under `model::still(name)` (`ae_render_abi`: the wreck `mike` and the unit `mike` share a
   name); `ae-client` lists `models/wrecks/*.aemodel` with clips for it.
-- **Corpses rot**: `data/wrecks.json`'s `"remains": "rots"` (alien, demon, frog, orc, orc_heap) is read by the client; the sim reads and
+- **Corpses rot** (since § Wrecks have scripts, `"script": "still"`): `data/wrecks.json`'s `"remains": "rots"` (alien, demon, frog, orc, orc_heap) is read by the client; the sim reads and
   ignores it. A corpse has no `Break` clip (`make.sh`) and does not burn. A heap does not burn either, nor does a wreck that comes already
   sinking (crushed: below).
 - **The fire's light** made the smoke bright: each `fire` particle is a 3.17 million cd light reaching 40 m, and smoke over a fire was lit
@@ -15804,7 +15804,7 @@ burning and the smoke be plain to see.
 ### Deaths know what killed the unit (2026-12-21)
 
 The user wants the scripts of units and props to say how they react to damage, what is left of them and what becomes of it, and which effects play
-while they live. This is the first of four steps.
+while they live. This is the first of four steps; the second is § Wrecks have scripts.
 
 - **The blow.** `on_hit` adds a `Blow` with `Dying`: the weapon and the owner of the tick's hardest hit (after armour), how it did it (shot, blast or
   beam), which way it pushed, the tick's damage and how much of it was overkill. `severity` is the overkill as a share of the full health.
@@ -15817,10 +15817,27 @@ while they live. This is the first of four steps.
 
 Not built yet:
 
-- Scripts of wrecks and corpses: burning, blowing up, sinking or staying for good (then the oldest sink past 2,048 wrecks), in the sim instead of the
-  client and `wrecks.json`.
-- Buildings and props: the same blow, and a script only for one that something happens to.
+- Buildings, props and wrecks: the same blow, and for a prop a script only once something happens to it.
 - Effects a script starts on a bone and stops.
+
+### Wrecks have scripts (2026-12-21)
+
+What becomes of a wreck is a script of the sim's (`games/skirmish/src/wreck_scripts.rs`). Before, `wrecks.json` and two systems said when it broke
+and went, and the client made up its fire and blast on its own.
+
+- **`machine`** (the mechs' and the buildings' first wrecks) burns, blows up and flies apart, with the times the client had, then lies its time.
+  **`still`** (corpses and heaps) only lies. `wrecks.json` names the script (`script`, was `"remains": "rots"`) and keeps the numbers and names the
+  scripts go by: `lasts_ms`, `next`, `effect`.
+- **Shot apart or run over**, a wreck is only told so (a callin); its script shows the smoke and the effect and turns it into its `next`, or sinks it.
+  A machine's wreck shot apart before it blew up flies apart then.
+- **`lasts_ms` 0 stays for good.** Past 2,048 such wrecks (`WRECKS_STAY`) the oldest go into the ground. No test covers the limit.
+- The fire is a lasting effect (`effects.json`, 3.4 s) started so far into itself that it ends with the blast, so one who comes to see it late sees
+  it part way. `Wreck::breaks` and `ends` are set as they happen (`u64::MAX` until then). The setting `wrecks.break_at` is gone.
+- A wreck takes a script slot, so there are 65,536 (were 32,768). One more than that stops the sim.
+- The blast hurts nobody.
+- Checked: the four tests of wrecks and deaths in `ae_services`' `skirmish.rs`, the guests' clippy, captures of a fight of 120 a side with no validation
+  message. Not run: every other test, the client module's host tests among them; the digests are not pinned again. Not measured: the cost.
+- Open: a wreck destroyed while it burns leaves its fire burning (an effect cannot be stopped yet).
 
 ### Starting units stand where they can (2026-12-20)
 
