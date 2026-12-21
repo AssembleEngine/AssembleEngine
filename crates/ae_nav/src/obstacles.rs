@@ -174,6 +174,78 @@ impl Index {
         }
     }
 
+    /// The buckets of the box `b` ([`buckets`]), which is in the grid.
+    fn places(&self, b: [i32; 4]) -> impl Iterator<Item = usize> + use<> {
+        let ((x0, y0), cols) = (self.min, self.cols);
+        (b[1] - y0..=b[3] - y0).flat_map(move |y| (b[0] - x0..=b[2] - x0).map(move |x| (y * cols + x) as usize))
+    }
+
+    /// This without the shapes that `stays` is false for and with `new`
+    /// (ascending by id): what [`Self::new`] makes of them, for much less where
+    /// few differ, but that the grid may reach further. `None`: one of `new`
+    /// is outside the grid.
+    fn changed(&self, stays: impl Fn(usize) -> bool, new: &[Shape]) -> Option<Self> {
+        let boxes: Vec<[i32; 4]> = new.iter().map(|s| buckets(s.bounds(0.0))).collect();
+        let (x1, y1) = (self.min.0 + self.cols, self.min.1 + self.rows);
+        if !(boxes.iter()).all(|b| b[0] >= self.min.0 && b[1] >= self.min.1 && b[2] < x1 && b[3] < y1) {
+            return None;
+        }
+        const OUT: u32 = u32::MAX;
+        let mut shapes = Vec::with_capacity(self.shapes.len() + new.len());
+        // Where each shape is now; it ascends, so a bucket stays in order.
+        let mut to = Vec::with_capacity(self.shapes.len());
+        // The buckets that differ, with what comes into them (`OUT`: nothing).
+        let mut edits: Vec<(usize, u32)> = Vec::new();
+        let mut coming = new.iter().zip(&boxes).peekable();
+        let mut add = |shapes: &mut Vec<Shape>, edits: &mut Vec<(usize, u32)>, below: Option<u64>| {
+            while let Some((s, b)) = coming.next_if(|(s, _)| below.is_none_or(|id| s.id < id)) {
+                edits.extend(self.places(*b).map(|k| (k, shapes.len() as u32)));
+                shapes.push(*s);
+            }
+        };
+        for (i, s) in self.shapes.iter().enumerate() {
+            add(&mut shapes, &mut edits, Some(s.id));
+            if stays(i) {
+                to.push(shapes.len() as u32);
+                shapes.push(*s);
+            } else {
+                to.push(OUT);
+                edits.extend(self.places(buckets(s.bounds(0.0))).map(|k| (k, OUT)));
+            }
+        }
+        add(&mut shapes, &mut edits, None);
+        edits.sort_unstable();
+        let mut start = Vec::with_capacity(self.start.len());
+        let mut listed: Vec<u32> = Vec::with_capacity(self.listed.len() + edits.len());
+        // The buckets from `a` to before `b`, which hold what they did.
+        let same = |start: &mut Vec<u32>, listed: &mut Vec<u32>, a: usize, b: usize| {
+            let by = (listed.len() as u32).wrapping_sub(self.start[a]);
+            start.extend(self.start[a..b].iter().map(|s| s.wrapping_add(by)));
+            let held = self.start[a] as usize..self.start[b] as usize;
+            listed.extend(self.listed[held].iter().map(|&i| to[i as usize]));
+        };
+        let mut from = 0;
+        for edit in edits.chunk_by(|a, b| a.0 == b.0) {
+            let k = edit[0].0;
+            same(&mut start, &mut listed, from, k);
+            let first = listed.len();
+            start.push(first as u32);
+            let held = self.start[k] as usize..self.start[k + 1] as usize;
+            listed.extend(self.listed[held].iter().map(|&i| to[i as usize]).filter(|&i| i != OUT));
+            listed.extend(edit.iter().map(|e| e.1).filter(|&i| i != OUT));
+            listed[first..].sort_unstable();
+            from = k + 1;
+        }
+        same(&mut start, &mut listed, from, self.start.len() - 1);
+        start.push(listed.len() as u32);
+        Some(Self {
+            shapes,
+            start,
+            listed,
+            ..*self
+        })
+    }
+
     /// Every shape whose box meets the box `at`, each once, in the grid's
     /// order.
     #[inline]
@@ -264,6 +336,29 @@ impl Obstacles {
         let strength: Vec<u32> = strength.map(|s| s.map_or(GONE, |s| s.min(GONE - 1))).collect();
         assert_eq!(strength.len(), self.index.shapes.len(), "a strength for every obstacle");
         Self::of(Arc::clone(&self.index), strength)
+    }
+
+    /// What [`Self::new`] makes of these and `new`: each of [`Self::shapes`]
+    /// has its strength in `strength`, but those with `None`, which are gone.
+    pub fn changed(&self, strength: &[Option<u32>], mut new: Vec<(Shape, u32)>) -> Self {
+        assert_eq!(strength.len(), self.index.shapes.len(), "a strength for every obstacle");
+        new.sort_unstable_by_key(|(s, _)| s.id);
+        let shapes: Vec<Shape> = new.iter().map(|n| n.0).collect();
+        let stay = || (self.shapes().iter().zip(strength)).filter_map(|(s, hp)| Some((*s, (*hp)?)));
+        let index = (!self.is_empty()).then(|| self.index.changed(|k| strength[k].is_some(), &shapes));
+        let Some(index) = index.flatten() else {
+            return Self::new(stay().chain(new).collect());
+        };
+        let mut all = Vec::with_capacity(index.shapes.len());
+        let mut new = new.into_iter().peekable();
+        for (s, hp) in stay() {
+            while let Some((_, hp)) = new.next_if(|n| n.0.id < s.id) {
+                all.push(hp.min(GONE - 1));
+            }
+            all.push(hp.min(GONE - 1));
+        }
+        all.extend(new.map(|n| n.1.min(GONE - 1)));
+        Self::of(Arc::new(index), all)
     }
 
     /// Every shape of the index, ascending by id, those gone too.
@@ -538,6 +633,63 @@ mod tests {
                 (s, rng.range_i32(0, 500) as u32)
             })
             .collect()
+    }
+
+    #[test]
+    fn a_changed_index_is_the_one_made_anew() {
+        let mut rng = Rng::new(11);
+        let mut now = Obstacles::new(scattered(400, 600.0, 5));
+        let mut spare = scattered(4000, 600.0, 6).into_iter().skip(1);
+        for round in 0..60 {
+            let mut left: Vec<Option<u32>> = (0..now.shapes().len()).map(|k| now.strength(k)).collect();
+            for hp in &mut left {
+                if rng.chance(0.02) {
+                    *hp = None;
+                } else if rng.chance(0.05) {
+                    *hp = Some(rng.range_i32(0, 500) as u32);
+                }
+            }
+            // Between the ids there are, before them all and after them, and
+            // now and then one again in another place.
+            let mut new: Vec<(Shape, u32)> = Vec::new();
+            for (mut s, hp) in spare.by_ref().take(rng.range_i32(1, 9) as usize) {
+                s.id = u64::from(rng.range_i32(0, 6000) as u32);
+                new.push((s, hp));
+            }
+            if round % 20 == 7 {
+                // Outside the grid.
+                new[0].0.pos = WorldPos::new(900.0 + round as f32, 40.0);
+            }
+            new.sort_by_key(|n| n.0.id);
+            new.dedup_by_key(|n| n.0.id);
+            let stay = |s: &Shape| new.iter().all(|n| n.0.id != s.id);
+            for (s, hp) in now.shapes().iter().zip(&mut left) {
+                if !stay(s) {
+                    *hp = None;
+                }
+            }
+            let mut all: Vec<(Shape, u32)> = (now.shapes().iter().zip(&left))
+                .filter_map(|(s, hp)| Some((*s, (*hp)?)))
+                .collect();
+            all.extend(&new);
+            let anew = Obstacles::new(all);
+            new.reverse();
+            now = now.changed(&left, new);
+            assert_eq!(now.shapes(), anew.shapes());
+            assert_eq!(now.strength, anew.strength);
+            assert_eq!(now.digest(), anew.digest());
+            // The same ones in the same order, all over and beyond.
+            for _ in 0..200 {
+                let (x, y) = (rng.range(-50.0, 1100.0), rng.range(-50.0, 700.0));
+                let at = [x, y, x + rng.range(0.0, 90.0), y + rng.range(0.0, 90.0)];
+                let seen = |o: &Obstacles| {
+                    let mut seen = Vec::new();
+                    o.index.each(at, |k, _| seen.push(k));
+                    seen
+                };
+                assert_eq!(seen(&now), seen(&anew));
+            }
+        }
     }
 
     /// The nearest two points of two segments, by looking along both.

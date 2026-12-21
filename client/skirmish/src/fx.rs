@@ -294,10 +294,33 @@ struct Running {
     lost: Option<f32>,
 }
 
+/// Which of the [`MOST_FIRES`] places for a fire the running effects have, a
+/// bit each.
+#[derive(Debug, Default)]
+struct Slots([u64; MOST_FIRES / 64]);
+
+impl Slots {
+    /// The first free one, taken; `None`: all are.
+    fn take(&mut self) -> Option<u32> {
+        let word = self.0.iter().position(|w| *w != u64::MAX)?;
+        let bit = self.0[word].trailing_ones();
+        self.0[word] |= 1 << bit;
+        Some(word as u32 * 64 + bit)
+    }
+
+    fn free(&mut self, slot: Option<u32>) {
+        if let Some(slot) = slot {
+            self.0[slot as usize / 64] &= !(1 << (slot % 64));
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Fx {
     cat: &'static Catalogue,
     running: Vec<Running>,
+    /// The fires' of `running`.
+    slots: Slots,
     /// The observer the running effects are for.
     observer: Option<u32>,
     /// The lasting effects (their entities) whose scars and blasts were
@@ -367,6 +390,7 @@ impl Fx {
         Self {
             cat,
             running: Vec::new(),
+            slots: Slots::default(),
             observer: None,
             marked: Default::default(),
             sounded: Default::default(),
@@ -433,7 +457,11 @@ impl Fx {
             }
             (r.held, r.out) = (0, Some(now));
             let layers = &cat.effects[r.effect as usize].layers;
-            layers.iter().any(|l| matches!(l.kind, LayerKind::Fire(_)))
+            let stays = layers.iter().any(|l| matches!(l.kind, LayerKind::Fire(_)));
+            if !stays {
+                self.slots.free(r.slot);
+            }
+            stays
         });
         self.marked.retain(|id| held.contains(id));
         self.sounded.retain(|id| held.contains(id));
@@ -457,6 +485,7 @@ impl Fx {
         let switched = self.observer.is_some_and(|o| o != observer);
         if self.observer != Some(observer) {
             self.running.clear();
+            self.slots = Slots::default();
             self.sounded.clear();
             self.observer = Some(observer);
         }
@@ -496,11 +525,7 @@ impl Fx {
         };
         // (No fire where there is no slot left.)
         let burns = e.layers.iter().any(|l| matches!(l.kind, LayerKind::Fire(_)));
-        let slot = burns.then(|| {
-            let taken: std::collections::BTreeSet<u32> = self.running.iter().filter_map(|r| r.slot).collect();
-            (0..MOST_FIRES as u32).find(|s| !taken.contains(s))
-        });
-        let slot = slot.flatten();
+        let slot = if burns { self.slots.take() } else { None };
         self.running.push(Running {
             effect,
             held: 0,
@@ -733,6 +758,9 @@ impl Fx {
                     let n = count(l, r.at.scale);
                     fire(cat, l, &place, n, since, feed, alpha, out);
                 }
+            }
+            if done {
+                self.slots.free(r.slot);
             }
             !done
         });
@@ -1530,6 +1558,19 @@ pub mod tests {
         assert_eq!(made(&mut fx, 3311, 3400), 0);
     }
 
+    /// The lowest free place each time, none twice, none past the last.
+    #[test]
+    fn a_fire_takes_the_first_free_slot() {
+        let mut slots = Slots::default();
+        let all: Vec<_> = (0..MOST_FIRES).map(|_| slots.take()).collect();
+        assert!(all.iter().enumerate().all(|(k, s)| *s == Some(k as u32)));
+        assert_eq!(slots.take(), None);
+        slots.free(None);
+        slots.free(Some(700));
+        slots.free(Some(65));
+        assert_eq!([slots.take(), slots.take(), slots.take()], [Some(65), Some(700), None]);
+    }
+
     /// A fire burns on the joint its record names while its unit is seen,
     /// catches slowly, and goes out in a moment once its script lets go of it,
     /// with no more smoke.
@@ -1574,6 +1615,8 @@ pub mod tests {
         let out = at(&mut fx, 2.4, Some(&feed));
         assert!(out.bursts.is_empty() && out.fires[0].on > 0.0 && out.fires[0].on < 0.7);
         assert!(at(&mut fx, 3.0, Some(&feed)).fires.is_empty() && fx.running.is_empty());
+        // And its slot is free again.
+        assert_eq!(fx.slots.take(), Some(0));
     }
 
     /// A wound leaves stains where its unit goes, however few a second.

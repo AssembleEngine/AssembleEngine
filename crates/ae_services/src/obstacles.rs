@@ -127,16 +127,17 @@ impl HostSystem for Gather {
         let shapes = self.now.shapes();
         self.strengths.clear();
         self.strengths.resize(shapes.len(), None);
-        let mut same_shapes = true;
+        let mut new = Vec::new();
         for (e, p, o) in rows() {
             let place = self.place_of.get(e as u32 as usize).copied().unwrap_or(NONE);
             if place == NONE || shapes[place as usize] != shape(e, p, o) {
-                same_shapes = false;
-                break;
+                self.check(e, p, o)?;
+                new.push((shape(e, p, o), o.strength));
+            } else {
+                self.strengths[place as usize] = Some(o.strength);
             }
-            self.strengths[place as usize] = Some(o.strength);
         }
-        let next = if same_shapes {
+        let next = if new.is_empty() {
             if self
                 .strengths
                 .iter()
@@ -147,12 +148,7 @@ impl HostSystem for Gather {
             }
             self.now.with_strengths(self.strengths.iter().copied())
         } else {
-            let mut all = Vec::new();
-            for (e, p, o) in rows() {
-                self.check(e, p, o)?;
-                all.push((shape(e, p, o), o.strength));
-            }
-            let next = Obstacles::new(all);
+            let next = self.now.changed(&self.strengths, new);
             self.place(&next);
             next
         };

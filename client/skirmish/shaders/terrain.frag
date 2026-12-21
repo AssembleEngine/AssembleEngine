@@ -438,14 +438,20 @@ float largest(ALL_SHARES all) {
     return max(max(most(all[0]), most(all[1])), most(all[2]));
 }
 
-// Take the largest share out of `all`: its material and its size.
+uint firstOf(vec4 v, float x) {
+    return v.x == x ? 0u : v.y == x ? 1u : v.z == x ? 2u : 3u;
+}
+
+// Take the largest share out of `all`: its material and its size. No index
+// that varies into `all`: that puts it in memory instead of registers.
 uint takeShare(inout ALL_SHARES all, out float share) {
     share = largest(all);
-    uint m = 0u;
-    for (uint i = 12u; i-- > 0u;) {
-        if (all[i >> 2][i & 3u] == share) m = i;
-    }
-    all[m >> 2][m & 3u] = 0.0;
+    uint m = most(all[0]) == share ? firstOf(all[0], share)
+        : most(all[1]) == share ? 4u + firstOf(all[1], share)
+                                : 8u + firstOf(all[2], share);
+    all[0] *= vec4(notEqual(uvec4(m), uvec4(0u, 1u, 2u, 3u)));
+    all[1] *= vec4(notEqual(uvec4(m), uvec4(4u, 5u, 6u, 7u)));
+    all[2] *= vec4(notEqual(uvec4(m), uvec4(8u, 9u, 10u, 11u)));
     return m;
 }
 
