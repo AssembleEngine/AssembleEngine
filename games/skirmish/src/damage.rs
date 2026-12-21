@@ -4,7 +4,7 @@
 //! then after. Its script starts and stops them ([`damaged`], next to the one
 //! it fights by).
 
-use crate::{Health, Names, between, data, effect};
+use crate::{Health, Names, between, data, deaths, effect};
 use ae_sdk::anim::Axis;
 use ae_sdk::fx;
 use ae_sdk::nav::Body;
@@ -68,6 +68,34 @@ pub async fn damaged(u: Unit, n: Names) {
     }
 }
 
+/// At or under each of these shares of its health a beast has one more wound.
+const WOUNDS: [f32; 3] = [0.5, 0.3, 0.15];
+
+/// One hit in so many splashes a beast's blood.
+const SPLASHES: u32 = 2;
+
+/// A beast bleeds as it is hit, and its wounds stay open until it dies, one
+/// more the worse it is hurt.
+pub async fn wounded(u: Unit, n: Names) {
+    let first = between(u, [0, SPOTS], 7);
+    let mut open: [Option<effect::Held>; WOUNDS.len()] = [const { None }; WOUNDS.len()];
+    loop {
+        let left = left(&u.get::<Health>());
+        for k in 0..WOUNDS.len() {
+            if left <= WOUNDS[k] && open[k].is_none() {
+                let last = k + 1 == WOUNDS.len();
+                let shows = if last { "wound_dire" } else { "wound_open" };
+                let (effect, at) = on(u, n, shows, first + k as u32);
+                open[k] = Some(effect::hold(u, effect, at, 0));
+            }
+        }
+        u.callin(HURT).await;
+        if between(u, [0, SPLASHES], 6) == 0 {
+            spurt(u, n, "wound_spurt");
+        }
+    }
+}
+
 /// A hit that shows.
 async fn hit(u: Unit) {
     loop {
@@ -79,7 +107,12 @@ async fn hit(u: Unit) {
 }
 
 fn sparks(u: Unit, n: Names) {
-    let (effect, at) = on(u, n, "damage_sparks", between(u, [0, SPOTS], 8));
+    spurt(u, n, "damage_sparks");
+}
+
+/// Effect `name`, over at once, at one of its spots.
+fn spurt(u: Unit, n: Names, name: &str) {
+    let (effect, at) = on(u, n, name, between(u, [0, SPOTS], 8));
     effect::spawn(
         u.tick(),
         effect,
@@ -100,8 +133,14 @@ fn on(u: Unit, n: Names, name: &str, spot: u32) -> (u32, effect::At) {
     let effect = data::effect_id(name);
     let spot = spot % SPOTS;
     // The joint, and from there forward, up and to the right, in radii: past
-    // the armour of every machine (it is 0.05 to 0.45 off these joints).
+    // the armour of every machine (it is 0.05 to 0.45 off these joints), and on
+    // the hide of a beast (within 0.17 of where each of them has it).
     let (bone, [forward, up, right]) = match (spot, n.arm) {
+        (0, _) if !deaths::is_machine(u) => (n.spine2, [-0.33, 0.15, 0.0]),
+        (1, _) if !deaths::is_machine(u) => (n.spine2, [0.0, 0.0, 0.48]),
+        (2, _) if !deaths::is_machine(u) => (n.spine, [0.5, 0.15, 0.0]),
+        (3, _) if !deaths::is_machine(u) => (n.spine2, [0.0, 0.1, -0.46]),
+        (_, _) if !deaths::is_machine(u) => (n.spine, [-0.27, 0.15, 0.0]),
         (0, _) => (n.spine2, [-0.32, 0.12, 0.08]),
         (1, Some(arm)) => (arm.upper, [0.0, 0.2, 0.0]),
         (1, None) => (n.neck, [0.0, 0.05, 0.38]),

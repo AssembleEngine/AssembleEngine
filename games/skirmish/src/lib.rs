@@ -3445,7 +3445,7 @@ async fn unit(u: Unit) {
     if deaths::is_machine(u) {
         join(fights(u, n), damage::damaged(u, n)).await;
     } else {
-        fights(u, n).await;
+        join(fights(u, n), damage::wounded(u, n)).await;
     }
 }
 

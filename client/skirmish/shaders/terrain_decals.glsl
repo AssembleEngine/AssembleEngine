@@ -6,7 +6,8 @@
 // bits, decal capacity), the decals (17 words each: centre x, z, half-sizes
 // x, z, cos, sin, layer, opacity, start time, 1 / fade-in, end time (0:
 // none), 1 / fade-out (0: none), glow, height range, 1 / glow life (0: no glow),
-// blend (0 replace, 1 modulate, 2 a laser's burn), conservative clearance), one word
+// blend (0 replace, 1 modulate, 2 a laser's burn, 3 a stain: its layer is its
+// colour, its glow its seed), conservative clearance), one word
 // per bucket of the spatial hash of world cells (first index << 8 | count),
 // the indices.
 
@@ -22,6 +23,7 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Deca
 #define decalNormals AE_S2D_ARRAY(14, 5)
 #define decalCones AE_S2D_ARRAY(15, 1)
 #include "decal_relief.glsl"
+#include "wet.glsl"
 
 const uint DECAL_WORDS = 17u;
 const uint RELIEF_DISABLED = 0u;
@@ -271,6 +273,29 @@ DecalTrace traceDecal(vec3 uv, vec2 gx, vec2 gy, vec2 bounds, float range, float
     return result;
 }
 
+// Something wet lies on the ground at `p`: it spreads as it lands, shines, and
+// dries dark from its edge.
+void stain(inout Decals o, vec4 a, vec4 b, vec4 f, float seed, vec2 p, float time) {
+    vec2 local, fades = decalFades(f, time);
+    vec2 q = decalPoint(a, b, p, local);
+    float r = max(abs(q.x), abs(q.y));
+    if (r >= 1.0) return;
+    float grown = 1.0 - (1.0 - fades.x) * (1.0 - fades.x);
+    float thick = wetSplash(q / mix(0.45, 1.0, grown), 0.58, seed * 40.0) - 0.4 * (1.0 - fades.y);
+    float cover = smoothstep(-0.02, 0.10, thick) * (1.0 - smoothstep(0.85, 1.0, r)) * b.w;
+    if (cover <= 0.0) return;
+    float wet = clamp(1.0 - (time - f.x) / max(f.z - f.x, 1e-3) * 1.6, 0.0, 1.0) * smoothstep(0.02, 0.2, thick);
+    uint c = uint(b.z);
+    vec3 colour = vec3(float(c >> 16u), float((c >> 8u) & 255u), float(c & 255u)) / 255.0;
+    colour *= colour;
+    // Thin, the ground shows through it.
+    vec3 soaked = o.albedo * mix(vec3(0.5), colour / max(max(colour.r, max(colour.g, colour.b)), 1e-3), 0.6) * 0.5;
+    o.albedo = mix(o.albedo, mix(soaked, colour * mix(0.55, 1.0, wet), smoothstep(0.0, 0.25, thick)), cover * mix(0.75, 0.95, wet));
+    o.roughness = mix(o.roughness, 0.22, cover * wet);
+    o.metallic *= 1.0 - cover;
+    o.specular = mix(o.specular, 1.0, cover * wet);
+}
+
 // The decals over world point P (derivatives dPdx, dPdy; heightmap normal
 // hn), oldest first so newer ones cover older, on `albedo`, the shading
 // normal `n` and the surface's roughness and metallic.
@@ -350,7 +375,12 @@ Decals applyDecals(vec3 albedo, float roughness, float metallic, float specular,
         vec2 ax = b.xy, az = vec2(-b.y, b.x);
         vec2 inv = 1.0 / a.zw;
         vec2 dxz = P.xz - a.xy;
-        if (dot(dxz, dxz) >= dot(a.zw, a.zw) || b.z >= layers) continue;
+        if (dot(dxz, dxz) >= dot(a.zw, a.zw)) continue;
+        if (decalFloats(at + 12u).w > 2.5) {
+            stain(o, a, b, decalFloats(at + 8u), decalFloats(at + 12u).x, P.xz, time);
+            continue;
+        }
+        if (b.z >= layers) continue;
         vec4 f = decalFloats(at + 8u);   // start, 1 / fade-in, end, 1 / fade-out
         vec4 mat = decalMaterials[uint(b.z)];
         vec4 g = decalFloats(at + 12u);  // glow, height range, 1 / glow life, blend

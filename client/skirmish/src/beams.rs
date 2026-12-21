@@ -978,14 +978,18 @@ impl Beams {
             order.sort_by(|a, b| a.0.total_cmp(&b.0));
             order
         };
-        let tint = c.working.unit_tint([1.0, 0.36, 0.08]);
-        for (_, k) in sorted(Vec3::from_slice(&f.focus)).into_iter().take(FIRE_LIGHTS) {
+        for (_, k) in sorted(Vec3::from_slice(&f.focus))
+            .into_iter()
+            .filter(|(_, k)| fires[*k as usize].look.light > 0.0)
+            .take(FIRE_LIGHTS)
+        {
             let x = &fires[k as usize];
             let beat = x.age * 9.0 + (x.seed & 255) as f32;
             let flicker = 0.8 + 0.12 * beat.sin() + 0.08 * (2.3 * beat).sin();
             let light = x.look.light * x.on * flicker * x.scale;
             let over = Vec3::Y * 0.35 * x.look.height * x.scale;
             let place = Vec3::from(x.near) + over;
+            let tint = c.working.unit_tint(x.look.tint);
             let radius = FIRE_LIGHT_RADIUS * x.scale;
             lit.push(Light::point_raw(place, tint, light, x.look.range, radius).on_ground(true));
         }
@@ -1016,7 +1020,9 @@ impl Beams {
             let size = [x.look.width, x.look.height, x.look.wound].map(|m| m * x.scale);
             let mut r = Ribbon::new(x.near, size, x.on, 0.0, [0.0; 3]);
             r.flight[..2].copy_from_slice(&[x.age, x.look.glow]);
-            r.look = [0, x.seed, FIRE, 0];
+            r.look = [0, x.seed, FIRE, x.look.look as u32];
+            let [red, green, blue] = x.look.tint;
+            r.life = [red, green, blue, 0.0];
             ribbons.push(r);
         }
         if !asked.is_empty() {

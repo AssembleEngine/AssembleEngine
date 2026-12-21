@@ -1,9 +1,9 @@
 #version 460
 // Where each fire (src/fx.rs `Fire`) is this frame: on its joint as the unit
-// is posed, after the pose. The palette takes a point of the model at rest to
-// where it is now, so a fire is a point at rest: its bone's place and the
-// offset from it. The gas over it is left behind by its way: two places that
-// follow the foot, the second the first, are kept from frame to frame.
+// is posed, after the pose. The palette takes the bone's place at rest to where
+// it is now, and the offset from it turns with the bone. The gas over it is left
+// behind by its way: two places that follow the foot, the second the first, are
+// kept from frame to frame.
 // Push: words.x the fires asked for, words.y how many, words.z where they go,
 // words.w what is kept.
 #define POSE
@@ -27,6 +27,21 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer KeptGas { Gas
 
 // Seconds each of the two is behind what it follows.
 const float BEHIND = 0.09;
+
+// Bone `b`'s axes at rest, in the model's.
+mat3 restTurn(ModelClass mc, uint b) {
+    mat3 all = mat3(1.0);
+    for (int i = 0; i < 64; ++i) {
+        uint at = mc.pose.x + 4u * b;
+        all = transpose(mat3(animTable[at].xyz, animTable[at + 1u].xyz, animTable[at + 2u].xyz)) * all;
+        uint up = floatBitsToUint(animTable[at + 3u].x);
+        if (up >= b) {
+            break;
+        }
+        b = up;
+    }
+    return all;
+}
 
 void main() {
     uint k = gl_GlobalInvocationID.x;
@@ -52,10 +67,14 @@ void main() {
         vec3 rest = -(inverse(turn) * shift);
         float fit = mc.fit.x;
         mat3x4 m = palette[poseOffset(a.row) + j];
-        vec3 at = vec4(rest + a.offset.xyz / (fit * attrf(ATTR_RADIUS, a.row)), 1.0) * m;
+        // How the pose has turned the bone from its rest, both in the model's
+        // axes: the joint's own may be others (a rig in centimetres, z up).
+        mat3 posed = transpose(mat3(m[0].xyz, m[1].xyz, m[2].xyz)) * inverse(turn);
+        mat3 turned = posed * inverse(restTurn(mc, a.bone));
+        vec3 at = vec4(rest, 1.0) * m + turned * a.offset.xyz / (fit * attrf(ATTR_RADIUS, a.row));
         foot = place(unit, at * fit);
-        out_ = normalize(orient(unit, normalize(vec4(off, 0.0) * m)));
-        along = normalize(orient(unit, normalize(vec4(beside, 0.0) * m)));
+        out_ = normalize(orient(unit, turned * off));
+        along = normalize(orient(unit, turned * beside));
         break;
     }
     Gas gas = ae_KeptGas[ae.words.w].gas[a.slot];

@@ -1017,7 +1017,7 @@ fn at_the_golden(winner: u32, at: u64, d: u128, parts: &Parts) -> Result<()> {
         parts_table(parts)
     );
     ensure!(
-        (winner, at, d) == (1, 29832, 0x6383_77bd_ed72_589b_eea4_376e_308a_c220),
+        (winner, at, d) == (1, 31484, 0x68a2_b6c2_5342_806b_38e0_4ddf_c536_28e8),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     Ok(())
@@ -1028,60 +1028,60 @@ type Parts = Vec<(String, u128, u64)>;
 
 /// The golden bot match's digest parts, in digest order.
 const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
-    ("Stance", 0x45c8db3a42f6710d55ed1b7bded29c09, 119),
-    ("Arms", 0x5816ddb26b1d8ea7dab794d3b59a07e8, 119),
-    ("Fx", 0x438fcf65f2df4c30c0cd7676e53b347d, 1),
-    ("BoneId", 0x0cd8c91745d9d8d6d75e8b99b566460c, 6),
-    ("NavAgent", 0x7b1e1b5b84243f49039e562149f1c54a, 119),
-    ("Attacked", 0xe2a0d2a298dece398ed95551235e9ee4, 121),
-    ("NavMode", 0x6da89b1f11bfab52ec43840e4c59809e, 119),
-    ("Team", 0x96376b6dbcd7d32e37323d54ae62b262, 121),
-    ("BoneAnim", 0x5a19c90f6f6b12f1a46a38da2a50ffe5, 6),
-    ("Orientation", 0x47d411584878973c7132f50cca24a07a, 119),
-    ("Look", 0xbb76bfb3e17416457e0b72c6c3d20f7b, 121),
-    ("Seek", 0x9a2a7cb0924cc7294200f8371a41d7ed, 119),
-    ("Volume", 0x3be1b8cc1d6750ca2f4e23d0c5e61b82, 121),
-    ("Weapons", 0xe054cf2a317d01152189ce42572761df, 119),
-    ("ShotLook", 0x8b7761a14ce3bd7305848143d9610dd1, 15),
-    ("Cover", 0x00000000000000000000000000000000, 0),
-    ("Obstacle", 0xc3f1ab8705ff9a0ad9944fbf6e9b8a26, 15),
-    ("Shot", 0xa72852e5d715f6f0c4e936036a5da944, 15),
+    ("Stance", 0x8d49d91325b74d2258b2d8cfe9aeaa2f, 112),
+    ("Arms", 0x6886eeea2fa7a69adb22265c8888d8d1, 112),
+    ("Fx", 0xde82655a43979995604cb751b45a0763, 4),
+    ("BoneId", 0x2be6ae9963be5c3ebbc2d82b28b593cc, 3),
+    ("NavAgent", 0xfe872a10df14372798d0561942a35df2, 112),
+    ("Attacked", 0xf7e0631ab29879932f0affcd25ede694, 113),
+    ("NavMode", 0x75666f0494e46326d097f93d4a708704, 112),
+    ("Team", 0x8e702455f0b8a0731eb15f499d80d597, 113),
+    ("BoneAnim", 0xd8fd646b258c25e59f4032b393e6a64f, 3),
+    ("Orientation", 0xdd89ea05143ec103aa037ef95f5acbc0, 112),
+    ("Look", 0x6c5cb56124840a57382532e70a253e51, 113),
+    ("Seek", 0x6256321c913221cafe6b8836011c98ad, 112),
+    ("Volume", 0xe4ec1a45a431706a34203dd037b407bd, 113),
+    ("Weapons", 0xa35916c864b308be35317b9e204c4771, 112),
+    ("ShotLook", 0xdf7d111a75519737ca72ad3063aacd66, 4),
+    ("Cover", 0xa2afad7917ed42519b69483509f5fabb, 1),
+    ("Obstacle", 0xf7fd2c4d7c7a691f56dfc28586e00923, 16),
+    ("Shot", 0x0ff45f9a048e1339ee2c32d7bffc8db9, 4),
     ("Felled", 0x00000000000000000000000000000000, 0),
-    ("Upright", 0xc9191a71755b28477bbae81d73b0e078, 119),
-    ("FxSlots", 0x2eb067dc71194999ea41fba3029cbb09, 139),
-    ("Script", 0x05c62a7a9f5d823565bd5ed5b35cfae1, 141),
-    ("Wreck", 0xf4393f6c7924baa36a2fdecfbf8468da, 20),
-    ("Ground", 0xad189ccf8858d6ce2e8c77179f84a4d2, 141),
+    ("Upright", 0xe56222a16b76fc9b49aa48af65c752b6, 112),
+    ("FxSlots", 0xc4dedb8ea59917af20571b3d21deb94b, 136),
+    ("Script", 0x11ebb2227cbc4bd31ccae5e0c696febc, 137),
+    ("Wreck", 0xe3647ee2a5576015a47149dfebdd855d, 24),
+    ("Ground", 0xf539b9bf1b38bf340f91e4790dccac7d, 137),
     ("Beam", 0x00000000000000000000000000000000, 0),
     ("Stand", 0x00000000000000000000000000000000, 0),
     ("Prop", 0x00000000000000000000000000000000, 0),
-    ("Callins", 0x0b97ce8021074da0fa8c2532c636edec, 141),
-    ("Death", 0x6129e8cb833eadacab4a10279d75b4bb, 121),
-    ("Health", 0x851d6434952eee3b8e194a10ab6ac9c1, 139),
+    ("Callins", 0xd68c8c1ff4f11226339d85d4660f4687, 137),
+    ("Death", 0x68dea1b581a0c90778c0f655cb062357, 113),
+    ("Health", 0x7c053f126d8c9f3548819311eca08ad3, 136),
     ("BeamLine", 0x00000000000000000000000000000000, 0),
-    ("Position", 0xc0536e9ba034e9f4a68999f39c37cc2c, 141),
-    ("Remains", 0xc1c0df0f4d04665a116d39c6b7beca45, 121),
+    ("Position", 0x4093cb6b9725703bb37f2d2590bc085a, 137),
+    ("Remains", 0x8d1691eef06afd117e7f46b7c45115e1, 113),
     ("Goal", 0x00000000000000000000000000000000, 0),
-    ("Queue", 0x4aed172fd3f11e88574c3fba44c3f675, 119),
-    ("Factory", 0x051874d5fda127230073d29a865f6aed, 2),
-    ("Sensor", 0x39a6c8731d064c574711a062c221db85, 121),
-    ("Expires", 0xa77c8f0f365270f272638ccdf5401837, 1),
-    ("Layers", 0x1504bd7307324afbef8a42f0feec3a79, 119),
-    ("Def", 0xec24b3a6f4f1d6b7f7f3b87b0a3479f6, 121),
-    ("Engage", 0xbccb584635d2083c835106bd46478cdf, 119),
-    ("Dying", 0xb7bcfad6fdcebd51ff1ddfb8841823d1, 2),
-    ("Loadout", 0x7807ce2d325ea8b92052a8ac213e3ad1, 119),
-    ("Blow", 0x7bba39ade969b3ab1b5bcebc316322a6, 2),
-    ("Armor", 0xf20326468b655ca6892c02169e08f715, 121),
-    ("Body", 0x6775d45efa166d890799846af30865f5, 121),
-    ("ShotMotion", 0x807e2436e15a19e2e135b558a245775e, 15),
-    ("Visibility", 0x09792899b8bc51cdde74fe97ee83738a, 1),
-    ("Match", 0x505c283c3898276c03414add34b9d450, 1),
-    ("(hierarchy)", 0x45709638ced86d13c4027f5e82ddaa5a, 6),
-    ("(events)", 0xecc4c542ac7d6efb56cf3c6caa9c7f08, 2),
-    ("(host catalog_spawn)", 0xb9b04b61013c247a7b6047190712a832, 5),
-    ("(host ground)", 0x7ee49a5309ee57873dcb22faa53d5c7a, 6),
-    ("(host nav)", 0xbd3ce04c7967c4977686569932b7bd2a, 8),
+    ("Queue", 0x8977cf85cb05fe23bc179a48affcce0e, 112),
+    ("Factory", 0x51cc28454c7da49fcf92f61fd4894023, 1),
+    ("Sensor", 0x29d5b2bfba03bc72bf2a9848729af907, 113),
+    ("Expires", 0x608acb54cc63d22a14ce452d728534df, 1),
+    ("Layers", 0x10ae5a316e6d13c1a81240726c9ef6be, 112),
+    ("Def", 0x4335668c5b9c82c248642bd4bfbd8635, 113),
+    ("Engage", 0x3086414389884874e746dc480a00f489, 112),
+    ("Dying", 0xb10740934bc5d403a56b30ebf1d792fd, 1),
+    ("Loadout", 0x7b112673e0119449bb30b142423e8427, 112),
+    ("Blow", 0xb3634bfec9a8bedc5af16f871f402126, 1),
+    ("Armor", 0x72786230c8371675de170357e9a34cd4, 113),
+    ("Body", 0x7d088654f93c1dadd74c154df1daadbf, 113),
+    ("ShotMotion", 0x6a80403065492bdeca847580a1163893, 4),
+    ("Visibility", 0x90231361e3c49a084438781cf3af728c, 1),
+    ("Match", 0x5061d2a6436342438e19d70b6c4bc7e5, 1),
+    ("(hierarchy)", 0x879a3f9bcff149380f75fd16f6bf1874, 3),
+    ("(events)", 0xb9d761411194dd271bf99a94ced483d6, 0),
+    ("(host catalog_spawn)", 0xd77002287731d71b6c9330bb2d3761ad, 5),
+    ("(host ground)", 0x7c100258feca969e5694ff742f62815a, 6),
+    ("(host nav)", 0x1fa57699f227916d085b57416daa5018, 8),
 ];
 
 /// One line for each part of `parts` that differs from `pinned`, by
@@ -5250,7 +5250,7 @@ fn held(rt: &Runtime, world: &World, fx: &FxTap) -> Result<BTreeMap<u64, (String
 }
 
 /// In a battle at close quarters the machines that are hurt spark, smoke or
-/// burn now and then, and the beasts do not; the smoke and the fire go out in a
+/// burn now and then, and the beasts bleed, their wounds open until they die; the smoke and the fire go out in a
 /// while, or as the machine dies, and a wreck's as it breaks; and a building that is destroyed
 /// goes in a chain of blasts, still there but dying, before its wreck stands in
 /// its place.
@@ -5305,6 +5305,10 @@ fn the_hurt_and_the_dying_show_it() -> Result<()> {
                     ensure!(teams.get(&from) == Some(&0), "a beast shows {name}");
                     *shown.entry(name.into()).or_default() += 1;
                 }
+                if name == "wound_spurt" {
+                    ensure!(teams.get(&from) == Some(&1), "a machine bleeds");
+                    *shown.entry(name.into()).or_default() += 1;
+                }
                 if name == "wreck_burst" && dying.is_some() && gone.is_none() {
                     *shown.entry("over the den".into()).or_default() += 1;
                 }
@@ -5325,9 +5329,18 @@ fn the_hurt_and_the_dying_show_it() -> Result<()> {
                 if name.starts_with("damage_") {
                     ensure!(teams.get(owner) == Some(&0), "a beast shows {name}");
                 }
+                if name.starts_with("wound_") {
+                    ensure!(teams.get(owner) == Some(&1), "a machine shows {name}");
+                }
                 *shown.entry(name.clone()).or_default() += 1;
             }
             for (e, (name, owner, start)) in &on {
+                if !now.contains_key(e) && name.starts_with("wound_") {
+                    ensure!(
+                        deaths.contains(owner) || !lives(&rt, &world, *owner)?,
+                        "{name} closed on a living beast"
+                    );
+                }
                 if !now.contains_key(e) && name.starts_with("damage_") {
                     let died = deaths.contains(owner) || !lives(&rt, &world, *owner)?;
                     let lasted = world.tick - start;
@@ -5369,7 +5382,10 @@ fn the_hurt_and_the_dying_show_it() -> Result<()> {
             "damage_fire",
             "out as it died",
             "out by itself",
-            "wreck_fire"
+            "wreck_fire",
+            "wound_spurt",
+            "wound_open",
+            "wound_dire"
         ]
         .iter()
         .all(|&k| one.0.contains_key(k)),

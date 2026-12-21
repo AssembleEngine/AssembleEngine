@@ -6,8 +6,7 @@
 
 layout(location = 0) out vec2 outCorner;
 layout(location = 1) out vec4 outColor;   // premultiplied
-// Centre's view depth, radius, and 1 for an emissive particle (a bloom
-// source); the same at every corner.
+// Centre's view depth, radius, and its look (LOOK_*); the same at every corner.
 layout(location = 2) out vec3 outDepth;
 #ifdef WATER_SPLIT
 layout(location = 3) out vec3 outWorld;
@@ -30,5 +29,5 @@ void main() {
 #endif
     outColor = f.color;
     outCorner = c;
-    outDepth = vec3(dot(f.centre - u.camPos.xyz, u.camForward.xyz), f.radius, f.emissive ? 1.0 : 0.0);
+    outDepth = vec3(dot(f.centre - u.camPos.xyz, u.camForward.xyz), f.radius, f.look);
 }

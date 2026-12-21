@@ -181,6 +181,7 @@ fn parse_effects(text: &str) -> Vec<EffectDef> {
                 emission: [v[20], v[21]],
                 cover: v[22],
                 fade_in: v[23],
+                shape: Default::default(),
                 light: (v.len() == 33).then(|| EffectLight {
                     color: [v[24], v[25], v[26]],
                     intensity: v[27],

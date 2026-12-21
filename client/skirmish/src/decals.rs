@@ -45,6 +45,8 @@ pub const SCAR_HEIGHT_RATIO: f32 = 4.0 * DEFAULT_HEIGHT_RATIO;
 pub const DAMAGE_PER_SCALE: f32 = 250.0;
 /// The most marks of the lasers' at once.
 pub const MOST_BURNS: usize = 512;
+/// The most stains at once.
+pub const MOST_STAINS: usize = 384;
 const HEADER_WORDS: usize = 4;
 const DECAL_WORDS: usize = 17;
 const CELLS_PER_DECAL: usize = 9;
@@ -91,6 +93,9 @@ pub enum Blend {
     Modulate,
     /// As `Replace`, and it glows along its length (a laser's burn).
     Burn,
+    /// Something wet that spreads and dries: its shape is drawn from its
+    /// `glow` (a seed, 0 to 1), its `layer` is its colour (0xRRGGBB).
+    Stain,
 }
 
 impl Decal {
@@ -343,6 +348,7 @@ impl DecalSet {
             Blend::Replace => 0.0,
             Blend::Modulate => 1.0,
             Blend::Burn => 2.0,
+            Blend::Stain => 3.0,
         };
         let width = 2.0 * d.half[0].max(1e-3);
         let height_range = match d.relief {
@@ -808,6 +814,8 @@ pub struct Decals {
     pub live: Option<u32>,
     /// What the lasers burnt, the oldest first ([`Self::burn`]).
     burns: VecDeque<(u64, DecalId)>,
+    /// The stains, the oldest first ([`Self::stain`]): where, and until when.
+    stains: VecDeque<([f32; 2], f32, DecalId)>,
 }
 
 impl Decals {
@@ -852,6 +860,7 @@ impl Decals {
             pending: parse_decals(env.setting("decals.place").unwrap_or_default()),
             live: None,
             burns: VecDeque::new(),
+            stains: VecDeque::new(),
         })
     }
 
@@ -864,6 +873,7 @@ impl Decals {
             self.set.set_debug(self.debug);
             self.set.rewrite();
             self.burns = old.burns;
+            self.stains = old.stains;
         }
         self.pending = old.pending;
     }
@@ -949,6 +959,41 @@ impl Decals {
         };
         if let Some(id) = self.set.insert(decal, time) {
             self.burns.push_back((m.key, id));
+        }
+    }
+
+    /// Something wet fell at `pos`. Where two lie already it adds nothing, and
+    /// the oldest of them make room ([`MOST_STAINS`]).
+    pub fn stain(&mut self, pos: [f32; 2], s: crate::effects::Stain, seed: u32, time: f32) {
+        while self.stains.front().is_some_and(|s| s.1 <= time) {
+            self.stains.pop_front();
+        }
+        let near = |p: &[f32; 2]| (p[0] - pos[0]).hypot(p[1] - pos[1]) < 0.5 * s.radius;
+        if self.stains.iter().filter(|s| near(&s.0)).count() >= 2 {
+            return;
+        }
+        if self.stains.len() == MOST_STAINS
+            && let Some((_, _, id)) = self.stains.pop_front()
+        {
+            self.set.remove(id);
+        }
+        let color = s
+            .color
+            .iter()
+            .fold(0, |c, v| c << 8 | (v.clamp(0.0, 1.0).sqrt() * 255.0) as u32);
+        let decal = Decal {
+            layer: color,
+            opacity: 1.0,
+            fade_in: 0.5,
+            life: s.life,
+            fade_out: 0.4 * s.life,
+            glow: (seed >> 8 & 0xffff) as f32 / 65535.0,
+            blend: Blend::Stain,
+            relief: Relief::World(0.0),
+            ..Decal::scorch(pos, s.radius, seed)
+        };
+        if let Some(id) = self.set.insert(decal, time) {
+            self.stains.push_back((pos, time + s.life, id));
         }
     }
 

@@ -2850,6 +2850,7 @@ fn beams_glow_along_their_lines() {
                 emission: [0.0; 2],
                 cover: 0.0,
                 fade_in: 0.0,
+                shape: Default::default(),
                 light: None,
             };
             app.settings += &format!(
@@ -8981,6 +8982,7 @@ fn still_effect(color: [f32; 4], size: f32, emissive: bool) -> EffectDef {
         emission: if emissive { [19_660.8; 2] } else { [0.0; 2] },
         cover: 0.0,
         fade_in: 0.0,
+        shape: Default::default(),
         light: None,
     }
 }
@@ -9063,6 +9065,7 @@ fn particles_sort_blend_and_soften() {
         emission: if emissive { [19_660.8; 2] } else { [0.0; 2] },
         cover: 0.0,
         fade_in: 0.0,
+        shape: Default::default(),
         light: None,
     };
     // 0 red, 1 blue, 2 a big grey puff, 3 red that dies at once.
@@ -9305,6 +9308,7 @@ fn particles_packets_both_resolutions() {
             emission: if emissive { [40_000.0; 2] } else { [0.0; 2] },
             cover: 0.0,
             fade_in: 0.0,
+            shape: Default::default(),
             light: None,
         }
     };
@@ -9604,6 +9608,7 @@ fn check_particle_reconstruction(quad: bool) {
         emission: [40_000.0; 2],
         cover: 0.0,
         fade_in: 0.0,
+        shape: Default::default(),
         light: None,
     };
     let none = render(&[], &[spark], true);

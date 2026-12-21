@@ -65,6 +65,8 @@ pub struct Started {
     pub bursts: Vec<Burst>,
     /// Scorch marks: where (x, z), the size, the seed.
     pub scars: Vec<([f32; 2], f32, u32)>,
+    /// What fell wet on the ground: where (x, z), how large, the seed.
+    pub stains: Vec<([f32; 2], crate::effects::Stain, u32)>,
     /// Blasts in the waves: where (x, z), the crater radius, the seed, and
     /// how long ago it went off (seconds).
     pub blasts: Vec<([f32; 2], f32, u32, f32)>,
@@ -81,6 +83,7 @@ impl Started {
     pub fn clear(&mut self) {
         self.bursts.clear();
         self.scars.clear();
+        self.stains.clear();
         self.blasts.clear();
         self.lines.clear();
         self.shots.clear();
@@ -702,13 +705,19 @@ impl Fx {
                     (place.pos, place.sent, place.ground) = (to, to, false);
                 }
                 if l.rate > 0.0 {
-                    let due = (l.rate * since.clamp(0.0, l.duration)) as u32;
+                    let through = l.rate * since.clamp(0.0, l.duration);
+                    let mut due = through as u32;
+                    if l.uneven {
+                        // Each comes some time within its turn.
+                        let h = (r.at.seed ^ l.seed ^ due.wrapping_mul(0x9e37_79b9)).wrapping_mul(0x85eb_ca6b);
+                        due += u32::from(through.fract() >= (h >> 16) as f32 / 65536.0);
+                    }
                     // A late start skips what it would have emitted.
                     let mut from = *r.emitted[k].get_or_insert(due);
                     if l.duration.is_infinite() {
                         // Nor does one left alone (no frames were drawn)
                         // make up for more than half a second.
-                        from = from.max(due.saturating_sub((0.5 * l.rate) as u32));
+                        from = from.max(due.saturating_sub((0.5 * l.rate).ceil() as u32));
                     }
                     if due > from {
                         fire(cat, l, &place, due - from, 0.0, feed, alpha, out);
@@ -890,6 +899,16 @@ fn fire(cat: &Catalogue, l: &Layer, at: &Placed, n: u32, age: f32, feed: Option<
         LayerKind::Burns if at.local.is_some() => {}
         LayerKind::Burns => out.burns.push(Vec2::new(x, z)),
         LayerKind::Scar(size) => out.scars.push(([x, z], size * at.scale, seed)),
+        LayerKind::Stain(s) => {
+            // Not all fall on one spot, nor spread as far.
+            let h = (seed ^ x.to_bits() ^ z.to_bits().rotate_left(16)).wrapping_mul(0x9e37_79b9);
+            let h = (h ^ h >> 15).wrapping_mul(0x85eb_ca6b);
+            let [a, b, c] = [0, 10, 20].map(|k| (h >> k & 0x3ff) as f32 / 1023.0);
+            let radius = s.radius * at.scale * l.scale * (0.6 + 0.6 * a);
+            let off = Vec2::new(b - 0.5, c - 0.5) * 1.2 * s.radius;
+            out.stains
+                .push(([x + off.x, z + off.y], crate::effects::Stain { radius, ..s }, h));
+        }
         LayerKind::Blast(radius) => out.blasts.push(([x, z], radius * at.scale, seed, age)),
         LayerKind::Particles(kind) => {
             let Some(def) = cat.kinds.get(kind as usize) else {
@@ -1555,6 +1574,24 @@ pub mod tests {
         let out = at(&mut fx, 2.4, Some(&feed));
         assert!(out.bursts.is_empty() && out.fires[0].on > 0.0 && out.fires[0].on < 0.7);
         assert!(at(&mut fx, 3.0, Some(&feed)).fires.is_empty() && fx.running.is_empty());
+    }
+
+    /// A wound leaves stains where its unit goes, however few a second.
+    #[test]
+    fn a_wound_drips_and_stains_the_ground() {
+        let c = cat();
+        let mut fx = Fx::with(c);
+        fx.from_records(&[record(7, "wound_open", FX_HELD, 0.0)], 1, 0.0, 0, 0.0, None);
+        let (mut stains, mut drips) = (0, 0);
+        let mut out = Started::default();
+        for frame in 0..600 {
+            out.clear();
+            fx.advance(frame as f32 / 60.0, None, 1.0, &mut out);
+            stains += out.stains.len();
+            drips += out.bursts.iter().map(|b| b.count).sum::<u32>();
+        }
+        assert!((6..=9).contains(&stains), "{stains} in 10 s");
+        assert!((23..=26).contains(&drips), "{drips} in 10 s");
     }
 
     #[test]

@@ -15,6 +15,8 @@ layout(location = 4) flat out vec4 outShown;  // pixels a half width; seconds; h
 layout(location = 5) flat out uint outSeed;
 layout(location = 6) flat out vec3 outOff;    // off the armour
 layout(location = 7) flat out vec3 outAlong;  // across that
+layout(location = 8) flat out vec3 outTint;   // a wound's flesh
+layout(location = 9) flat out uint outLook;   // src/effects.rs `FireLook`
 
 void main() {
     Beam b = beams[gl_InstanceIndex + ae_program.pad];
@@ -29,7 +31,9 @@ void main() {
     float room = max(FIRE_WIDE, wound);
     int i = 1 << gl_VertexIndex;
     vec3 c = vec3((0x287a & i) != 0, (0x02af & i) != 0, (0x31e3 & i) != 0);
-    float x = mix(-max(FIRE_BELOW, wound), max(1.25 * tall, wound), c.x);
+    // (Blood runs down from a wound.)
+    float below = b.look.w == FIRE_FLESH ? FIRE_RUNS * wound : max(FIRE_BELOW, wound);
+    float x = mix(-below, max(1.25 * tall, wound), c.x);
     float y = mix(-room, room + length(bend), c.y);
     float z = mix(-room, room, c.z);
     vec3 place = p.foot.xyz + (up * x + side * y + across * z) * wide;
@@ -42,4 +46,6 @@ void main() {
     outSeed = b.look.y;
     outOff = p.out_.xyz;
     outAlong = p.along.xyz;
+    outTint = b.life.rgb;
+    outLook = b.look.w;
 }

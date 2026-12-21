@@ -10,3 +10,7 @@ struct PlacedFire {
 // How far its box reaches below its foot and beside it, in half widths.
 const float FIRE_BELOW = 1.0;
 const float FIRE_WIDE = 1.6;
+// Its look (src/effects.rs `FireLook`).
+const uint FIRE_FLAMES = 0u, FIRE_FLESH = 1u;
+// How far down blood runs from a wound, in the wound's sizes.
+const float FIRE_RUNS = 2.4;

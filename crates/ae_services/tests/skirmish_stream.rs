@@ -790,12 +790,12 @@ fn streaming_through_removals_and_recycled_indices() -> Result<()> {
     Ok(())
 }
 
-/// Radar records from a fight of 200 units a side ([`radar_fight`]): an
+/// Radar records from a fight of 250 units a side ([`radar_fight`]): an
 /// explosion lasts 20 s, so the allyteams' sight changes while some are
 /// held and their radar records are replaced by full ones.
 #[test]
 fn effects_on_radar_only_reach_the_buffer_as_radar_records() -> Result<()> {
-    let fx_check = radar_fight(200, "20.0", "150.0")?;
+    let fx_check = radar_fight(250, "20.0", "150.0")?;
     ensure!(fx_check.transient > 0, "no effect of no lifetime in sight");
     ensure!(fx_check.radar_sent > 0, "no radar record of no lifetime the fight made");
     ensure!(

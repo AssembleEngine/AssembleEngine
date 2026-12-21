@@ -10,7 +10,7 @@
 
 layout(location = 0) in vec2 inCorner;
 layout(location = 1) in vec4 inColor;   // premultiplied (alpha: what it covers)
-layout(location = 2) in vec3 inDepth;   // centre's view depth, radius, 1: emissive
+layout(location = 2) in vec3 inDepth;   // centre's view depth, radius, its look (LOOK_*)
 
 // Whether its light is a bloom source (an emissive particle, whatever it
 // covers).
@@ -22,6 +22,9 @@ bool emissive() {
 // front view depth here.
 float coverage(out float front) {
     float shape = texture(puffTex, inCorner * 0.5 + 0.5).r;
+    if (inDepth.z < -0.5) {
+        shape = wetShape(inCorner, inDepth.z);
+    }
     float r2 = dot(inCorner, inCorner);
     float m = max(1.0 - r2, 0.0);
     float d = texelFetch(depthTex, ivec2(gl_FragCoord.xy), 0).r;

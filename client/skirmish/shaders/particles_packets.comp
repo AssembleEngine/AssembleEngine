@@ -43,7 +43,7 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Tile
 struct PackedPuff {
     vec4 geom;  // centre in view axes x, y; view depth; 1 / radius
     vec4 color; // premultiplied (alpha: what it covers)
-    vec4 ext;   // cos(angle), sin(angle), texture lod, 1: emissive (a bloom source)
+    vec4 ext;   // cos(angle), sin(angle), texture lod, its look (LOOK_*)
 };
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer PackedPuffs { PackedPuff puffs[]; } ae_PackedPuffs[];
 #define puffs ae_PackedPuffs[AE_BUF(11)].puffs
@@ -512,7 +512,7 @@ void walk(inout Pixel pix, uint base, vec2 rayLo, vec2 rayHi, vec2 partner, inou
                 }
                 vec2 cs = p.ext.xy;
                 vec2 q = vec2(dot(local, cs), dot(local, vec2(-cs.y, cs.x)));
-                float shape = textureLod(puffTex, q * 0.5 + 0.5, p.ext.z).r;
+                float shape = p.ext.w < -0.5 ? wetShape(q, p.ext.w) : textureLod(puffTex, q * 0.5 + 0.5, p.ext.z).r;
                 float radius = 1.0 / inv;
                 float front = p.geom.z - sqrt(1.0 - r2) * radius;
                 float soft = clamp((pix.scene - front) / max(radius, 1e-3), 0.0, 1.0);

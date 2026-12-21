@@ -836,6 +836,9 @@ impl SceneModule for Scene {
             for &(pos, scale, seed) in &started.scars {
                 d.scar(pos, scale, seed);
             }
+            for &(pos, stain, seed) in &started.stains {
+                d.stain(pos, stain, seed, now);
+            }
             for m in left.iter().flat_map(|l| &l.marks) {
                 d.burn(m, now);
             }

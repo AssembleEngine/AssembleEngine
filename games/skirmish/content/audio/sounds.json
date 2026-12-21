@@ -99,7 +99,7 @@
     }
   },
   "silent": ["laser_muzzle", "burn", "rock_crushed", "wood_crushed", "wreck_fire", "wood_fire", "damage_sparks",
-    "damage_smoke", "damage_fire"],
+    "damage_smoke", "damage_fire", "wound_spurt", "wound_open", "wound_dire"],
   "beams": {
     "files": ["audio/beam.wav"],
     "level": -13,
