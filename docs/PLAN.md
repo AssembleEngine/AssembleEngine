@@ -15817,8 +15817,7 @@ while they live. This is the first of four steps; the second is § Wrecks have s
 
 Not built yet:
 
-- Buildings, props and wrecks: the same blow, and for a prop a script only once something happens to it.
-- Effects a script starts on a bone and stops.
+- Effects a script starts on a bone and stops. (Buildings and props: § Buildings, props and damage have scripts.)
 
 ### Wrecks have scripts (2026-12-21)
 
@@ -15838,6 +15837,21 @@ and went, and the client made up its fire and blast on its own.
 - Checked: the four tests of wrecks and deaths in `ae_services`' `skirmish.rs`, the guests' clippy, captures of a fight of 120 a side with no validation
   message. Not run: every other test, the client module's host tests among them; the digests are not pinned again. Not measured: the cost.
 - Open: a wreck destroyed while it burns leaves its fire burning (an effect cannot be stopped yet).
+
+### Buildings, props and damage have scripts (2026-12-21)
+
+- **Buildings** have a script and die as units do (`demolish` is gone): four blasts go off over one, 1 to 1.5 s in all, then its death weapon, in
+  which its wreck takes its place. A blast with an overkill of 0.2 of its full health does it at once. While it dies it builds nothing and no
+  longer counts for its side, so a match ends as its last building begins to die. It digs no crater, as before.
+- **Props**: a prop is felled by a `Blow` too (`BLOW_CRUSHED`: run over). Only one that something happens to gets a script: wood (`burns` in
+  `props.json`: the trees and the log) that a blast or a beam felled, and half of what a shot did, burns for 1 to 3 fires along where it fell.
+- **Damaged machines** (the user's wish; `games/skirmish/src/damage.rs`, a second part of the unit's script): from 70% of the health down it may spark,
+  from 50% smoke, from 30% burn. One hit in three shows, and after that something every 1.5 to 6 s, with a chance of nothing. An unhurt machine's
+  part only waits. Beasts show nothing.
+- A capture at a tick (`--ticks`) misses effects sent before it: `--capture-seconds` plays on and shows them.
+- Checked: `the_hurt_and_the_dying_show_it` (the same on 1 and 4 workers), five tests of deaths, wrecks and props, the guests' clippy, captures with
+  no validation message. No test covers wood burning. Not run: every other test; the digests are not pinned again. Not measured: the cost.
+- Open: a wreck's script does not get the blow that broke it.
 
 ### Starting units stand where they can (2026-12-20)
 
