@@ -1,10 +1,10 @@
 {
   "version": 1,
   "wrecks": {
-    "leela": {"script": "machine", "health": 40, "lasts_ms": 60000, "at": [2.11, 0.16], "radius": 1.0, "height": 0.7, "effect": "wreck_burst"},
-    "alien": {"health": 40, "lasts_ms": 60000, "at": [-1.62, 0.1], "radius": 1.0, "height": 0.5},
-    "stan": {"script": "machine", "health": 55, "lasts_ms": 60000, "at": [1.87, 0.03], "radius": 1.0, "height": 0.6, "effect": "wreck_burst"},
-    "demon": {"health": 55, "lasts_ms": 60000, "at": [-1.47, -0.05], "radius": 1.0, "height": 0.5},
+    "leela": {"script": "machine", "health": 60, "lasts_ms": 60000, "at": [2.11, 0.16], "radius": 1.0, "height": 0.7, "effect": "wreck_burst"},
+    "alien": {"health": 60, "lasts_ms": 60000, "at": [-1.62, 0.1], "radius": 1.0, "height": 0.5},
+    "stan": {"script": "machine", "health": 62, "lasts_ms": 60000, "at": [1.87, 0.03], "radius": 1.0, "height": 0.6, "effect": "wreck_burst"},
+    "demon": {"health": 62, "lasts_ms": 60000, "at": [-1.47, -0.05], "radius": 1.0, "height": 0.5},
     "george": {"script": "machine", "health": 65, "lasts_ms": 60000, "at": [1.51, 0.02], "radius": 1.0, "height": 0.6, "effect": "wreck_burst"},
     "frog": {"health": 65, "lasts_ms": 60000, "at": [-1.91, 0.14], "radius": 1.0, "height": 0.6},
     "mike": {"script": "machine", "health": 130, "lasts_ms": 60000, "at": [1.6, 0.11], "radius": 1.0, "height": 0.7, "next": "mike_heap", "effect": "impact"},
