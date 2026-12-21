@@ -36,9 +36,11 @@ cargo run -p ae_wreck --example sheet -- MODEL.aemodel SHEET.ppm    # a model an
   bone that rests at its **foot** (its middle where it lies, at its lowest point); the joint's
   inverse bind lays the piece down. A client that moves a bone moves its piece about its foot
   (Skirmish lays each on the ground under it: `docs/PLAN.md` § Wrecks lie on their ground).
-  `break_seconds` adds a `Break` clip from the pose to the wreck (each piece turns about its own
-  centre while the centre flies an arc). At most `max_pieces` pieces get a bone; the smallest past
-  that ride the body's. `--centre` moves the feet.
+  `break_seconds` adds a `Break` clip from the pose to the wreck: each piece is thrown up (0.5 to 1.1
+  footprints over the arc its flight needs) while it tumbles a whole turn about an axis of its own on
+  top of the turn it lies by, and the body jolts up 0.12 footprints and comes down; 12 keys a
+  track. At most `max_pieces` pieces get a bone; the smallest past that ride the body's.
+  `--centre` moves the feet and the clip's keys with them.
 - The source's textures, without those no material uses any more (a dead machine's emission map).
 - The same model, recipe and seed give the same bytes.
 
@@ -310,7 +312,9 @@ Three more flags are for a game's content:
 
 `tools/wrecks/make.sh` makes all 30 from the content's models, in about a minute, the same files each time: 18 MB, as they
 leave their textures to the living models. How the game uses them is in `docs/PLAN.md` § Wrecks by degrees. Those
-of units and buildings have a bone per piece (`bones=pieces`).
+of units and buildings have a bone per piece (`bones=pieces`). The first wrecks of the machines and the
+buildings (leela, stan, george, mike, station, altar) have a 1.8 s `Break` clip, which Skirmish plays as
+they cook off (`docs/PLAN.md` § Wrecks cook off); the creatures' corpses and the heaps have none.
 
 Rebuilt on 2026-12-20 with the machines' fall and the bones. The creatures' and the buildings'
 triangles stayed as in the table. The mechs' are now leela 3,989, stan 3,223, george 3,328, mike

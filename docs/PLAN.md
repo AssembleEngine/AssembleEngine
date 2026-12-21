@@ -15757,7 +15757,49 @@ or sank. The user chose to lay each piece on the ground in the client over makin
   3,900) before and after and with the fit off and on, no validation message. Not run: the GPU tests, a 10,000-a-side battle, the cost
   (not measured).
 - Open: the band explosions test could follow the ground under the wreck; pieces past `max_pieces` and the rubble ride the body's bone; a
-  wreck of one bone no longer leans with the ground while the fit is on; the `Break` clip is not played.
+  wreck of one bone no longer leans with the ground while the fit is on (the `Break` clip is played since: § Wrecks cook off).
+
+### Wrecks cook off (2026-12-21)
+
+The `Break` clip was made and never played (`make.sh` gave no `break_seconds`). Played as the wreck came, it was lost in the death's blast;
+played after a delay with nothing to cause it, the user found it looked as if the wreck fell apart on its own. Of three variants tried side
+by side (after a delay, burning; at the first shot or blast that lands on it; as it comes), the user kept the first and asked that the
+burning and the smoke be plain to see.
+
+- **A machine's first wreck cooks off** (`client/skirmish`, `props.rs` `Wrecks`): 0.6 s after it came it starts burning (`wreck_fire`:
+  flames and a column of `black_smoke`, more flames and sparks at the end), 2.5 to 4 s after it came (its own share, from its entity and tick)
+  it blows up (`wreck_burst`, heard) and its pieces are thrown and land where the wreck lies (the `Break` clip, 1.8 s). The burning is
+  started so far into its 3.4 s that it ends as the wreck blows up. Client-side only: the sim's wreck is the same throughout.
+- **The fit shader** (`units_wrecks_fit.comp`) holds the body's pose (the clip at 0) until the row's tick to break at
+  (`units.wrecks.breaks`, a word a row), then plays the clip; over its last 40% each piece goes from the whole's lean to its own ground,
+  and after it the wreck lies as the fit lays it (as before). The clip helpers moved to `units_clips.glsl`, shared with `units_pose.comp`.
+  The wrecks' clips are packed into the clip table under `model::still(name)` (`ae_render_abi`: the wreck `mike` and the unit `mike` share a
+  name); `ae-client` lists `models/wrecks/*.aemodel` with clips for it.
+- **Corpses rot**: `data/wrecks.json`'s `"remains": "rots"` (alien, demon, frog, orc, orc_heap) is read by the client; the sim reads and
+  ignores it. A corpse has no `Break` clip (`make.sh`) and does not burn. A heap does not burn either, nor does a wreck that comes already
+  sinking (crushed: below).
+- **The fire's light** made the smoke bright: each `fire` particle is a 3.17 million cd light reaching 40 m, and smoke over a fire was lit
+  by about 10^6 lux, ten times the sun, so a near-black smoke drew as bright as the ground, and orange. `wreck_flame` is `fire` with a tenth of
+  the light reaching 15 m; explosions keep theirs.
+- **Wrecks no longer vanish** (the user's report): of 565 deaths in `--battle --units 300` to tick 3,900, 256 left no wreck (a unit walked
+  over the body while it died: it lay 3 s and was gone), and of the 309 wrecks 95 were destroyed within 1 s and sank in 0.4 s. Now a body
+  walked over leaves its wreck crushed (`wrecks::leave`): its `next` one, or sinking from the start; a wreck sinks in 1.8 s when destroyed
+  (`SINKS_MS`, was 0.4) and in 6 s at its end (`WRECK_SINKS_MS`, was 2); leela's, stan's and george's show `wreck_burst` when destroyed.
+  Being run over shows only the smoke puff that hides the swap (no blast, no effect), as the user asked.
+- **The death blast** (`unit_death`) was `explosion` at the unit's radius (4 to 5): twice a death, about 96 fire particles, 160 sparks and 80
+  smoke puffs each. It is `unit_blast` now: the same layers at 0.4 of the size and fixed counts, the scar half as wide, the same sound.
+- The sim's behaviour changed on purpose: the golden bot match (winner 1 at tick 33,199, was 31,071) is re-pinned, and
+  `a_unit_walked_over_as_it_died_leaves_its_wreck_crushed` replaces the test that a body walked over leaves none. At a destroyed wreck's
+  sink of 1.5 s the bot match did not end by its cap of 45,000 ticks: both sides kept building, and the attackers came strung out and
+  died at a belt of wrecks before the defenders' base, both factories whole. At 1.2 s it ended at tick 31,011 and at 1.8 s at 33,199,
+  so it is a stalemate on one trajectory, not a deadlock; the bot match can stall so on any change (TODO).
+- Checked: the workspace's tests (before the sink was 1.8 s and the two `ae_services` test files were fixed; both files rerun after),
+  clippy and the guests', `check-math`, the module's 133 host tests, `ae_gltf`'s content tests, the GPU tests (`gpu`, `skirmish`, the
+  `.dot` goldens unchanged), captures of `--battle` (300 a side) about tick 3,800 to 3,990 with no validation message. Not measured: the
+  cost.
+- Open: a corpse shot apart has only the smoke puff; a stain under a rotting corpse; the wide view's haze is the battle's smoke; a wreck
+  that comes into sight after it blew up lies broken without its blast; the burst's light and the `wreck_fire` sizes were judged in
+  captures only.
 
 ### Starting units stand where they can (2026-12-20)
 
@@ -15808,6 +15850,9 @@ either ordinary or not to be moved at all; both are gone.
 Later: reclaiming, restoring, buildings as `Obstacle` rows (units walk through factories today).
 
 ## TODO (open, not a priority now)
+
+- **The golden bot match can stalemate** (§ Wrecks cook off): on one trajectory the attackers came strung out and died at a belt
+  of wrecks before the defenders' base until the cap, both factories whole.
 
 - **The schema hash depends on link order.** Two builds of the same game (another machine, LTO) can
   refuse each other's replays ("the game schema differs"): hash the records in a sorted order.
