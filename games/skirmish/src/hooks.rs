@@ -6,17 +6,17 @@
 //! ([`Standard::on_hit`]).
 
 use crate::{
-    ACQUIRE, Armor, BEAM_FELT, BEAM_SHOWN, Death, HOLD_WITHIN, Health, LEASH, PATIENCE, beam_shows, data, effect,
-    explode, names,
+    ACQUIRE, Armor, BEAM_FELT, BEAM_SHOWN, BLOW_BEAM, BLOW_BLAST, BLOW_SHOT, Blow, Death, HOLD_WITHIN, Health, LEASH,
+    PATIENCE, beam_shows, data, effect, explode, names,
 };
-use ae_sdk::Entity;
 use ae_sdk::aim::Orientation;
 use ae_sdk::anim::Layers;
 use ae_sdk::fx;
 use ae_sdk::life::{self, Dying};
 use ae_sdk::nav::{Body, Position, Team};
 use ae_sdk::script::{Callins, Script, callin};
-use ae_sdk::weapons::{Arms, Attacked, Ctx, Engage, Hit, UnitHooks, collide, medium, tick_share};
+use ae_sdk::weapons::{Arms, Attacked, Ctx, Engage, Explosion, Hit, UnitHooks, collide, medium, tick_share};
+use ae_sdk::{Entity, add};
 
 /// The hooks of the row's kind (one for now).
 pub fn hooks() -> &'static dyn UnitHooks {
@@ -56,7 +56,7 @@ impl UnitHooks for Standard {
     /// 0 health explodes (its [`Death`] weapon), and `demolish` despawns it. A unit
     /// (with a script) that is not dying shows the impact at its chest and
     /// gets `HIT`; at 0 health it is killed (`life::kill`: its death script
-    /// runs). A dying unit only loses health. A beam's hit
+    /// runs, with the [`Blow`] that did it). A dying unit only loses health. A beam's hit
     /// (`Explosion::beam`) is a second's damage less the armour, of which
     /// the tick does its share; it shows every [`BEAM_SHOWN`] and gives `HIT`
     /// every [`BEAM_FELT`].
@@ -77,6 +77,8 @@ impl UnitHooks for Standard {
         let (mut hurt, mut felt) = (false, false);
         let mut first: Option<(u32, u32, u64, u64)> = None;
         let mut enemy: Option<(u32, u32, u64, u64)> = None;
+        // What the hardest did this tick (the first of equals).
+        let mut hardest: Option<(u32, &Hit)> = None;
         for h in hits {
             let x = &h.x;
             if x.handled != 0 || x.flags & collide::relation(x.owner, x.ally, e, ally) == 0 {
@@ -84,10 +86,14 @@ impl UnitHooks for Standard {
             }
             let amount = h.amount().saturating_sub(armor).max(1);
             // A beam's is a second's, less the armour once.
-            total = total.saturating_add(match x.beam {
+            let done = match x.beam {
                 0 => amount,
                 n => tick_share(amount, n, ae_sdk::tick_hz()),
-            });
+            };
+            total = total.saturating_add(done);
+            if hardest.is_none_or(|(most, _)| done > most) {
+                hardest = Some((done, h));
+            }
             (hurt, felt) = (true, felt | beam_shows(x.beam, BEAM_FELT));
             let k = (x.ally, amount, x.weapon, x.owner.0);
             if beam_shows(x.beam, BEAM_SHOWN) && first.is_none_or(|f| k < f) {
@@ -102,7 +108,8 @@ impl UnitHooks for Standard {
         }
         let tick = run.tick();
         let health = &mut run.write::<Health>()[i];
-        health.hp = health.hp.saturating_sub(total);
+        let had = *health;
+        health.hp = had.hp.saturating_sub(total);
         let hp = health.hp;
         if let Some((.., owner)) = enemy {
             run.write::<Attacked>()[i] = Attacked {
@@ -138,6 +145,31 @@ impl UnitHooks for Standard {
         }
         if hp == 0 {
             life::kill(e, posts, tick, 0);
+            if let Some((_, h)) = hardest {
+                add(e, &blow(&h.x, &p, total, had));
+            }
         }
+    }
+}
+
+/// The blow that killed a unit at `p` which `had` this health before the
+/// tick's hits, `x` the hardest of them and `damage` what they did together.
+fn blow(x: &Explosion, p: &Position, damage: u32, had: Health) -> Blow {
+    let (dx, dy) = (p.x - x.point[0], p.y - x.point[2]);
+    let len = ae_sdk::math::sqrt(dx * dx + dy * dy);
+    let [dx, dy] = if len > 0.1 { [dx / len, dy / len] } else { [0.0; 2] };
+    Blow {
+        weapon: x.weapon,
+        by: x.owner,
+        damage,
+        overkill: damage.saturating_sub(had.hp),
+        max: had.max,
+        how: match (x.beam, x.radius > 0.0) {
+            (0, false) => BLOW_SHOT,
+            (0, true) => BLOW_BLAST,
+            _ => BLOW_BEAM,
+        },
+        dx,
+        dy,
     }
 }

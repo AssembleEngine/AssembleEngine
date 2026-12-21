@@ -4,6 +4,9 @@
     "alien": {
       "extends": "fox",
       "components": {
+        "Death": {
+          "script": "beast"
+        },
         "Layers": {
           "model": "alien"
         },
@@ -52,6 +55,9 @@
     "demon": {
       "extends": "gunner",
       "components": {
+        "Death": {
+          "script": "beast"
+        },
         "Layers": {
           "model": "demon"
         },
@@ -152,6 +158,9 @@
     "frog": {
       "extends": "marsh_fox",
       "components": {
+        "Death": {
+          "script": "beast"
+        },
         "Layers": {
           "model": "frog"
         },
@@ -232,6 +241,9 @@
     "orc": {
       "extends": "big_fox",
       "components": {
+        "Death": {
+          "script": "beast"
+        },
         "Layers": {
           "model": "orc"
         },
@@ -274,6 +286,7 @@
         },
         "Callins": {},
         "Death": {
+          "script": "machine",
           "weapon": "unit_death"
         },
         "Engage": {},

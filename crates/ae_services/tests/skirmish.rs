@@ -1473,6 +1473,7 @@ struct Wreck {
     tick: u64,
     ends: u64,
     sinks: u64,
+    breaks: u64,
     radius: f32,
     sin: f32,
     cos: f32,
@@ -2179,6 +2180,8 @@ fn a_unit_walked_over_as_it_died_leaves_its_wreck_crushed() -> Result<()> {
         let mut game = Game::with_weapons("one_shot", |w| {
             of_rays(w);
             w["weapons"]["big_fox_gun"]["damage"] = serde_json::json!(900);
+            // A blast this hard would leave no body to walk over.
+            w["weapons"]["big_fox_gun"]["explosion"]["radius"] = serde_json::json!(0.0);
         })?
         .with_wrecks("leela", 60_000, 1.0)?;
         game.workers = workers;
@@ -2222,6 +2225,64 @@ fn a_unit_walked_over_as_it_died_leaves_its_wreck_crushed() -> Result<()> {
         "and is gone: last seen {last:?}"
     );
     ensure!(run(true, 4)?.ticks == over.ticks, "the same on 4 workers");
+    Ok(())
+}
+
+/// What kills a unit says how it dies: a blast much harder than it needed to
+/// be blows a machine apart where it stood, its wreck flying apart as it comes,
+/// and leaves the heap of a beast that has one; the same damage by a shot with
+/// no blast has it fall first.
+#[test]
+fn a_blast_much_too_hard_blows_a_unit_apart() -> Result<()> {
+    // Allyteam 0's are machines, 1's are beasts.
+    let run = |weapon: &'static str, team: u32, radius: f32, workers: usize| -> Result<(Fight, usize, usize)> {
+        let who = [
+            Fighter::new("big_fox_gun", 1 - team, (-30.0, 0.0)).passive(),
+            Fighter::new(weapon, team, (30.0, 0.0)).passive().rooted(),
+        ];
+        let mut game = Game::with_weapons(if radius > 0.0 { "too_hard" } else { "hard_shot" }, |w| {
+            of_rays(w);
+            w["weapons"]["big_fox_gun"]["damage"] = serde_json::json!(900);
+            w["weapons"]["big_fox_gun"]["explosion"]["radius"] = serde_json::json!(radius);
+        })?;
+        game.workers = workers;
+        let f = fight_with(
+            game,
+            Spot::Level(0.0, 0.0),
+            &who,
+            false,
+            400,
+            &mut |f| match f.ticks.is_empty() {
+                true => vec![Order::Target(0, 1, false)],
+                false => Vec::new(),
+            },
+        )?;
+        let dead = f.when(1, |f| f.health == 0).expect("it dies");
+        let left = f.wrecks.iter().position(|w| !w.is_empty()).expect("it leaves a wreck");
+        ensure!(!f.there[left][1] && f.there[left - 1][1], "its wreck as it goes");
+        Ok((f, dead, left))
+    };
+    let first = |f: &Fight, k: usize| *f.wrecks[k].values().next().unwrap();
+
+    let (f, dead, left) = run("fox_gun", 0, 6.0, 1)?;
+    let (w, at) = first(&f, left);
+    println!("a machine, dead at {dead}, wreck at {left}: {w:?}");
+    ensure!(left <= dead + 2, "no clip plays");
+    ensure!(w.model == name_id("leela") && w.breaks == w.tick, "{w:?}");
+    ensure!(at == f.ticks[dead][1].at, "where it stood");
+    ensure!(run("fox_gun", 0, 6.0, 4)?.0.wrecks == f.wrecks, "the same on 4 workers");
+
+    let (f, dead, left) = run("fox_gun", 0, 0.0, 1)?;
+    let (w, _) = first(&f, left);
+    println!("by a shot, dead at {dead}, wreck at {left}: {w:?}");
+    ensure!(left > dead + 10, "it falls first");
+    ensure!(w.model == name_id("leela") && w.breaks == 0, "{w:?}");
+
+    let (f, dead, left) = run("big_fox_gun", 1, 6.0, 1)?;
+    let (w, at) = first(&f, left);
+    println!("a beast, dead at {dead}, wreck at {left}: {w:?}");
+    ensure!(left <= dead + 2 && w.model == name_id("orc_heap"), "{w:?}");
+    ensure!(at == f.ticks[dead][1].at, "where it stood");
     Ok(())
 }
 

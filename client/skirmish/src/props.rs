@@ -466,6 +466,8 @@ impl Wrecks {
                         && w.ends > w.tick + w.sinks =>
                 {
                     match props.break_at {
+                        // Blown apart: it says when.
+                        _ if w.breaks != 0 => w.breaks,
                         // Each still its own share of the spread.
                         Some(t) if w.tick < t => {
                             let least = (BREAK_AFTER[0] * crate::TICKS_PER_SECOND as f32).round() as u64;
@@ -719,6 +721,7 @@ mod tests {
             tick,
             ends: tick + 1000,
             sinks: 60,
+            breaks: 0,
             radius: 3.0,
             sin: 0.6,
             cos: 0.8,

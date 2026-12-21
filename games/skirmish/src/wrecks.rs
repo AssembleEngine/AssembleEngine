@@ -222,10 +222,29 @@ pub fn lies(remains: &Remains, at: Position, r: f32, turn: [f32; 2]) -> Position
     }
 }
 
-/// A body leaves its wreck at `place`. One that a unit walked over while it
-/// died (`crushed`) leaves it as if run over at once (its body's smoke puff
-/// hides the swap): its `next` one, or sinking into the ground.
-pub fn leave(tick: u64, remains: &Remains, place: Place, crushed: bool) {
+/// How a body leaves its wreck ([`leave`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    /// Its death has played: the wreck lies where the body fell.
+    Fallen,
+    /// Blown apart where it stood: the wreck flies apart as it comes, if its
+    /// model can.
+    Apart,
+    /// Where it stood, already a heap (the `next` of its first wreck; one
+    /// without a next sinks into the ground at once).
+    Heap,
+    /// A unit walked over the body while it died: as [`How::Heap`], where it
+    /// fell (its body's smoke puff hides the swap).
+    Crushed,
+}
+
+/// Whether the first wreck of these `remains` has a next one, a heap.
+pub fn has_heap(remains: &Remains) -> bool {
+    kind(remains.wreck).next.is_some()
+}
+
+/// A body leaves its wreck at `place`.
+pub fn leave(tick: u64, remains: &Remains, place: Place, how: How) {
     let Place {
         at,
         ground,
@@ -234,24 +253,28 @@ pub fn leave(tick: u64, remains: &Remains, place: Place, crushed: bool) {
         lean,
     } = place;
     let first = kind(remains.wreck);
-    let at = lies(remains, at, radius, [sin, cos]);
-    let mut model = remains.wreck;
-    if crushed {
+    let at = match how {
+        How::Fallen | How::Crushed => lies(remains, at, radius, [sin, cos]),
+        How::Apart | How::Heap => at,
+    };
+    let mut wreck = Wreck {
+        model: remains.wreck,
+        tick,
+        ends: 0,
+        sinks: 0,
+        breaks: if how == How::Apart { tick } else { 0 },
+        radius,
+        sin,
+        cos,
+        lean,
+    };
+    if matches!(how, How::Heap | How::Crushed) {
         match first.next {
-            Some(next) => model = next,
+            Some(next) => wreck.model = next,
             None => {
                 // Into the ground at once.
-                let sinks = ae_sdk::ms_ticks(SINKS_MS);
-                let wreck = Wreck {
-                    model,
-                    tick,
-                    ends: tick + sinks,
-                    sinks,
-                    radius,
-                    sin,
-                    cos,
-                    lean,
-                };
+                wreck.sinks = ae_sdk::ms_ticks(SINKS_MS);
+                wreck.ends = tick + wreck.sinks;
                 let expires = Expires { at: wreck.ends };
                 Spawn::new()
                     .with(&wreck)
@@ -263,17 +286,8 @@ pub fn leave(tick: u64, remains: &Remains, place: Place, crushed: bool) {
             }
         }
     }
-    let kind = kind(model);
-    let wreck = kind.wreck(Wreck {
-        model,
-        tick,
-        ends: 0,
-        sinks: 0,
-        radius,
-        sin,
-        cos,
-        lean,
-    });
+    let kind = kind(wreck.model);
+    let wreck = kind.wreck(wreck);
     let mut spawn = Spawn::new().with(&wreck).with(&at).with(&ground).with(&Health {
         hp: kind.health,
         max: kind.health,

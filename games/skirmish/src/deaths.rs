@@ -1,0 +1,162 @@
+//! What units do when they are killed: the death scripts, one a kind of
+//! body, by the name their def gives (`Death::script`; [`death`]).
+//!
+//! A death script knows what killed its unit ([`Blow`]: the weapon, how, how
+//! much more damage than was needed, and which way) and says what is left of
+//! it ([`leave`]):
+//! * [`machine`]: a blast that did far more than was needed blows it apart
+//!   where it stands: no clip plays, and its wreck flies apart as it comes.
+//!   Else it falls ([`fall`]).
+//! * [`beast`]: such a blast leaves the heap of its corpse, where there is one.
+//!   Else it falls.
+
+use crate::wrecks::{self, How};
+use crate::{
+    APART, BLOW_BLAST, Blow, Death, LIE_MS, Names, RELEASE_MS, Remains, SHOOT_LAYER, Upright, WRECK_SMOKE, crossfade,
+    data, effect, explode, gait, names_of, untilted,
+};
+use ae_sdk::aim::Orientation;
+use ae_sdk::anim::{Axis, Layers, deg};
+use ae_sdk::fx;
+
+use ae_sdk::life::Fate;
+use ae_sdk::nav::{Body, Ground, Obstacle, Position};
+use ae_sdk::script::Unit;
+
+/// The scripts' names in the defs.
+const MACHINE: u64 = ae_sdk::abi::name_id("machine");
+const BEAST: u64 = ae_sdk::abi::name_id("beast");
+
+/// The death of `u`: its def's script.
+pub async fn death(u: Unit) -> Fate {
+    // A unit killed by other than a hit has no blow: it falls.
+    let blow = u.get_of::<Blow>(u.entity());
+    match u.get::<Death>().script {
+        MACHINE => machine(u, blow).await,
+        BEAST => beast(u, blow).await,
+        other => panic!("no death script {other:#x} (a def's `Death.script`)"),
+    }
+}
+
+/// Whether `blow` blows a body apart.
+fn apart(blow: Option<Blow>) -> bool {
+    blow.is_some_and(|b| b.how == BLOW_BLAST && b.severity() >= APART)
+}
+
+async fn machine(u: Unit, blow: Option<Blow>) -> Fate {
+    let n = names_of(u);
+    blast(u, n);
+    if apart(blow) && leave(u, How::Apart).is_some() {
+        return Fate::Remove;
+    }
+    fall(u, n).await
+}
+
+async fn beast(u: Unit, blow: Option<Blow>) -> Fate {
+    let n = names_of(u);
+    blast(u, n);
+    let heap = u.get_of::<Remains>(u.entity()).is_some_and(|r| wrecks::has_heap(&r));
+    if heap && apart(blow) && leave(u, How::Heap).is_some() {
+        return Fate::Remove;
+    }
+    fall(u, n).await
+}
+
+/// `u`'s death weapon goes off at its spine.
+fn blast(u: Unit, n: Names) {
+    let at = u.at_bone(n.spine, [0.0; 3]);
+    let (weapon, r) = (u.get::<Death>().weapon, u.get::<Body>().radius);
+    explode(u.entity(), Some(weapon), u.tick(), at.pos, r, n.spine);
+}
+
+/// `u` falls: its aim bones go back to the clips, then its `Death` clip plays
+/// once, or (the Fox) `Survey` once and a fall on its side. Its wreck then
+/// takes its place, or its pose is held a while, lying still.
+async fn fall(u: Unit, n: Names) -> Fate {
+    let r = u.get::<Body>().radius;
+    if let Some(obstacle) = in_the_way(u) {
+        ae_sdk::add(u.entity(), &obstacle);
+    }
+    let anim = u.anim();
+    for bone in [n.spine2, n.neck, n.head] {
+        anim.release(bone, RELEASE_MS);
+    }
+    let l = u.get::<Layers>();
+    let (at, bone) = if n.death != 0 {
+        if let Some(a) = n.arm {
+            anim.release(a.upper, RELEASE_MS);
+            anim.release(a.lower, RELEASE_MS);
+        }
+        anim.stop(SHOOT_LAYER, RELEASE_MS);
+        // The layer `crossfade` plays it on.
+        let layer = match gait(&l) {
+            (0, c) if c != 0 => 1,
+            _ => 0,
+        };
+        crossfade(&anim, &l, n.death, 200).once();
+        u.ended(layer).await;
+        // The sim sees a clip-posed bone at rest (standing): the smoke
+        // goes on the ground, under the model's root.
+        (u.at_bone(0, [0.0, 0.2 * r, 0.0]), 0)
+    } else {
+        crossfade(&anim, &l, n.survey, 200).once();
+        anim.turn(n.root, Axis::FORWARD, deg(90.0), deg(360.0)).ramp(deg(720.0));
+        u.turned(n.root).await;
+        // Down: the pose holds while it lies (`Survey`'s layer, as the
+        // crossfade left it).
+        let layer = gait(&u.get::<Layers>()).0;
+        u.anim().layer(layer).speed(0.0);
+        (u.at_bone(n.spine, [0.0, 0.2 * r, 0.0]), n.spine)
+    };
+    // Walked over while it fell, it no longer stands in the way.
+    let crushed = in_the_way(u).is_some() && u.get_of::<Obstacle>(u.entity()).is_none();
+    let how = if crushed { How::Crushed } else { How::Fallen };
+    if leave(u, how).is_none() {
+        let seed = smoke_seed(u, bone);
+        let on = effect::At::new(at.pos, r, seed).on(u.entity(), at.local);
+        effect::spawn(u.tick(), data::effect_id(WRECK_SMOKE), on);
+        u.sleep(LIE_MS).await;
+    }
+    Fate::Remove
+}
+
+/// What `u`'s wreck is to units, from the kill on ([`wrecks::in_the_way`]).
+fn in_the_way(u: Unit) -> Option<Obstacle> {
+    let left = u.get_of::<Remains>(u.entity())?;
+    let turn = untilted(u.get::<Orientation>()).rot;
+    wrecks::in_the_way(&left, u.get::<Body>().radius, [turn[1], turn[3]])
+}
+
+/// `u` gives way to its wreck when its def leaves one ([`Remains`]; `None`:
+/// it does not), in smoke, for the script to end in the same tick, so that no
+/// frame shows both or neither. Only a body that has fallen has a blast cover
+/// the change ([`Remains::blast`]): one blown apart was just hidden by its
+/// death's, and one walked over shows only the smoke puff.
+fn leave(u: Unit, how: How) -> Option<()> {
+    let left = u.get_of::<Remains>(u.entity())?;
+    let (at, r) = (u.get::<Position>(), u.get::<Body>().radius);
+    let turn = untilted(u.get::<Orientation>()).rot;
+    let turn = [turn[1], turn[3]];
+    let lies = match how {
+        How::Fallen | How::Crushed => wrecks::lies(&left, at, r, turn),
+        How::Apart | How::Heap => at,
+    };
+    let low = [lies.x, 0.2 * r, lies.y];
+    let blast = Some(left.blast).filter(|&b| b != 0 && how == How::Fallen);
+    explode(u.entity(), blast, u.tick(), low, r, 0);
+    let place = wrecks::Place {
+        at,
+        ground: u.get_of::<Ground>(u.entity()).unwrap_or_default(),
+        radius: r,
+        turn,
+        lean: 1.0 - u.get_of::<Upright>(u.entity()).map_or(1.0, |u| u.u.clamp(0.0, 1.0)),
+    };
+    wrecks::leave(u.tick(), &left, place, how);
+    let smoke = effect::At::new(low, r, smoke_seed(u, 0));
+    effect::spawn(u.tick(), data::effect_id(WRECK_SMOKE), smoke);
+    Some(())
+}
+
+fn smoke_seed(u: Unit, bone: u16) -> u32 {
+    fx::seed(u.entity(), u.tick(), data::effect_id(WRECK_SMOKE) as u64, bone)
+}

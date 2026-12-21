@@ -61,12 +61,54 @@ pub struct Armor {
     pub value: u32,
 }
 
-/// The weapon a unit's death fires (its `explosion.effect.ground` where it dies): the
-/// `name_id` of its name in `content/data/weapons.json`.
+/// How a unit or a building dies (content data).
 #[repr(C)]
 #[derive(Clone, Copy, Component)]
 pub struct Death {
+    /// The weapon its death fires (its `explosion.effect.ground` where it
+    /// dies): the `name_id` of its name in `content/data/weapons.json`.
     pub weapon: u64,
+    /// The `name_id` of its death script (`deaths` in the game; a building,
+    /// which has no script, 0).
+    pub script: u64,
+}
+
+/// What killed a unit, for its death script: added with `Dying`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+pub struct Blow {
+    /// The hardest hit of the tick it died in (the first of equals): its
+    /// weapon (a `name_id`) and who fired it, who may be gone.
+    pub weapon: u64,
+    pub by: Entity,
+    /// What that tick's hits did to it, less its armour, and how much of that
+    /// was more than it had left.
+    pub damage: u32,
+    pub overkill: u32,
+    /// Its full health.
+    pub max: u32,
+    /// How the hardest hit did it: [`BLOW_SHOT`], [`BLOW_BLAST`] or
+    /// [`BLOW_BEAM`].
+    pub how: u32,
+    /// The way that hit pushed it (nav x, y; a unit vector, or 0, 0 when it
+    /// went off at its middle).
+    pub dx: f32,
+    pub dy: f32,
+}
+
+/// [`Blow::how`]: a shot that hurts only what it hits.
+pub const BLOW_SHOT: u32 = 0;
+/// [`Blow::how`]: an explosion with a radius, whether it hit directly or not.
+pub const BLOW_BLAST: u32 = 1;
+/// [`Blow::how`]: a beam.
+pub const BLOW_BEAM: u32 = 2;
+
+impl Blow {
+    /// How much worse than needed it was: the overkill as a share of the full
+    /// health.
+    pub fn severity(&self) -> f32 {
+        self.overkill as f32 / self.max.max(1) as f32
+    }
 }
 
 /// The channel the effects go to the client on (`ae_sdk::channel`).
@@ -427,6 +469,9 @@ pub struct Wreck {
     pub ends: u64,
     /// The ticks before its end it takes to go into the ground.
     pub sinks: u64,
+    /// The tick it flies apart at, if its model can (0: a machine's cooks off
+    /// a few seconds after it came).
+    pub breaks: u64,
     /// The unit's body radius, which its model's footprint is drawn as wide as.
     pub radius: f32,
     /// Its turn about up, the sine and cosine of half the angle.

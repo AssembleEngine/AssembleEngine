@@ -119,7 +119,7 @@
 //!   radius, and only where the blast's collide mask lets it hurt the row
 //!   (enemies, by default); each hit does its share less armour (at least
 //!   1), a hit fox shows an impact at its chest and gets `HIT`, and one at
-//!   0 health is killed into its death script (`life::kill`), while a
+//!   0 health is killed into its death script (`life::kill`, [`deaths`]), while a
 //!   building at 0 explodes and is despawned (`demolish`). Either leaves its
 //!   wreck ([`wrecks`]). `blasts` shows each blast's
 //!   effect where it goes off by medium (ground, water, under water, air:
@@ -166,7 +166,7 @@ use ae_sdk::anim::{self, AnimCmd, Animator, Axis, BoneAnim, BoneId, Layers, aim_
 use ae_sdk::catalog::{SpawnRequest, def_id};
 use ae_sdk::expire::{Expires, despawn_expired};
 use ae_sdk::fx;
-use ae_sdk::life::{Dying, Fate};
+use ae_sdk::life::Dying;
 use ae_sdk::nav::{
     ANY_DEPTH, Body, CELL_SIZE, Ground, MapProp, MapStart, MoveOrder, MovementClass, NavAgent, NavMode, Obstacle,
     Position, Team, TerrainCrater, mode, start_ground, start_water,
@@ -249,12 +249,13 @@ ae_sdk::use_catalog!();
 /// Script slots: the most units with a script at once. A slot is one unit's
 /// script and death (352 bytes: 11 MiB in all).
 pub const SLOTS: u32 = 1 << 15;
-ae_sdk::script_slots!(SLOTS, with_death(unit, death));
+ae_sdk::script_slots!(SLOTS, with_death(unit, deaths::death));
 
 pub use ae_skirmish_components::*;
 
 pub mod beams;
 pub mod data;
+pub mod deaths;
 pub mod effect;
 pub mod flight;
 pub mod hooks;
@@ -386,6 +387,9 @@ pub fn crater_percent(param2: u64) -> u32 {
         n => n as u32,
     }
 }
+/// A blast whose overkill is this share of the unit's full health or more
+/// ([`Blow::severity`]) blows it apart ([`deaths`]).
+pub const APART: f32 = 0.2;
 /// How long a wreck takes to go into the ground at its end, milliseconds.
 pub const WRECK_SINKS_MS: u32 = 6000;
 /// A fallen unit's smoke (`content/data/effects.json`), at the scale of
@@ -2119,11 +2123,11 @@ const WADE: f32 = 0.1;
 #[system(
     read(Position, Body, Orientation, Layers, Death, Arms),
     write(Script, Callins, Weapons),
-    get(BoneId, BoneAnim, Remains, Upright, Ground, Obstacle),
+    get(BoneId, BoneAnim, Remains, Upright, Ground, Obstacle, Blow),
     emits(AnimCmd)
 )]
 fn scripts(run: &Run) {
-    script::resume_with_death(run, unit, death, CAP_MS);
+    script::resume_with_death(run, unit, deaths::death, CAP_MS);
 }
 
 /// Each armed unit's slots: a slot off cooldown, with a target and its aim
@@ -3209,7 +3213,7 @@ fn demolish(run: &Run) {
                 turn: turn.map_or([0.0, 1.0], |o| [o.rot[1], o.rot[3]]),
                 lean: 0.0,
             };
-            wrecks::leave(run.tick(), &left, place, false);
+            wrecks::leave(run.tick(), &left, place, wrecks::How::Fallen);
         }
         despawn(ids[i]);
     }
@@ -3625,108 +3629,6 @@ async fn aim(u: Unit, n: Names) -> u32 {
         u.update(|w: &mut Weapons| w.set_aimed(0, w.asked[0]));
     }
     other
-}
-
-/// What `u`'s wreck is to units, from the kill on ([`wrecks::in_the_way`]).
-fn in_the_way(u: Unit) -> Option<Obstacle> {
-    let left = u.get_of::<Remains>(u.entity())?;
-    let turn = untilted(u.get::<Orientation>()).rot;
-    wrecks::in_the_way(&left, u.get::<Body>().radius, [turn[1], turn[3]])
-}
-
-/// `u`, which is down, gives way to its wreck when its def leaves one
-/// ([`Remains`]), for the script to end in the same tick, so that no frame
-/// shows both or neither: where the wreck lies, and whether a unit walked
-/// over it while it died: then it leaves its wreck crushed
-/// ([`wrecks::leave`]), with no blast (only the smoke puff).
-fn leaves_wreck(u: Unit) -> Option<Position> {
-    let left = u.get_of::<Remains>(u.entity())?;
-    let (at, r) = (u.get::<Position>(), u.get::<Body>().radius);
-    let crushed = in_the_way(u).is_some() && u.get_of::<Obstacle>(u.entity()).is_none();
-    let turn = untilted(u.get::<Orientation>()).rot;
-    let turn = [turn[1], turn[3]];
-    let lies = wrecks::lies(&left, at, r, turn);
-    let blast = Some(left.blast).filter(|&b| b != 0 && !crushed);
-    explode(u.entity(), blast, u.tick(), [lies.x, 0.2 * r, lies.y], r, 0);
-    let place = wrecks::Place {
-        at,
-        ground: u.get_of::<Ground>(u.entity()).unwrap_or_default(),
-        radius: r,
-        turn,
-        lean: 1.0 - u.get_of::<Upright>(u.entity()).map_or(1.0, |u| u.u.clamp(0.0, 1.0)),
-    };
-    wrecks::leave(u.tick(), &left, place, crushed);
-    Some(lies)
-}
-
-/// Smoke at `at`, where `u` lies: on it, or on the ground where its wreck took
-/// its place.
-fn smoke(u: Unit, at: fx::BonePoint, bone: u16, wreck: Option<Position>) {
-    let smoke = data::effect_id(WRECK_SMOKE);
-    let seed = fx::seed(u.entity(), u.tick(), smoke as u64, bone);
-    let r = u.get::<Body>().radius;
-    let from = match wreck {
-        Some(p) => effect::At::new([p.x, 0.2 * r, p.y], r, seed),
-        None => effect::At::new(at.pos, r, seed).on(u.entity(), at.local),
-    };
-    effect::spawn(u.tick(), smoke, from);
-}
-
-/// The death: its death weapon's explosion at the spine, the aim bones
-/// back to the clips; then its `Death` clip once, or (the Fox) `Survey`
-/// once and a fall on its side; smoke where it lies. Then its wreck in its
-/// place ([`leaves_wreck`]), or its pose held a while lying still; then
-/// `Fate::Remove` despawns it.
-async fn death(u: Unit) -> Fate {
-    let n = names_of(u);
-    let r = u.get::<Body>().radius;
-    let at = u.at_bone(n.spine, [0.0; 3]);
-    explode(u.entity(), Some(u.get::<Death>().weapon), u.tick(), at.pos, r, n.spine);
-    if let Some(obstacle) = in_the_way(u) {
-        ae_sdk::add(u.entity(), &obstacle);
-    }
-    let anim = u.anim();
-    for bone in [n.spine2, n.neck, n.head] {
-        anim.release(bone, RELEASE_MS);
-    }
-    let l = u.get::<Layers>();
-    if n.death != 0 {
-        if let Some(a) = n.arm {
-            anim.release(a.upper, RELEASE_MS);
-            anim.release(a.lower, RELEASE_MS);
-        }
-        anim.stop(SHOOT_LAYER, RELEASE_MS);
-        // The layer `crossfade` plays it on.
-        let layer = match gait(&l) {
-            (0, c) if c != 0 => 1,
-            _ => 0,
-        };
-        crossfade(&anim, &l, n.death, 200).once();
-        u.ended(layer).await;
-        // The sim sees a clip-posed bone at rest (standing): the smoke
-        // goes on the ground, under the model's root.
-        let at = u.at_bone(0, [0.0, 0.2 * r, 0.0]);
-        let wrecked = leaves_wreck(u);
-        smoke(u, at, 0, wrecked);
-        if wrecked.is_none() {
-            u.sleep(LIE_MS).await;
-        }
-        return Fate::Remove;
-    }
-    crossfade(&anim, &l, n.survey, 200).once();
-    anim.turn(n.root, Axis::FORWARD, deg(90.0), deg(360.0)).ramp(deg(720.0));
-    u.turned(n.root).await;
-    // Down: the pose holds while it lies (`Survey`'s layer, as the
-    // crossfade left it).
-    let layer = gait(&u.get::<Layers>()).0;
-    u.anim().layer(layer).speed(0.0);
-    let at = u.at_bone(n.spine, [0.0, 0.2 * r, 0.0]);
-    let wrecked = leaves_wreck(u);
-    smoke(u, at, n.spine, wrecked);
-    if wrecked.is_none() {
-        u.sleep(LIE_MS).await;
-    }
-    Fate::Remove
 }
 
 /// Each [`VOLUME_FIT`] volume fitted (once its row exists): a box around
