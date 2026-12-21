@@ -15801,6 +15801,27 @@ burning and the smoke be plain to see.
   that comes into sight after it blew up lies broken without its blast; the burst's light and the `wreck_fire` sizes were judged in
   captures only.
 
+### Deaths know what killed the unit (2026-12-21)
+
+The user wants the scripts of units and props to say how they react to damage, what is left of them and what becomes of it, and which effects play
+while they live. This is the first of four steps.
+
+- **The blow.** `on_hit` adds a `Blow` with `Dying`: the weapon and the owner of the tick's hardest hit (after armour), how it did it (shot, blast or
+  beam), which way it pushed, the tick's damage and how much of it was overkill. `severity` is the overkill as a share of the full health.
+- **Death scripts by def** (`games/skirmish/src/deaths.rs`): `Death.script` names one, `machine` or `beast`. A blast with a severity of 0.2 or more
+  (`APART`) blows a machine apart where it stands: no `Death` clip, and its wreck flies apart as it comes (`Wreck::breaks`, the tick, which the
+  client plays the `Break` clip from). It leaves a beast's heap, where it has one (the orc). Every other death falls as before.
+- The content's largest hit is 60, so one shell can blow apart a Scout (160 health) but not a Heavy (520): that takes several in one tick.
+- Checked: `a_blast_much_too_hard_blows_a_unit_apart` (the same on 1 and 4 workers) and the guests' clippy. Not run: every other test. The golden bot
+  match and the archive's digest have to be pinned again.
+
+Not built yet:
+
+- Scripts of wrecks and corpses: burning, blowing up, sinking or staying for good (then the oldest sink past 2,048 wrecks), in the sim instead of the
+  client and `wrecks.json`.
+- Buildings and props: the same blow, and a script only for one that something happens to.
+- Effects a script starts on a bone and stops.
+
 ### Starting units stand where they can (2026-12-20)
 
 A test map with a base in the river showed it: `start` laid the starting units out round the base whatever
