@@ -46,11 +46,15 @@
 //! y, z), its half axes and their turn. `effect` is shown where one is
 //! felled.
 
-use crate::{BROKEN, Felled, Health, Prop, RUBBLE, Stand, data, effect};
+use crate::{
+    BLOW_BEAM, BLOW_BLAST, BLOW_CRUSHED, BLOW_SHOT, BROKEN, Blow, Felled, Health, Prop, RUBBLE, Stand, between, data,
+    effect, hooks,
+};
 use ae_sdk::abi::name_id;
 use ae_sdk::aim::Orientation;
 use ae_sdk::fx;
 use ae_sdk::nav::{Body, CELL_SIZE, Crushed, MapProp, Obstacle, Position, TerrainCrater, TerrainEdit};
+use ae_sdk::script::{self, Callins, Script, Unit};
 use ae_sdk::spatial::{Cover, HIT_GROUND, Ray, RayHit, VOLUME_ELLIPSOID, rays};
 use ae_sdk::weapons::{Explosion, Hit, Reach, collide, tick_share};
 use ae_sdk::{Entity, Run, Spawn, add, remove, system};
@@ -84,6 +88,9 @@ struct KindFile {
     height: f32,
     cover: Option<CoverFile>,
     broken: Option<Broken>,
+    /// Wood: shot down, it may burn a while ([`burning`]).
+    #[serde(default)]
+    burns: bool,
 }
 
 /// What of a thing stops shots: an ellipsoid, in the drawn radii.
@@ -128,7 +135,11 @@ pub struct Kind {
     height: f32,
     cover: Option<CoverFile>,
     broken: Option<Broken>,
+    burns: bool,
 }
+
+/// What burning wood shows (`content/data/effects.json`).
+const WOOD_FIRE: &str = "wood_fire";
 
 pub(crate) fn rad(degrees: f32) -> f32 {
     let turns = degrees / 360.0;
@@ -228,6 +239,7 @@ pub fn parse(file: &[u8], effect: impl Fn(&str) -> Option<u32>) -> Result<Vec<Ki
             height: k.height,
             cover: k.cover,
             broken: k.broken,
+            burns: k.burns,
         })
     });
     kinds.collect()
@@ -438,15 +450,13 @@ pub fn settle(run: &Run) {
     }
 }
 
-/// Prop `e` has no strength left, pushed along `way` (nav x, y; as long as it
-/// likes): a large rock breaks, and everything else is gone. `max`: its full
+/// Prop `e` has no strength left by `blow`: a large rock breaks, and everything else is gone. `max`: its full
 /// health.
-fn fell(run: &Run, e: Entity, max: u32, prop: &Prop, p: &Position, o: &Obstacle, way: [f32; 2]) {
+fn fell(run: &Run, e: Entity, max: u32, prop: &Prop, p: &Position, o: &Obstacle, blow: &Blow) {
     let tick = run.tick();
-    let len = ae_sdk::math::sqrt(way[0] * way[0] + way[1] * way[1]);
-    let [dx, dy] = match len > 0.1 {
-        true => way.map(|v| v / len),
-        false => [1.0, 0.0],
+    let [dx, dy] = match [blow.dx, blow.dy] {
+        [0.0, 0.0] => [1.0, 0.0],
+        way => way,
     };
     let kind = &kinds()[prop.kind as usize];
     let whole = run.get_of::<Felled>(e).is_none();
@@ -480,10 +490,45 @@ fn fell(run: &Run, e: Entity, max: u32, prop: &Prop, p: &Position, o: &Obstacle,
             reserved,
         },
     );
+    if broken.is_none() && kind.burns && catches_fire(e, tick, blow) {
+        add(e, &Script::default());
+        add(e, &Callins::default());
+    }
     let seed = fx::seed(e, tick, kind.effect as u64, 0);
     // As large as it is drawn.
     let scale = o.radius / kind.radius;
     effect::spawn(tick, kind.effect, effect::At::new([p.x, 0.0, p.y], scale, seed));
+}
+
+/// Whether felled wood burns: what a blast or a beam hit does, every second one
+/// that a shot did, and none that was run over.
+fn catches_fire(e: Entity, tick: u64, blow: &Blow) -> bool {
+    match blow.how {
+        BLOW_BLAST | BLOW_BEAM => true,
+        BLOW_SHOT => fx::seed(e, tick, 0, 1) & 1 == 0,
+        _ => false,
+    }
+}
+
+/// The scripts of the props that have one: those something happens to.
+#[system(read(Prop, Position, Felled, Stand), write(Script, Callins))]
+pub fn burning_props(run: &Run) {
+    script::resume(run, burning);
+}
+
+/// Felled wood burns where it fell, for a while.
+pub async fn burning(w: Unit) {
+    let (kind, r) = (&kinds()[w.get::<Prop>().kind as usize], w.get::<Stand>().radius);
+    for k in 0..between(w, [1, 4], 1) as u16 {
+        // Somewhere along where it lies.
+        let (p, f) = (w.get::<Position>(), w.get::<Felled>());
+        let along = 0.01 * between(w, [20, 80], 2) as f32 * kind.height * r;
+        let effect = data::effect_id(WOOD_FIRE);
+        let seed = fx::seed(w.entity(), w.tick(), effect as u64, k);
+        let at = [p.x + along * f.dx, 0.3, p.y + along * f.dy];
+        effect::spawn(w.tick(), effect, effect::At::new(at, (0.2 * r).clamp(0.6, 1.6), seed));
+        w.sleep(between(w, [800, 2000], 3)).await;
+    }
 }
 
 /// The props units went through this tick, felled: the way the unit went.
@@ -498,8 +543,20 @@ pub fn crush(run: &Run) {
             run.get_of::<Obstacle>(e),
         ) {
             let way = run.get_of::<Body>(c.by).map_or([0.0; 2], |b| [b.vx, b.vy]);
+            let len = ae_sdk::math::sqrt(way[0] * way[0] + way[1] * way[1]);
+            let [dx, dy] = if len > 0.1 { way.map(|v| v / len) } else { [0.0; 2] };
             let max = run.get_of::<Health>(e).map_or(0, |h| h.max);
-            fell(run, e, max, &prop, &p, &o, way);
+            let blow = Blow {
+                weapon: 0,
+                by: c.by,
+                damage: 0,
+                overkill: 0,
+                max,
+                how: BLOW_CRUSHED,
+                dx,
+                dy,
+            };
+            fell(run, e, max, &prop, &p, &o, &blow);
         }
     }
 }
@@ -515,12 +572,12 @@ pub(crate) fn off(point: [f32; 3], [foot, top]: [f32; 2], p: &Position, o: &Obst
     ae_sdk::math::sqrt(side * side + up * up)
 }
 
-/// What the `hits` on a thing that is nobody's take off its health, and where
-/// the hardest went off: those of weapons that collide with what is nobody's
+/// What the `hits` on a thing that is nobody's take off its health, and the
+/// hardest: those of weapons that collide with what is nobody's
 /// (`collide::NEUTRAL`) and that no custom code handles.
-pub(crate) fn damage(hits: &[Hit]) -> (u32, [f32; 3]) {
+pub(crate) fn damage(hits: &[Hit]) -> (u32, Option<&Hit>) {
     let mut total = 0u32;
-    let mut hardest = (0, [0.0; 3]);
+    let mut hardest = (0, None);
     for h in hits {
         let x = &h.x;
         if x.handled != 0 || x.flags & collide::NEUTRAL == 0 {
@@ -532,7 +589,7 @@ pub(crate) fn damage(hits: &[Hit]) -> (u32, [f32; 3]) {
         };
         total = total.saturating_add(amount);
         if amount > hardest.0 {
-            hardest = (amount, x.point);
+            hardest = (amount, Some(h));
         }
     }
     (total, hardest.1)
@@ -561,15 +618,23 @@ pub fn on_hit_props(run: &Run) {
         let centre = [p.x, prop.foot, p.y];
         let tall = [prop.foot, prop.top];
         reach.hits_neutral(ids[i], centre, o.half + o.radius, |at| off(at, tall, p, &o), &mut hits);
-        let (total, from) = damage(&hits);
-        if total == 0 {
+        let (total, Some(hardest)) = damage(&hits) else {
             continue;
-        }
-        let hp = healths[i].hp.saturating_sub(total);
+        };
+        let had = healths[i];
+        let hp = had.hp.saturating_sub(total);
         healths[i].hp = hp;
         obstacles[i].strength = hp;
         if hp == 0 {
-            fell(run, ids[i], healths[i].max, prop, p, &o, [p.x - from[0], p.y - from[2]]);
+            fell(
+                run,
+                ids[i],
+                had.max,
+                prop,
+                p,
+                &o,
+                &hooks::blow(&hardest.x, p, total, had),
+            );
         }
     }
 }

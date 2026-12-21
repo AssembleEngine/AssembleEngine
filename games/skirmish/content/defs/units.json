@@ -262,6 +262,7 @@
         "Attacked": {},
         "Callins": {},
         "Death": {
+          "script": "building",
           "weapon": "structure_death"
         },
         "Ground": {},
@@ -269,6 +270,7 @@
           "hp": 1000,
           "max": 1000
         },
+        "Script": {},
         "Sensor": {
           "los": 400.0,
           "radar": 0.0

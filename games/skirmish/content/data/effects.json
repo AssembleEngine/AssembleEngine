@@ -1100,6 +1100,87 @@
       ]
     },
     {
+      "name": "damage_sparks",
+      "life": 0.0,
+      "layers": [
+        {
+          "particles": "sparks",
+          "count": 7,
+          "scale": 0.12
+        },
+        {
+          "particles": "sparks",
+          "count": 4,
+          "scale": 0.1,
+          "delay": 0.18,
+          "seed": 2135587861
+        },
+        {
+          "particles": "sparks",
+          "count": 9,
+          "scale": 0.12,
+          "delay": 0.55,
+          "seed": 2654435769
+        }
+      ]
+    },
+    {
+      "name": "damage_smoke",
+      "life": 0.0,
+      "layers": [
+        {
+          "particles": "black_smoke",
+          "rate": 7.0,
+          "duration": 2.2,
+          "scale": 0.2
+        }
+      ]
+    },
+    {
+      "name": "damage_fire",
+      "life": 0.0,
+      "layers": [
+        {
+          "particles": "wreck_flame",
+          "rate": 12.0,
+          "duration": 1.8,
+          "scale": 0.16
+        },
+        {
+          "particles": "black_smoke",
+          "rate": 6.0,
+          "duration": 2.4,
+          "scale": 0.24,
+          "seed": 625341585
+        },
+        {
+          "particles": "sparks",
+          "count": 5,
+          "scale": 0.1,
+          "seed": 2135587861
+        }
+      ]
+    },
+    {
+      "name": "wood_fire",
+      "life": 0.0,
+      "layers": [
+        {
+          "particles": "wreck_flame",
+          "rate": 9.0,
+          "duration": 3.0,
+          "scale": 0.28
+        },
+        {
+          "particles": "smoke",
+          "rate": 3.0,
+          "duration": 3.4,
+          "scale": 0.16,
+          "seed": 625341585
+        }
+      ]
+    },
+    {
       "name": "wreck_fire",
       "life": 3.4,
       "layers": [

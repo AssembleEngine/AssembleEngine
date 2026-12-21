@@ -68,12 +68,12 @@ pub struct Death {
     /// The weapon its death fires (its `explosion.effect.ground` where it
     /// dies): the `name_id` of its name in `content/data/weapons.json`.
     pub weapon: u64,
-    /// The `name_id` of its death script (`deaths` in the game; a building,
-    /// which has no script, 0).
+    /// The `name_id` of its death script (`deaths` in the game).
     pub script: u64,
 }
 
-/// What killed a unit, for its death script: added with `Dying`.
+/// What killed a unit or a building, for its death script (added with
+/// `Dying`), or felled a prop.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub struct Blow {
@@ -87,8 +87,8 @@ pub struct Blow {
     pub overkill: u32,
     /// Its full health.
     pub max: u32,
-    /// How the hardest hit did it: [`BLOW_SHOT`], [`BLOW_BLAST`] or
-    /// [`BLOW_BEAM`].
+    /// How the hardest hit did it: [`BLOW_SHOT`], [`BLOW_BLAST`],
+    /// [`BLOW_BEAM`] or [`BLOW_CRUSHED`].
     pub how: u32,
     /// The way that hit pushed it (nav x, y; a unit vector, or 0, 0 when it
     /// went off at its middle).
@@ -102,6 +102,8 @@ pub const BLOW_SHOT: u32 = 0;
 pub const BLOW_BLAST: u32 = 1;
 /// [`Blow::how`]: a beam.
 pub const BLOW_BEAM: u32 = 2;
+/// [`Blow::how`]: a unit went through it (no weapon, no damage).
+pub const BLOW_CRUSHED: u32 = 3;
 
 impl Blow {
     /// How much worse than needed it was: the overkill as a share of the full

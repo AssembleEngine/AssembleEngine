@@ -9,11 +9,12 @@
 //!   Else it falls ([`fall`]).
 //! * [`beast`]: such a blast leaves the heap of its corpse, where there is one.
 //!   Else it falls.
+//! * [`building_dies`]: blasts go off all over it, then it is its wreck.
 
 use crate::wrecks::{self, How};
 use crate::{
-    APART, BLOW_BLAST, Blow, Death, LIE_MS, Names, RELEASE_MS, Remains, SHOOT_LAYER, Upright, WRECK_SMOKE, crossfade,
-    data, effect, explode, gait, names_of, untilted,
+    APART, BLOW_BLAST, Blow, CAP_MS, Death, Factory, LIE_MS, Names, RELEASE_MS, Remains, SHOOT_LAYER, Upright,
+    WRECK_SMOKE, between, crossfade, data, effect, explode, gait, names_of, untilted,
 };
 use ae_sdk::aim::Orientation;
 use ae_sdk::anim::{Axis, Layers, deg};
@@ -21,11 +22,24 @@ use ae_sdk::fx;
 
 use ae_sdk::life::Fate;
 use ae_sdk::nav::{Body, Ground, Obstacle, Position};
-use ae_sdk::script::Unit;
+use ae_sdk::script::{self, Callins, Script, Unit, with_death};
+use ae_sdk::{Run, system};
 
 /// The scripts' names in the defs.
 const MACHINE: u64 = ae_sdk::abi::name_id("machine");
 const BEAST: u64 = ae_sdk::abi::name_id("beast");
+const BUILDING: u64 = ae_sdk::abi::name_id("building");
+
+/// The blasts that go off over a building before it is its wreck, and how
+/// long it is between two, at least and at most.
+const BLASTS: u16 = 4;
+const BLASTS_EVERY_MS: [u32; 2] = [150, 450];
+const BUILDING_BLAST: &str = "wreck_burst";
+
+/// Whether `u` is a machine, by the death its def gives it.
+pub fn is_machine(u: Unit) -> bool {
+    u.get::<Death>().script == MACHINE
+}
 
 /// The death of `u`: its def's script.
 pub async fn death(u: Unit) -> Fate {
@@ -36,6 +50,64 @@ pub async fn death(u: Unit) -> Fate {
         BEAST => beast(u, blow).await,
         other => panic!("no death script {other:#x} (a def's `Death.script`)"),
     }
+}
+
+/// Every building's script.
+#[system(
+    read(Factory, Position, Body, Ground, Death),
+    write(Script, Callins),
+    get(Remains, Orientation, Blow)
+)]
+pub fn buildings(run: &Run) {
+    script::resume(run, building);
+}
+
+/// A building's script: it does nothing till it is killed.
+pub async fn building(u: Unit) {
+    with_death(u, |_| async {}, building_dies, CAP_MS).await;
+}
+
+/// Blasts go off over it, one after the other, then its death weapon, in which
+/// its wreck takes its place. A blast much harder than needed does it at once.
+async fn building_dies(u: Unit) -> Fate {
+    let script = u.get::<Death>().script;
+    assert!(script == BUILDING, "no building's death script {script:#x}");
+    let r = u.get::<Body>().radius;
+    if !apart(u.get_of(u.entity())) {
+        for k in 0..BLASTS {
+            // Each in its own quarter round the middle.
+            let (cos, sin) = crate::cos_sin((k as f32 + 0.5) * core::f32::consts::FRAC_PI_2);
+            let out = 0.01 * r * between(u, [20, 70], 10 + k) as f32;
+            let up = 0.01 * r * between(u, [20, 90], 20 + k) as f32;
+            let p = u.get::<Position>();
+            let effect = data::effect_id(BUILDING_BLAST);
+            let seed = fx::seed(u.entity(), u.tick(), effect as u64, k);
+            let at = effect::At::new([p.x + out * cos, up, p.y + out * sin], 0.4 * r, seed);
+            effect::spawn(u.tick(), effect, at);
+            u.sleep(between(u, BLASTS_EVERY_MS, 30 + k)).await;
+        }
+    }
+    let p = u.get::<Position>();
+    explode(
+        u.entity(),
+        Some(u.get::<Death>().weapon),
+        u.tick(),
+        [p.x, 1.0, p.y],
+        r,
+        0,
+    );
+    if let Some(left) = u.get_of::<Remains>(u.entity()) {
+        let turn = u.get_of::<Orientation>(u.entity());
+        let place = wrecks::Place {
+            at: p,
+            ground: u.get::<Ground>(),
+            radius: r,
+            turn: turn.map_or([0.0, 1.0], |o| [o.rot[1], o.rot[3]]),
+            lean: 0.0,
+        };
+        wrecks::leave(u.tick(), &left, place, How::Fallen);
+    }
+    Fate::Remove
 }
 
 /// Whether `blow` blows a body apart.

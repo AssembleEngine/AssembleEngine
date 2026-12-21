@@ -5226,6 +5226,85 @@ fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
     Ok(())
 }
 
+/// In a battle at close quarters the machines that are hurt spark, smoke or
+/// burn now and then, and the beasts do not; and a building that is destroyed
+/// goes in a chain of blasts, still there but dying, before its wreck stands in
+/// its place.
+#[test]
+fn the_hurt_and_the_dying_show_it() -> Result<()> {
+    let _turn = turn();
+    let run = |workers: usize| -> Result<(BTreeMap<String, usize>, u128)> {
+        let game = Game::new()?;
+        let fx = FxTap::new(&game.vfs)?;
+        let mut rt = game.runtime(match_config(), Some(&fx))?;
+        let mut world = rt.world_for(EXTENT << 24 | 40 << 40, workers)?;
+        for _ in 0..3 {
+            rt.tick(&mut world, workers)?;
+        }
+        let u32s = |rt: &Runtime, world: &World, name: &str| -> Result<BTreeMap<u64, u32>> {
+            Ok((rt.rows(world, name)?.into_iter())
+                .map(|(e, b)| (e, u32::from_le_bytes(b[..4].try_into().unwrap())))
+                .collect())
+        };
+        let teams = u32s(&rt, &world, "Team")?;
+        let units: Vec<u64> = rt.rows(&world, "NavAgent")?.into_iter().map(|r| r.0).collect();
+        for (i, &id) in units.iter().enumerate() {
+            let x = 400.0f32 + teams[&id] as f32 * 100.0 + (i % 4) as f32 * 12.0;
+            let y = 400.0f32 + (i % 40 / 4) as f32 * 14.0;
+            rt.poke(&mut world, id, "Position", "x", x.to_bits())?;
+            rt.poke(&mut world, id, "Position", "y", y.to_bits())?;
+            // The beasts lose, so that hurt machines live on.
+            rt.poke(&mut world, id, "Health", "hp", if teams[&id] == 1 { 20 } else { 70 })?;
+        }
+        // Allyteam 1's building, nearly gone, in reach of 0's units.
+        let factories = rt.rows(&world, "Factory")?;
+        let den = factories.iter().map(|r| r.0).find(|e| teams[e] == 1).unwrap();
+        rt.poke(&mut world, den, "Position", "x", 480f32.to_bits())?;
+        rt.poke(&mut world, den, "Position", "y", 350f32.to_bits())?;
+        rt.poke(&mut world, den, "Health", "hp", 30)?;
+        let mut shown: BTreeMap<String, usize> = BTreeMap::new();
+        let (mut dying, mut gone) = (None, None);
+        for _ in 0..900 {
+            rt.tick(&mut world, workers)?;
+            for (name, from) in fx.take() {
+                if name.starts_with("damage_") {
+                    ensure!(teams.get(&from) == Some(&0), "a beast shows {name}");
+                    *shown.entry(name.into()).or_default() += 1;
+                }
+                if name == "wreck_burst" && dying.is_some() && gone.is_none() {
+                    *shown.entry("over the den".into()).or_default() += 1;
+                }
+            }
+            if dying.is_none() && rt.rows(&world, "Dying")?.iter().any(|r| r.0 == den) {
+                dying = Some(world.tick);
+            }
+            if gone.is_none() && !rt.rows(&world, "Factory")?.iter().any(|r| r.0 == den) {
+                gone = Some(world.tick);
+                let altar = name_id("altar").to_le_bytes();
+                ensure!(rt.rows(&world, "Wreck")?.iter().any(|r| r.1[..8] == altar), "its wreck");
+            }
+        }
+        let (Some(dying), Some(gone)) = (dying, gone) else {
+            anyhow::bail!("the building stands: {dying:?}, {gone:?}");
+        };
+        println!(
+            "{workers} workers: the building took {} ticks to die; {shown:?}",
+            gone - dying
+        );
+        ensure!((10..=60).contains(&(gone - dying)), "{dying} to {gone}");
+        Ok((shown, rt.digest(&world)?.total))
+    };
+    let one = run(1)?;
+    ensure!(one.0.get("over the den").is_some_and(|&n| n >= 3), "{:?}", one.0);
+    ensure!(
+        one.0.contains_key("damage_sparks") && one.0.contains_key("damage_smoke"),
+        "{:?}",
+        one.0
+    );
+    ensure!(run(4)? == one, "the same on 4 workers");
+    Ok(())
+}
+
 #[test]
 fn snapshot_battle_continues_across_worker_counts() -> Result<()> {
     let _turn = turn();

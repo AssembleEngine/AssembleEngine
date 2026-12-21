@@ -5,12 +5,12 @@
     "boulder_b": {"health": 60.0, "radius": 0.675, "half": 0.16, "turn": 56, "at": [-0.034, 0.101], "effect": "rock_crushed", "height": 1.28, "cover": {"at": [0.085, 0.46, 0.192], "half": [0.808, 0.79, 0.752], "turn": 128}, "broken": {"above": 3.5, "health": 0.4, "height": 0.9}},
     "boulder_c": {"health": 60.0, "radius": 0.495, "half": 0.425, "turn": 94, "at": [0.04, -0.067], "effect": "rock_crushed", "height": 0.96, "cover": {"at": [0.017, 0.514, -0.113], "half": [0.528, 0.428, 0.888], "turn": 178}, "broken": {"above": 3.5, "health": 0.4, "height": 0.9}},
     "cliff": {"health": 2000.0, "radius": 0.17, "half": 0.775, "turn": 6, "at": [0.009, -0.09], "effect": "rock_crushed", "height": 0.67, "cover": {"at": [0.064, 0.36, -0.213], "half": [0.974, 0.298, 0.155], "turn": 176}, "broken": {"above": 0.0, "health": 0.4, "height": 0.9}},
-    "dead_tree_a": {"health": 1.0, "radius": 0.08, "effect": "wood_crushed", "height": 1.54},
-    "dead_tree_b": {"health": 1.0, "radius": 0.08, "effect": "wood_crushed", "height": 1.36},
-    "log": {"health": 2.0, "radius": 0.235, "half": 0.715, "turn": 176, "at": [0.037, -0.038], "effect": "wood_crushed", "height": 0.34},
+    "dead_tree_a": {"burns": true, "health": 1.0, "radius": 0.08, "effect": "wood_crushed", "height": 1.54},
+    "dead_tree_b": {"burns": true, "health": 1.0, "radius": 0.08, "effect": "wood_crushed", "height": 1.36},
+    "log": {"burns": true, "health": 2.0, "radius": 0.235, "half": 0.715, "turn": 176, "at": [0.037, -0.038], "effect": "wood_crushed", "height": 0.34},
     "outcrop": {"health": 150.0, "radius": 0.45, "half": 0.455, "turn": 4, "at": [0.022, 0.042], "effect": "rock_crushed", "height": 0.61, "cover": {"at": [0.033, 0.176, -0.016], "half": [0.931, 0.325, 0.509], "turn": 4}, "broken": {"above": 4.0, "health": 0.4, "height": 0.9}},
     "slab": {"health": 45.0, "radius": 0.485, "half": 0.45, "turn": 174, "at": [0.05, -0.051], "effect": "rock_crushed", "height": 0.73, "cover": {"at": [-0.014, 0.325, 0.036], "half": [0.541, 0.378, 0.92], "turn": 96}},
-    "tree_a": {"health": 4.0, "radius": 0.07, "effect": "wood_crushed", "height": 1.48},
-    "tree_b": {"health": 4.0, "radius": 0.07, "effect": "wood_crushed", "height": 1.33}
+    "tree_a": {"burns": true, "health": 4.0, "radius": 0.07, "effect": "wood_crushed", "height": 1.48},
+    "tree_b": {"burns": true, "health": 4.0, "radius": 0.07, "effect": "wood_crushed", "height": 1.33}
   }
 }

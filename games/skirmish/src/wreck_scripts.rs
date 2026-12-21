@@ -10,7 +10,7 @@
 //! ([`broken`]); a system only tells its script so, by a callin.
 
 use crate::wrecks::{self, Lies, kind};
-use crate::{WRECK_SINKS_MS, WRECK_SMOKE, WRECKS_STAY, Wreck, data, effect};
+use crate::{WRECK_SINKS_MS, WRECK_SMOKE, WRECKS_STAY, Wreck, between, data, effect};
 use ae_sdk::nav::{Crushed, Ground, Position};
 use ae_sdk::script::{self, Callins, Either, Script, Unit, callin, race};
 use ae_sdk::{Run, despawn, fx, ms_ticks, system};
@@ -86,7 +86,7 @@ async fn cook_off(w: Unit) {
     let r = w.get::<Wreck>().radius;
     if w.get::<Wreck>().breaks == u64::MAX {
         w.sleep(COOKS_FROM_MS).await;
-        let cooks = between(w, COOKS_MS);
+        let cooks = between(w, COOKS_MS, 2);
         let fire = data::effect_id(FIRE);
         let ends = w.tick() + ms_ticks(cooks);
         effect::spawn_until(w.tick(), ends, fire, at(w, fire, (0.35 * r).clamp(0.8, 2.5)));
@@ -161,12 +161,6 @@ async fn wait_till(w: Unit, tick: u64) {
         // (`sleep` rounds up: back to `left` ticks.)
         w.sleep((left * 1000 / script::tick_hz() as u64) as u32).await;
     }
-}
-
-/// A time in `range`, its own.
-fn between(w: Unit, [least, most]: [u32; 2]) -> u32 {
-    let share = fx::seed(w.entity(), w.tick(), 0, 2) as u64;
-    least + (share * (most - least) as u64 >> 32) as u32
 }
 
 /// Where the wreck shows `effect`, low in its middle.

@@ -119,8 +119,8 @@
 //!   radius, and only where the blast's collide mask lets it hurt the row
 //!   (enemies, by default); each hit does its share less armour (at least
 //!   1), a hit fox shows an impact at its chest and gets `HIT`, and one at
-//!   0 health is killed into its death script (`life::kill`, [`deaths`]), while a
-//!   building at 0 explodes and is despawned (`demolish`). Either leaves its
+//!   0 health is killed into its death script (`life::kill`, [`deaths`]), as is a
+//!   building. Either leaves its
 //!   wreck ([`wrecks`]). `blasts` shows each blast's
 //!   effect where it goes off by medium (ground, water, under water, air:
 //!   the map's starting water), and digs its crater where it goes off on
@@ -178,7 +178,7 @@ use ae_sdk::weapons::{
     Arms, Attacked, Ctx, Engage, Explosion, Loadout, Reach, Stance, arc, blocked, collide, domain, medium, outcome,
     shot_hash, spread, target, turned,
 };
-use ae_sdk::{Entity, Run, Spawn, despawn, emit, emit_all, schedule, set_single, system};
+use ae_sdk::{Entity, Run, Spawn, emit, emit_all, schedule, set_single, system};
 
 /// The movement classes; a def's `NavAgent::profile` is an index. A class's
 /// `radius` covers its widest def, `crush` is what its units walk through
@@ -247,13 +247,20 @@ ae_sdk::movement_classes![MOVERS[0], MOVERS[1], MOVERS[2], MOVERS[3], MOVERS[4]]
 ae_sdk::use_catalog!();
 
 /// Script slots: the most units and wrecks with a script at once. A slot is
-/// one unit's script and death, or a wreck's script.
+/// one unit's script and death, or a building's, a wreck's or a burning prop's.
 pub const SLOTS: u32 = 1 << 16;
-ae_sdk::script_slots!(SLOTS, with_death(unit, deaths::death), wreck_scripts::wreck);
+ae_sdk::script_slots!(
+    SLOTS,
+    with_death(unit, deaths::death),
+    deaths::building,
+    props::burning,
+    wreck_scripts::wreck
+);
 
 pub use ae_skirmish_components::*;
 
 pub mod beams;
+pub mod damage;
 pub mod data;
 pub mod deaths;
 pub mod effect;
@@ -266,10 +273,11 @@ pub mod view;
 pub mod wreck_scripts;
 pub mod wrecks;
 use beams::{beam_aims, beams};
+use deaths::buildings;
 use flight::{guide, impacts, incoming, shoot_down};
 use hooks::hooks;
 use near::Near;
-use props::{Solids, crush, on_hit_props, place_props, settle};
+use props::{Solids, burning_props, crush, on_hit_props, place_props, settle};
 use view::{
     view_beams, view_bones, view_fx, view_fx_lasting, view_props, view_rows, view_shots, view_singles, view_wrecks,
 };
@@ -629,7 +637,13 @@ fn cos_sin(a: f32) -> (f32, f32) {
     }
 }
 
-#[system(serial, read(Team, Position, Body), write(Factory), emits(SpawnRequest))]
+#[system(
+    serial,
+    read(Team, Position, Body),
+    write(Factory),
+    emits(SpawnRequest),
+    without(Dying)
+)]
 fn produce(run: &Run) {
     let (teams, positions, bodies, factories) = (
         run.read::<Team>(),
@@ -2126,7 +2140,7 @@ const WADE: f32 = 0.1;
 
 /// Every unit's script and, once it is killed, its death.
 #[system(
-    read(Position, Body, Orientation, Layers, Death, Arms),
+    read(Position, Body, Orientation, Layers, Death, Arms, Health),
     write(Script, Callins, Weapons),
     get(BoneId, BoneAnim, Remains, Upright, Ground, Obstacle, Blow),
     emits(AnimCmd)
@@ -3164,7 +3178,7 @@ pub fn site(run: &Run, x: &Explosion) -> Site {
 #[system(
     read(Team, Position, Body, Ground, Armor),
     write(Health, Callins, Attacked),
-    get(Script, Death, Layers, Orientation, Dying, BoneId, BoneAnim, Position),
+    get(Layers, Orientation, Dying, BoneId, BoneAnim, Position),
     reads_events(Explosion)
 )]
 fn on_hit(run: &Run) {
@@ -3194,33 +3208,6 @@ fn on_hit(run: &Run) {
             entity: ids[i],
         };
         hooks.on_hit(ctx, &hits);
-    }
-}
-
-/// The buildings (no `Script`) that were destroyed this tick: gone, and the wreck
-/// their def names in their place.
-#[system(read(Health, Position, Body, Ground), get(Remains, Orientation), without(Script))]
-fn demolish(run: &Run) {
-    let (healths, positions, bodies, grounds, ids) = (
-        run.read::<Health>(),
-        run.read::<Position>(),
-        run.read::<Body>(),
-        run.read::<Ground>(),
-        run.entities(),
-    );
-    for i in run.rows().filter(|&i| healths[i].hp == 0) {
-        if let Some(left) = run.get_of::<Remains>(ids[i]) {
-            let turn = run.get_of::<Orientation>(ids[i]);
-            let place = wrecks::Place {
-                at: positions[i],
-                ground: grounds[i],
-                radius: bodies[i].radius,
-                turn: turn.map_or([0.0, 1.0], |o| [o.rot[1], o.rot[3]]),
-                lean: 0.0,
-            };
-            wrecks::leave(run.tick(), &left, place, wrecks::How::Fallen);
-        }
-        despawn(ids[i]);
     }
 }
 
@@ -3360,10 +3347,10 @@ fn crater(p: Position, b: Body, percent: u32) -> TerrainCrater {
     }
 }
 
-/// The [`crater`]s of the units killed in the previous tick (a kill's
+/// The [`crater`]s of the units (not buildings) killed in the previous tick (a kill's
 /// `Dying` is there from the next tick, so each kill digs once). Nav
 /// gathers them into its repairs (`ae_services::nav::REPAIR_EVERY_MS`).
-#[system(serial, read(Dying, Position, Body), emits(TerrainCrater))]
+#[system(serial, read(Dying, Position, Body), emits(TerrainCrater), without(Factory))]
 fn craters(run: &Run) {
     let tick = run.tick();
     let (dying, positions, bodies) = (run.read::<Dying>(), run.read::<Position>(), run.read::<Body>());
@@ -3375,7 +3362,7 @@ fn craters(run: &Run) {
     }
 }
 
-#[system(serial, read(Team, Factory), emits(FactoryCount))]
+#[system(serial, read(Team, Factory), emits(FactoryCount), without(Dying))]
 fn census(run: &Run) {
     let teams = run.read::<Team>();
     let mut count = [0u32; ALLIES as usize];
@@ -3433,6 +3420,13 @@ async fn or_callin<T>(u: Unit, wait: impl Future<Output = T>) -> u32 {
     }
 }
 
+/// A number from `least` up to below `most`, another for each unit, tick and
+/// `salt`.
+pub(crate) fn between(u: Unit, [least, most]: [u32; 2], salt: u16) -> u32 {
+    let share = fx::seed(u.entity(), u.tick(), 0, salt) as u64;
+    least + (share * (most - least) as u64 >> 32) as u32
+}
+
 /// How long a bone the script gives back to the clips fades over, ms.
 const RELEASE_MS: u32 = 200;
 /// How often a gun with no target looks whether its beam has gone off, ms.
@@ -3443,13 +3437,23 @@ fn dir_in(u: Unit, bone: u16, dir: [f32; 3]) -> [f32; 3] {
     anim::dir_in(u.entity(), u.get::<Layers>().model, bone, u.tick(), dir)
 }
 
-/// A unit's script (the gait is `face`'s): it aims weapon 0 when asked,
+/// A unit's script: it fights ([`fights`]), and a damaged machine shows it
+/// ([`damage`](mod@damage)).
+async fn unit(u: Unit) {
+    let n = names_of(u);
+    if deaths::is_machine(u) {
+        join(fights(u, n), damage::damaged(u, n)).await;
+    } else {
+        fights(u, n).await;
+    }
+}
+
+/// How a unit fights (the gait is `face`'s): it aims weapon 0 when asked,
 /// recoils when it fires, flinches when hit while not aiming, and gives
 /// its aim bones back to the clips when its target is lost. Its other
 /// weapons turn on their own, like turrets (`acquire` answers them), once the
 /// gun is up; with nothing for weapon 0 it is asked to point at theirs.
-async fn unit(u: Unit) {
-    let n = names_of(u);
+async fn fights(u: Unit, n: Names) {
     // Aimed from the chest (a stable origin), fired from the head or the
     // gun arm's palm (the muzzle): the head's forward, or the upper arm,
     // follows the chest-to-target line. The other weapons from the same
@@ -3720,6 +3724,8 @@ schedule!(
     face,
     acquire,
     scripts,
+    buildings,
+    burning_props,
     thin_wrecks,
     wreck_scripts,
     animate,
@@ -3730,7 +3736,6 @@ schedule!(
     beams,
     shoot_down,
     on_hit,
-    demolish,
     on_hit_props,
     on_hit_wrecks,
     craters,
