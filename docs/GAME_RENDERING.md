@@ -737,6 +737,8 @@ decides what goes on it, as it does for rows.
   (`ae_sdk::channel::send`). The runtime merges the workers' sends in key order into the channel's
   outbox. A lasting one (the explosion, 1.5 s) is an entity of its own: `Fx` and an `Expires`, no
   `Position` or `Body`, so nothing targets, senses or streams it as a unit. `expire` despawns it.
+  One a script holds (`effect::hold`, `held` in the file) is such an entity with no `Expires`: it is
+  on until the script lets go of it, which its owner's `FxSlots` say and the system `held` acts on.
   Sends never change the sim: with no channel (headless, replays) they are dropped. An effect may
   be on its `from` unit (`FX_ATTACHED`; Skirmish's flashes, impacts and smoke): `local` is where on
   the unit, in its frame from its ground point (`fx::at_bone`'s `BonePoint::local`), and `pos`
@@ -745,7 +747,8 @@ decides what goes on it, as it does for rows.
   It appends the outbox's records whose point the observer has in line of sight (all for the
   spectator), flagging one over water (`nav:water`). It drops what has expired, and empties the
   buffer for a new observer. `view_fx_lasting` adds each `Fx` entity the observer sees and the
-  buffer lacks, with its start. Each record is sent once and kept until it expires.
+  buffer lacks, with its start. Each record is sent once and kept until it expires; a held one
+  (`FX_HELD`) until it ends or goes out of sight.
 - **The module** (`client/skirmish/src/fx.rs`). Each frame it takes its turn. It acknowledges each
   record not drawn yet once the frame shows its tick (`ack`, that tick), and starts it as far into
   its life as the frame is past its start. Each layer of an effect on a unit is placed from the
@@ -756,7 +759,8 @@ decides what goes on it, as it does for rows.
   spawn aged, and the spawn shader moves each particle where the simulation's step would have it by
   then (gravity, then exponential drag, in closed form). An emitter skips what it would have
   emitted. A new observer drops what runs and wipes the particles, so what it sees starts again
-  without drawing twice; a lasting effect already started lays no second scar or blast.
+  without drawing twice; a lasting effect already started lays no second scar or blast. A held one
+  stops once its record is gone, and its particles live on.
 - **The client's explosions.** The X key (under the cursor) and `--exercise` (three around the
   target every second) queue up to three shells a frame in `FrameData::shells` (x, z, scale, a seed
   whose top bit says the host's heights put the point under water). A shell is the catalogue's

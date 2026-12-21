@@ -15815,9 +15815,7 @@ while they live. This is the first of four steps; the second is § Wrecks have s
 - Checked: `a_blast_much_too_hard_blows_a_unit_apart` (the same on 1 and 4 workers) and the guests' clippy. Not run: every other test. The golden bot
   match and the archive's digest have to be pinned again.
 
-Not built yet:
-
-- Effects a script starts on a bone and stops. (Buildings and props: § Buildings, props and damage have scripts.)
+The other steps: § Buildings, props and damage have scripts, § Scripts hold effects.
 
 ### Wrecks have scripts (2026-12-21)
 
@@ -15830,13 +15828,12 @@ and went, and the client made up its fire and blast on its own.
 - **Shot apart or run over**, a wreck is only told so (a callin); its script shows the smoke and the effect and turns it into its `next`, or sinks it.
   A machine's wreck shot apart before it blew up flies apart then.
 - **`lasts_ms` 0 stays for good.** Past 2,048 such wrecks (`WRECKS_STAY`) the oldest go into the ground. No test covers the limit.
-- The fire is a lasting effect (`effects.json`, 3.4 s) started so far into itself that it ends with the blast, so one who comes to see it late sees
-  it part way. `Wreck::breaks` and `ends` are set as they happen (`u64::MAX` until then). The setting `wrecks.break_at` is gone.
+- The fire is an effect the script holds (3.4 s of it in `effects.json`; § Scripts hold effects), started so far into itself that it ends with the
+  blast, so one who comes to see it late sees it part way. `Wreck::breaks` and `ends` are set as they happen (`u64::MAX` until then). The setting `wrecks.break_at` is gone.
 - A wreck takes a script slot, so there are 65,536 (were 32,768). One more than that stops the sim.
 - The blast hurts nobody.
 - Checked: the four tests of wrecks and deaths in `ae_services`' `skirmish.rs`, the guests' clippy, captures of a fight of 120 a side with no validation
-  message. Not run: every other test, the client module's host tests among them; the digests are not pinned again. Not measured: the cost.
-- Open: a wreck destroyed while it burns leaves its fire burning (an effect cannot be stopped yet).
+  message. Not measured: the cost.
 
 ### Buildings, props and damage have scripts (2026-12-21)
 
@@ -15845,13 +15842,53 @@ and went, and the client made up its fire and blast on its own.
   longer counts for its side, so a match ends as its last building begins to die. It digs no crater, as before.
 - **Props**: a prop is felled by a `Blow` too (`BLOW_CRUSHED`: run over). Only one that something happens to gets a script: wood (`burns` in
   `props.json`: the trees and the log) that a blast or a beam felled, and half of what a shot did, burns for 1 to 3 fires along where it fell.
-- **Damaged machines** (the user's wish; `games/skirmish/src/damage.rs`, a second part of the unit's script): from 70% of the health down it may spark,
-  from 50% smoke, from 30% burn. One hit in three shows, and after that something every 1.5 to 6 s, with a chance of nothing. An unhurt machine's
-  part only waits. Beasts show nothing.
+- **Damaged machines** (the user's wish; `games/skirmish/src/damage.rs`, a second part of the unit's script): from 70% of the health down sparks fly
+  off it, from 50% it also smokes, from 30% it burns (where and how: § Scripts hold effects). One hit in three starts it, or it starts by itself after 1.5 to 5 s, with a chance of nothing.
+  Smoke and fire last 4 to 9 s and go out, or stop as it dies. An unhurt machine's part only waits. Beasts show nothing.
 - A capture at a tick (`--ticks`) misses effects sent before it: `--capture-seconds` plays on and shows them.
 - Checked: `the_hurt_and_the_dying_show_it` (the same on 1 and 4 workers), five tests of deaths, wrecks and props, the guests' clippy, captures with
-  no validation message. No test covers wood burning. Not run: every other test; the digests are not pinned again. Not measured: the cost.
+  no validation message. No test covers wood burning. Not measured: the cost.
 - Open: a wreck's script does not get the blow that broke it.
+
+### Scripts hold effects (2026-12-21)
+
+A script starts an effect and stops it: `let fire = effect::hold(u, effect, at, ms)` is on for as long as the script keeps `fire`
+(`games/skirmish/src/effect.rs`). What drops that part of the script (a race lost, the unit's death) puts it out, so no script has to remember to.
+
+- **An effect of this kind** is `"held": true` in `effects.json`. Its emitters may have no `duration`: they run until it is let go of. One with a `life`
+  builds up to something (a wreck's fire to its blast) and may start part way. Only scripts start them, and only so.
+- **In the sim** it is an `Fx` entity with no `Expires`. A script cannot know the entity it spawns, so the owner's `FxSlots` say what is on: four slots
+  (`FX_SLOTS`; a fifth effect at once stops the sim), each a count that is odd while it holds one. The system `held` ends an effect whose slot has moved on or
+  whose owner is gone, and moves the others with their owners, so sight is judged where the owner is now.
+- **On the client** a record with `FX_HELD` runs until it leaves the channel: `view_fx` drops it as the effect ends or goes out of sight. No more
+  particles are made then, and those that are out live on. It comes back part way when it is seen again. It is not on radar, so it could not be heard there.
+- **Who holds one**: a burning wreck (shot apart, its fire stops now), burning wood, a smoking or burning machine. The first damage effects were single
+  puffs that the user could hardly see, the next ones a haze about the whole machine.
+- **Fires on a machine** burn just outside its armour (`damage.rs`, `on`), at one of five spots: its back, a shoulder, the belly, the back of its head,
+  the chest. At 30, 20 and 10% of its health one more of them burns.
+- **Flames** (a `fire` layer in `effects.json`, only in a held effect) are thin glowing gas the fragment shader marches
+  (`client/skirmish/shaders/fires.frag`), see-through, with its noise standing in the world. Puffs of particles, tried first at several sizes, looked like
+  candles and left tails; a dense volume, tried next, looked like a picture stuck to the unit, as nothing of it lagged.
+- **The gas lags the joint**: `fires_place.comp` keeps each fire's middle and tip from frame to frame (`fires.kept`, by the fire's slot). The middle follows the foot
+  and the tip the middle, 0.09 s behind each, so the flame bends as the machine moves.
+- **The wound**: the armour within `wound` metres of a fire is burnt black, with cracks that glow (`glow`). The shader finds the armour from the depth, and the
+  pattern turns with the joint. It can spill onto another surface within about 1 m.
+- **The light** of a fire reaches wide and soft (`FIRE_LIGHT_RADIUS`): a small source beside the plate drew a bright yellow spot on it.
+- **The smoke** (`damage_soot`) is dark grey and faint (an opacity of 0.3 a puff, 24 to 26 puffs a second), 0.9 m wide at birth and 4.6 m at its end. The user chose it from
+  several (2026-12-21): denser ones hid the machines behind them.
+- **They stay on the joint as it is drawn**: the record names the bone and the offset from it (`FX_JOINT`), and after the pose `fires_place.comp` finds the place
+  from the palette. At most 1,024 are drawn (the nearest), and 128 give light.
+- The client took the first 16 kinds of particles and dropped the rest without a word, and the game had 16. It takes 32 now (`MOST_KINDS`), and a file
+  with more is an error.
+- Smoke and sparks start from the place the bone has at rest, on the unit: only flames follow the bone's animation. The scorch goes with the fire.
+- Checked: `the_hurt_and_the_dying_show_it` (effects that go out by themselves and as their machine dies, no fire without its wreck; the same on 1 and 4
+  workers), `a_held_effect_stops_with_its_record` and
+  `a_fire_burns_on_its_joint_and_goes_out_when_let_go_of` (the client module), captures from 24 to 140 m with no validation message.
+- The golden bot match (winner 1 at tick 29,832, was pinned at 33,199) and the archives' run are re-pinned: `638377be…`, `85961e85…`. The pin was already old: the commit before
+  ends it at 30,459. What moves it since is the ids: a held effect is an entity, the entities after it get other ids, and the scripts' random
+  times come from those. With the old entities in their place the match ends at 30,459 too, and only `Fx`, `FxSlots`, `Script` and the events' part differ.
+- The render plans gain one pass, `fires place`, with its buffer.
+- Not measured: the cost, of many fires on the GPU, of many smoking machines on the particles (65,536 at most) and of the longer channel buffer.
 
 ### Starting units stand where they can (2026-12-20)
 
