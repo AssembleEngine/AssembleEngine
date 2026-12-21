@@ -454,23 +454,22 @@ pub struct Remains {
     pub blast: u64,
 }
 
-/// A wreck: an entity of its own, with a `Position`, a `Ground` and a `Health`, an
-/// `Expires` if it goes, an `Obstacle` if it is in units' way and a `Cover`
-/// if it stops shots. It lies as the unit did that left it. Destroyed, it
-/// is the next wreck of its kind, if there is one.
+/// A wreck: an entity of its own, with a `Position`, a `Ground`, a `Health` and
+/// a script, which says what becomes of it, an `Obstacle` if it is in units'
+/// way and a `Cover` if it stops shots. It lies as the unit did that left it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 #[component(view = "los")]
 pub struct Wreck {
     /// [`Remains::wreck`].
     pub model: u64,
-    /// The ticks it came at and goes at (`u64::MAX`: it stays).
+    /// The ticks it came at and is gone at (`u64::MAX`: it is not going yet).
     pub tick: u64,
     pub ends: u64,
     /// The ticks before its end it takes to go into the ground.
     pub sinks: u64,
-    /// The tick it flies apart at, if its model can (0: a machine's cooks off
-    /// a few seconds after it came).
+    /// The tick it flies apart at, if its model can (`u64::MAX`: it holds its
+    /// body's pose, 0: it lies broken).
     pub breaks: u64,
     /// The unit's body radius, which its model's footprint is drawn as wide as.
     pub radius: f32,

@@ -20,21 +20,22 @@
 //! what hits it, and in units' way unless `way` is false. Its strength
 //! there is its health: explosions take from it as from a prop's
 //! ([`on_hit_wrecks`]), and a unit whose class crushes more than is left goes
-//! through it ([`trodden`]). `cover` is the ellipsoid that stops shots.
+//! through it ([`crate::wreck_scripts::crushed_wrecks`]). `cover` is the ellipsoid that stops shots.
 //!
-//! At 0 health, or run over, it becomes its `next` one in the same place: a big
-//! thing is destroyed by degrees. One without a `next` goes into the ground.
-//! So does each `lasts_ms` after it came (0: it stays). `effect` is shown where
-//! it breaks, after a puff of smoke; run over, crushed, it shows only the puff. `remains` is the client's: a machine's wreck burns (the
-//! default), a creature's corpse `"rots"`.
+//! `script` says what becomes of it ([`crate::wreck_scripts`]): `"machine"`
+//! cooks off, `"still"` (the default) does not. The scripts go by the rest:
+//! `lasts_ms`, how long it lies (0: it stays); `next`, what it becomes at 0
+//! health or run over, in the same place, so that a big thing is destroyed by
+//! degrees (without one it goes into the ground); and `effect`, shown where
+//! it is shot apart, after a puff of smoke (run over, it shows only the puff).
 
 use crate::props::{CoverFile, damage, off, rad};
-use crate::{Health, Prop, Remains, WRECK_SINKS_MS, WRECK_SMOKE, Wreck, data, effect};
+use crate::wreck_scripts::SINKS_MS;
+use crate::{Health, Prop, Remains, Wreck, data};
 use ae_sdk::abi::name_id;
 use ae_sdk::aim::Orientation;
-use ae_sdk::expire::Expires;
-use ae_sdk::fx;
 use ae_sdk::nav::{Crushed, Ground, Obstacle, Position};
+use ae_sdk::script::{Callins, Script, callin};
 use ae_sdk::spatial::{Cover, VOLUME_ELLIPSOID};
 use ae_sdk::weapons::{Explosion, Reach};
 use ae_sdk::{Entity, Run, Spawn, add, remove, system};
@@ -45,8 +46,6 @@ use std::sync::OnceLock;
 pub const WRECKS: &str = "data/wrecks.json";
 /// The data format's version this game reads.
 const VERSION: u32 = 1;
-/// How long a wreck that is destroyed takes to go into the ground.
-const SINKS_MS: u32 = 1800;
 /// How far a wreck's foot must move with its ground, metres, for its cover to
 /// follow (the index of all cover is made anew for one).
 const SETTLES: f32 = 0.05;
@@ -75,10 +74,17 @@ struct KindFile {
     cover: Option<CoverFile>,
     next: Option<String>,
     effect: Option<String>,
-    /// What the client shows of it as it lies (`"burns"`, the default, or
-    /// `"rots"`); not the sim's.
-    #[serde(default, rename = "remains")]
-    _remains: Option<String>,
+    #[serde(default)]
+    script: Lies,
+}
+
+/// Which script a wreck has ([`crate::wreck_scripts`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lies {
+    Machine,
+    #[default]
+    Still,
 }
 
 fn yes() -> bool {
@@ -89,15 +95,16 @@ fn yes() -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Kind {
     health: u32,
-    lasts_ms: u32,
+    pub lasts_ms: u32,
     at: [f32; 2],
     radius: f32,
     half: f32,
     height: f32,
     way: bool,
     cover: Option<CoverFile>,
-    next: Option<u64>,
-    effect: Option<u32>,
+    pub next: Option<u64>,
+    pub effect: Option<u32>,
+    pub script: Lies,
 }
 
 /// The wrecks of `file` by their names' ids; `effect` finds an effect's index.
@@ -135,6 +142,7 @@ pub fn parse(file: &[u8], effect: impl Fn(&str) -> Option<u32>) -> Result<BTreeM
             cover: k.cover,
             next: k.next.as_deref().map(name_id),
             effect,
+            script: k.script,
         };
         Ok((name_id(name), kind))
     };
@@ -143,7 +151,7 @@ pub fn parse(file: &[u8], effect: impl Fn(&str) -> Option<u32>) -> Result<BTreeM
 
 /// The content's wreck `name` (the file is read at the first call); a def that
 /// names one the file lacks stops the match.
-fn kind(name: u64) -> &'static Kind {
+pub fn kind(name: u64) -> &'static Kind {
     static KINDS: OnceLock<BTreeMap<u64, Kind>> = OnceLock::new();
     let kinds = KINDS.get_or_init(|| {
         let file = ae_sdk::content::read(WRECKS).unwrap_or_else(|| panic!("the content has no {WRECKS}"));
@@ -260,9 +268,13 @@ pub fn leave(tick: u64, remains: &Remains, place: Place, how: How) {
     let mut wreck = Wreck {
         model: remains.wreck,
         tick,
-        ends: 0,
+        ends: u64::MAX,
         sinks: 0,
-        breaks: if how == How::Apart { tick } else { 0 },
+        breaks: match how {
+            How::Fallen => u64::MAX,
+            How::Apart => tick,
+            How::Heap | How::Crushed => 0,
+        },
         radius,
         sin,
         cos,
@@ -275,26 +287,16 @@ pub fn leave(tick: u64, remains: &Remains, place: Place, how: How) {
                 // Into the ground at once.
                 wreck.sinks = ae_sdk::ms_ticks(SINKS_MS);
                 wreck.ends = tick + wreck.sinks;
-                let expires = Expires { at: wreck.ends };
-                Spawn::new()
-                    .with(&wreck)
-                    .with(&at)
-                    .with(&ground)
-                    .with(&expires)
-                    .submit();
+                scripted(&wreck, &at, &ground).submit();
                 return;
             }
         }
     }
     let kind = kind(wreck.model);
-    let wreck = kind.wreck(wreck);
-    let mut spawn = Spawn::new().with(&wreck).with(&at).with(&ground).with(&Health {
+    let mut spawn = scripted(&wreck, &at, &ground).with(&Health {
         hp: kind.health,
         max: kind.health,
     });
-    if wreck.ends != u64::MAX {
-        spawn = spawn.with(&Expires { at: wreck.ends });
-    }
     if kind.way {
         spawn = spawn.with(&kind.stands(radius, [sin, cos]));
     }
@@ -304,49 +306,28 @@ pub fn leave(tick: u64, remains: &Remains, place: Place, how: How) {
     spawn.submit();
 }
 
-impl Kind {
-    /// `w`, come at its tick as one of these.
-    fn wreck(&self, w: Wreck) -> Wreck {
-        let ends = match self.lasts_ms {
-            0 => u64::MAX,
-            ms => w.tick + ae_sdk::ms_ticks(ms),
-        };
-        let sinks = ae_sdk::ms_ticks(WRECK_SINKS_MS);
-        Wreck { ends, sinks, ..w }
-    }
+/// A wreck with its script.
+fn scripted(wreck: &Wreck, at: &Position, ground: &Ground) -> Spawn {
+    Spawn::new()
+        .with(wreck)
+        .with(at)
+        .with(ground)
+        .with(&Script::default())
+        .with(&Callins::default())
 }
 
-/// Wreck `e` is destroyed: the next of its kind is in its place, or it goes
-/// into the ground.
-fn destroy(tick: u64, e: Entity, w: &Wreck, p: &Position, foot: f32, run_over: bool) {
-    let was = kind(w.model);
-    let show = |name: u32, r: f32| {
-        let seed = fx::seed(e, tick, name as u64, 1);
-        let at = effect::At::new([p.x, 0.2 * r, p.y], r, seed);
-        effect::spawn(tick, name, at);
-    };
-    // A puff hides the swap; run over, it is crushed: no more than that.
-    show(data::effect_id(WRECK_SMOKE), w.radius);
-    if let Some(effect) = was.effect.filter(|_| !run_over) {
-        show(effect, w.radius);
-    }
-    let Some(next) = was.next else {
-        remove::<Obstacle>(e);
-        remove::<Health>(e);
-        remove::<Cover>(e);
-        let sinks = ae_sdk::ms_ticks(SINKS_MS);
-        let ends = w.ends.min(tick + sinks);
-        add(e, &Wreck { ends, sinks, ..*w });
-        add(e, &Expires { at: ends });
-        return;
-    };
+/// Wreck `e`, which was `w` and whose ground is at `foot`, is a `next` one
+/// from `tick` on, in the same place: what it is then.
+pub fn turn_into(e: Entity, w: &Wreck, next: u64, tick: u64, foot: f32) -> Wreck {
     let is = kind(next);
-    let wreck = is.wreck(Wreck {
+    let wreck = Wreck {
         model: next,
         tick,
+        ends: u64::MAX,
+        sinks: 0,
+        breaks: 0,
         ..*w
-    });
-    add(e, &wreck);
+    };
     add(
         e,
         &Health {
@@ -354,10 +335,6 @@ fn destroy(tick: u64, e: Entity, w: &Wreck, p: &Position, foot: f32, run_over: b
             max: is.health,
         },
     );
-    match wreck.ends {
-        u64::MAX => remove::<Expires>(e),
-        at => add(e, &Expires { at }),
-    }
     match is.way {
         true => add(e, &is.stands(w.radius, [w.sin, w.cos])),
         false => remove::<Obstacle>(e),
@@ -366,30 +343,39 @@ fn destroy(tick: u64, e: Entity, w: &Wreck, p: &Position, foot: f32, run_over: b
         Some(cover) => add(e, &cover),
         None => remove::<Cover>(e),
     }
+    wreck
 }
 
-/// The wrecks units went through this tick. The wreck of one that is still
-/// dying does not come (`leaves_wreck`).
-#[system(get(Wreck, Position, Ground, Prop), reads_events(Crushed))]
+/// Wreck `e` is there only to be seen: it stops no unit and no shot, and none
+/// hits it.
+pub fn no_longer_there(e: Entity) {
+    remove::<Obstacle>(e);
+    remove::<Health>(e);
+    remove::<Cover>(e);
+}
+
+/// A dying unit that others went through this tick is no longer in the way:
+/// it leaves its wreck crushed (`deaths`). (The wrecks are
+/// [`crushed_wrecks`](crate::wreck_scripts::crushed_wrecks)', the props
+/// `crush`'s.)
+#[system(get(Wreck, Prop), reads_events(Crushed))]
 pub fn trodden(run: &Run) {
     for c in run.events::<Crushed>() {
         let e = c.obstacle;
-        let found = (
-            run.get_of::<Wreck>(e),
-            run.get_of::<Position>(e),
-            run.get_of::<Ground>(e),
-        );
-        if let (Some(w), Some(p), Some(g)) = found {
-            destroy(run.tick(), e, &w, &p, g.y, true);
-        } else if run.get_of::<Prop>(e).is_none() {
+        if run.get_of::<Wreck>(e).is_none() && run.get_of::<Prop>(e).is_none() {
             remove::<Obstacle>(e);
         }
     }
 }
 
 /// The tick's explosions off the wrecks they reach, as off the props
-/// (`props::on_hit_props`).
-#[system(read(Wreck, Position, Ground), write(Health), get(Obstacle), reads_events(Explosion))]
+/// (`props::on_hit_props`). One with no health left is told (`KILLED`).
+#[system(
+    read(Wreck, Position, Ground),
+    write(Health, Callins),
+    get(Obstacle),
+    reads_events(Explosion)
+)]
 pub fn on_hit_wrecks(run: &Run) {
     let all = run.events::<Explosion>();
     if all.is_empty() {
@@ -401,7 +387,7 @@ pub fn on_hit_wrecks(run: &Run) {
         run.read::<Ground>(),
         run.entities(),
     );
-    let healths = run.write::<Health>();
+    let (healths, posts) = (run.write::<Health>(), run.write::<Callins>());
     let reach = Reach::new(all);
     let mut hits = Vec::new();
     for i in run.rows() {
@@ -412,13 +398,13 @@ pub fn on_hit_wrecks(run: &Run) {
         let off = |at| off(at, tall, p, &o);
         reach.hits_neutral(ids[i], [p.x, foot, p.y], o.half + o.radius, off, &mut hits);
         let (total, _) = damage(&hits);
-        if total == 0 {
+        if total == 0 || healths[i].hp == 0 {
             continue;
         }
         let hp = healths[i].hp.saturating_sub(total);
         healths[i].hp = hp;
         if hp == 0 {
-            destroy(run.tick(), ids[i], w, p, foot, false);
+            posts[i].post(callin::KILLED);
         } else if let Some(o) = run.get_of::<Obstacle>(ids[i]) {
             add(ids[i], &Obstacle { strength: hp, ..o });
         }

@@ -232,15 +232,15 @@ pub const fn slot_bytes(sizes: &[u32]) -> u32 {
 #[macro_export]
 macro_rules! script_slots {
     // The death composite ([`resume_with_death`]): its slot holds one
-    // `with_death` future per unit.
-    ($slots:expr, with_death($life:expr, $death:expr) $(,)?) => {
+    // `with_death` future per unit, or one of the other scripts'.
+    ($slots:expr, with_death($life:expr, $death:expr) $(, $script:expr)* $(,)?) => {
         const _: () = {
             #[used]
             #[cfg_attr(target_family = "wasm", unsafe(link_section = "ae.schema"))]
             static RECORD: [u8; $crate::script::RECORD_LEN] = $crate::script::slots_record(
                 $crate::script::slot_bytes(&[$crate::script::future_bytes(&(
                     |u: $crate::script::Unit| $crate::script::with_death(u, $life, $death, 0u32)
-                ))]),
+                )) $(, $crate::script::future_bytes(&$script))*]),
                 $slots,
             );
         };

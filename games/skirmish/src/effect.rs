@@ -116,9 +116,22 @@ pub fn spawn(tick: u64, effect: u32, at: At) {
         );
         return;
     }
+    lasting(tick, tick + life, effect, at);
+}
+
+/// Start lasting effect `effect` at `tick` so far into it that it ends at
+/// `ends` (one shorter than that ends sooner).
+pub fn spawn_until(tick: u64, ends: u64, effect: u32, at: At) {
+    let life = data::effect(effect).life;
+    assert!(life > 0, "an effect of no `life` ends as it starts");
+    let start = ends.saturating_sub(life).min(tick);
+    lasting(start, start + life, effect, at);
+}
+
+fn lasting(start: u64, ends: u64, effect: u32, at: At) {
     Spawn::new()
         .with(&Fx {
-            start: tick,
+            start,
             pos: at.pos,
             scale: at.scale,
             dir: at.dir,
@@ -130,6 +143,6 @@ pub fn spawn(tick: u64, effect: u32, at: At) {
             flags: at.flags(),
             local: at.local.unwrap_or_default(),
         })
-        .with(&Expires { at: tick + life })
+        .with(&Expires { at: ends })
         .submit();
 }

@@ -246,10 +246,10 @@ ae_sdk::movement_classes![MOVERS[0], MOVERS[1], MOVERS[2], MOVERS[3], MOVERS[4]]
 // created by the catalogue service).
 ae_sdk::use_catalog!();
 
-/// Script slots: the most units with a script at once. A slot is one unit's
-/// script and death (352 bytes: 11 MiB in all).
-pub const SLOTS: u32 = 1 << 15;
-ae_sdk::script_slots!(SLOTS, with_death(unit, deaths::death));
+/// Script slots: the most units and wrecks with a script at once. A slot is
+/// one unit's script and death, or a wreck's script.
+pub const SLOTS: u32 = 1 << 16;
+ae_sdk::script_slots!(SLOTS, with_death(unit, deaths::death), wreck_scripts::wreck);
 
 pub use ae_skirmish_components::*;
 
@@ -263,6 +263,7 @@ pub mod near;
 pub mod props;
 mod seen;
 pub mod view;
+pub mod wreck_scripts;
 pub mod wrecks;
 use beams::{beam_aims, beams};
 use flight::{guide, impacts, incoming, shoot_down};
@@ -272,6 +273,7 @@ use props::{Solids, crush, on_hit_props, place_props, settle};
 use view::{
     view_beams, view_bones, view_fx, view_fx_lasting, view_props, view_rows, view_shots, view_singles, view_wrecks,
 };
+use wreck_scripts::{crushed_wrecks, thin_wrecks, wreck_scripts};
 use wrecks::{on_hit_wrecks, settle_wrecks, trodden};
 
 // `Look`: only content sets it; no system names it. Its record goes in this
@@ -392,6 +394,9 @@ pub fn crater_percent(param2: u64) -> u32 {
 pub const APART: f32 = 0.2;
 /// How long a wreck takes to go into the ground at its end, milliseconds.
 pub const WRECK_SINKS_MS: u32 = 6000;
+/// The most wrecks that stay (`lasts_ms` 0) at once: past it the oldest go
+/// into the ground.
+pub const WRECKS_STAY: usize = 2048;
 /// A fallen unit's smoke (`content/data/effects.json`), at the scale of
 /// its radius.
 pub const WRECK_SMOKE: &str = "wreck_smoke";
@@ -3697,6 +3702,7 @@ schedule!(
     host(nav),
     crush,
     trodden,
+    crushed_wrecks,
     host(ground_units),
     host(ground_fixed),
     host(cover),
@@ -3714,6 +3720,8 @@ schedule!(
     face,
     acquire,
     scripts,
+    thin_wrecks,
+    wreck_scripts,
     animate,
     bones,
     impacts,

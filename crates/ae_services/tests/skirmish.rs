@@ -2078,13 +2078,20 @@ fn a_dead_unit_gives_way_to_its_wreck() -> Result<()> {
     ensure!(w.model == name_id("leela") && w.radius == 2.5 && w.lean == 0.5, "{w:?}");
     ensure!(at == f.last(1).at, "at {at:?}, the unit was at {:?}", f.last(1).at);
     ensure!((w.sin * w.sin + w.cos * w.cos - 1.0).abs() < 1e-5, "a turn: {w:?}");
-    ensure!(w.ends - w.tick == ticks_of(LASTS) as u64, "{w:?}");
+    let last = f.wrecks.iter().rev().find_map(|w| w.values().next()).unwrap().0;
+    ensure!(
+        last.ends - w.tick == ticks_of(LASTS) as u64 && last.sinks > 0,
+        "{last:?}"
+    );
     let lies = f.wrecks.iter().filter(|w| !w.is_empty()).count();
     ensure!(lies == ticks_of(LASTS), "it lay {lies} ticks");
     ensure!(
-        f.wrecks
-            .iter()
-            .all(|w| w.is_empty() || w.len() == 1 && w[&e].0 == f.wrecks[k][&e].0),
+        f.wrecks.iter().filter(|w| !w.is_empty()).all(|now| now.len() == 1
+            && (Wreck {
+                ends: w.ends,
+                sinks: w.sinks,
+                ..now[&e].0
+            }) == w),
         "the one, as it was"
     );
     ensure!(run(true, 4)?.wrecks == f.wrecks, "the same on 4 workers");
@@ -2276,7 +2283,17 @@ fn a_blast_much_too_hard_blows_a_unit_apart() -> Result<()> {
     let (w, _) = first(&f, left);
     println!("by a shot, dead at {dead}, wreck at {left}: {w:?}");
     ensure!(left > dead + 10, "it falls first");
-    ensure!(w.model == name_id("leela") && w.breaks == 0, "{w:?}");
+    ensure!(w.model == name_id("leela") && w.breaks == u64::MAX, "{w:?}");
+    // It cooks off: it burns a while, then flies apart.
+    let broke = (left..f.wrecks.len()).find(|&k| first(&f, k).0.breaks != u64::MAX);
+    let broke = broke.expect("it flies apart");
+    println!("flies apart at {broke}");
+    ensure!(first(&f, broke).0.breaks == first(&f, left).0.tick + (broke - left) as u64);
+    ensure!(
+        (ticks_of(2.5)..=ticks_of(4.0) + 2).contains(&(broke - left)),
+        "{}",
+        broke - left
+    );
 
     let (f, dead, left) = run("big_fox_gun", 1, 6.0, 1)?;
     let (w, at) = first(&f, left);
