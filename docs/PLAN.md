@@ -15703,8 +15703,22 @@ A unit's wreck is an `Obstacle` unless its kind's `way` is false, as strong as i
   - An index over about 13,000 obstacles takes 1.05 ms (2.0 at most) on one thread, at most once a tick; 61% of the fight's ticks made one. `set_obstacles` adds about 0.05 ms each time.
   - Repairs are no more than before: craters ask for one every 2 s as it is. Avoidance and physics show no clear difference, with at most 241 wrecks.
 - Far fewer wrecks lie about when they are in the way. Probably they are walked over: the planned strengths of the fox's (40) and the gunner's (55) are below the scouts' crush (60).
-- The props' index is not made anew for each wreck any more: § What the props branch costs. Open: whether those two should be stronger (60 or more stops scouts);
-  then more wrecks lie about, and the steering's cost has to be measured again.
+- The props' index is not made anew for each wreck any more: § What the props branch costs.
+- **Stronger since 2026-12-22** (the user: "do"): the fox's and alien's wrecks 40 → 60, the stan's and demon's 55 → 62, so scouts (crush 60) go round them; george
+  and frog stay 65, mike and orc 130. Heavy and amphibious units still walk over them all, and a wreck hit by blasts weakens below 60 again. The golden match: the
+  same winner at tick 28,878 (31,484 before). Measured as above (bots, 5,000 a side, 10,500 ticks, 8 workers, `--par-stats`, the PC), three rounds of each in turn;
+  per-tick means over the whole run, the fight (ticks 5,000 on) for the whole tick:
+
+  | | 40 / 55 | 60 / 62 |
+  |---|---|---|
+  | `host(nav)` | 3.53 to 3.55 ms | 3.63 to 3.64 (4.08 in the third run, slower throughout) |
+  | of it steering / avoidance / physics | 0.91 / 1.02 / 0.57 | 1.01 / 1.06 / 0.60 |
+  | `host(nav_obstacles)` | 0.15 | 0.13 |
+  | Whole tick in the fight, mean / p99 | 7.57 to 7.59 / 16.3 to 16.6 | 7.57 to 7.65 / 19.7 to 20.5 |
+  | Units left / wrecks at the end | 18,769 / 185 | 21,354 / 286 |
+
+  - They are two battles (the same digest in each of its runs): with more wrecks standing, fewer units died. The steering costs about 0.1 ms more a tick; the
+    higher p99 comes with 2,600 more units alive.
 
 ### Wrecks by degrees (2026-12-20)
 
