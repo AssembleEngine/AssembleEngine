@@ -15982,6 +15982,32 @@ only: `ae_nav`, `ae_services`, `ae-headless`, the client module's and the 86 sce
 - Not measured: the frames at 10,000 a side with fires, the start of a match, the Spark's sim.
 - The visibility texel's new layout: the 86 scene GPU tests pass on x86; not run on ARM.
 
+### The 10,000-a-side battle, looked over (2026-12-21)
+
+The Mesas at 10,000 a side, bots on both sides, 8 workers on the PC (Ryzen 9 5900X); GPU at 2560x1440 on the DGX Spark.
+
+- **The sim**, 3,000 ticks from tick 5,000, as the armies meet (19,429 units to 16,290): median tick 12.6 to 12.8 ms,
+  p99 25 to 26 (two runs, one digest). `host(nav)` takes 7.1 ms (steering 2.1, avoidance 1.9, physics 1.1, statuses 0.6,
+  contexts 0.5), `host(spatial)` 1.0, `host(sensors)` 0.5, `sort_seen` 0.4. Nothing new to take: those have had their passes
+  (above). Left as they are:
+  - `host(spatial)` gathers its 29,600 rows on one thread (about 0.5 ms) and rebuilds the grid (0.27); 13,000 of the rows
+    are props, which never move. Spreading the gather over the pool would save some 0.35 ms of a tick with 20 ms to spare.
+  - `floorf` from libc (about 1% of the CPU): baseline x86-64 has no rounding instruction.
+- **The GPU**: `battle2-mech` 8.80 ms, `battle-mech` 8.38, `live-fox` 8.41, `overview` 6.71, `army` 5.96. The terrain's
+  shading is 3.0 to 3.2 ms of each; `units pose` 1.19 and the depth prepass 1.19 in `battle2-mech`. The sky's bake (0.15 ms)
+  runs every frame because the clouds move.
+- **The render thread** in `live-fox` (the sim ticking every second frame) was the one clear target, 6 ms a frame:
+  - `Rays::stand`, which finds what stands at each beam's end, looked up a `BTreeMap` of cells for every row of the feed
+    in every cell its reach covers: 10% of the thread. The ends are sorted by cell now, with a table of where each cell's run
+    starts where they lie close enough together, else a binary search (as `ae_nav`'s grid): 1.5%. Rows still go in order,
+    so the last that stands at an end is still what it met (`cells_find_the_keys_of_a_row_by_table_or_by_search`).
+  - `feed::read` pushed its 20,000 rows into a list that grew as it went, and each growth copied it: the list is sized from
+    the query's chunks now. The function went from 16% to 14% of the thread, the reallocations from 3.7% to 1.4%.
+  - Median CPU frame, two rounds in turn: PC (1920x1080) 6.23 and 6.08 ms before, 5.16 and 5.21 after; Spark (2560x1440)
+    4.73 and 6.50 before, 4.31 and 4.20 after. The GPU's time is the same.
+  - What is left there is the feed's build and pose (21%), the flares (6%), each doing work of its own.
+- Tests: the client module's 137 host tests and the 86 scene GPU tests pass (x86).
+
 ### Starting units stand where they can (2026-12-20)
 
 A test map with a base in the river showed it: `start` laid the starting units out round the base whatever
