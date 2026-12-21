@@ -15602,7 +15602,7 @@ file: units walk through everything. Captures at 1280x720 to 2560x1440 show no v
 - Open: the decor's bushes reach 3 m in radius and its stones 1.5 m, and units will walk through them.
 - The plants' levels against the full one, at 1280x720 (4x4 blocks of pixels whose mean changes by more than 16 of 255, of 57,600): the
   pond's shore 3, 35, 120 and 338 at 60, 120, 240 and 480 m; a dead grove 7 to 62; the mesas' feet 21 to 137.
-- Not measured: the frame's cost, with 112,852 rows culled each frame. The committed GPU baseline is of the Mesas without rocks.
+- The frame's cost, with 112,852 rows culled each frame: § What the props branch costs. The committed GPU baseline is of the Mesas without rocks.
 
 ### Step 2, built (2026-12-20)
 
@@ -15703,7 +15703,7 @@ A unit's wreck is an `Obstacle` unless its kind's `way` is false, as strong as i
   - An index over about 13,000 obstacles takes 1.05 ms (2.0 at most) on one thread, at most once a tick; 61% of the fight's ticks made one. `set_obstacles` adds about 0.05 ms each time.
   - Repairs are no more than before: craters ask for one every 2 s as it is. Avoidance and physics show no clear difference, with at most 241 wrecks.
 - Far fewer wrecks lie about when they are in the way. Probably they are walked over: the planned strengths of the fox's (40) and the gunner's (55) are below the scouts' crush (60).
-- Open: an index of their own for the wrecks, which the routes read too, so that the props' is not made anew. And whether those two should be stronger (60 or more stops scouts);
+- The props' index is not made anew for each wreck any more: § What the props branch costs. Open: whether those two should be stronger (60 or more stops scouts);
   then more wrecks lie about, and the steering's cost has to be measured again.
 
 ### Wrecks by degrees (2026-12-20)
@@ -15888,7 +15888,7 @@ A script starts an effect and stops it: `let fire = effect::hold(u, effect, at, 
   ends it at 30,459. What moves it since is the ids: a held effect is an entity, the entities after it get other ids, and the scripts' random
   times come from those. With the old entities in their place the match ends at 30,459 too, and only `Fx`, `FxSlots`, `Script` and the events' part differ.
 - The render plans gain one pass, `fires place`, with its buffer.
-- Not measured: the cost, of many fires on the GPU, of many smoking machines on the particles (65,536 at most) and of the longer channel buffer.
+- The cost: § What the props branch costs. Not measured: the longer channel buffer.
 
 ### Beasts bleed (2026-12-21)
 
@@ -15913,9 +15913,65 @@ What a hurt monster (alien, demon, orc, frog) shows, from the second part of its
   on the scripts' random numbers, and the three effects move the numbers of those after them in `effects.json`. Without the bleeding and with the effects as they were, both are the old ones.
 - `effects_on_radar_only_reach_the_buffer_as_radar_records` fights with 250 units a side, not 200: in the new fight of 200 no explosion known by radar came into sight, which it wants to
   see once. Its checks of each tick held.
-- Not measured: the cost of many stains on the ground's shading, and of the blood on the particles.
+- The cost: § What the props branch costs.
 - Open: a wound can spill onto an arm close to it; purple aliens show it least; a monster that aims far to its side turns its chest up to 180° in one joint, which
   pinches its waist (older than this); drops do not mark where they land, the stains come by themselves.
+
+### What the props branch costs (2026-12-21)
+
+Master (`cd0f192a`) against the branch (`da935261`), and the branch after `f6984c69`. Both machines were idle but for a desktop.
+
+**The sim**: bots, 5,000 a side on the Mesas, the 3,000 ticks from tick 5,000 (the armies meet there), from a save, 8 workers, `--par-stats` on, the x86 PC with the
+`powersave` governor, three rounds in turn (two of the last column). Master's battle is another one, so against it the whole ticks show only the order of it. The last two columns are one battle:
+the digest is the same.
+
+| | master | branch | after `f6984c69` |
+|---|---|---|---|
+| Whole tick, mean | 7.0 to 7.2 ms | 8.3 to 8.5 ms | 7.7 to 7.8 ms |
+| Whole tick, median | 6.6 to 6.7 ms | 8.0 to 8.2 ms | 7.3 ms |
+| Whole tick, p99 | 14.2 ms | 16.0 to 16.6 ms | 15.7 to 15.8 ms |
+| `host(nav_obstacles)`, mean | none | 0.73 ms | 0.21 ms |
+| `host(cover)`, mean | none | 0.18 to 0.20 ms | 0.035 ms |
+
+- **The obstacles' index** is changed where a wreck comes or goes (`Obstacles::changed`), not made anew from all 13,000. It finds the same ones in the same order
+  (`a_changed_index_is_the_one_made_anew`), so nothing else can tell. The strengths alone still make no new index.
+- **Cover** turned its 6,700 rows into solids each tick to see that none had changed; it compares the rows now.
+- With the armies standing still the branch's median tick was 3.1 to 3.3 ms against 2.8 to 2.9 (before `f6984c69`).
+
+**The GPU**: `ae-client --bench` at 2560x1440 on the DGX Spark, two rounds in turn, which agree within 0.3%; milliseconds a frame, before `f6984c69`.
+
+| Scene | master | branch | |
+|---|---|---|---|
+| `overview` | 5.76 | 7.09 | +23% |
+| `battle2-mech` | 7.85 | 9.18 | +17% |
+| `army` | 5.41 | 6.25 | +16% |
+| `battle-mech` | 7.59 | 8.74 | +15% |
+| `near-fox` | 7.00 | 7.83 | +12% |
+| `cliffs` | 4.63 | 5.02 | +9% |
+| `close` | 4.57 | 4.96 | +9% |
+
+Where it comes from, commit by commit (`close` and `overview`):
+
+- **The terrain pass, +0.39 ms in every scene**, also where no prop is in view and with master's map. 0.12 is from the twelve ground materials (`c1895dc8`; eight before). 0.27 is from `9fa4a424`,
+  which gave way to wrecks: **the cause is not found**. Its one change to what that pass reads is the visibility texel (21 bits for the triangle instead of 18, so the normal's bits moved).
+- The materials' shares are picked without a varying index since `f6984c69`: 3.43 to 3.40 ms, no more. Eight materials instead of twelve would give 3.33. The debug view's layer colours cost nothing.
+- **The props and decor themselves**: the depth prepass +0.27 ms with `5fee9f22` and +0.12 with the cliff pieces (`overview`), the shadow pages about +0.12.
+- **The shadow levels' longer hand-over** (`e66d3fdb`): the sun mask +0.17 ms (`overview`). It is what stopped the shadows' popping.
+
+**Fires, blood and stains.** `overview` and `close`, with none in view: nothing (within 0.02 ms between `bb6ee59f`, `6e041668` and `da935261`). The worst case is `live-mech` (1,000 a side) from 150 m with
+every unit at about a quarter of its health or less from the start, against the same battle with those effects' layers taken out (the digests are equal): **14.2 ms against 13.8, +0.37 ms (2.7%)**.
+
+- Without the flames and wounds, the particles or the stains alone it is 14.20, 14.07 and 14.10 ms: no one of them stands out.
+- On the render thread the median frame rose from about 1.2 ms to 1.9, but it varies by 0.3 between runs, as only every second frame has a tick.
+- A fire that started made a set of all that burn to find a free slot: 17 µs each with 1,000 burning (native, on its own), so some 8 ms where 1,000 come into view at once. It is a bitmap now. The
+  median frame shows no difference.
+
+**Tests**, x86 and ARM (the DGX Spark, the first time for this branch), at `da935261`: 794 of the workspace, 20 and 86 GPU tests, all passed on both, so the pinned matches agree. After the changes, on x86
+only: `ae_nav`, `ae_services`, `ae-headless`, the client module's and the 86 scene tests.
+
+- `ae-headless --script bot` plays only with `--record` or `--connect`: a plain run takes it and does nothing, so nobody fights. The runs above used a build that does.
+- Not measured: the frames at 10,000 a side with fires, the start of a match, the Spark's sim.
+- Open: the 0.27 ms of `9fa4a424`.
 
 ### Starting units stand where they can (2026-12-20)
 
