@@ -565,8 +565,8 @@ atlas loading and the cone bake (loaders): `scene/decals.rs` gives `engine.decal
   only. `DecalSet::take_changes` gives the changed runs and the `decals store` pass copies them in;
   a new store is written whole. The words read as master's rebuild (per bucket the newest 255,
   oldest first), which the module's host tests check frame by frame against a full rebuild.
-  A bucket offset counts indices. In the arena each group of 32 indices has 16 extra
-  words, one mask per 8 m square of the 32 m cell. Bit `i` includes the group's index
+  A bucket offset counts indices. In the arena each group of 32 indices has 64 extra
+  words, one mask per 4 m square of the 32 m cell. Bit `i` includes the group's index
   `i` if the decal's bounding circle may touch that square. The masks repeat across cells
   so a decal can use the same bits in every bucket it touches. The terrain scans the
   selected bits oldest first, then tests the bounding circle and unfolded footprint.

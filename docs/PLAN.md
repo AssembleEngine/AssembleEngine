@@ -3210,11 +3210,18 @@ Decals (`cargo test -p ae_render --test gpu decals -- --ignored --nocapture`, `c
     two decals a frame, rebuilding it cost the CPU frame 1.7 ms (one `Vec` per cell), 73 µs as a
     counting sort with the hash. With each decal's words and buckets computed at placement, it is
     12 µs for 1024 decals.
-- **Skirmish decal masks (2026-12-22).** Buckets over 16 use a 4×4 mask grid per
+- **Skirmish decal masks (2026-12-22).** Buckets over 16 use an 8×8 mask grid per
   32 indices. Terrain checks the selected bits oldest first, and the dominant RCSM
   search uses them newest first. The module encodes each changed bucket once per
   upload and keeps unchanged index prefixes on append.
-  - Median of three alternating A/B pairs per device, release, offscreen with
+  - On the RTX 3060 Ti, changing the grid from 4×4 to 8×8 reduced
+    `pass/terrain` from 3.178 (3.168–3.201) to 3.106 (3.104–3.115) ms.
+    Three alternating pairs, release, rocky, `hurt/final`, 120 units,
+    observer all, camera `5158,4040,60,0.5,0.6`, 3840×1600 SDR, MSAA 4,
+    240 offscreen frames, per-draw timestamps, 4.42M terrain invocations.
+    The arena reserves 96 words per 32 indices, up from 48. Lists of
+    at most 16 still read only indices.
+  - Earlier 4×4 grid, median of three alternating A/B pairs per device, release, offscreen with
     per-draw timestamps, rocky, `hurt/final`, 120 units, observer all, camera
     `5158,4040,60,0.5,0.6`, 3072×1208 SDR, MSAA 4, six simulated seconds.
     Against `f3408027`, terrain / `gpu_total` (sum of pass medians), ms:
