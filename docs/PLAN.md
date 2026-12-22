@@ -3245,11 +3245,21 @@ Decals (`cargo test -p ae_render --test gpu decals -- --ignored --nocapture`, `c
   (128 with RCSM relief). The same commit skips the palette fallback under a tileset, and fades
   out a faint second tileset material (its weight times `smoothstep(0.15, 0.3, w)`), which
   saves its texture reads where it is near invisible. Only pixels at material boundaries change.
-  - On the RTX 3060 Ti, `pass/terrain` went from 4.842 (4.677–4.862) to 4.137 (4.118–4.246) ms,
-    and `gpu_total` (sum of pass medians) from 17.244 to 16.551 ms. Four alternating pairs
-    against `92cb06b2`, release, rocky with its own content, 120 units, observer all, camera
+  - On the RTX 3060 Ti, `pass/terrain` went from 3.13 to 2.57 ms: the median of the frames the
+    GPU ran undisturbed (within 1.3× the run's fastest), two alternating runs each against
+    `92cb06b2` (3.127 and 3.135 ms; 2.556 and 2.593 ms; fastest frames 2.88 and 2.34 ms).
+    Release, rocky with its own content, 120 units, observer all, camera
     `5158,4040,60,0.5,0.6`, 3840×1600 SDR, MSAA 4, 240 offscreen frames, per-draw
-    timestamps, 4.10M terrain invocations. No other pass moved by more than 0.01 ms.
+    timestamps, 4.10M terrain invocations.
+  - The same static frame's terrain pass sometimes takes about 2 ms longer, in stretches of a
+    second or more, at the same clocks and power (the 200 W limit), with video playback and
+    without it; no other pass moves. A run's median then follows whichever state filled its
+    2 s window: four alternating pairs in the slow state read 4.842 → 4.137 ms. Compare
+    per-frame times (the undisturbed frames), not runs' medians.
+  - Tried and dropped: skipping a light whose diffuse plus specular-peak estimate adds under
+    0.5–2 % of the sun's and sky's light. Per terrain sample the lights loop runs 6.6
+    lights (5.8 of them beams), 3.5 of them light the point and 1.4 add under 2 %; skipping
+    those saved nothing measurable (2.43 and 2.61 ms against 2.56 and 2.59).
   - In the prototype, with `hurt/final` content (4.42M invocations), the steps were 3.335 ms,
     3.247 with the palette skipped, 2.961 with the second stage, 2.71 with the fade.
 - **Projection: unfolded over the ground** (replaced the first version's three projections, below).
