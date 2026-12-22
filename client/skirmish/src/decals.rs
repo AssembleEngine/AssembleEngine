@@ -12,8 +12,8 @@
 //!
 //! In 32-bit words, `decals.list` holds four header words, 17 words per
 //! slot, one packed offset/count per hash bucket, then the index arena.
-//! Offsets count indices. Every 32 indices reserve 16 more words, one
-//! bit mask per square of a 4×4 subdivision of the cell. Bit i includes
+//! Offsets count indices. Every 32 indices reserve 64 more words, one
+//! bit mask per square of an 8×8 subdivision of the cell. Bit i includes
 //! index i in that square's candidates. Lists of 16 or fewer read just
 //! the indices. The exact circle and unfolded footprint tests still
 //! decide coverage, including when unrelated cells hash together.
@@ -151,39 +151,40 @@ pub fn buckets(capacity: u32) -> u32 {
     (capacity * 4).next_power_of_two().max(64)
 }
 
-// Every 32 indices have room for sixteen 32-bit masks, one per 8 m
+// Every 32 indices have room for 64 masks, one per 4 m
 // square of a cell. Keep offsets and block sizes in indices so the
 // bucket entry still addresses the full arena. Blocks of up to 16
 // indices skip the masks, larger blocks always have a whole last group.
 const GROUP: usize = 32;
-const SUBCELLS: usize = 16;
+const UNMASKED: usize = GROUP / 2;
+const SUBCELLS: usize = 64;
 
 fn arena_words(indices: usize) -> usize {
-    indices + indices / 2
+    indices * 3
 }
 
-// Conservative projection of the bounding circle onto a repeating 4x4
+// Conservative projection of the bounding circle onto a repeating 8x8
 // grid. Wrap at cell edges: this works for every bucket the decal touches,
 // even if several cells hash to the same bucket. The 1 mm covers the
 // distance test's rounding at the maximum radius (32 m). The separate
 // next_down/next_up expand each rounded endpoint by one local ulp, more
 // than the half-ulp error of p ± radius even at the 65,536 m map edge.
-// Division by the 8 m subcell width is an exact power-of-two scaling.
-fn subcells([x, z, r]: [f32; 3]) -> u16 {
+// Division by the 4 m subcell width is an exact power-of-two scaling.
+fn subcells([x, z, r]: [f32; 3]) -> u64 {
     let axis = |p: f32| {
         let radius = r + 0.001;
-        let lo = ((p - radius).next_down() / (GRID_CELL / 4.0)).floor() as i32;
-        let hi = ((p + radius).next_up() / (GRID_CELL / 4.0)).floor() as i32;
-        if hi.saturating_sub(lo) >= 3 {
-            return 15;
+        let lo = ((p - radius).next_down() / (GRID_CELL / 8.0)).floor() as i32;
+        let hi = ((p + radius).next_up() / (GRID_CELL / 8.0)).floor() as i32;
+        if hi.saturating_sub(lo) >= 7 {
+            return 255;
         }
-        (lo..=hi).fold(0u16, |mask, i| mask | (1 << (i & 3)))
+        (lo..=hi).fold(0u64, |mask, i| mask | (1 << (i & 7)))
     };
     let cols = axis(x);
     let rows = axis(z);
-    (0..4)
+    (0..8)
         .filter(|i| rows & (1 << i) != 0)
-        .fold(0, |mask, i| mask | (cols << (4 * i)))
+        .fold(0, |mask, i| mask | (cols << (8 * i)))
 }
 
 /// Words of the list for `capacity` decals: header, decals, buckets, the
@@ -205,7 +206,7 @@ struct Placed {
     buckets: [u32; CELLS_PER_DECAL],
     n_buckets: u8,
     bounds: [f32; 3],
-    subcells: u16,
+    subcells: u64,
     end: f32,
     /// Its place in the order of insertion (also its id's generation).
     seq: u64,
@@ -682,7 +683,7 @@ impl DecalSet {
             let from = keep.saturating_sub(start);
             self.words[at + from..at + group.len()].copy_from_slice(&group[from..]);
             self.dirty.push((at + from, group.len() - from));
-            if shown.len() <= SUBCELLS {
+            if shown.len() <= UNMASKED {
                 continue;
             }
             // Rebuild the masks even for an append. A retained large
@@ -1169,7 +1170,7 @@ mod tests {
                 let entry = words[buckets_at + b];
                 let (first, count) = ((entry >> 8) as usize, (entry & 255) as usize);
                 let list = index_at + arena_words(first);
-                if count > SUBCELLS {
+                if count > UNMASKED {
                     // Check the masks in the patched copy, including unused
                     // bits in the last group after removals or evictions.
                     for start in (0..count).step_by(GROUP) {
@@ -1279,14 +1280,14 @@ mod tests {
 
     #[test]
     fn subcells_wrap_and_cover_the_bounding_circle() {
-        assert_eq!(subcells([4.0, 12.0, 1.0]), 1 << 4);
-        assert_eq!(subcells([0.0, 0.0, 1.0]), 0x9009);
-        assert_eq!(subcells([-4.0, -4.0, 1.0]), 1 << 15);
-        assert_eq!(subcells([4.0, 4.0, MAX_RADIUS]), u16::MAX);
+        assert_eq!(subcells([2.0, 6.0, 1.0]), 1 << 8);
+        assert_eq!(subcells([0.0, 0.0, 1.0]), 0x8100_0000_0000_0081);
+        assert_eq!(subcells([-2.0, -2.0, 1.0]), 1 << 63);
+        assert_eq!(subcells([4.0, 4.0, MAX_RADIUS]), u64::MAX);
         // The map limit is 8192 cells of 8 m. Exercise adjacent floats
         // on both sides of the last interior subcell boundary too.
         let edge = 65_536.0_f32;
-        let last = edge - 8.0;
+        let last = edge - 4.0;
         for x in [
             -32.0,
             -8.25,
@@ -1304,8 +1305,8 @@ mod tests {
                 let mask = subcells([x, -x, r]);
                 for i in 0..360 {
                     let (s, c) = (i as f32).to_radians().sin_cos();
-                    let cell = |v: f32| (v / 8.0).floor() as i32 & 3;
-                    let bit = cell(x + c * r) + 4 * cell(-x + s * r);
+                    let cell = |v: f32| (v / 4.0).floor() as i32 & 7;
+                    let bit = cell(x + c * r) + 8 * cell(-x + s * r);
                     assert_ne!(mask & (1 << bit), 0);
                 }
             }
