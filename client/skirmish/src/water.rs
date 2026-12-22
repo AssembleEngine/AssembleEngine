@@ -35,6 +35,25 @@ pub struct Tiers {
 /// A surface pipeline: premultiplied over the scene, the glow replaced,
 /// depth tested and kept.
 pub fn surface_pipeline<M>(g: &mut Graph<M>, name: &str, vertex: &'static [u8], fragment: &'static [u8]) -> PipelineId {
+    surface_pass(
+        g,
+        name,
+        vertex,
+        fragment,
+        vec![
+            ColorTarget::new(SCENE_FORMAT, Blend::Premultiplied),
+            ColorTarget::new(GLOW_FORMAT, Blend::Off),
+        ],
+    )
+}
+
+fn surface_pass<M>(
+    g: &mut Graph<M>,
+    name: &str,
+    vertex: &'static [u8],
+    fragment: &'static [u8],
+    colors: Vec<ColorTarget>,
+) -> PipelineId {
     g.pipeline(&Pipeline::Graphics {
         name,
         vertex,
@@ -48,10 +67,7 @@ pub fn surface_pipeline<M>(g: &mut Graph<M>, name: &str, vertex: &'static [u8], 
             write: false,
             compare: tvk::COMPARE_GREATER_OR_EQUAL,
         }),
-        colors: vec![
-            ColorTarget::new(SCENE_FORMAT, Blend::Premultiplied),
-            ColorTarget::new(GLOW_FORMAT, Blend::Off),
-        ],
+        colors,
         flags: 0,
         extra: Extra::default(),
     })
@@ -115,6 +131,57 @@ pub struct Water {
 }
 
 impl Water {
+    /// Only the surface samples the mirror. Test the same geometry and
+    /// depth first, without writing any attachment or reading back to CPU.
+    pub fn declare_mirror_test<M: 'static>(
+        g: &mut Graph<M>,
+        terrain: &Terrain,
+        depth: ImageId,
+        waves: Option<WaveImages>,
+        get: impl Fn(&mut M) -> (&Water, &Terrain) + Copy + 'static,
+    ) -> BufferId {
+        let needed = g.buffer(
+            "mirror.needed",
+            (1 + 64 * 64) * 4,
+            vk::BUFFER_STORAGE | vk::BUFFER_TRANSFER_DST,
+            Class::Transient,
+        );
+        g.add_pass(
+            Pass::transfer("mirror reset")
+                .discard(needed, Role::TransferDst)
+                .executes(move |_: &mut M, r| r.fill(needed, 0, WHOLE_SIZE, 0)),
+        );
+        let vertex: &'static [u8] = if waves.is_some() {
+            spirv!("water_mesh.vert")
+        } else {
+            spirv!("water.vert")
+        };
+        let pipeline = surface_pass(g, "mirror needed", vertex, spirv!("mirror_needed.frag"), Vec::new());
+        let vs = ShaderStage::Vertex;
+        let mut pass = Pass::raster("mirror needed")
+            .depth_read(depth)
+            .uniform(terrain.frame, vs)
+            .access(needed, Role::StorageBufferReadWrite(ShaderStage::Fragment));
+        if let Some(wv) = waves {
+            pass = pass.sampled(wv.waves, vs).read(wv.leaves, vs).indirect(wv.indirect);
+        }
+        g.add_pass(pass.executes(move |m: &mut M, r| {
+            let (w, t) = get(m);
+            if !t.water_drawn() {
+                return;
+            }
+            let mut push = w.surface_push.unwrap_or_else(|| t.push_block());
+            push.words[0] = r.storage_buffer(needed);
+            r.bind(pipeline);
+            r.push(&push);
+            match waves {
+                Some(wv) => r.draw_indirect(wv.indirect, 3 * 4, 1, 0),
+                None => r.draw(6, 1),
+            }
+        }));
+        needed
+    }
+
     /// The underwater view, before the surface (after everything opaque).
     #[allow(clippy::too_many_arguments)]
     pub fn declare_underwater<M: 'static>(

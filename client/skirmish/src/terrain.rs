@@ -690,7 +690,7 @@ impl Terrain {
             Some(image) => pass.sampled(image, cs),
             None => pass,
         };
-        let pass = shading.reads(pass);
+        let pass = shading.reads(pass, crate::visibility::KIND_TERRAIN);
         let pass = lights.reads(received.sampled_at(ground.sampled(pass, cs), cs), cs);
         let pass = match sun {
             Some(sun) => sun.reads(pass, cs),

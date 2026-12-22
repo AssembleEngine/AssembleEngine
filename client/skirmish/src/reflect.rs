@@ -103,6 +103,7 @@ impl Reflection {
         width: u32,
         height: u32,
         divisor: u32,
+        needed: Option<BufferId>,
         terrain: &Terrain,
         shadows: bool,
         received: Received,
@@ -225,15 +226,18 @@ impl Reflection {
                 (mirror, models)
             });
         let cs = ShaderStage::Compute;
+        let pass = terrain.cbt_reads(Pass::compute("terrain cull reflect"), cs);
+        let pass = match needed {
+            Some(flag) => pass.read(flag, cs),
+            None => pass,
+        };
         let wr = Role::StorageBufferWrite(cs);
         g.add_pass(
-            terrain
-                .cbt_reads(Pass::compute("terrain cull reflect"), cs)
-                .discard(leaves, wr)
+            pass.discard(leaves, wr)
                 .discard(indirect, wr)
                 .executes(move |m: &mut M, r| {
                     let (x, t, _) = get(m);
-                    x.record_cull(r, t)
+                    x.record_cull(r, t, needed)
                 }),
         );
         let (vs, gs, fs) = (ShaderStage::Vertex, ShaderStage::Graphics, ShaderStage::Fragment);
@@ -282,7 +286,7 @@ impl Reflection {
         }
     }
 
-    fn record_cull(&self, r: &mut Recorder<'_>, t: &Terrain) {
+    fn record_cull(&self, r: &mut Recorder<'_>, t: &Terrain, needed: Option<BufferId>) {
         if !t.water_drawn() {
             return;
         }
@@ -293,6 +297,10 @@ impl Reflection {
             dst_access: Barrier::SHADER_READ | Barrier::SHADER_WRITE | Barrier::INDIRECT_READ,
         };
         let mut push = t.push_block();
+        if let Some(flag) = needed {
+            push.words2[0] = r.storage_buffer(flag);
+        }
+        push.words2[1] = u32::from(needed.is_some());
         push.words[1] = t.index_count();
         push.words[2] = r.storage_buffer(self.leaves);
         push.words[3] = r.storage_buffer(self.indirect);

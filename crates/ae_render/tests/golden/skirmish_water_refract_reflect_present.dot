@@ -5,10 +5,10 @@ digraph frame_graph {
   p12 [label="1: lights store\nTransfer (conditional)", fillcolor="#fff3cd"];
   p13 [label="2: lights list\nTransfer (conditional)", fillcolor="#fff3cd"];
   p40 [label="3: exposure clear\nTransfer (conditional)", fillcolor="#fff3cd"];
-  p4 [label="4: decals store\nTransfer (conditional)", fillcolor="#fff3cd"];
-  p6 [label="5: units rest\nTransfer (conditional)", fillcolor="#fff3cd"];
-  p7 [label="6: units reset\nTransfer (conditional)", fillcolor="#fff3cd"];
-  p22 [label="7: visibility clear\nTransfer (conditional)", fillcolor="#fff3cd"];
+  p22 [label="4: visibility clear\nTransfer (conditional)", fillcolor="#fff3cd"];
+  p4 [label="5: decals store\nTransfer (conditional)", fillcolor="#fff3cd"];
+  p6 [label="6: units rest\nTransfer (conditional)", fillcolor="#fff3cd"];
+  p7 [label="7: units reset\nTransfer (conditional)", fillcolor="#fff3cd"];
   p14 [label="8: lights\nCompute (conditional)", fillcolor="#d1e7dd"];
   p2 [label="9: ground slopes\nCompute (conditional)", fillcolor="#d1e7dd"];
   p0 [label="10: hill shadows\nCompute (conditional)", fillcolor="#d1e7dd"];
@@ -214,8 +214,6 @@ digraph frame_graph {
   p21 -> p31 [label="sun mask"];
   p21 -> p33 [label="depth"];
   p22 -> p23 [label="visibility.spans"];
-  p22 -> p25 [label="scene"];
-  p22 -> p25 [label="glow"];
   p23 -> p24 [label="visibility.spans"];
   p23 -> p25 [label="visibility.pixels"];
   p23 -> p29 [label="visibility.pixels"];
@@ -281,57 +279,57 @@ digraph frame_graph {
   // resource units.indirect_reflect: sampled -, storage image -, storage buffer 4
   // physical 1 Transient: lights.list
   // resource lights.list: sampled -, storage image -, storage buffer 1
-  // physical 2 Transient: scene
-  // resource scene: sampled 4, storage image 1, storage buffer -
-  // physical 3 Transient: glow
-  // resource glow: sampled 5, storage image 2, storage buffer -
-  // physical 4 Transient: visibility.spans
+  // physical 2 Transient: visibility.spans
   // resource visibility.spans: sampled -, storage image -, storage buffer 13
-  // physical 5 Transient: lights.clusters
+  // physical 3 Transient: lights.clusters
   // resource lights.clusters: sampled -, storage image -, storage buffer 2
-  // physical 6 Transient: particles.keys
+  // physical 4 Transient: particles.keys
   // resource particles.keys: sampled -, storage image -, storage buffer 6
-  // physical 7 Transient: particles.keys.sort
+  // physical 5 Transient: particles.keys.sort
   // resource particles.keys.sort: sampled -, storage image -, storage buffer 7
-  // physical 8 Transient: particles.sort.histograms
+  // physical 6 Transient: particles.sort.histograms
   // resource particles.sort.histograms: sampled -, storage image -, storage buffer 8
-  // physical 9 Transient: particles.indirect
+  // physical 7 Transient: particles.indirect
   // resource particles.indirect: sampled -, storage image -, storage buffer 9
-  // physical 10 Transient: particles.packets.masks
+  // physical 8 Transient: particles.packets.masks
   // resource particles.packets.masks: sampled -, storage image -, storage buffer 10
-  // physical 11 Transient: particles.packets.puffs
+  // physical 9 Transient: particles.packets.puffs
   // resource particles.packets.puffs: sampled -, storage image -, storage buffer 11
-  // physical 12 Transient: shadows.color
+  // physical 10 Transient: shadows.color
   // resource shadows.color: sampled 8, storage image -, storage buffer -
-  // physical 13 Transient: units.visible_reflect
+  // physical 11 Transient: units.visible_reflect
   // resource units.visible_reflect: sampled -, storage image -, storage buffer 3
-  // physical 14 Transient: units.water_tiles
+  // physical 12 Transient: units.water_tiles
   // resource units.water_tiles: sampled -, storage image -, storage buffer 5
-  // physical 15 Transient: terrain.leaves_reflect
+  // physical 13 Transient: terrain.leaves_reflect
   // resource terrain.leaves_reflect: sampled -, storage image -, storage buffer 15
-  // physical 16 Transient: terrain.indirect_reflect
+  // physical 14 Transient: terrain.indirect_reflect
   // resource terrain.indirect_reflect: sampled -, storage image -, storage buffer 16
-  // physical 17 Transient: fires.placed
+  // physical 15 Transient: fires.placed
   // resource fires.placed: sampled -, storage image -, storage buffer 17
-  // physical 18 Transient: water.reflection
+  // physical 16 Transient: water.reflection
   // resource water.reflection: sampled 15, storage image -, storage buffer -
-  // physical 19 Transient: water.reflection.depth
+  // physical 17 Transient: water.reflection.depth
   // resource water.reflection.depth: sampled -, storage image -, storage buffer -
-  // physical 20 Transient: depth
+  // physical 18 Transient: depth
   // resource depth: sampled 3, storage image -, storage buffer -
-  // physical 21 Transient: visibility
+  // physical 19 Transient: visibility
   // resource visibility: sampled 7, storage image 3, storage buffer -
-  // physical 22 Transient: visibility.pixels
+  // physical 20 Transient: visibility.pixels
   // resource visibility.pixels: sampled -, storage image -, storage buffer 12
-  // physical 23 Transient: visibility.dispatch
+  // physical 21 Transient: visibility.dispatch
   // resource visibility.dispatch: sampled -, storage image -, storage buffer 14
-  // physical 24 Transient: sun mask
+  // physical 22 Transient: sun mask
   // resource sun mask: sampled 12, storage image 6, storage buffer -
-  // physical 25 Transient: sun mask.tint -> particles.packets.color
+  // physical 23 Transient: sun mask.tint -> particles.packets.color
   // resource sun mask.tint: sampled 14, storage image 8, storage buffer -
   // resource particles.packets.color: sampled 10, storage image 4, storage buffer -
-  // physical 26 Transient: sun mask.lit
+  // physical 24 Transient: sun mask.lit
   // resource sun mask.lit: sampled 13, storage image 7, storage buffer -
+  // physical 25 Transient: scene
+  // resource scene: sampled 4, storage image 1, storage buffer -
+  // physical 26 Transient: glow
+  // resource glow: sampled 5, storage image 2, storage buffer -
   // physical 27 Transient: water.refraction
   // resource water.refraction: sampled 9, storage image -, storage buffer -
   // physical 28 Transient: particles.packets.glow
@@ -344,5 +342,5 @@ digraph frame_graph {
   // resource display: sampled 6, storage image -, storage buffer -
   // physical 32 Transient: ui.mask
   // resource ui.mask: sampled -, storage image -, storage buffer -
-  // handoff physical 25: sun mask.tint -> particles.packets.color at pass 37
+  // handoff physical 23: sun mask.tint -> particles.packets.color at pass 37
 }

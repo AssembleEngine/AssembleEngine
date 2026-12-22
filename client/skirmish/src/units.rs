@@ -1010,9 +1010,11 @@ impl Units {
             .sampled(self.visibility, cs)
             .read(self.received.vision, cs);
         let pass = self.ground.sky.reads(pass, cs);
-        let pass = self
-            .lights
-            .reads(self.received.sampled_shadows_at(shading.reads(pass), cs), cs);
+        let pass = self.lights.reads(
+            self.received
+                .sampled_shadows_at(shading.reads(pass, crate::visibility::KIND_MODEL), cs),
+            cs,
+        );
         let pass = fog
             .into_iter()
             .flatten()

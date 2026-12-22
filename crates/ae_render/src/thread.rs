@@ -17,7 +17,7 @@ use crate::window::{SdlWindow, SurfaceSource, WindowEvents};
 use ae_framegraph::{FrameGraph, ResourceId};
 use anyhow::{Context as _, Result};
 use ash::vk;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -197,6 +197,7 @@ pub struct GpuRenderStats {
 
 #[derive(Default)]
 struct Control {
+    presented: AtomicU64,
     stop: AtomicBool,
     resize: Mutex<Option<(u32, u32)>>,
     /// A new present policy (vsync on/off) to apply.
@@ -307,6 +308,12 @@ impl GpuRenderThread {
 
     pub fn running(&self) -> bool {
         self.join.as_ref().is_some_and(|join| !join.is_finished())
+    }
+
+    /// Live presentation count for sampling over a caller's own interval.
+    /// The full stats snapshot is only published every quarter second.
+    pub fn presented_frames(&self) -> u64 {
+        self.control.presented.load(Ordering::Relaxed)
     }
 
     pub fn stats(&self) -> GpuRenderStats {
@@ -564,6 +571,7 @@ fn render_main<A: RenderApp>(
             }
             stats.present_ms = present_started.elapsed().as_secs_f32() * 1000.0;
             stats.frames += 1;
+            control.presented.store(stats.frames, Ordering::Relaxed);
             if profiling {
                 let now = Instant::now();
                 for frame in executor.take_gpu_detail() {

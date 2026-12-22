@@ -2800,10 +2800,11 @@ fn run(o: Options) -> Result<ExitCode> {
         if o.exercise {
             exercise(&mut window, started, &mut step);
         }
-        let elapsed = sample.0.elapsed().as_secs_f64();
+        let now = Instant::now();
+        let elapsed = now.duration_since(sample.0).as_secs_f64();
         if elapsed >= 0.5 {
+            let frames = thread.presented_frames();
             let render = thread.stats();
-            let frames = render.frames;
             let fps = frames.saturating_sub(sample.1) as f64 / elapsed;
             // The terrain's leaf counts were a readback of the engine's
             // terrain (on the missing-data list).
@@ -2880,7 +2881,7 @@ fn run(o: Options) -> Result<ExitCode> {
                 _ => String::new(),
             };
             window.set_title(&format!("AssembleEngine | {fps:.0} fps{gpu}{detail}"));
-            sample = (Instant::now(), frames);
+            sample = (now, frames);
         }
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -2895,7 +2896,7 @@ fn run(o: Options) -> Result<ExitCode> {
         let e = e.lock().unwrap_or_else(|p| p.into_inner());
         if e.applied > 0 {
             println!(
-                "terrain edits: {} applied (version {}), last {} bytes uploaded in {:.2} ms",
+                "terrain edits: {} applied (version {}), last {} bytes staged in {:.2} ms",
                 e.applied, e.version, e.last_bytes, e.last_ms
             );
         }

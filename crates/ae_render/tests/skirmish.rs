@@ -3240,6 +3240,17 @@ fn terrain_edits_reach_the_heightfield() {
     run.frames(&mut app, 6).unwrap();
     run.wait().unwrap();
     assert_eq!(edits.lock().unwrap().applied, 2);
+
+    // Two ticks edit the same corners before the next frame. A later
+    // copy must win when reusing a slot from a previous upload.
+    let middle = CellArray::new(cells, |x, y| if inside(x, y) { 70.0 } else { 50.0 }, |_, _| 1);
+    let flat = CellArray::new(cells, |_, _| 50.0, |_, _| 0);
+    let first = editor.edit(5, &[(58, 58, 70, 70)], &middle).unwrap();
+    let last = editor.edit(6, &[(58, 58, 70, 70)], &flat).unwrap();
+    edits.lock().unwrap().pending.extend([first, last]);
+    let lowered = step(&mut run, &mut app);
+    assert!(red(rgb(&lowered, low)), "the red unit returned to the original height");
+    assert_eq!(edits.lock().unwrap().version, 6);
     run.finish().unwrap();
     ae_render::thread::RenderApp::destroy(&mut app, &gpu);
     assert_clean(&gpu);

@@ -21,6 +21,7 @@ use std::time::Instant;
 
 pub struct GameInputs {
     pub ground: Ground,
+    ground_uploads: Vec<crate::upload::ImageUpdates>,
     pub units: Option<super::units::Units>,
     /// The decals' atlas (with decals).
     pub decals: Option<super::decals::Decals>,
@@ -64,6 +65,7 @@ impl GameInputs {
             units: None,
             decals: None,
             vision: None,
+            ground_uploads: Vec::new(),
             vision_bufs: Vec::new(),
             vision_written: Vec::new(),
             refract: false,
@@ -145,6 +147,10 @@ impl EngineInputs for GameInputs {
 }
 
 impl EngineSide for GameInputs {
+    fn record_uploads(&self, gpu: &GpuDevice, cmd: vk::CommandBuffer, slot: usize) {
+        self.ground_uploads[slot].record(gpu, cmd);
+    }
+
     fn render_link(&self) -> Option<Arc<crate::units::RenderLink>> {
         self.units.as_ref().map(|u| u.setup.world.clone())
     }
@@ -163,6 +169,10 @@ impl EngineSide for GameInputs {
             bindless.retire_group(group);
         }
         self.set.clear();
+        for mut old in self.ground_uploads.drain(..) {
+            old.destroy(gpu);
+        }
+        self.ground_uploads.resize_with(frames, Default::default);
         let ((), group) = bindless.group(|b| {
             self.ground.create(gpu, b, &mut self.set)?;
             if let Some(units) = self.units.as_mut() {
@@ -276,7 +286,9 @@ impl EngineSide for GameInputs {
             self.paused_for += wall_now.saturating_duration_since(at);
         }
         let frame_now = self.paused_at.unwrap_or(wall_now);
-        self.ground_changed |= self.ground.apply_edits(gpu)?;
+        // begin_frame waited for this slot's fence. Other slots may
+        // still sample the ground, ordered by the upload barriers.
+        self.ground_changed |= self.ground.stage_edits(gpu, &mut self.ground_uploads[slot])?;
         if let Some(feed) = &self.vision
             && let Some(buffer) = self.vision_bufs.get_mut(slot)
         {
@@ -412,6 +424,9 @@ impl EngineSide for GameInputs {
     fn destroy(&mut self, gpu: &GpuDevice) {
         // The registry's handles die with it: the group is stale.
         self.group = None;
+        for mut uploads in self.ground_uploads.drain(..) {
+            uploads.destroy(gpu);
+        }
         self.ground.destroy(gpu);
         if let Some(units) = self.units.as_mut() {
             units.destroy(gpu);

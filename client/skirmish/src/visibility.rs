@@ -7,8 +7,8 @@
 //! `visibility_spans.comp` then writes the kinds' dispatches. A kind's pixels then lie block by block (the blocks in no fixed order:
 //! every pixel is shaded once whatever its place), Morton order within.
 //! Each kind is shaded by a compute dispatch over its run (the terrain's,
-//! the models'), writing the scene and the glow, which are
-//! cleared first. Sky pixels share the terrain dispatch.
+//! the models'), writing the scene and the glow. Sky pixels share the
+//! terrain dispatch, so every pixel gets a value without clearing either image.
 //!
 //! MSAA (`msaa=N`, [`Multisampled`]): the depth prepass draws into a
 //! multisampled depth and visibility buffer, and a fullscreen pass copies
@@ -144,7 +144,6 @@ impl Shading {
         ms: Option<Multisampled>,
         scene: ImageId,
         glow: ImageId,
-        clear: [f32; 4],
         (w, h): (u32, u32),
     ) -> Self {
         let storage = vk::BUFFER_STORAGE;
@@ -183,12 +182,12 @@ impl Shading {
             storage | vk::BUFFER_INDIRECT,
             Class::Transient,
         );
-        let compute = |g: &mut Graph<M>, name: &'static str, code: &'static [u8]| {
+        let compute = |g: &mut Graph<M>, name: &'static str, code: &'static [u8], spec| {
             g.pipeline(&Pipeline::Compute {
                 name,
                 code,
                 flags: 0,
-                spec: Vec::new(),
+                spec,
             })
         };
         let code: &'static [u8] = if ms.is_some() {
@@ -196,18 +195,17 @@ impl Shading {
         } else {
             spirv!("visibility_classify.comp")
         };
-        let scatter = compute(g, "visibility scatter", code);
-        let lay_out = compute(g, "visibility spans", spirv!("visibility_spans.comp"));
+        // The same sample count created the visibility image. Specialize
+        // the duplicate checks so their indices can stay in registers.
+        let spec = ms.map_or_else(Vec::new, |_| vec![samples as u32]);
+        let scatter = compute(g, "visibility scatter", code, spec);
+        let lay_out = compute(g, "visibility spans", spirv!("visibility_spans.comp"), Vec::new());
         let cs = ShaderStage::Compute;
         let rw = Role::StorageBufferReadWrite(cs);
         g.add_pass(
             Pass::transfer("visibility clear")
-                .discard(scene, Role::TransferDst)
-                .discard(glow, Role::TransferDst)
                 .discard(spans, Role::TransferDst)
                 .executes(move |_: &mut M, r| {
-                    r.clear_image(scene, clear);
-                    r.clear_image(glow, [0.0, 0.0, 0.0, 1.0]);
                     r.fill(spans, 0, WHOLE_SIZE, 0);
                 }),
         );
@@ -319,14 +317,18 @@ impl Shading {
 
     /// A kind's shading pass's reads and writes (the scene and the glow
     /// keep what the other kinds wrote).
-    pub fn reads<M>(&self, pass: Pass<M>) -> Pass<M> {
+    pub fn reads<M>(&self, pass: Pass<M>, kind: u64) -> Pass<M> {
         let cs = ShaderStage::Compute;
-        let pass = pass
-            .read(self.pixels, cs)
-            .read(self.spans, cs)
-            .indirect(self.dispatch)
-            .access(self.scene, Role::StorageImageReadWrite(cs))
-            .access(self.glow, Role::StorageImageReadWrite(cs));
+        let pass = pass.read(self.pixels, cs).read(self.spans, cs).indirect(self.dispatch);
+        // Sample zero is always listed, including for sky. The first
+        // dispatch starts both images, the second fills the model pixels.
+        let pass = if kind == KIND_TERRAIN {
+            pass.discard(self.scene, Role::StorageImageWrite(cs))
+                .discard(self.glow, Role::StorageImageWrite(cs))
+        } else {
+            pass.access(self.scene, Role::StorageImageReadWrite(cs))
+                .access(self.glow, Role::StorageImageReadWrite(cs))
+        };
         match self.ms {
             Some((_, samples, _)) => pass.access(samples, Role::StorageBufferReadWrite(cs)),
             None => pass,

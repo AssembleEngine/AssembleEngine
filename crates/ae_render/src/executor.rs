@@ -166,6 +166,9 @@ impl PassContext<'_> {
 /// Records pass payloads `R`. Implemented by each renderer (demo, view
 /// renderer); the executor only drives barriers and rendering scopes.
 pub trait Recorder<R> {
+    /// Record updates to external inputs before any pass reads them.
+    fn record_uploads(&self, _gpu: &GpuDevice, _cmd: vk::CommandBuffer, _slot: usize) {}
+
     /// Skip a conditional pass this frame.
     fn skip(&self, _pass: &R) -> bool {
         false
@@ -1169,6 +1172,7 @@ impl<R> Executor<R> {
                 }
             }
         }
+        recorder.record_uploads(&gpu, head, token.slot);
         cmds.push(head);
         match parallel {
             Some(results) => {

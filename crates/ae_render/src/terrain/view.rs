@@ -178,8 +178,9 @@ pub struct TerrainEdits {
     /// Updates applied, and the terrain version of the last one.
     pub applied: u32,
     pub version: u32,
-    /// Bytes uploaded by the last frame that applied any.
+    /// Bytes staged by the last frame that applied any.
     pub last_bytes: usize,
+    /// CPU time to prepare these regions, excluding GPU execution.
     pub last_ms: f32,
 }
 
