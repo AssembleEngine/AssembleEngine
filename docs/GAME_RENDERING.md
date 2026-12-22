@@ -572,6 +572,9 @@ atlas loading and the cone bake (loaders): `scene/decals.rs` gives `engine.decal
   selected bits oldest first, then tests the bounding circle and unfolded footprint.
   The dominant RCSM search scans the same masks in reverse for the newest visible
   source. Lists of at most 16 use their indices directly.
+  The terrain shades decals in a second stage: the first compute dispatch shades each sample
+  without them and queues those a decal covers (`terrain.scars`), and an indirect dispatch over
+  the queue shades them again with decals, so the decal-free stage needs fewer registers.
   CPU bucket membership changes immediately for clearance queries. At upload each
   changed bucket is encoded once. Appending within a block preserves the previous
   indices and dirties the suffix and its groups' masks. Removals, block moves and

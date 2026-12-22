@@ -3236,6 +3236,22 @@ Decals (`cargo test -p ae_render --test gpu decals -- --ignored --nocapture`, `c
     reduced the masked module's CPU update through patch upload from 95 to 23 µs
     on the RTX host and 114 to 30 µs on Spark. The GPU store stayed at 2 and
     1 µs respectively. See `docs/GAME_RENDERING.md` for the arena layout.
+- **Skirmish terrain shading in two stages (2026-12-22, `a23fb618`).** With decals the terrain's
+  compute shading runs twice (specialization constant 3, `SCAR_STAGE`). Stage 1 shades every
+  sample and, at the first decal that covers it, appends the sample to a queue (`terrain.scars`,
+  262,144 entries; samples past that lose their scars) instead of shading the decal. Stage 2 is an
+  indirect dispatch over the queue that shades the sample again with decals. Stage 1 needs 80
+  registers a thread, down from 96 for the one-stage shader, so more warps fit; stage 2 needs 96
+  (128 with RCSM relief). The same commit skips the palette fallback under a tileset, and fades
+  out a faint second tileset material (its weight times `smoothstep(0.15, 0.3, w)`), which
+  saves its texture reads where it is near invisible. Only pixels at material boundaries change.
+  - On the RTX 3060 Ti, `pass/terrain` went from 4.842 (4.677–4.862) to 4.137 (4.118–4.246) ms,
+    and `gpu_total` (sum of pass medians) from 17.244 to 16.551 ms. Four alternating pairs
+    against `92cb06b2`, release, rocky with its own content, 120 units, observer all, camera
+    `5158,4040,60,0.5,0.6`, 3840×1600 SDR, MSAA 4, 240 offscreen frames, per-draw
+    timestamps, 4.10M terrain invocations. No other pass moved by more than 0.01 ms.
+  - In the prototype, with `hurt/final` content (4.42M invocations), the steps were 3.335 ms,
+    3.247 with the palette skipped, 2.961 with the second stage, 2.71 with the fade.
 - **Projection: unfolded over the ground** (replaced the first version's three projections, below).
   A point's offset from the centre is walked along the straight plan line from the centre to it
   (`unfold` in `terrain_decals.glsl`, 2026-12-17; the method it replaced is below):
