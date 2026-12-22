@@ -1,7 +1,7 @@
 //! Windowed client.
 //!
 //! ```text
-//! ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--mailbox]
+//! ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--mailbox] [--maximized]
 //!           [--frames-in-flight N] [--units N] [--workers N] [--ticks N]
 //!           [--client-module NAME|FILE.wasm] [--capture FILE.ppm]
 //! ```
@@ -100,7 +100,7 @@
 //! `[`/`]` more or less terrain detail, T wireframe, L colour by LOD depth,
 //! G fog, C freeze the LOD, P print the camera (as `--camera`, at the
 //! distance the zoom settles at), V v-sync (on by default;
-//! `--mailbox` starts it off), N toggle render module flag bit 0, M tileset,
+//! `--mailbox` starts it off; `--maximized` opens the window maximized), N toggle render module flag bit 0, M tileset,
 //! B blend weights, O water surface, H shadows, Z bloom, X explosion,
 //! U HDR/SDR, F8 GPU profiling, Esc quits. Skirmish's HUD has I (intelligence),
 //! K (the fog of war's look). How its beams and the ends of its
@@ -290,6 +290,8 @@ struct Options {
     gpu_profile: bool,
     game_ui: Option<hud::Source>,
     present: PresentPolicy,
+    /// `--maximized`: open the window maximized.
+    maximized: bool,
     frames_in_flight: usize,
     /// Render offscreen without a window and write this PPM file.
     capture: Option<String>,
@@ -460,6 +462,7 @@ impl Default for Options {
             gpu_profile: false,
             game_ui: None,
             present: PresentPolicy::Fifo,
+            maximized: false,
             frames_in_flight: 2,
             capture: None,
             units: 10_000,
@@ -541,7 +544,7 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 1.0;
 
-const USAGE: &str = "ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset NAME|none] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE [--trust-images]] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--mailbox] [--maximized] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset NAME|none] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE [--trust-images]] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full] [--bench-shadow-pages] [--bench-vision]";
 
 fn parse() -> Result<Options> {
@@ -946,6 +949,7 @@ fn parse() -> Result<Options> {
             }
             "--fifo" => o.present = PresentPolicy::Fifo,
             "--mailbox" => o.present = PresentPolicy::Mailbox,
+            "--maximized" => o.maximized = true,
             "--frames-in-flight" => {
                 o.frames_in_flight = value("--frames-in-flight", &mut args)?
                     .parse()
@@ -2445,6 +2449,9 @@ fn run(o: Options) -> Result<ExitCode> {
         return capture(source, nav, &o, path);
     }
     let mut window = SdlWindow::new("AssembleEngine", 1280, 720)?;
+    if o.maximized {
+        window.maximize();
+    }
     // The run's one Vulkan instance: held until the run ends, dropped before
     // the window.
     let vulkan = Arc::new(GpuInstance::new(&window.instance_extensions()?, None)?);

@@ -294,6 +294,14 @@ impl SdlWindow {
         unsafe { sdl::SDL_RestoreWindow(self.window) };
     }
 
+    /// Maximize the window (the desktop's work area).
+    pub fn maximize(&mut self) {
+        unsafe {
+            sdl::SDL_MaximizeWindow(self.window);
+            sdl::SDL_SyncWindow(self.window);
+        }
+    }
+
     /// Movement keys held now.
     pub fn held(&self) -> HeldKeys {
         let mut count = 0;
