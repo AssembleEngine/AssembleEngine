@@ -2543,6 +2543,10 @@ fn run(o: Options) -> Result<ExitCode> {
     };
     let (mut thread, terrain, module) = {
         use ae_render::scene::{NoAssets, Output, OutputSpec, SceneApp, Tail};
+        // Both modules are built (a nested cargo build each, a real compile
+        // after their sources change) before the sim's thread starts, so
+        // the sim does not tick while the client module still builds.
+        let (name, wasm) = client_module(&o)?;
         let mut inputs = scene_inputs(source.clone(), &o, false)?;
         if let Some(mut s) = sim_options(&o) {
             s.channels = channels.clone();
@@ -2573,7 +2577,6 @@ fn run(o: Options) -> Result<ExitCode> {
             ));
         }
         let terrain = inputs.view.clone();
-        let (name, wasm) = client_module(&o)?;
         let spec = OutputSpec {
             encoding: ae_render::encode::OutputEncoding::Sdr,
             levels: ae_render::encode::DisplayLevels::FLAT,
