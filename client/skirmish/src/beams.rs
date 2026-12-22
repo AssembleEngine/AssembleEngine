@@ -452,7 +452,7 @@ impl Fires {
 const NODE_BYTES: u64 = 16;
 
 /// Sparse lists shared by the effect draws and full-resolution packet walk.
-/// Two counters, the cut, one flag per tile, a head per pixel, then a pool
+/// Two counters, the cut, a fragment count per tile, a head per pixel, then a pool
 /// of four-word nodes shared across the screen (effects_oit.glsl).
 #[derive(Clone, Copy)]
 pub struct Capture {

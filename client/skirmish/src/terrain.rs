@@ -357,6 +357,19 @@ pub fn max_depth(root: u32) -> u32 {
     (2 * k + 1).clamp(13, 30)
 }
 
+/// Each workgroup reduces up to 256 contiguous nodes to one root.
+/// The caller barriers between dispatches so the next level sees those roots.
+pub(crate) fn reduce_tree(mut level: u32, mut dispatch: impl FnMut(u32, u32)) {
+    loop {
+        let next = level.saturating_sub(8);
+        dispatch(level, 1 << next);
+        if next == 0 {
+            break;
+        }
+        level = next;
+    }
+}
+
 impl Terrain {
     /// Declare the LOD and the draw (master's `terrain lod` and `terrain`).
     #[allow(clippy::too_many_arguments)]
@@ -378,12 +391,7 @@ impl Terrain {
         let storage = vk::BUFFER_STORAGE | vk::BUFFER_TRANSFER_DST;
         let bytes = |v: usize| (v as u64).max(16);
         let tree = g.buffer("terrain.tree", bytes(4 * cbt.tree.len()), storage, Class::State);
-        let bits = g.buffer(
-            "terrain.bits",
-            bytes(4 * cbt.bits.len()),
-            storage | vk::BUFFER_TRANSFER_SRC,
-            Class::State,
-        );
+        let bits = g.buffer("terrain.bits", bytes(4 * cbt.bits.len()), storage, Class::State);
         let snap = g.buffer("terrain.snapshot", bytes(4 * cbt.bits.len()), storage, Class::State);
         let capacity = MAX_DRAW_LEAVES.min(1 << max_depth);
         // TRANSFER_SRC for the engine's GPU test, which reads them back.
@@ -786,6 +794,7 @@ impl Terrain {
         {
             up.write(self.tree, 0, slice_bytes(&cbt.tree));
             up.write(self.bits, 0, slice_bytes(&cbt.bits));
+            up.write(self.snap, 0, slice_bytes(&cbt.bits));
             let mut words = [0u32; IND_WORDS];
             words[3] = self.index_count;
             up.write_pod(self.indirect, 0, &words);
@@ -886,32 +895,23 @@ impl Terrain {
         };
         let t = self.max_depth - 5;
         r.barrier(full);
+        // Reset the draw once. Each reduction sizes the following update.
+        r.bind(self.prepare);
+        push(r, 0, 1, 0);
+        r.dispatch(1, 1, 1);
+        r.barrier(full);
         let pass = |r: &mut Recorder<'_>, mode: u32, write_draw: bool| {
-            // Decode against a snapshot so in-flight splits and merges
-            // cannot disturb it.
-            r.copy(self.bits, 0, self.snap, 0, WHOLE_SIZE);
-            r.barrier(full);
-            r.bind(self.prepare);
-            push(r, 0, write_draw as u32, 0);
-            r.dispatch(1, 1, 1);
-            r.barrier(full);
             r.bind(self.update);
             push(r, mode, write_draw as u32, 0);
             r.dispatch_indirect(self.indirect, 0);
             r.barrier(full);
             if mode != MODE_NONE {
                 r.bind(self.reduce);
-                push(r, 0, 0, 0);
-                r.dispatch(((1u32 << t) / 256).max(1), 1, 1);
-                r.barrier(full);
-                for level in (8..t).rev() {
-                    push(r, 1, 0, level);
-                    r.dispatch(((1u32 << level) / 256).max(1), 1, 1);
+                reduce_tree(t, |level, groups| {
+                    push(r, u32::from(mode == MODE_SPLIT), 0, level);
+                    r.dispatch(groups, 1, 1);
                     r.barrier(full);
-                }
-                push(r, 2, 0, 0);
-                r.dispatch(1, 1, 1);
-                r.barrier(full);
+                });
             }
         };
         if self.update_lod {

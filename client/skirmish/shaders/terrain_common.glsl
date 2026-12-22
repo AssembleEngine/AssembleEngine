@@ -80,7 +80,7 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) BUF_QUAL buffer Tree
 #define tree ae_TreeBuf[AE_BUF(1)].tree    // sum tree (depth 0..T)
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) BUF_QUAL buffer BitBuf { uint bits[]; } ae_BitBuf[];
 #define bits ae_BitBuf[AE_BUF(2)].bits     // CBT bitfield
-layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer SnapBuf { uint snap[]; } ae_SnapBuf[];
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) BUF_QUAL buffer SnapBuf { uint snap[]; } ae_SnapBuf[];
 #ifdef MIRROR
 #define snap bits
 #else

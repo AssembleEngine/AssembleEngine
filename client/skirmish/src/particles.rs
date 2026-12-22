@@ -621,6 +621,15 @@ impl Particles {
             let (bin_size, bins_x, summary_words, mask_words) = packet_bin_layout(extent, capacity);
             let bins = bins_x as u64 * extent.1.div_ceil(bin_size) as u64;
             let smoke = bins * (summary_words + mask_words) as u64;
+            // After the bin masks, one smoke word per tile. For split
+            // dispatches reserve three (x, y, z, count) headers followed
+            // by three lists, each large enough for the entire screen.
+            let tiles = u64::from(extent.0.div_ceil(16)) * u64::from(extent.1.div_ceil(16));
+            let queues = if downscale == 1 && env.has(ae_render_sdk::abi::module::DECLARE_FRAGMENT_STORES) {
+                12 + 3 * tiles
+            } else {
+                0
+            };
             let scratch = storage | vk::BUFFER_TRANSFER_DST;
             PacketTargets {
                 capture: None,
@@ -629,8 +638,8 @@ impl Particles {
                 glow: image(g, "particles.packets.glow"),
                 masks: g.buffer(
                     "particles.packets.masks",
-                    (smoke + u64::from(extent.0.div_ceil(16)) * u64::from(extent.1.div_ceil(16))) * 4,
-                    scratch,
+                    (smoke + tiles + queues) * 4,
+                    scratch | vk::BUFFER_INDIRECT,
                     Class::Transient,
                 ),
                 puffs: g.buffer(
@@ -963,11 +972,36 @@ impl Particles {
                 spec: Vec::new(),
             })
         });
+        let classify = coarse.map(|_| {
+            g.pipeline(&Pipeline::Compute {
+                name: "particles tiles",
+                code: code(spirv!("particles_tiles.comp")),
+                flags: 0,
+                spec: Vec::new(),
+            })
+        });
+        // Keep the short-list sorter in a separate shader. Compiling
+        // both sorts together costs as much as always sorting 16 slots.
+        let light = coarse.map(|_| {
+            g.pipeline(&Pipeline::Compute {
+                name: "particles short lists",
+                code: code(spirv!("particles_packets_light.comp")),
+                flags: PIPELINE_SUBGROUP_32,
+                spec: Vec::new(),
+            })
+        });
         let b = self.b;
         let mut pass = Pass::compute("particles packets")
             .uniform(b.frame, cs)
             .uniform(b.table, cs)
-            .read(pk.masks, cs)
+            .access(
+                pk.masks,
+                if classify.is_some() {
+                    Role::StorageBufferReadWrite(cs)
+                } else {
+                    Role::StorageBufferRead(cs)
+                },
+            )
             .read(pk.puffs, cs)
             .discard(pk.color, Role::StorageImageWrite(cs))
             .discard(pk.glow, Role::StorageImageWrite(cs))
@@ -985,12 +1019,26 @@ impl Particles {
             let mut push = s.push;
             push.image(0, r.sampled(depth)).image(1, s.puff_index(r));
             pk.push(&mut push);
-            // The two dispatches own disjoint tiles, selected by the
-            // same immutable capture mask.
-            for pipeline in Some(blend).into_iter().chain(coarse) {
-                r.bind(pipeline);
-                r.push(&push);
-                r.dispatch(pk.extent.0.div_ceil(16), pk.extent.1.div_ceil(16), 1);
+            r.push(&push);
+            let x = pk.extent.0.div_ceil(16);
+            let y = pk.extent.1.div_ceil(16);
+            if let (Some(classify), Some(light), Some(coarse)) = (classify, light, coarse) {
+                r.bind(classify);
+                r.dispatch(x.div_ceil(8), y.div_ceil(8), 1);
+                // Empty lists still read the zero dispatch dimensions
+                // written by the bins pass's transfer fill.
+                r.barrier(Barrier {
+                    src_stages: Barrier::COMPUTE | Barrier::TRANSFER,
+                    src_access: Barrier::SHADER_WRITE | Barrier::TRANSFER_WRITE,
+                    ..Barrier::compute_to_indirect()
+                });
+                for (i, pipeline) in [blend, light, coarse].into_iter().enumerate() {
+                    r.bind(pipeline);
+                    r.dispatch_indirect(pk.masks, 4 * u64::from(pk.smoke + x * y) + 16 * i as u64);
+                }
+            } else {
+                r.bind(blend);
+                r.dispatch(x, y, 1);
             }
         }));
     }

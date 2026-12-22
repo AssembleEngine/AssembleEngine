@@ -207,7 +207,7 @@ impl Waves {
         let bits = g.buffer(
             "water.mesh.bits",
             4 * cbt.bits.len() as u64,
-            storage | vk::BUFFER_TRANSFER_SRC | vk::BUFFER_TRANSFER_DST,
+            storage | vk::BUFFER_TRANSFER_DST,
             Class::State,
         );
         let snap = g.buffer(
@@ -425,6 +425,7 @@ impl Waves {
             if let Some(cbt) = &self.init {
                 up.write(self.tree, 0, slice_bytes(&cbt.tree));
                 up.write(self.bits, 0, slice_bytes(&cbt.bits));
+                up.write(self.snap, 0, slice_bytes(&cbt.bits));
             }
             self.bake = true;
         }
@@ -581,17 +582,14 @@ impl Waves {
             r.barrier(full);
         };
         r.barrier(full);
+        // Only the last update emits leaves. Each reduction sizes the next update.
+        dispatch(r, self.prepare, [0, 1, 0, 0], 1);
         for (mode, draw) in [(0, 0), (0, 0), (1, 0), (2, 1)] {
-            r.copy(self.bits, 0, self.snap, 0, WHOLE_SIZE);
-            r.barrier(full);
-            dispatch(r, self.prepare, [0, draw, 0, 0], 1);
             dispatch(r, self.update, [mode, draw, 0, 0], 0);
             if mode != 2 {
-                dispatch(r, self.reduce, [0, 0, 0, 0], (1 << MESH_TREE_DEPTH) / 256);
-                for level in (8..MESH_TREE_DEPTH).rev() {
-                    dispatch(r, self.reduce, [1, 0, level, 0], (1 << level) / 256);
-                }
-                dispatch(r, self.reduce, [2, 0, 0, 0], 1);
+                crate::terrain::reduce_tree(MESH_TREE_DEPTH, |level, groups| {
+                    dispatch(r, self.reduce, [1, 0, level, 0], groups);
+                });
             }
         }
         dispatch(r, self.prepare, [1, 0, 0, 0], 1);
