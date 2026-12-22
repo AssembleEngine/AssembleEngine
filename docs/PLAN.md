@@ -3199,19 +3199,36 @@ Decals (`cargo test -p ae_render --test gpu decals -- --ignored --nocapture`, `c
     blended into the ground by the decal's coverage.
   - Specialization constant 1 (`DECALS`): the terrain pipeline with decals is built only with
     `with_decals`. Each frame it is used only while some decal's box (its square in plan, the map's
-    height range) meets the view frustum. Decals never expire, so without this gate the first death
-    would turn it on for good, at about 5 % of the terrain pass. With none in view, the frame is the
-    one without decals (byte-identical, the same pipeline).
+    height range) meets the view frustum or a decal debug view is on. The module removes
+    expired decals before upload. With none in view it uses the decal-free pipeline.
 - **Binning: a spatial hash, not a grid over the map.** The world's 32 m cells hash into
   `buckets(capacity)` (four per decal, a power of two); each bucket lists its decals oldest first,
   so newer decals cover older ones. Another cell's decal in the same bucket fails the footprint
   test before anything else is read. A decal's bounding radius is clamped to 32 m (at most 3x3
-  cells), so the buffers have a fixed size. The encode is a counting sort into buffers kept
-  between frames.
+  cells), so the buffers have a fixed size. The module patches the changed records and buckets.
   - The planned grid over the map was 320x320 cells on the 10 km map: in `battle`, which places
     two decals a frame, rebuilding it cost the CPU frame 1.7 ms (one `Vec` per cell), 73 µs as a
     counting sort with the hash. With each decal's words and buckets computed at placement, it is
     12 µs for 1024 decals.
+- **Skirmish decal masks (2026-12-22).** Buckets over 16 use a 4×4 mask grid per
+  32 indices. Terrain checks the selected bits oldest first, and the dominant RCSM
+  search uses them newest first. The module encodes each changed bucket once per
+  upload and keeps unchanged index prefixes on append.
+  - Median of three alternating A/B pairs per device, release, offscreen with
+    per-draw timestamps, rocky, `hurt/final`, 120 units, observer all, camera
+    `5158,4040,60,0.5,0.6`, 3072×1208 SDR, MSAA 4, six simulated seconds.
+    Against `f3408027`, terrain / `gpu_total` (sum of pass medians), ms:
+    RTX 3060 Ti 3.157 / 11.549 → 2.281 / 10.693, DGX Spark GB10 4.774 / 16.451 → 4.026 / 15.734.
+    With `--decal-relief rcsm --rcsm-overlap dominant`, masking the reverse
+    search alone took terrain from 3.763 to 3.010 ms and 9.018 to 7.445 ms respectively.
+  - With eight fixed decals at camera `4500,4000,60,0.5,0.6`, the forward
+    mask change alone took terrain from 2.547 to 2.546 ms on the PC and
+    4.387 to 4.452 ms on Spark. Without visible decals the same camera used
+    the decal-free pipeline (2.183 to 2.182 ms and 4.044 to 4.037 ms).
+  - With 32 extra scars per frame in four cells (two lists at 255), batching
+    reduced the masked module's CPU update through patch upload from 95 to 23 µs
+    on the RTX host and 114 to 30 µs on Spark. The GPU store stayed at 2 and
+    1 µs respectively. See `docs/GAME_RENDERING.md` for the arena layout.
 - **Projection: unfolded over the ground** (replaced the first version's three projections, below).
   A point's offset from the centre is walked along the straight plan line from the centre to it
   (`unfold` in `terrain_decals.glsl`, 2026-12-17; the method it replaced is below):
