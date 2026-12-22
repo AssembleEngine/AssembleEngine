@@ -5,8 +5,8 @@ digraph frame_graph {
   p14 [label="1: units reset reflect\nTransfer (conditional)", fillcolor="#fff3cd"];
   p18 [label="2: lights store\nTransfer (conditional)", fillcolor="#fff3cd"];
   p19 [label="3: lights list\nTransfer (conditional)", fillcolor="#fff3cd"];
-  p50 [label="4: exposure clear\nTransfer (conditional)", fillcolor="#fff3cd"];
-  p29 [label="5: visibility clear\nTransfer (conditional)", fillcolor="#fff3cd"];
+  p29 [label="4: visibility clear\nTransfer (conditional)", fillcolor="#fff3cd"];
+  p50 [label="5: exposure clear\nTransfer (conditional)", fillcolor="#fff3cd"];
   p4 [label="6: decals store\nTransfer (conditional)", fillcolor="#fff3cd"];
   p7 [label="7: water emit\nCompute (conditional)", fillcolor="#d1e7dd"];
   p8 [label="8: water splat\nGraphics", fillcolor="#cfe2ff"];

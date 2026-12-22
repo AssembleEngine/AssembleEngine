@@ -307,6 +307,26 @@ impl Samplers {
     }
 }
 
+/// The scar queue's capacity in pixel list entries (`terrain.frag`'s
+/// SCAR_QUEUE_CAPACITY), after four words: the dispatch's arguments and
+/// the count. Past it a pixel keeps the first stage's colour, unscarred.
+const SCAR_QUEUE_CAPACITY: u64 = 262_144;
+
+/// A shading with decals in two stages (`terrain.frag`'s SCAR_STAGE): every
+/// pixel without the scar path, queueing those with a scar candidate; then
+/// the queued pixels with it. The scar path's registers would otherwise
+/// limit how many of every pixel's warps run at once.
+type DecalShading = [PipelineId; 2];
+
+// Synchronization 2 stage and access bits (the scar queue's barriers).
+const STAGE_INDIRECT: u64 = 0x2;
+const STAGE_COMPUTE: u64 = 0x800;
+const STAGE_TRANSFER: u64 = 0x1000;
+const ACCESS_INDIRECT_READ: u64 = 0x1;
+const ACCESS_SHADER_READ: u64 = 0x20;
+const ACCESS_SHADER_WRITE: u64 = 0x40;
+const ACCESS_TRANSFER_WRITE: u64 = 0x1000;
+
 pub struct Terrain {
     pub max_depth: u32,
     pub frame: BufferId,
@@ -323,9 +343,12 @@ pub struct Terrain {
     reduce: PipelineId,
     draw: PipelineId,
     /// The draw with decals, one per relief mode (with decals).
-    decal_draws: Option<[PipelineId; crate::decals::RELIEF_MODES]>,
+    decal_draws: Option<[DecalShading; crate::decals::RELIEF_MODES]>,
     /// The refraction pass handles the water column when these pipelines draw.
-    owner: Option<(PipelineId, Option<[PipelineId; crate::decals::RELIEF_MODES]>)>,
+    owner: Option<(PipelineId, Option<[DecalShading; crate::decals::RELIEF_MODES]>)>,
+    /// The pixels with a scar candidate, which the decals' second stage
+    /// shades (`terrain.frag`'s SCAR_STAGE; with decals).
+    scars: Option<BufferId>,
     /// This frame's relief mode when decals may be on screen.
     pub decals_live: Option<u32>,
     wire: PipelineId,
@@ -444,21 +467,31 @@ impl Terrain {
         let reduce = compute(g, "cbt reduce", spirv!("cbt_reduce.comp"));
         // The shading is a compute dispatch over the visibility buffer's
         // terrain pixels (`terrain.frag`'s RESOLVE, `visibility.rs`).
-        let shading = |g: &mut Graph<M>, name: &'static str, code: &'static [u8], decals: Option<u32>| {
+        let shading = |g: &mut Graph<M>, name: &'static str, code: &'static [u8], decals: Option<(u32, u32)>| {
+            let (mode, stage) = decals.unwrap_or((0, 0));
             g.pipeline(&Pipeline::Compute {
                 name,
                 code,
                 flags: 0,
-                // Unit shadows, decals, the decals' relief mode.
-                spec: vec![u32::from(c.shadows), u32::from(decals.is_some()), decals.unwrap_or(0)],
+                // Unit shadows, decals, the decals' relief mode, the scars' stage.
+                spec: vec![u32::from(c.shadows), u32::from(decals.is_some()), mode, stage],
             })
         };
-        // The shading and, with decals, one per relief mode.
-        let set = |g: &mut Graph<M>, names: [&'static str; 4], code: &'static [u8]| {
+        // The shading and, with decals, its two stages per relief mode.
+        let set = |g: &mut Graph<M>, names: [&'static str; 7], code: &'static [u8]| {
             let draw = shading(g, names[0], code, None);
-            let decals = c
-                .decals
-                .then(|| [0, 1, 2].map(|mode| shading(g, names[1 + mode as usize], code, Some(mode))));
+            let decals = c.decals.then(|| {
+                [0, 1, 2].map(|mode| {
+                    [1, 2].map(|stage| {
+                        shading(
+                            g,
+                            names[3 * stage as usize - 2 + mode as usize],
+                            code,
+                            Some((mode, stage)),
+                        )
+                    })
+                })
+            });
             (draw, decals)
         };
         let (draw, decal_draws) = set(
@@ -468,6 +501,9 @@ impl Terrain {
                 "terrain decals",
                 "terrain decals normal",
                 "terrain decals rcsm",
+                "terrain decals scars",
+                "terrain decals normal scars",
+                "terrain decals rcsm scars",
             ],
             if c.msaa > 1 {
                 spirv!("terrain_resolve_ms.comp")
@@ -484,12 +520,23 @@ impl Terrain {
                     "terrain refract decals",
                     "terrain refract decals normal",
                     "terrain refract decals rcsm",
+                    "terrain refract decals scars",
+                    "terrain refract decals normal scars",
+                    "terrain refract decals rcsm scars",
                 ],
                 if c.msaa > 1 {
                     spirv!("terrain_refract_owner_resolve_ms.comp")
                 } else {
                     spirv!("terrain_refract_owner_resolve.comp")
                 },
+            )
+        });
+        let scars = c.decals.then(|| {
+            g.buffer(
+                "terrain.scars",
+                4 * (4 + SCAR_QUEUE_CAPACITY),
+                vk::BUFFER_STORAGE | vk::BUFFER_INDIRECT | vk::BUFFER_TRANSFER_DST,
+                Class::State,
             )
         });
         let clouds = ground
@@ -599,6 +646,7 @@ impl Terrain {
             draw,
             decal_draws,
             owner,
+            scars,
             decals_live: None,
             wire,
             clouds,
@@ -699,6 +747,10 @@ impl Terrain {
             None => pass,
         };
         let pass = shading.reads(pass, crate::visibility::KIND_TERRAIN);
+        let pass = match self.scars {
+            Some(queue) => pass.access(queue, Role::StorageBufferReadWrite(cs)),
+            None => pass,
+        };
         let pass = lights.reads(received.sampled_at(ground.sampled(pass, cs), cs), cs);
         let pass = match sun {
             Some(sun) => sun.reads(pass, cs),
@@ -829,6 +881,9 @@ impl Terrain {
         handles.push(ix.sampled(self.ground.slopes));
         // The fog of war's field and cloud bank, two more.
         handles.extend(self.ground.fog.map_or([0; 2], |fog| fog.map(|i| ix.sampled(i))));
+        // The scar queue (`terrain.frag`'s AE_BUF(16)).
+        debug_assert_eq!(handles.len(), 16);
+        handles.push(self.scars.map_or(0, |queue| ix.storage_buffer(queue)));
         up.write_pod(self.table, 0, &handles);
         let gi = &self.ground;
         let mut push = Push::default();
@@ -928,13 +983,14 @@ impl Terrain {
 
     /// The shading's pipeline this frame (the sea floor's owner while the
     /// water is drawn, the decals' relief mode) and its push block.
-    fn shading(&self) -> (PipelineId, Push) {
+    /// With decals, the second stage's too (the scars).
+    fn shading(&self) -> (PipelineId, Option<PipelineId>, Push) {
         let owner = self.owner.filter(|_| self.water);
         let (draw, decal_draws) = owner.unwrap_or((self.draw, self.decal_draws));
-        let draw = decal_draws
-            .zip(self.decals_live)
-            .map_or(draw, |(p, mode)| p[mode as usize]);
-        (draw, self.push)
+        let (draw, scars) = decal_draws.zip(self.decals_live).map_or((draw, None), |(p, mode)| {
+            (p[mode as usize][0], Some(p[mode as usize][1]))
+        });
+        (draw, scars, self.push)
     }
 
     /// The shading from the visibility buffer (`terrain.frag`'s RESOLVE):
@@ -947,7 +1003,7 @@ impl Terrain {
         shading: &crate::visibility::Shading,
         sun: Option<crate::sun_mask::SunMask>,
     ) {
-        let (pipeline, mut push) = self.shading();
+        let (pipeline, scars, mut push) = self.shading();
         if let Some(sun) = sun {
             push.image(7, r.sampled(sun.mask)).image(8, r.sampled(sun.tint));
         }
@@ -960,8 +1016,40 @@ impl Terrain {
         push.words2[2] = scene;
         push.image(12, self.clouds_image.map_or(0, |image| r.sampled(image)));
         push.image(13, glow);
+        let queue = scars.zip(self.scars);
+        if let Some((_, queue)) = queue {
+            // Empty the queue: no groups (x, 1, 1) and a count of 0, after
+            // the last frame's second stage read it.
+            r.barrier(Barrier {
+                src_stages: STAGE_COMPUTE | STAGE_INDIRECT,
+                src_access: 0,
+                dst_stages: STAGE_TRANSFER,
+                dst_access: ACCESS_TRANSFER_WRITE,
+            });
+            r.fill(queue, 0, 4, 0);
+            r.fill(queue, 4, 8, 1);
+            r.fill(queue, 12, 4, 0);
+            r.barrier(Barrier {
+                src_stages: STAGE_TRANSFER,
+                src_access: ACCESS_TRANSFER_WRITE,
+                dst_stages: STAGE_COMPUTE,
+                dst_access: ACCESS_SHADER_READ | ACCESS_SHADER_WRITE,
+            });
+        }
         r.bind(pipeline);
         r.push(&push);
         shading.dispatch(r, crate::visibility::KIND_TERRAIN);
+        if let Some((scars, queue)) = queue {
+            // The queued pixels over the first stage's colours.
+            r.barrier(Barrier {
+                src_stages: STAGE_COMPUTE,
+                src_access: ACCESS_SHADER_WRITE,
+                dst_stages: STAGE_COMPUTE | STAGE_INDIRECT,
+                dst_access: ACCESS_SHADER_READ | ACCESS_SHADER_WRITE | ACCESS_INDIRECT_READ,
+            });
+            r.bind(scars);
+            r.push(&push);
+            r.dispatch_indirect(queue, 0);
+        }
     }
 }

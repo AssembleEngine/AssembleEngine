@@ -482,8 +482,11 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
             // is as narrow and frays as far.
             two *= sqrt(two);
             two /= two.x + two.y;
-            wc[0] = two.x;
-            wc[1] = two.y;
+            // A faint second material fades out from 0.3 to 0.15, where its
+            // sample (and its detail's) is skipped: it only showed its
+            // tallest texels through the height blend.
+            wc[1] = two.y * smoothstep(0.15, 0.3, two.y);
+            wc[0] = 1.0 - wc[1];
         }
     }
 
@@ -691,51 +694,13 @@ void main() {
 #endif
     vec3 heightNormal = n;
 
-    float t = (inWorld.y - u.height.y) / max(u.height.x, 1e-3);
-    float slope = 1.0 - n.y;
-
-    vec3 grass = vec3(0.23, 0.33, 0.12);
-    vec3 dry = vec3(0.42, 0.38, 0.22);
-    vec3 rock = vec3(0.36, 0.33, 0.30);
-    vec3 darkRock = vec3(0.22, 0.20, 0.19);
-    vec3 snow = vec3(0.92, 0.94, 0.97);
-
-    vec3 albedo = mix(grass, dry, smoothstep(0.08, 0.2, t));
-    albedo = mix(albedo, mix(rock, darkRock, smoothstep(0.3, 0.8, t)), smoothstep(0.12, 0.3, slope));
-    float snowLine = 0.55 + 0.1 * sin(inWorld.x * 0.0013) * cos(inWorld.z * 0.0011);
-    albedo = mix(albedo, snow, smoothstep(snowLine, snowLine + 0.05, t) * (1.0 - smoothstep(0.35, 0.6, slope)));
-
     // Specular roughness: the tileset's per-layer value when one is bound,
     // else a matte dielectric (ground, mud, grass) for the palette path.
     // The palette path is a dielectric; decals can make patches metallic.
     float roughness = 0.85;
     float metallic = 0.0;
     float specular = 1.0;
-    if ((u.cfg.z & FLAG_MATERIALS) != 0u) {
-        // Per-cell gameplay materials (AssembleEngine addition), blended
-        // bilinearly between cell centres; slopes still turn to rock.
-        // Placeholder until material tilesets.
-        const vec3 palette[8] = vec3[](
-            vec3(0.23, 0.33, 0.12), // grass
-            vec3(0.10, 0.20, 0.07), // forest
-            vec3(0.60, 0.54, 0.38), // sand
-            vec3(0.36, 0.33, 0.30), // rock
-            vec3(0.32, 0.30, 0.22), // water (bed)
-            vec3(0.45, 0.41, 0.35), // road
-            vec3(0.30, 0.23, 0.15), // mud
-            vec3(1.0, 0.0, 1.0));
-        vec2 p = cell - 0.5;
-        ivec2 c0 = ivec2(floor(p));
-        vec2 f = p - vec2(c0);
-        ivec2 hi = ivec2(u.map.xy) - 1;
-        vec3 m00 = palette[min(texelFetch(materialTex, clamp(c0, ivec2(0), hi), 0).r, 7u)];
-        vec3 m10 = palette[min(texelFetch(materialTex, clamp(c0 + ivec2(1, 0), ivec2(0), hi), 0).r, 7u)];
-        vec3 m01 = palette[min(texelFetch(materialTex, clamp(c0 + ivec2(0, 1), ivec2(0), hi), 0).r, 7u)];
-        vec3 m11 = palette[min(texelFetch(materialTex, clamp(c0 + ivec2(1, 1), ivec2(0), hi), 0).r, 7u)];
-        albedo = mix(mix(m00, m10, f.x), mix(m01, m11, f.x), f.y);
-        albedo = mix(albedo, rock, smoothstep(0.2, 0.45, slope));
-    }
-
+    vec3 albedo;
     if ((u.cfg.z & FLAG_TILESET) != 0u) {
         Surface ts = tileset(cell, bed, inWorld, dPdx, dPdy, n);
         if ((u.cfg.z & FLAG_WEIGHTS) != 0u) {
@@ -747,6 +712,47 @@ void main() {
         n = ts.normal;
         roughness = ts.roughness;
         specular = ts.specular;
+    } else {
+        // Without a tileset: the height palette, or the gameplay materials'
+        // (the tileset replaces both, so they are not computed under it).
+        float t = (inWorld.y - u.height.y) / max(u.height.x, 1e-3);
+        float slope = 1.0 - n.y;
+
+        vec3 grass = vec3(0.23, 0.33, 0.12);
+        vec3 dry = vec3(0.42, 0.38, 0.22);
+        vec3 rock = vec3(0.36, 0.33, 0.30);
+        vec3 darkRock = vec3(0.22, 0.20, 0.19);
+        vec3 snow = vec3(0.92, 0.94, 0.97);
+
+        albedo = mix(grass, dry, smoothstep(0.08, 0.2, t));
+        albedo = mix(albedo, mix(rock, darkRock, smoothstep(0.3, 0.8, t)), smoothstep(0.12, 0.3, slope));
+        float snowLine = 0.55 + 0.1 * sin(inWorld.x * 0.0013) * cos(inWorld.z * 0.0011);
+        albedo = mix(albedo, snow, smoothstep(snowLine, snowLine + 0.05, t) * (1.0 - smoothstep(0.35, 0.6, slope)));
+
+        if ((u.cfg.z & FLAG_MATERIALS) != 0u) {
+            // Per-cell gameplay materials (AssembleEngine addition), blended
+            // bilinearly between cell centres; slopes still turn to rock.
+            // Placeholder until material tilesets.
+            const vec3 palette[8] = vec3[](
+                vec3(0.23, 0.33, 0.12), // grass
+                vec3(0.10, 0.20, 0.07), // forest
+                vec3(0.60, 0.54, 0.38), // sand
+                vec3(0.36, 0.33, 0.30), // rock
+                vec3(0.32, 0.30, 0.22), // water (bed)
+                vec3(0.45, 0.41, 0.35), // road
+                vec3(0.30, 0.23, 0.15), // mud
+                vec3(1.0, 0.0, 1.0));
+            vec2 p = cell - 0.5;
+            ivec2 c0 = ivec2(floor(p));
+            vec2 f = p - vec2(c0);
+            ivec2 hi = ivec2(u.map.xy) - 1;
+            vec3 m00 = palette[min(texelFetch(materialTex, clamp(c0, ivec2(0), hi), 0).r, 7u)];
+            vec3 m10 = palette[min(texelFetch(materialTex, clamp(c0 + ivec2(1, 0), ivec2(0), hi), 0).r, 7u)];
+            vec3 m01 = palette[min(texelFetch(materialTex, clamp(c0 + ivec2(0, 1), ivec2(0), hi), 0).r, 7u)];
+            vec3 m11 = palette[min(texelFetch(materialTex, clamp(c0 + ivec2(1, 1), ivec2(0), hi), 0).r, 7u)];
+            albedo = mix(mix(m00, m10, f.x), mix(m01, m11, f.x), f.y);
+            albedo = mix(albedo, rock, smoothstep(0.2, 0.45, slope));
+        }
     }
 
     // One map material on both sides of the water toggle. Damp the
@@ -888,11 +894,33 @@ void main() {
 
 #ifdef RESOLVE
 #undef main
+// The pixels with a scar candidate (SCAR_STAGE): the queue variant's
+// dispatch arguments (x, 1, 1), the count, then their pixel list entries.
+// SCAR_QUEUE_CAPACITY is terrain.rs's; past it a pixel keeps stage 1's
+// colour, without its scars.
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer ScarQueue { uint scarQueue[]; } ae_ScarQueue[];
+#define scarQueue ae_ScarQueue[AE_BUF(16)].scarQueue
+const uint SCAR_QUEUE_CAPACITY = 262144u;
 void main() {
-    if (!shadeBegin(VIS_KIND_TERRAIN)) {
+    if (SCAR_STAGE == 2u) {
+        uint i = gl_GlobalInvocationID.x;
+        if (i >= min(scarQueue[3], SCAR_QUEUE_CAPACITY)) {
+            return;
+        }
+        shadeAt(scarQueue[4u + i]);
+    } else if (!shadeBegin(VIS_KIND_TERRAIN)) {
         return;
     }
     resolveMain();
     shadeEnd(outColor, outGlow);
+    if (SCAR_STAGE == 1u && scarQueued) {
+        uint at = atomicAdd(scarQueue[3], 1u);
+        if (at < SCAR_QUEUE_CAPACITY) {
+            scarQueue[4u + at] = shadeEntry;
+            if (at % gl_WorkGroupSize.x == 0u) {
+                atomicAdd(scarQueue[0], 1u);
+            }
+        }
+    }
 }
 #endif

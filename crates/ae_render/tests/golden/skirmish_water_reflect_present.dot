@@ -4,8 +4,8 @@ digraph frame_graph {
   p8 [label="0: units reset reflect\nTransfer (conditional)", fillcolor="#fff3cd"];
   p12 [label="1: lights store\nTransfer (conditional)", fillcolor="#fff3cd"];
   p13 [label="2: lights list\nTransfer (conditional)", fillcolor="#fff3cd"];
-  p38 [label="3: exposure clear\nTransfer (conditional)", fillcolor="#fff3cd"];
-  p22 [label="4: visibility clear\nTransfer (conditional)", fillcolor="#fff3cd"];
+  p22 [label="3: visibility clear\nTransfer (conditional)", fillcolor="#fff3cd"];
+  p38 [label="4: exposure clear\nTransfer (conditional)", fillcolor="#fff3cd"];
   p4 [label="5: decals store\nTransfer (conditional)", fillcolor="#fff3cd"];
   p6 [label="6: units rest\nTransfer (conditional)", fillcolor="#fff3cd"];
   p7 [label="7: units reset\nTransfer (conditional)", fillcolor="#fff3cd"];

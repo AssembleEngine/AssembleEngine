@@ -3,8 +3,8 @@ digraph frame_graph {
   node [shape=box, style=filled];
   p11 [label="0: lights store\nTransfer (conditional)", fillcolor="#fff3cd"];
   p12 [label="1: lights list\nTransfer (conditional)", fillcolor="#fff3cd"];
-  p36 [label="2: exposure clear\nTransfer (conditional)", fillcolor="#fff3cd"];
-  p21 [label="3: visibility clear\nTransfer (conditional)", fillcolor="#fff3cd"];
+  p21 [label="2: visibility clear\nTransfer (conditional)", fillcolor="#fff3cd"];
+  p36 [label="3: exposure clear\nTransfer (conditional)", fillcolor="#fff3cd"];
   p4 [label="4: decals store\nTransfer (conditional)", fillcolor="#fff3cd"];
   p6 [label="5: units rest\nTransfer (conditional)", fillcolor="#fff3cd"];
   p7 [label="6: units reset\nTransfer (conditional)", fillcolor="#fff3cd"];

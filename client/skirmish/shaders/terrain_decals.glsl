@@ -17,6 +17,13 @@
 // pipeline used while there are none).
 layout(constant_id = 1) const bool DECALS = false;
 layout(constant_id = 2) const uint DECAL_RELIEF_MODE = 1u;
+// Specialization constant 3, the scars' stage in the compute shading
+// (terrain.frag's RESOLVE): 0 shades them inline; 1 leaves them out and
+// marks a pixel that meets one (scarQueued, at its first scar candidate);
+// 2 shades the pixels stage 1 queued, scars and all. Out of stage 1 the
+// scar path's registers no longer limit every terrain pixel.
+layout(constant_id = 3) const uint SCAR_STAGE = 0u;
+bool scarQueued = false;
 
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer DecalBuf { uint decalWords[]; } ae_DecalBuf[];
 #define decalWords ae_DecalBuf[AE_BUF(8)].decalWords
@@ -403,6 +410,10 @@ Decals applyDecals(vec3 albedo, float roughness, float metallic, float specular,
             continue;
         }
         if (b.z >= layers) continue;
+        if (SCAR_STAGE == 1u) {
+            scarQueued = true;
+            break;
+        }
         vec4 f = decalFloats(at + 8u);   // start, 1 / fade-in, end, 1 / fade-out
         vec4 mat = decalMaterials[uint(b.z)];
         vec4 g = decalFloats(at + 12u);  // glow, height range, 1 / glow life, blend
