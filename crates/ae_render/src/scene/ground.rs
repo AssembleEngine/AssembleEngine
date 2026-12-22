@@ -1,6 +1,6 @@
 //! The ground as engine inputs: what the engine computes from the map on
 //! the CPU (heights, materials) and the tileset it generated, as images a
-//! scene module samples. Terrain edits land here (with the GPU idle), and
+//! scene module samples. Terrain edits land here before the frame's passes, and
 //! the module hears of them through
 //! [`ae_render_abi::module::FRAME_GROUND_CHANGED`], with the corners they
 //! changed and the map's height range in its frame block
@@ -395,15 +395,14 @@ impl Ground {
         Ok(())
     }
 
-    /// Apply the edits handed over since the last frame; whether any was.
-    /// Waits for the GPU to go idle first.
-    pub fn apply_edits(&mut self, gpu: &GpuDevice) -> Result<bool> {
+    /// Prepare all pending edits for the next frame, in tick order.
+    pub(super) fn stage_edits(&mut self, gpu: &GpuDevice, uploads: &mut upload::ImageUpdates) -> Result<bool> {
+        uploads.clear();
         let pending = std::mem::take(&mut self.edits.lock().unwrap_or_else(|p| p.into_inner()).pending);
         if pending.is_empty() {
             return Ok(false);
         }
         let started = std::time::Instant::now();
-        unsafe { gpu.device.device_wait_idle() }.context("wait for the device before a terrain edit")?;
         let images = self.images.as_ref().context("ground images not created")?;
         for update in &pending {
             let materials: &[upload::Region] = if self.source.has_materials() {
@@ -411,11 +410,8 @@ impl Ground {
             } else {
                 &[]
             };
-            upload::update_images(
-                gpu,
-                &[(&images.heights, &update.heights), (&images.materials, materials)],
-            )
-            .context("terrain edit upload")?;
+            uploads.push(&images.heights, &update.heights);
+            uploads.push(&images.materials, materials);
             if let Some(water) = &mut self.water {
                 for r in &update.heights {
                     self.water_changed |= water.update(r);
@@ -429,6 +425,7 @@ impl Ground {
             );
             self.range = update.range;
         }
+        uploads.stage(gpu)?;
         self.revision += pending.len() as u32;
         let mut edits = self.edits.lock().unwrap_or_else(|p| p.into_inner());
         edits.applied += pending.len() as u32;

@@ -32,7 +32,8 @@
 //!   once. A held radar record whose effect comes into sight is replaced
 //!   by the full record, unacknowledged; any other record the client
 //!   acknowledged (stamped here as the client would) keeps its `ack` on
-//!   later streams. The spectator's buffer holds every effect, in full.
+//!   later streams. An effect a script holds (`FX_HELD`) is there in full
+//!   while the allyteam sees it, and else not at all. The spectator's buffer holds every effect, in full.
 
 use ae_sdk::shots::Shot;
 use ae_sdk::vision::{IN_LOS, IN_RADAR, IN_SONAR, PREV_LOS, PREV_RADAR, PREV_SONAR};
@@ -67,6 +68,9 @@ const FX_ATTACHED: u32 = 2;
 const FX_RADAR: u32 = 4;
 const FX_LINE: u32 = 8;
 const FX_MISSED: u32 = 16;
+const FX_HELD: u32 = 32;
+const FX_JOINT: u32 = 64;
+const FX_BONE_SHIFT: u32 = 16;
 const SPECTATOR: u32 = u32::MAX;
 
 /// Skirmish's `FxRecord` (104 bytes) as this test reads it.
@@ -97,13 +101,16 @@ fn rec(b: &[u8]) -> Rec {
 
 /// A record as radar shows it (`FxRecord::radar`): `dir` (48..60),
 /// `from` (64..72), `to` (72..80) and `local` (92..104) zeroed,
-/// `FX_ATTACHED`, `FX_LINE` and `FX_MISSED` cleared, `FX_RADAR` set.
+/// `FX_ATTACHED`, `FX_LINE`, `FX_MISSED`, `FX_JOINT` and its bone cleared,
+/// `FX_RADAR` set.
 fn radar(r: &Rec) -> [u8; 104] {
     let mut b = r.bytes;
     for range in [48..60, 64..80, 92..104] {
         b[range].fill(0);
     }
-    b[88..92].copy_from_slice(&((r.flags & !(FX_ATTACHED | FX_LINE | FX_MISSED)) | FX_RADAR).to_le_bytes());
+    b[88..92].copy_from_slice(
+        &((r.flags & !(FX_ATTACHED | FX_LINE | FX_MISSED | FX_JOINT) & 0xffff) | FX_RADAR).to_le_bytes(),
+    );
     b
 }
 
@@ -309,6 +316,9 @@ fn the_copied_constants_are_the_games() -> Result<()> {
         (&components, format!("pub const FX_LINE: u32 = {FX_LINE};")),
         (&components, format!("pub const FX_MISSED: u32 = {FX_MISSED};")),
         (&components, format!("pub const FX_RADAR: u32 = {FX_RADAR};")),
+        (&components, format!("pub const FX_HELD: u32 = {FX_HELD};")),
+        (&components, format!("pub const FX_JOINT: u32 = {FX_JOINT};")),
+        (&components, format!("pub const FX_BONE_SHIFT: u32 = {FX_BONE_SHIFT};")),
     ] {
         ensure!(
             source.lines().any(|l| l.trim() == line),
@@ -771,6 +781,7 @@ fn streaming_through_removals_and_recycled_indices() -> Result<()> {
     ensure!(bones > 0, "no custom bone reached R");
     ensure!(!fx_check.lasting.is_empty(), "no death's explosion reached the channel");
     ensure!(fx_check.transient > 0, "no effect of no lifetime reached the channel");
+    ensure!(!fx_check.scripts_hold.is_empty(), "no effect a script held");
     println!(
         "{} removed, {} on recycled indices, {bones} custom bone rows over {TICKS} ticks; {fx_check}",
         removed.len(),
@@ -779,12 +790,18 @@ fn streaming_through_removals_and_recycled_indices() -> Result<()> {
     Ok(())
 }
 
-/// Radar records from a fight of 200 units a side ([`radar_fight`]): an
+/// Radar records from a fight of 250 units a side ([`radar_fight`]): an
 /// explosion lasts 20 s, so the allyteams' sight changes while some are
 /// held and their radar records are replaced by full ones.
 #[test]
 fn effects_on_radar_only_reach_the_buffer_as_radar_records() -> Result<()> {
-    let fx_check = radar_fight(200, "20.0", "150.0")?;
+    let fx_check = radar_fight(250, "20.0", "150.0")?;
+    println!(
+        "{} radar records sent, {} lasting, {} came into sight",
+        fx_check.radar_sent,
+        fx_check.radar_lasting.len(),
+        fx_check.upgrades
+    );
     ensure!(fx_check.transient > 0, "no effect of no lifetime in sight");
     ensure!(fx_check.radar_sent > 0, "no radar record of no lifetime the fight made");
     ensure!(
@@ -827,7 +844,7 @@ fn lasting_radar_records_stop_at_the_held_cap() -> Result<()> {
 /// had in neither. The buffers are checked each tick as in the fight
 /// above ([`FxCheck`]), with the spectator's.
 fn radar_fight(side: u64, life: &str, los: &str) -> Result<FxCheck> {
-    const TICKS: u64 = 3000;
+    const TICKS: u64 = 4000;
     let param: u64 = 500 << 24 | side << 40;
     let content = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/skirmish/content");
     let units = std::fs::read_to_string(content.join("defs/units.json"))?;
@@ -842,13 +859,15 @@ fn radar_fight(side: u64, life: &str, los: &str) -> Result<FxCheck> {
     let units = units
         .replace(unit, &format!("\"los\": {los},\n          \"radar\": 250.0"))
         .replace(factory, "\"los\": 100.0,\n          \"radar\": 300.0");
-    // The explosion lasts `life` s, so units that come up later see some.
-    let effects = std::fs::read_to_string(content.join("data/effects.json"))?;
-    ensure!(
-        effects.matches("\"life\": 1.5,").count() == 1,
-        "effects.json's explosion moved"
-    );
-    let effects = effects.replace("\"life\": 1.5,", &format!("\"life\": {life},"));
+    // The explosions (a unit's death's and the factory's) last `life` s, so
+    // units that come up later see some.
+    let mut effects = std::fs::read_to_string(content.join("data/effects.json"))?;
+    for name in ["explosion", "unit_blast"] {
+        let at = format!("\"name\": \"{name}\",\n      \"life\": ");
+        let old = format!("{at}1.5,");
+        ensure!(effects.matches(&old).count() == 1, "effects.json's {name} moved");
+        effects = effects.replace(&old, &format!("{at}{life},"));
+    }
     let overlay = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("skirmish_stream_radar_{side}"));
     std::fs::create_dir_all(overlay.join("defs"))?;
     std::fs::create_dir_all(overlay.join("data"))?;
@@ -918,6 +937,8 @@ struct FxCheck {
     /// Effects of no lifetime in full, lasting effects' ids.
     transient: usize,
     lasting: BTreeSet<u64>,
+    /// Those a script held (their ids).
+    scripts_hold: BTreeSet<u64>,
     /// Shots' lines seen from their far end alone.
     lines: usize,
     /// Radar records of no lifetime, lasting ones (ids), lasting ones
@@ -966,6 +987,11 @@ impl std::fmt::Display for FxCheck {
             self.upgrades
         )
     }
+}
+
+/// Whether a script holds the effect of this `Fx` row.
+fn is_held(bytes: &[u8]) -> bool {
+    u32::from_le_bytes(bytes[64..68].try_into().unwrap()) & FX_HELD != 0
 }
 
 /// A lasting effect's place (x, nav y) from its `Fx` row.
@@ -1085,8 +1111,12 @@ impl FxCheck {
         ensure!(ids.len() == held.len(), "tick {t} observer {o}: a lasting effect twice");
         let mut held_radar = BTreeSet::new();
         for r in &held {
+            let flags = match effects.get(&r.id) {
+                Some(e) if is_held(e) => FX_HELD | FX_ATTACHED | FX_JOINT | u32::MAX << FX_BONE_SHIFT,
+                _ => FX_RADAR,
+            };
             ensure!(
-                effects.contains_key(&r.id) && r.expires >= t && r.start < t && r.flags & !FX_RADAR == 0,
+                effects.contains_key(&r.id) && r.expires >= t && r.start < t && r.flags & !flags == 0,
                 "tick {t} observer {o}: {r:?} is no live lasting effect"
             );
             let (x, y) = effect_xy(&effects[&r.id]);
@@ -1118,6 +1148,17 @@ impl FxCheck {
         );
         for (e, bytes) in effects {
             let (x, y) = effect_xy(bytes);
+            if is_held(bytes) {
+                ensure!(
+                    ids.contains(e) == sees(x, y).0,
+                    "tick {t} observer {o}: held effect {e:#x} in the buffer and not in sight, or the reverse"
+                );
+                self.scripts_hold.insert(*e);
+                if !ids.contains(e) {
+                    self.acked[o].remove(e);
+                }
+                continue;
+            }
             match sees(x, y) {
                 (true, _) => ensure!(
                     ids.contains(e) && !held_radar.contains(e),

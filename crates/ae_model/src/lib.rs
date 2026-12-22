@@ -291,6 +291,11 @@ pub struct Material {
     pub metallic_roughness_texture: Option<TextureRef>,
     pub normal_texture: Option<TextureRef>,
     pub normal_scale: f32,
+    /// The normal map holds normals of the model's space at rest, not of
+    /// the tangents': the shading is the same on every level of detail,
+    /// whatever its vertices (`ae_gltf::scan`; a model that stands still).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub object_normals: bool,
     pub occlusion_texture: Option<TextureRef>,
     pub occlusion_strength: f32,
     /// Linear RGB, `KHR_materials_emissive_strength` multiplied in.
@@ -298,6 +303,15 @@ pub struct Material {
     pub emissive_texture: Option<TextureRef>,
     pub alpha: AlphaMode,
     pub double_sided: bool,
+    /// How much of the sunlight on the far side shines through, 0 to 1
+    /// (`KHR_materials_diffuse_transmission`): above 0 the material is
+    /// leaves, whose normals are the plant's and hold from both sides.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub transmission: f32,
+}
+
+fn is_zero(x: &f32) -> bool {
+    *x == 0.0
 }
 
 impl Default for Material {
@@ -311,12 +325,14 @@ impl Default for Material {
             metallic_roughness_texture: None,
             normal_texture: None,
             normal_scale: 1.0,
+            object_normals: false,
             occlusion_texture: None,
             occlusion_strength: 1.0,
             emissive: [0.0; 3],
             emissive_texture: None,
             alpha: AlphaMode::Opaque,
             double_sided: false,
+            transmission: 0.0,
         }
     }
 }
@@ -433,8 +449,10 @@ pub struct Model {
     pub materials: Vec<Material>,
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
-    /// KTX2 files, one per [`Model::textures`] entry.
+    /// One per [`Model::textures`] entry. Of one that is kept in another model's
+    /// file, where: `file#index` ([`Model::borrow_textures`]).
     pub texture_names: Vec<String>,
+    /// KTX2 files; an empty one is in another model's file.
     pub textures: Vec<Vec<u8>>,
     /// Tracks' `keys` are ranges of `keys`, in keys (not bytes), while in
     /// memory.
@@ -518,6 +536,41 @@ impl Model {
         &self.indices[r.first_index as usize..(r.first_index + r.index_count) as usize]
     }
 
+    /// Leaves out the levels finer than `level`, which is the full one from
+    /// now on. The coarser ones' errors stay as they were measured.
+    pub fn start_at(&mut self, level: usize) {
+        if level == 0 {
+            return;
+        }
+        let ranges: Vec<Vec<Primitive>> = (level..self.levels())
+            .map(|l| (0..self.primitives.len()).map(|p| self.level_primitive(l, p)).collect())
+            .collect();
+        let (old_vertices, old_indices) = (std::mem::take(&mut self.vertices), std::mem::take(&mut self.indices));
+        let mut moved = ranges.into_iter().map(|level| {
+            let one = |mut p: Primitive| {
+                let (v, i) = (p.first_vertex as usize, p.first_index as usize);
+                (p.first_vertex, p.first_index) = (self.vertices.len() as u32, self.indices.len() as u32);
+                self.vertices
+                    .extend_from_slice(&old_vertices[v..v + p.vertex_count as usize]);
+                self.indices
+                    .extend_from_slice(&old_indices[i..i + p.index_count as usize]);
+                p
+            };
+            level.into_iter().map(one).collect::<Vec<_>>()
+        });
+        self.primitives = moved.next().expect("a level of the model");
+        self.lods.drain(..level);
+        for (lod, primitives) in self.lods.iter_mut().zip(moved) {
+            let range = |p: Primitive| LodPrimitive {
+                first_vertex: p.first_vertex,
+                vertex_count: p.vertex_count,
+                first_index: p.first_index,
+                index_count: p.index_count,
+            };
+            lod.primitives = primitives.into_iter().map(range).collect();
+        }
+    }
+
     /// The vertices as bytes (for upload).
     pub fn vertex_bytes(&self) -> &[u8] {
         // SAFETY: Vertex is repr(C), 80 bytes, no padding, plain numbers.
@@ -577,6 +630,46 @@ impl Model {
             });
         }
         (self.vertices, self.indices, self.primitives) = (vertices, indices, primitives);
+    }
+
+    /// Leaves to the model `of`, which is in `file` of the content, the
+    /// textures that it has too: a wreck's are its living model's. How many.
+    pub fn borrow_textures(&mut self, of: &Model, file: &str) -> usize {
+        let mut borrowed = 0;
+        for (texture, name) in self.textures.iter_mut().zip(&mut self.texture_names) {
+            let same = of.textures.iter().position(|t| t == texture);
+            if let Some(k) = same.filter(|_| !texture.is_empty()) {
+                // What it borrowed itself stays where that is.
+                *name = format!("{file}#{k}");
+                texture.clear();
+                borrowed += 1;
+            }
+        }
+        borrowed
+    }
+
+    /// Fetches the textures that are in other models' files
+    /// ([`Model::borrow_textures`]); `read` reads one of the content's.
+    pub fn fetch_textures(&mut self, mut read: impl FnMut(&str) -> Result<Vec<u8>>) -> Result<()> {
+        let mut last: Option<(String, Model)> = None;
+        for (texture, name) in self.textures.iter_mut().zip(&self.texture_names) {
+            if !texture.is_empty() {
+                continue;
+            }
+            let (file, index) = name
+                .rsplit_once('#')
+                .with_context(|| format!("texture {name} is empty"))?;
+            if last.as_ref().is_none_or(|l| l.0 != file) {
+                let model = Model::from_bytes(&read(file)?).with_context(|| file.to_string())?;
+                last = Some((file.to_string(), model));
+            }
+            let from = &last.as_ref().expect("read above").1.textures;
+            let found = index.parse::<usize>().ok().and_then(|k| from.get(k));
+            *texture = (found.filter(|t| !t.is_empty()))
+                .with_context(|| format!("no texture {name}"))?
+                .clone();
+        }
+        Ok(())
     }
 
     /// Checks the references between the parts.

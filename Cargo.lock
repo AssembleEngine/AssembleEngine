@@ -267,6 +267,7 @@ dependencies = [
  "image",
  "libm",
  "meshopt",
+ "rayon",
  "serde_json",
  "zstd 0.13.5",
 ]
@@ -276,6 +277,7 @@ name = "ae_ground"
 version = "0.1.0"
 dependencies = [
  "ae_math",
+ "postcard",
  "serde",
  "xxhash-rust",
 ]
@@ -413,6 +415,7 @@ dependencies = [
  "ae_catalog",
  "ae_gltf",
  "ae_ground",
+ "ae_map",
  "ae_math",
  "ae_model",
  "ae_nav",

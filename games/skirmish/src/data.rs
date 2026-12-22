@@ -262,15 +262,15 @@ impl WeaponDef {
     }
 
     /// What of its `collide` stops it on the way to its target as it is
-    /// fired: not the surface it dives through, nor the ground it climbs
-    /// over.
+    /// fired: not the surface it dives through, nor the ground and the rocks
+    /// (`NEUTRAL`) it climbs over.
     pub fn line(&self) -> u32 {
         let mut mask = collide::ALL & !collide::PROJECTILE;
         if self.dives() {
             mask &= !collide::WATER;
         }
         if self.flight.is_some_and(|f| f.climbs) {
-            mask &= !(collide::GROUND | collide::WATER);
+            mask &= !(collide::GROUND | collide::WATER | collide::NEUTRAL);
         }
         mask
     }
@@ -321,6 +321,8 @@ pub struct CraterDef {
 pub struct EffectDef {
     /// Ticks it lasts (its `life` seconds, rounded; 0: none).
     pub life: u64,
+    /// It is on for as long as a script holds it (`effect::hold`).
+    pub held: bool,
 }
 
 pub struct Tables {
@@ -538,6 +540,8 @@ struct EffectSpec {
     name: String,
     #[serde(default)]
     life: f32,
+    #[serde(default)]
+    held: bool,
 }
 
 /// Seconds as ticks at the runtime's rate (`ae_sdk::tick_hz`), rounded to
@@ -767,7 +771,10 @@ fn parse(weapons: &[u8], effects: &[u8]) -> Result<Tables, String> {
         effects: effects
             .effects
             .iter()
-            .map(|e| EffectDef { life: ticks(e.life) })
+            .map(|e| EffectDef {
+                life: ticks(e.life),
+                held: e.held,
+            })
             .collect(),
         effect_names,
     })

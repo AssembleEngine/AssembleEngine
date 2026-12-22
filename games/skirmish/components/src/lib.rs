@@ -61,12 +61,56 @@ pub struct Armor {
     pub value: u32,
 }
 
-/// The weapon a unit's death fires (its `explosion.effect.ground` where it dies): the
-/// `name_id` of its name in `content/data/weapons.json`.
+/// How a unit or a building dies (content data).
 #[repr(C)]
 #[derive(Clone, Copy, Component)]
 pub struct Death {
+    /// The weapon its death fires (its `explosion.effect.ground` where it
+    /// dies): the `name_id` of its name in `content/data/weapons.json`.
     pub weapon: u64,
+    /// The `name_id` of its death script (`deaths` in the game).
+    pub script: u64,
+}
+
+/// What killed a unit or a building, for its death script (added with
+/// `Dying`), or felled a prop.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+pub struct Blow {
+    /// The hardest hit of the tick it died in (the first of equals): its
+    /// weapon (a `name_id`) and who fired it, who may be gone.
+    pub weapon: u64,
+    pub by: Entity,
+    /// What that tick's hits did to it, less its armour, and how much of that
+    /// was more than it had left.
+    pub damage: u32,
+    pub overkill: u32,
+    /// Its full health.
+    pub max: u32,
+    /// How the hardest hit did it: [`BLOW_SHOT`], [`BLOW_BLAST`],
+    /// [`BLOW_BEAM`] or [`BLOW_CRUSHED`].
+    pub how: u32,
+    /// The way that hit pushed it (nav x, y; a unit vector, or 0, 0 when it
+    /// went off at its middle).
+    pub dx: f32,
+    pub dy: f32,
+}
+
+/// [`Blow::how`]: a shot that hurts only what it hits.
+pub const BLOW_SHOT: u32 = 0;
+/// [`Blow::how`]: an explosion with a radius, whether it hit directly or not.
+pub const BLOW_BLAST: u32 = 1;
+/// [`Blow::how`]: a beam.
+pub const BLOW_BEAM: u32 = 2;
+/// [`Blow::how`]: a unit went through it (no weapon, no damage).
+pub const BLOW_CRUSHED: u32 = 3;
+
+impl Blow {
+    /// How much worse than needed it was: the overkill as a share of the full
+    /// health.
+    pub fn severity(&self) -> f32 {
+        self.overkill as f32 / self.max.max(1) as f32
+    }
 }
 
 /// The channel the effects go to the client on (`ae_sdk::channel`).
@@ -90,6 +134,15 @@ pub const FX_LINE: u32 = 8;
 /// With [`FX_LINE`]: the shot met nothing, so its far end is only a point in
 /// the air, and seeing that shows no line.
 pub const FX_MISSED: u32 = 16;
+/// A script holds it ([`FxSlots`]): it runs until its record leaves the
+/// channel, not for a time of its own.
+pub const FX_HELD: u32 = 32;
+/// With [`FX_ATTACHED`]: a fire on a joint of its unit. The flags' bits from
+/// [`FX_BONE_SHIFT`] up are the bone and `dir` is where from it, metres in the
+/// unit's axes as the bone is at rest: the client keeps it on the joint as the
+/// unit moves.
+pub const FX_JOINT: u32 = 64;
+pub const FX_BONE_SHIFT: u32 = 16;
 
 /// An effect as the sim and the client module pass it on the
 /// [`FX_CHANNEL`]: sent in the tick for an effect of no lifetime, or made
@@ -142,7 +195,7 @@ impl FxRecord {
             from: 0,
             to: 0,
             local: [0.0; 3],
-            flags: (self.flags & !(FX_ATTACHED | FX_LINE | FX_MISSED)) | FX_RADAR,
+            flags: (self.flags & !(FX_ATTACHED | FX_LINE | FX_MISSED | FX_JOINT) & ((1 << FX_BONE_SHIFT) - 1)) | FX_RADAR,
             ..*self
         }
     }
@@ -270,9 +323,26 @@ pub struct Fx {
     pub to: Entity,
     pub effect: u32,
     pub seed: u32,
-    /// [`FX_ATTACHED`] (or 0), and its `local`, as [`FxRecord`]'s.
+    /// [`FX_ATTACHED`] and [`FX_HELD`] (or 0), and its `local`, as
+    /// [`FxRecord`]'s.
     pub flags: u32,
     pub local: [f32; 3],
+    /// With [`FX_HELD`]: which of `from`'s [`FxSlots`] holds it, and that
+    /// slot's count then.
+    pub slot: u32,
+    pub count: u32,
+}
+
+/// The most effects one script holds at once.
+pub const FX_SLOTS: usize = 4;
+
+/// The effects an entity's script holds: a slot's count is odd while it holds
+/// one, and goes up as it starts and as it stops. Its [`Fx`] ends once its
+/// slot's count is another, or this is gone.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
+pub struct FxSlots {
+    pub counts: [u16; FX_SLOTS],
 }
 
 /// A beam that is on: whose, and what it does where it meets something, as
@@ -343,6 +413,99 @@ pub struct ShotLook {
 pub struct BeamLine {
     pub from: [f32; 3],
     pub to: [f32; 3],
+}
+
+/// A prop of the map: a rock, a tree, a fallen trunk. Every player has the
+/// map, so a client draws it from there (`props.json`) and is told only of its
+/// end ([`Felled`]).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[component(view = "los")]
+pub struct Prop {
+    /// Its place in the map's `props.json`.
+    pub index: u32,
+    /// Its kind, an index into the game's `data/props.json` (by name).
+    pub kind: u32,
+    /// The world heights of its foot and its top.
+    pub foot: f32,
+    pub top: f32,
+}
+
+/// How a [`Prop`] stands on the ground, of the map and as the ground is now: it
+/// sinks with it, and leans along it (`props::settle`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+pub struct Stand {
+    /// The map's: where it is drawn, its turn in degrees, its radius, how deep
+    /// it is sunk, and how far it leans to the ground's normal (0 to 1).
+    pub x: f32,
+    pub y: f32,
+    pub turn: f32,
+    pub radius: f32,
+    pub sink: f32,
+    pub lean: f32,
+    /// The level part of its up.
+    pub nx: f32,
+    pub nz: f32,
+}
+
+/// A [`Prop`] that was destroyed, or broken: when, and the way it was pushed (a unit
+/// vector along nav x and y).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[component(view = "los")]
+pub struct Felled {
+    pub tick: u64,
+    pub dx: f32,
+    pub dy: f32,
+    /// How far gone it is: [`BROKEN`] or [`RUBBLE`].
+    pub degree: u32,
+    pub reserved: u32,
+}
+
+/// [`Felled::degree`]: a large rock in chunks that still stand, in units' way and
+/// in the shots'.
+pub const BROKEN: u32 = 1;
+/// [`Felled::degree`]: nothing left to go around.
+pub const RUBBLE: u32 = 2;
+
+/// What a unit or a building leaves where it dies (content data; a def without one
+/// leaves nothing): its [`Wreck`], in its place once its death has played. What
+/// the wreck is like is in `data/wrecks.json`.
+#[repr(C)]
+#[derive(Clone, Copy, Component)]
+pub struct Remains {
+    /// The `name_id` of the wreck, whose model is `models/wrecks/<name>`.
+    pub wreck: u64,
+    /// The weapon whose explosion covers the change from the one to the other,
+    /// as [`Death::weapon`] (0: none).
+    pub blast: u64,
+}
+
+/// A wreck: an entity of its own, with a `Position`, a `Ground`, a `Health` and
+/// a script, which says what becomes of it, an `Obstacle` if it is in units'
+/// way and a `Cover` if it stops shots. It lies as the unit did that left it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[component(view = "los")]
+pub struct Wreck {
+    /// [`Remains::wreck`].
+    pub model: u64,
+    /// The ticks it came at and is gone at (`u64::MAX`: it is not going yet).
+    pub tick: u64,
+    pub ends: u64,
+    /// The ticks before its end it takes to go into the ground.
+    pub sinks: u64,
+    /// The tick it flies apart at, if its model can (`u64::MAX`: it holds its
+    /// body's pose, 0: it lies broken).
+    pub breaks: u64,
+    /// The unit's body radius, which its model's footprint is drawn as wide as.
+    pub radius: f32,
+    /// Its turn about up, the sine and cosine of half the angle.
+    pub sin: f32,
+    pub cos: f32,
+    /// How far it leans from upright (0) to the ground's normal (1).
+    pub lean: f32,
 }
 
 /// A factory with its own economy. Only its owner sees it: what it builds

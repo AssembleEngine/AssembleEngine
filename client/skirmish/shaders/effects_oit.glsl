@@ -10,7 +10,7 @@
 // fragment under it is blended behind all, one of twice as much is captured,
 // and between them it is some of each, so that there is no edge.
 //
-// The header: nodes asked for, those refused, the cut, a flag a tile, a head a
+// The header: nodes asked for, those refused, the cut, a count per tile, a head a
 // pixel. A node is four words: the next one and the alpha above it (8 bits), the view
 // depth, the colour and the glow (shared exponents).
 #if defined(EFFECT_OIT) || defined(SPLIT)
@@ -81,7 +81,7 @@ void submitEffect(float z, inout vec4 color, inout vec3 glow) {
         return;
     }
     uint node = effectNode(slot + 1u, size);
-    atomicOr(fxWords[effectTile(px, size)], 1u);
+    atomicAdd(fxWords[effectTile(px, size)], 1u);
     uint next = atomicExchange(fxWords[effectHead(px, size)], slot + 1u);
     uint alpha = uint(clamp(color.a * part, 0.0, 1.0) * 255.0 + 0.5);
     fxRecord(node) = uvec4(next | alpha << 24, floatBitsToUint(z), packLight(color.rgb * part), packLight(glow * part));

@@ -28,6 +28,8 @@ struct Puff {
     vec4 color;
     // Its light is a bloom source (the glow targets), whatever its alpha.
     bool emissive;
+    // LOOK_*.
+    float look;
 };
 
 Puff puffOf(uint slot) {
@@ -49,6 +51,19 @@ Puff puffOf(uint slot) {
     float fog = u.fog.w > 0.0 ? 1.0 - exp(-pow(dist * u.fog.w, 1.5)) : 0.0;
     float emis = mix(emission.x, emission.y, t);
     f.emissive = physics.z > 0.5;
+    f.look = f.emissive ? LOOK_EMISSIVE : LOOK_PUFF;
+    if (emission.w > 0.5) {
+        // Not two of a size.
+        f.radius *= 0.4 + 0.6 * float(p.info.y & 0xffu) / 255.0;
+        if (emission.w > 1.5) {
+            f.look = LOOK_SPLASH - 2.0 * float((p.info.y >> 8) & 15u) - 0.98 * t;
+        } else {
+            // Along its way on the screen, the longer the faster.
+            vec2 way = vec2(dot(p.velLife.xyz, u.camRight.xyz), dot(p.velLife.xyz, u.camUp.xyz));
+            f.angle = atan(way.y, way.x + 1e-6);
+            f.look = LOOK_STREAK - clamp(length(way) / 5.0, 0.0, 1.0);
+        }
+    }
     if (f.emissive) {
         // Emissive: colour is the tint, emission its luminance (cd/m²);
         // it hides `cover` of its opacity's worth of what is behind it.
@@ -65,7 +80,11 @@ Puff puffOf(uint slot) {
         vec3 light = (sunE + skyE) / AE_PI;
         if (p.info.w != 0u) {
             // Packed as illuminance times exposure: back to lux.
-            light += unpackParticleLight(p.info.w) / max(u.photometry.x, 1e-9) / AE_PI;
+            vec3 near = unpackParticleLight(p.info.w) / max(u.photometry.x, 1e-9) / AE_PI;
+            // What is wet and dark stays so by a blast: it is no volume that
+            // takes light from all round.
+            float most = max(near.r, max(near.g, near.b));
+            light += emission.w > 0.5 ? near * min(1.0, 0.5 * max(light.r, light.g) / max(most, 1e-6)) : near;
         }
         vec3 lit = mix(color.rgb * light, u.fog.rgb, fog);
         f.color = vec4(lit * color.a, color.a);

@@ -1,0 +1,102 @@
+#version 460
+// Where each fire (src/fx.rs `Fire`) is this frame: on its joint as the unit
+// is posed, after the pose. The palette takes the bone's place at rest to where
+// it is now, and the offset from it turns with the bone. The gas over it is left
+// behind by its way: two places that follow the foot, the second the first, are
+// kept from frame to frame.
+// Push: words.x the fires asked for, words.y how many, words.z where they go,
+// words.w what is kept.
+#define POSE
+#include "units_common.glsl"
+#include "units_models.glsl"
+#include "units_place.glsl"
+#include "fires.glsl"
+
+layout(local_size_x = 64) in;
+
+struct Asked {
+    uint row, bone, seed, slot;
+    vec4 offset;  // from the bone, metres, in the unit's axes at rest; w: how high it burns, metres
+    vec4 near;    // where it is if the model lacks the bone: x, height over the ground, z;
+                  // w: seconds since the last frame, below 0: it was not there
+};
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer AskedFires { Asked asked[]; } ae_AskedFires[];
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) writeonly buffer PlacedFires { PlacedFire fires[]; } ae_PlacedFires[];
+struct Gas { vec4 middle, tip; };
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer KeptGas { Gas gas[]; } ae_KeptGas[];
+
+// Seconds each of the two is behind what it follows.
+const float BEHIND = 0.09;
+
+// Bone `b`'s axes at rest, in the model's.
+mat3 restTurn(ModelClass mc, uint b) {
+    mat3 all = mat3(1.0);
+    for (int i = 0; i < 64; ++i) {
+        uint at = mc.pose.x + 4u * b;
+        all = transpose(mat3(animTable[at].xyz, animTable[at + 1u].xyz, animTable[at + 2u].xyz)) * all;
+        uint up = floatBitsToUint(animTable[at + 3u].x);
+        if (up >= b) {
+            break;
+        }
+        b = up;
+    }
+    return all;
+}
+
+void main() {
+    uint k = gl_GlobalInvocationID.x;
+    if (k >= ae.words.y) {
+        return;
+    }
+    Asked a = ae_AskedFires[ae.words.x].asked[k];
+    Unit unit = loadUnit(a.row);
+    ModelClass mc = modelClasses[unit.cls];
+    vec3 foot = vec3(a.near.x, unit.pos.y + a.near.y, a.near.z);
+    vec3 off = normalize(a.offset.xyz + vec3(0.0, 1e-3, 0.0));
+    vec3 out_ = orient(unit, off);
+    vec3 beside = normalize(cross(off, abs(off.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+    vec3 along = orient(unit, beside);
+    for (uint j = 0u; j < mc.cmd.w; ++j) {
+        uint joint = mc.pose.z + 4u * j;
+        if (floatBitsToUint(animTable[joint + 3u].x) != a.bone) {
+            continue;
+        }
+        // The bone at rest: what its inverse bind takes to the origin.
+        mat3 turn = transpose(mat3(animTable[joint].xyz, animTable[joint + 1u].xyz, animTable[joint + 2u].xyz));
+        vec3 shift = vec3(animTable[joint].w, animTable[joint + 1u].w, animTable[joint + 2u].w);
+        vec3 rest = -(inverse(turn) * shift);
+        float fit = mc.fit.x;
+        mat3x4 m = palette[poseOffset(a.row) + j];
+        // How the pose has turned the bone from its rest, both in the model's
+        // axes: the joint's own may be others (a rig in centimetres, z up).
+        mat3 posed = transpose(mat3(m[0].xyz, m[1].xyz, m[2].xyz)) * inverse(turn);
+        mat3 turned = posed * inverse(restTurn(mc, a.bone));
+        vec3 at = vec4(rest, 1.0) * m + turned * a.offset.xyz / (fit * attrf(ATTR_RADIUS, a.row));
+        foot = place(unit, at * fit);
+        out_ = normalize(orient(unit, turned * off));
+        along = normalize(orient(unit, turned * beside));
+        break;
+    }
+    Gas gas = ae_KeptGas[ae.words.w].gas[a.slot];
+    float dt = a.near.w, tall = a.offset.w;
+    if (dt < 0.0) {
+        gas = Gas(vec4(foot, 0.0), vec4(foot, 0.0));
+    } else {
+        float follows = 1.0 - exp(-dt / BEHIND);
+        gas.middle.xyz += (foot - gas.middle.xyz) * follows;
+        gas.tip.xyz += (gas.middle.xyz - gas.tip.xyz) * follows;
+        // No longer than it can burn.
+        vec3 m = gas.middle.xyz - foot, t = gas.tip.xyz - foot;
+        gas.middle.xyz = foot + m * min(1.0, 0.7 * tall / max(length(m), 1e-4));
+        gas.tip.xyz = foot + t * min(1.0, 1.3 * tall / max(length(t), 1e-4));
+    }
+    ae_KeptGas[ae.words.w].gas[a.slot] = gas;
+    // It leaves off the armour, and rises.
+    vec3 middle = gas.middle.xyz - foot + tall * (vec3(0.0, 0.42, 0.0) + 0.16 * out_);
+    vec3 tip = gas.tip.xyz - foot + tall * (vec3(0.0, 1.0, 0.0) + 0.12 * out_);
+    float far = max(length(tip), 1e-3);
+    vec3 up = tip / far;
+    vec3 bend = middle - up * dot(middle, up);
+    ae_PlacedFires[ae.words.z].fires[k] =
+        PlacedFire(vec4(foot, far), vec4(up, 0.0), vec4(bend, unit.size), vec4(out_, 0.0), vec4(along, 0.0));
+}

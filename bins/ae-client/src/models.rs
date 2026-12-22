@@ -97,7 +97,16 @@ pub fn load(path: &Path) -> Result<Model> {
         _ => bail!("{}: expected a .aemodel, .glb or .gltf file", path.display()),
     };
     let bytes = std::fs::read(&file).with_context(|| format!("read {}", file.display()))?;
-    Model::from_bytes(&bytes).with_context(|| format!("{}", file.display()))
+    let mut model = Model::from_bytes(&bytes).with_context(|| format!("{}", file.display()))?;
+    // A wreck's textures are in the model it was, a path in the content: the
+    // folder above the file that has it.
+    let content = file.canonicalize()?;
+    model.fetch_textures(|name| {
+        let found = content.ancestors().map(|d| d.join(name)).find(|p| p.is_file());
+        let found = found.with_context(|| format!("{}: no {name} in the folders above it", file.display()))?;
+        std::fs::read(&found).with_context(|| format!("read {}", found.display()))
+    })?;
+    Ok(model)
 }
 
 /// `fox` with a point light on its first bone: the bench scene of the

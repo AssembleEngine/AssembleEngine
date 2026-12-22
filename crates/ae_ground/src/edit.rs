@@ -87,6 +87,9 @@ pub struct Written {
 /// least 0), and a corner takes the mean of what the edited cells around it
 /// ask for. So a rectangle of equal edits is flat to its border, or lowered
 /// by the same everywhere, however many of its cells share a corner.
+///
+/// Hard ground ([`GroundVersion::hardness`]) is lowered by as much less, and
+/// craters dig it less ([`Crater`]); a `height` is set as asked.
 pub fn apply_ground(v: &mut GroundVersion, cells: &[CellEdit], craters: &[Crater]) -> Written {
     let written = Written {
         cells: PageSet::new(v.page_count()),
@@ -133,7 +136,7 @@ pub fn apply_ground(v: &mut GroundVersion, cells: &[CellEdit], craters: &[Crater
         for (cx, cy) in [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)] {
             let from = set.unwrap_or(w.v.corner(cx, cy) as i32);
             let at = asked.entry((cy, cx)).or_default();
-            at.0 += from.saturating_sub(lower).max(0);
+            at.0 += from.saturating_sub(lower / w.v.hardness(cx, cy)).max(0);
             at.1 += 1;
         }
     }
@@ -192,6 +195,9 @@ impl Recording<'_> {
 impl GroundCorners for Recording<'_> {
     fn is_open(&self, x: i32, y: i32) -> bool {
         self.v.corner_open(x, y)
+    }
+    fn hardness(&self, x: i32, y: i32) -> i32 {
+        self.v.hardness(x, y)
     }
     fn height(&self, x: i32, y: i32) -> i16 {
         self.v.corner(x, y)

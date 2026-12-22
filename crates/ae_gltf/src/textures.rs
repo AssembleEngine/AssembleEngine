@@ -25,6 +25,11 @@ pub fn to_ktx2(bytes: &[u8], srgb: bool, warnings: &mut Vec<String>, what: &str)
     write(&bc7(decoded.as_raw(), w, h, srgb, true).with_context(|| format!("{what}: BC7 encode"))?)
 }
 
+/// Encodes pixels as [`to_ktx2`] does a PNG's.
+pub(crate) fn from_pixels(p: &crate::scan::Pixels, srgb: bool) -> Result<Vec<u8>> {
+    write(&bc7(&p.rgba, p.width as u32, p.height as u32, srgb, true).context("BC7 encode")?)
+}
+
 /// A PNG or JPEG as RGBA8 texels: (width, height, texels).
 pub fn decode_rgba8(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     let decoded = image::load_from_memory(bytes).context("decode")?.to_rgba8();
@@ -95,7 +100,7 @@ fn from_ktx2(bytes: &[u8], srgb: bool, warnings: &mut Vec<String>, what: &str) -
 }
 
 /// KTX2 with zstd at level 19 (the runtime decodes with ruzstd).
-fn write(image: &Image) -> Result<Vec<u8>> {
+pub(crate) fn write(image: &Image) -> Result<Vec<u8>> {
     ktx::write_with(
         image,
         Some(&|l: &[u8]| zstd::bulk::compress(l, 19).expect("zstd compresses")),

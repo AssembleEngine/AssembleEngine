@@ -6,14 +6,24 @@
 // bits, decal capacity), the decals (17 words each: centre x, z, half-sizes
 // x, z, cos, sin, layer, opacity, start time, 1 / fade-in, end time (0:
 // none), 1 / fade-out (0: none), glow, height range, 1 / glow life (0: no glow),
-// blend (0 replace, 1 modulate, 2 a laser's burn), conservative clearance), one word
+// blend (0 replace, 1 modulate, 2 a laser's burn, 3 a stain: its layer is its
+// colour, its glow its seed), conservative clearance), one word
 // per bucket of the spatial hash of world cells (first index << 8 | count),
-// the indices.
+// the index arena. Every group of 32 indices is followed by 64 masks,
+// one per square of an 8x8 grid, with bit i set if decal i may reach that subcell.
+// Lists of at most 16 are stored without masks (decals.rs write_block).
 
 // Specialization constant 1: false compiles the decals out (the terrain
 // pipeline used while there are none).
 layout(constant_id = 1) const bool DECALS = false;
 layout(constant_id = 2) const uint DECAL_RELIEF_MODE = 1u;
+// Specialization constant 3, the scars' stage in the compute shading
+// (terrain.frag's RESOLVE): 0 shades them inline; 1 leaves them out and
+// marks a pixel that meets one (scarQueued, at its first scar candidate);
+// 2 shades the pixels stage 1 queued, scars and all. Out of stage 1 the
+// scar path's registers no longer limit every terrain pixel.
+layout(constant_id = 3) const uint SCAR_STAGE = 0u;
+bool scarQueued = false;
 
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer DecalBuf { uint decalWords[]; } ae_DecalBuf[];
 #define decalWords ae_DecalBuf[AE_BUF(8)].decalWords
@@ -22,6 +32,7 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Deca
 #define decalNormals AE_S2D_ARRAY(14, 5)
 #define decalCones AE_S2D_ARRAY(15, 1)
 #include "decal_relief.glsl"
+#include "wet.glsl"
 
 const uint DECAL_WORDS = 17u;
 const uint RELIEF_DISABLED = 0u;
@@ -271,6 +282,29 @@ DecalTrace traceDecal(vec3 uv, vec2 gx, vec2 gy, vec2 bounds, float range, float
     return result;
 }
 
+// Something wet lies on the ground at `p`: it spreads as it lands, shines, and
+// dries dark from its edge.
+void stain(inout Decals o, vec4 a, vec4 b, vec4 f, float seed, vec2 p, float time) {
+    vec2 local, fades = decalFades(f, time);
+    vec2 q = decalPoint(a, b, p, local);
+    float r = max(abs(q.x), abs(q.y));
+    if (r >= 1.0) return;
+    float grown = 1.0 - (1.0 - fades.x) * (1.0 - fades.x);
+    float thick = wetSplash(q / mix(0.45, 1.0, grown), 0.58, seed * 40.0) - 0.4 * (1.0 - fades.y);
+    float cover = smoothstep(-0.02, 0.10, thick) * (1.0 - smoothstep(0.85, 1.0, r)) * b.w;
+    if (cover <= 0.0) return;
+    float wet = clamp(1.0 - (time - f.x) / max(f.z - f.x, 1e-3) * 1.6, 0.0, 1.0) * smoothstep(0.02, 0.2, thick);
+    uint c = uint(b.z);
+    vec3 colour = vec3(float(c >> 16u), float((c >> 8u) & 255u), float(c & 255u)) / 255.0;
+    colour *= colour;
+    // Thin, the ground shows through it.
+    vec3 soaked = o.albedo * mix(vec3(0.5), colour / max(max(colour.r, max(colour.g, colour.b)), 1e-3), 0.6) * 0.5;
+    o.albedo = mix(o.albedo, mix(soaked, colour * mix(0.55, 1.0, wet), smoothstep(0.0, 0.25, thick)), cover * mix(0.75, 0.95, wet));
+    o.roughness = mix(o.roughness, 0.22, cover * wet);
+    o.metallic *= 1.0 - cover;
+    o.specular = mix(o.specular, 1.0, cover * wet);
+}
+
 // The decals over world point P (derivatives dPdx, dPdy; heightmap normal
 // hn), oldest first so newer ones cover older, on `albedo`, the shading
 // normal `n` and the surface's roughness and metallic.
@@ -297,6 +331,9 @@ Decals applyDecals(vec3 albedo, float roughness, float metallic, float specular,
     uint indexAt = bucketsAt + mask + 1u;
     uint entry = decalWords[bucketsAt + ((uint(c.x) * 73856093u ^ uint(c.y) * 19349663u) & mask)];
     uint first = entry >> 8u, count = entry & 255u;
+    uint list = indexAt + first * 3u;
+    uvec2 sub = uvec2(ivec2(floor(P.xz * (8.0 / cellSize)))) & 7u;
+    uint subcell = sub.x + 8u * sub.y;
     float time = u.effects.x;
     float layers = float(textureSize(decalAtlas, 0).z);
     vec3 groundX, groundZ;
@@ -313,8 +350,16 @@ Decals applyDecals(vec3 albedo, float roughness, float metallic, float specular,
     if (mode == RELIEF_CONE && policy == 1u && noV > uintBitsToFloat(u.decalRelief.y)) {
         // Experimental: the newest visible source at the original UV
         // supplies one common world displacement for every decal here.
-        for (uint i = count; i > 0u; --i) {
-            uint at = 4u + DECAL_WORDS * decalWords[indexAt + first + i - 1u];
+        uint candidates = 0u;
+        for (uint groups = (count + 31u) / 32u; groups != 0u || candidates != 0u;) {
+            if (candidates == 0u) {
+                --groups;
+                candidates = count <= 16u ? (1u << count) - 1u : decalWords[list + groups * 96u + 32u + subcell];
+                if (candidates == 0u) continue;
+            }
+            uint bit = uint(findMSB(candidates));
+            candidates ^= 1u << bit;
+            uint at = 4u + DECAL_WORDS * decalWords[list + groups * 96u + bit];
             vec4 a = decalFloats(at), b = decalFloats(at + 4u);
             vec2 dxz = P.xz - a.xy;
             if (dot(dxz, dxz) >= dot(a.zw, a.zw) || b.z >= layers || b.w <= 0.0) continue;
@@ -336,8 +381,17 @@ Decals applyDecals(vec3 albedo, float roughness, float metallic, float specular,
             break;
         }
     }
-    for (uint i = 0u; i < count; i++) {
-        uint at = 4u + DECAL_WORDS * decalWords[indexAt + first + i];
+    // Scan the set bits oldest first. Keep the exact circle test below.
+    uint candidates = 0u;
+    for (uint base = 0u; base < count || candidates != 0u;) {
+        if (candidates == 0u) {
+            candidates = count <= 16u ? (1u << count) - 1u : decalWords[list + 32u + subcell];
+            base += 32u;
+            list += 96u;
+            if (candidates == 0u) continue;
+        }
+        uint at = 4u + DECAL_WORDS * decalWords[list - 96u + findLSB(candidates)];
+        candidates &= candidates - 1u;
         vec4 a = decalFloats(at);       // centre x, z, half x, half z
         vec4 b = decalFloats(at + 4u);  // cos, sin, layer, opacity
         // Decal frame, scaled to -1..1 over the half-sizes (x, z). Outside
@@ -350,7 +404,16 @@ Decals applyDecals(vec3 albedo, float roughness, float metallic, float specular,
         vec2 ax = b.xy, az = vec2(-b.y, b.x);
         vec2 inv = 1.0 / a.zw;
         vec2 dxz = P.xz - a.xy;
-        if (dot(dxz, dxz) >= dot(a.zw, a.zw) || b.z >= layers) continue;
+        if (dot(dxz, dxz) >= dot(a.zw, a.zw)) continue;
+        if (decalFloats(at + 12u).w > 2.5) {
+            stain(o, a, b, decalFloats(at + 8u), decalFloats(at + 12u).x, P.xz, time);
+            continue;
+        }
+        if (b.z >= layers) continue;
+        if (SCAR_STAGE == 1u) {
+            scarQueued = true;
+            break;
+        }
         vec4 f = decalFloats(at + 8u);   // start, 1 / fade-in, end, 1 / fade-out
         vec4 mat = decalMaterials[uint(b.z)];
         vec4 g = decalFloats(at + 12u);  // glow, height range, 1 / glow life, blend

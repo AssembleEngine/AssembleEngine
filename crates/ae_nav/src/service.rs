@@ -24,10 +24,11 @@
 //! 6. progress / blocked-unit policy and command status;
 //! 7. new navigation jobs are submitted under a fixed per-tick quota, due at
 //!    the next tick boundary.
-use crate::avoidance::{compute_velocities, Agent, AvoidanceConfig};
-use crate::collision::{Body, Collider, CollisionConfig, CollisionStats, ContactView};
+use crate::avoidance::{compute_velocities_around, Agent, AvoidanceConfig};
+use crate::collision::{Body, Collider, CollisionConfig, CollisionStats, ContactView, Pass};
 use crate::math::{CellPos, Rect, SectorPos, WorldPos, TICK_HZ, TICK_SECONDS};
 use crate::nav::crowd::{CrowdMap, Traffic, CROWD_AWARE_MIN_UNITS, UPDATE_TICKS as CROWD_UPDATE_TICKS};
+use crate::obstacles::{Obstacles, Solids};
 use crate::par::Par;
 pub use crate::reference::commands::{ArrivalSlot, CommandKind, CommandPayload, CommandRecord, CommandStatus};
 use std::ops::{Add, Sub};
@@ -323,6 +324,14 @@ pub struct Unit {
     /// Times the give-up timer expired while the goal was still reachable
     /// (see `update_unit_progress`).
     stuck_retries: u8,
+}
+
+impl Unit {
+    /// Where its routes start: its place, or while it walks out of an
+    /// obstacle ([`Pass`]), outside it.
+    pub fn nav_pos(&self) -> WorldPos {
+        self.body.pass.map_or(self.body.pos, |p| p.exit)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -765,9 +774,9 @@ pub struct NavService {
     /// Last version number given to a crowd map.
     crowd_versions: u32,
     /// Bodies the last physics step left exactly as it found them, with the
-    /// terrain version and that step's stats: stepping them again on the
-    /// same terrain gives the same result, so a crowd at rest skips it.
-    physics_rest: Option<(Vec<Body>, u32, CollisionStats)>,
+    /// versions of the terrain and the obstacles and that step's stats: stepping
+    /// them again on the same gives the same result, so a crowd at rest skips it.
+    physics_rest: Option<(Vec<Body>, (u32, u32), CollisionStats)>,
     /// What the physics step works on, kept for its buffers.
     moved: Moved,
     rng: Rng,
@@ -783,6 +792,19 @@ pub struct NavService {
     terrain_bands_layered: bool,
     /// Committed edits not yet in a repair job.
     unrepaired_patches: Vec<TerrainPatch>,
+    /// What stands in the units' way now (`set_obstacles`): what collision and
+    /// steering go by. The routes go by `terrain.obstacles`, the last repair's.
+    obstacles: Option<Arc<Obstacles>>,
+    /// Times they were set.
+    obstacles_version: u32,
+    /// The cells the obstacles' changes since the last repair job may open or
+    /// close, a patch of its own in `unrepaired_patches` for each.
+    unrepaired_obstacles: Vec<(i32, i32, i32, i32)>,
+    /// Every class's crush, for the steps.
+    crush: Vec<u32>,
+    /// The obstacles the units went through in the last step: each one's id
+    /// and a unit's entity (the lowest), by id.
+    crushed: Vec<(u64, u64)>,
     /// Cells covered by the repair job in flight.
     repair_rect: Option<(i32, i32, i32, i32)>,
     /// The repair in flight changes the ground, not only costs.
@@ -822,6 +844,7 @@ impl NavService {
             cfg.worker_count,
         ));
         let pool = ComputePool::new(cfg.nav_worker_count);
+        let crush = profiles.iter().map(|p| p.crush).collect();
         let mut sim = Self {
             cfg: cfg.clone(),
             profiles,
@@ -891,6 +914,11 @@ impl NavService {
             terrain_bands: Vec::new(),
             terrain_bands_layered: false,
             unrepaired_patches: Vec::new(),
+            obstacles: None,
+            obstacles_version: 0,
+            unrepaired_obstacles: Vec::new(),
+            crush,
+            crushed: Vec::new(),
             repair_rect: None,
             repair_ground: false,
             cost_overlays: BTreeMap::new(),
@@ -1054,11 +1082,45 @@ impl NavService {
         self.next_unit_id += 1;
         let mut u = Self::new_unit(id, spec.pos, spec.radius, spec.max_speed, spec.profile_id);
         u.entity = entity;
+        u.body.pass = self.pass_at(spec.pos, spec.radius, spec.profile_id);
         self.index_of.push(self.units.len() as u32);
         self.entity_index.insert(entity, id);
         self.units.push(u);
         self.physics_rest = None;
         id
+    }
+
+    /// The pass of a body of `radius` and class `profile_id` added at `p`: of
+    /// the obstacle that lets out it is deepest in, if any
+    /// ([`crate::obstacles`]).
+    fn pass_at(&self, p: WorldPos, radius: f32, profile_id: u8) -> Option<Pass> {
+        let crush = self.profiles[profile_id as usize].crush;
+        let s = self.obstacles.as_deref()?.letting_out(p, radius, crush)?;
+        let axis = s.nearest(p);
+        let d = p.dist(axis);
+        let out = if d > 1e-6 {
+            p.sub(axis).scaled(1.0 / d)
+        } else if s.half > 0.0 {
+            WorldPos::new(-s.dir.y, s.dir.x)
+        } else {
+            WorldPos::new(1.0, 0.0)
+        };
+        let exit = axis.add(out.scaled(s.radius + radius + 0.5 * self.cfg.cell_size));
+        Some(Pass { obstacle: s.id, exit })
+    }
+
+    /// Each pass goes once its body is clear of the obstacle, or the obstacle
+    /// is gone.
+    fn drop_passes(&mut self) {
+        let o = self.obstacles.as_deref();
+        for u in &mut self.units {
+            let Some(pass) = u.body.pass else { continue };
+            let b = &u.body;
+            let shape = o.and_then(|o| Some(&o.shapes()[o.find(pass.obstacle)?]));
+            if !shape.is_some_and(|s| s.nearest(b.pos).dist(b.pos) < s.radius + b.radius) {
+                u.body.pass = None;
+            }
+        }
     }
 
     /// Remove `entity`'s unit (see [`Self::remove_units`] for the order).
@@ -1142,6 +1204,7 @@ impl NavService {
                     pos,
                     vel: WorldPos::new(columns.vel_x[i], columns.vel_y[i]),
                     radius: columns.radius[i],
+                    pass: u.body.pass,
                 };
             }
         });
@@ -1187,6 +1250,7 @@ impl NavService {
                 pos,
                 vel: WorldPos::ZERO,
                 radius,
+                pass: None,
             },
             max_speed: speed,
             accel: speed * 4.0,
@@ -1443,7 +1507,7 @@ impl NavService {
                 if reserved.contains(&c) {
                     continue;
                 }
-                if !geom.in_bounds(c) || !grid.is_passable(terrain, c) {
+                if !geom.in_bounds(c) || !grid.is_passable(terrain, c) || !self.room_at(profile_id, c) {
                     continue;
                 }
                 if avoid_crowd && self.crowd.raw_level_at(c) > 0 {
@@ -1856,7 +1920,11 @@ impl NavService {
         let rows = n.div_ceil(per_row);
         let mut taken: BTreeSet<(i32, i32)> = BTreeSet::new();
         let ok = |pid: u8, c: CellPos, taken: &BTreeSet<(i32, i32)>| -> bool {
-            if !geom.in_bounds(c) || !h.grid(pid).is_passable(terrain, c) || h.component_at(pid, c) != goal_comp[&pid] {
+            if !geom.in_bounds(c)
+                || !h.grid(pid).is_passable(terrain, c)
+                || h.component_at(pid, c) != goal_comp[&pid]
+                || !self.room_at(pid, c)
+            {
                 return false;
             }
             let r = spacing_cells;
@@ -2070,6 +2138,7 @@ impl NavService {
                 geom.in_bounds(c)
                     && h.grid(pid).is_passable(terrain, c)
                     && h.component_at(pid, c) == comp
+                    && self.room_at(pid, c)
                     && line_clear(&h, pid, target, c)
             };
             if valid(old) {
@@ -2207,7 +2276,7 @@ impl NavService {
             let goal_comp = goal.and_then(|g| self.hierarchy.component_at(pid, g));
             let mut ok = Vec::new();
             for i in idxs {
-                let comp = Self::nav_cell_of(&self.hierarchy, pid, self.units[i].body.pos)
+                let comp = Self::nav_cell_of(&self.hierarchy, pid, self.units[i].nav_pos())
                     .and_then(|c| self.hierarchy.component_at(pid, c));
                 if goal_comp.is_some() && comp == goal_comp {
                     ok.push(i);
@@ -2258,7 +2327,7 @@ impl NavService {
                 if members.is_empty() {
                     continue;
                 }
-                let start = Self::nav_cell_of(&self.hierarchy, pid, self.units[members[0]].body.pos).unwrap_or(goal);
+                let start = Self::nav_cell_of(&self.hierarchy, pid, self.units[members[0]].nav_pos()).unwrap_or(goal);
                 let (guides, skipped) = self.plan_guides(pid, goal, start, &raw_guides, tolerance);
                 // Guides are shared by all profiles of the command: report the
                 // worst profile, not the sum.
@@ -2805,7 +2874,7 @@ impl NavService {
         if patch.is_empty() {
             return;
         }
-        let Some(rect) = self.dirty_rect(std::slice::from_ref(&patch)) else {
+        let Some(rect) = self.dirty_rect(std::slice::from_ref(&patch), &[]) else {
             return;
         };
         // Pinned per patch: the next repair takes every handled patch, so it
@@ -2820,11 +2889,66 @@ impl NavService {
         self.start_repair();
     }
 
-    /// The rect around the cells of the map `patches` may change.
-    fn dirty_rect(&self, patches: &[TerrainPatch]) -> Option<(i32, i32, i32, i32)> {
+    /// Every obstacle there is from now on. Collision and steering go by them
+    /// at once; where one closes cells the routes follow with a repair, as
+    /// after a terrain edit. The first there ever are, before any command, are
+    /// built into the routes in here instead.
+    pub fn set_obstacles(&mut self, next: Arc<Obstacles>) {
+        let before = self.obstacles.replace(Arc::clone(&next));
+        self.obstacles_version += 1;
+        let untouched = self.commands.is_empty() && self.unrepaired_patches.is_empty() && self.repair_rect.is_none();
+        if before.is_none() && untouched {
+            let mut terrain = (*self.terrain).clone();
+            terrain.obstacles = Some(next);
+            self.terrain = Arc::new(terrain);
+            self.hierarchy = Arc::new(NavHierarchy::build_parallel(
+                Arc::clone(&self.terrain),
+                &self.profiles,
+                self.cfg.worker_count,
+            ));
+            self.crowd = Arc::new(self.crowd.for_hierarchy_on(&self.par, &self.hierarchy));
+            return;
+        }
+        let before = before.unwrap_or_default();
+        let classes: Vec<(f32, u32)> = self.profiles.iter().map(|p| (p.unit_radius, p.crush)).collect();
+        let rects = before.changed_cells(&next, &classes, &self.terrain.geom);
+        if rects.is_empty() {
+            return;
+        }
+        self.unrepaired_obstacles.extend(rects);
+        // An empty patch: the repaired terrain is a version of its own.
+        self.unrepaired_patches.push(TerrainPatch::new());
+        if self.cfg.repair_every_ms == 0 {
+            self.pending_rect = self.dirty_rect(&self.unrepaired_patches, &self.unrepaired_obstacles);
+            self.pending_rects = self.pending_rect.into_iter().collect();
+        }
+    }
+
+    /// The obstacles the units went through in the last step and did not have
+    /// to go around: each one's id and the entity of a unit that did (the
+    /// lowest), by id. The caller takes them away, or they are there again the
+    /// next step.
+    pub fn crushed(&self) -> &[(u64, u64)] {
+        &self.crushed
+    }
+
+    /// Whether a unit of class `pid` has room to stand at the centre of `c`,
+    /// a cell its routes go through: the small obstacles close no cell.
+    fn room_at(&self, pid: u8, c: CellPos) -> bool {
+        let p = &self.profiles[pid as usize];
+        let at = self.terrain.geom.cell_center(c);
+        self.obstacles
+            .as_ref()
+            .is_none_or(|o| o.clear(at, p.unit_radius, p.crush))
+    }
+
+    /// The rect around the cells of the map `patches` and the obstacles'
+    /// changes (`cells`) may change.
+    fn dirty_rect(&self, patches: &[TerrainPatch], cells: &[(i32, i32, i32, i32)]) -> Option<(i32, i32, i32, i32)> {
         patches
             .iter()
             .filter_map(|p| p.dirty_cells())
+            .chain(cells.iter().copied())
             .reduce(|a, b| union_rect(Some(a), b))
             .and_then(|r| clip_rect(r, &self.terrain.geom))
     }
@@ -2841,12 +2965,13 @@ impl NavService {
             return;
         }
         let patches = std::mem::take(&mut self.unrepaired_patches);
-        let Some(rect) = self.dirty_rect(&patches) else {
+        let obstacles = std::mem::take(&mut self.unrepaired_obstacles);
+        let Some(rect) = self.dirty_rect(&patches, &obstacles) else {
             return;
         };
         let rects = match every {
             0 => vec![rect],
-            _ => sector_rects(&patches, &self.terrain.geom),
+            _ => sector_rects(&patches, &obstacles, &self.terrain.geom),
         };
         self.last_repair_start = Some(self.tick);
         self.repair_rect = Some(rect);
@@ -2859,6 +2984,7 @@ impl NavService {
             previous: Arc::clone(&self.hierarchy),
             ground: Arc::clone(&self.committed_ground),
             patches,
+            obstacles: self.obstacles.clone(),
             rects,
             threads: self.cfg.worker_count,
         };
@@ -2952,7 +3078,7 @@ impl NavService {
         // Edits held for the next repair are pending only without a
         // `repair_every_ms` (it makes them pending when it starts).
         self.pending_rect = match self.cfg.repair_every_ms {
-            0 => self.dirty_rect(&self.unrepaired_patches),
+            0 => self.dirty_rect(&self.unrepaired_patches, &self.unrepaired_obstacles),
             _ => None,
         };
         self.pending_rects = self.pending_rect.into_iter().collect();
@@ -3076,7 +3202,7 @@ impl NavService {
             let Some(&(_, cmd, goal_comp)) = goals.get(&cid) else {
                 continue;
             };
-            let here = Self::nav_cell_of(&h, u.profile_id, u.body.pos).and_then(|p| h.component_at(u.profile_id, p));
+            let here = Self::nav_cell_of(&h, u.profile_id, u.nav_pos()).and_then(|p| h.component_at(u.profile_id, p));
             if goal_comp.is_none() || here != goal_comp {
                 Self::mark_unreachable(&mut self.units[i]);
                 *invalid_by_cmd.entry(cmd).or_insert(0) += 1;
@@ -3386,6 +3512,8 @@ impl NavService {
         ph.avoidance_ms = self.last_avoidance_ms;
         ph.steer_ms = (split() - ph.avoidance_ms).max(0.0);
         self.resolve_physics();
+        self.drop_passes();
+        self.find_crushed();
         ph.physics_ms = split();
         self.update_unit_progress(&nav_driven);
         ph.progress_ms = split();
@@ -3622,6 +3750,7 @@ impl NavService {
                         } else {
                             0.0
                         },
+                        pass: u.body.pass.map(|p| p.obstacle),
                     };
                 }
             });
@@ -3629,7 +3758,17 @@ impl NavService {
                 time_horizon: self.cfg.avoidance_time_horizon,
                 max_neighbors: self.cfg.avoidance_neighbors,
             };
-            desired = compute_velocities(&agents, &cfg, dt, &self.par);
+            let class_of: Vec<u8> = match &self.obstacles {
+                Some(_) => self.units.iter().map(|u| u.profile_id).collect(),
+                None => Vec::new(),
+            };
+            desired = compute_velocities_around(
+                &agents,
+                solids(&self.obstacles, &self.crush, &class_of),
+                &cfg,
+                dt,
+                &self.par,
+            );
             self.agents = agents;
             self.last_avoidance_ms = t0.elapsed().as_secs_f64() * 1000.0;
         }
@@ -3710,7 +3849,7 @@ impl NavService {
         let tick = self.tick;
         let geom = &h.terrain.geom;
         let u = &self.units[i];
-        let (Some(cid), last_region, pos, stage_idx) = (u.cohort_id, u.last_region, u.body.pos, u.stage_idx) else {
+        let (Some(cid), last_region, pos, stage_idx) = (u.cohort_id, u.last_region, u.nav_pos(), u.stage_idx) else {
             return;
         };
         let Some(c) = self.cohorts.get_mut(&cid) else {
@@ -3810,7 +3949,7 @@ impl NavService {
         }
         self.contacts.clear();
         if let Some((rest, version, stats)) = &self.physics_rest {
-            if *version == self.terrain.version
+            if *version == (self.terrain.version, self.obstacles_version)
                 && rest.len() == n
                 && moved.bodies.iter().zip(rest).all(|(a, b)| same_body(a, b))
             {
@@ -3834,11 +3973,13 @@ impl NavService {
             media: &media,
             class_of: &moved.class_of,
         });
+        let solids = solids(&self.obstacles, &self.crush, &moved.class_of);
         let mut total = self.collider.step_in_media(
             &moved.ids,
             &mut moved.bodies,
             &self.terrain,
             body_media,
+            solids,
             &self.collision_cfg,
             dt,
             substeps,
@@ -3857,9 +3998,43 @@ impl NavService {
             rests
         });
         let at_rest = rests.into_iter().all(|r| r);
-        self.physics_rest = at_rest.then(|| (moved.bodies.clone(), self.terrain.version, total.clone()));
+        self.physics_rest = at_rest.then(|| {
+            (
+                moved.bodies.clone(),
+                (self.terrain.version, self.obstacles_version),
+                total.clone(),
+            )
+        });
         self.collision_stats = total;
         self.moved = moved;
+    }
+
+    /// The obstacles the step took units through (`crushed`).
+    fn find_crushed(&mut self) {
+        let mut found = std::mem::take(&mut self.crushed);
+        found.clear();
+        if let Some(o) = self.obstacles.as_deref().filter(|o| !o.is_empty()) {
+            let (units, crush) = (&self.units, &self.crush);
+            let parts = self.par.ranges(units.len(), |lo, hi| {
+                let mut out = Vec::new();
+                for u in &units[lo..hi] {
+                    o.crushed(
+                        u.last_pos,
+                        u.body.pos,
+                        u.body.radius,
+                        (crush[u.profile_id as usize], u.body.pass.map(|p| p.obstacle)),
+                        |k| {
+                            out.push((o.shapes()[k].id, u.entity));
+                        },
+                    );
+                }
+                out
+            });
+            found.extend(parts.into_iter().flatten());
+            found.sort_unstable();
+            found.dedup_by_key(|c| c.0);
+        }
+        self.crushed = found;
     }
 
     /// Movement latency, progress tracking and the blocked-unit policy:
@@ -4181,6 +4356,10 @@ impl NavService {
                 nh.i32(s.x);
                 nh.i32(s.y);
             }
+            // (Only then: the digests of worlds where none had one.)
+            if let Some(p) = u.body.pass {
+                nh.u64(p.obstacle);
+            }
         }
         let mut ch = StateHasher::new();
         for (id, c) in &self.commands {
@@ -4200,6 +4379,11 @@ impl NavService {
         h.u64(uh.clone().finish());
         h.u64(nh.clone().finish());
         h.u64(ch.clone().finish());
+        // Only with obstacles, as with overlays below.
+        if let Some(o) = &self.obstacles {
+            h.u64(o.digest());
+            h.u64(self.terrain.obstacles.as_ref().map_or(0, |o| o.digest()));
+        }
         // Only with overlays, so states without them keep their hashes.
         for (id, ((x0, y0, x1, y1), cost)) in &self.cost_overlays {
             h.u64(*id);
@@ -4293,7 +4477,7 @@ impl NavService {
     ) -> Option<(&'a Arc<FlowField>, u64)> {
         let c = cohorts.get(&u.cohort_id?)?;
         let st = c.stages.get(u.stage_idx as usize)?;
-        let cell = Self::nav_cell_of(h, u.profile_id, u.body.pos)?;
+        let cell = Self::nav_cell_of(h, u.profile_id, u.nav_pos())?;
         let region = h.region_at(u.profile_id, cell)?;
         let slot = st.slots.get(&region)?.as_ref()?;
         Some((slot.field.as_ref()?, slot.offset))
@@ -4595,7 +4779,7 @@ fn steer_one(env: &SteerEnv, u: &mut Unit, out: &mut SteerOut, chain: &mut Vec<C
     // Look-ahead lines of a crowd-aware cohort avoid dense standing crowds.
     let crowd =
         Some(env.own_crowd.get(&c.command_id).map_or(env.crowd, |m| &**m)).filter(|m| c.crowd_aware && m.version != 0);
-    let Some(nav_cell) = NavService::nav_cell_of(h, pid, u.body.pos) else {
+    let Some(nav_cell) = NavService::nav_cell_of(h, pid, u.nav_pos()) else {
         u.mode = UnitMode::Blocked;
         return Steer::Done(None);
     };
@@ -5059,14 +5243,19 @@ fn clip_rect(r: (i32, i32, i32, i32), g: &crate::math::WorldGeometry) -> Option<
     (r.0 <= r.2 && r.1 <= r.3).then_some(r)
 }
 
-/// One rectangle per sector of the map the patches' cells touch: around
-/// those cells, in sector order (row-major).
-fn sector_rects(patches: &[TerrainPatch], g: &crate::math::WorldGeometry) -> Vec<(i32, i32, i32, i32)> {
+/// One rectangle per sector of the map the patches' cells and `cells` touch:
+/// around those cells, in sector order (row-major).
+fn sector_rects(
+    patches: &[TerrainPatch],
+    cells: &[(i32, i32, i32, i32)],
+    g: &crate::math::WorldGeometry,
+) -> Vec<(i32, i32, i32, i32)> {
     let mut rects: BTreeMap<(i32, i32), (i32, i32, i32, i32)> = BTreeMap::new();
     let n = g.sector_cells;
     for (x0, y0, x1, y1) in patches
         .iter()
         .flat_map(|p| p.touched_rects())
+        .chain(cells.iter().copied())
         .filter_map(|r| clip_rect(r, g))
     {
         for sy in y0 / n..=y1 / n {
@@ -5083,6 +5272,16 @@ fn sector_rects(patches: &[TerrainPatch], g: &crate::math::WorldGeometry) -> Vec
         }
     }
     rects.into_values().collect()
+}
+
+/// What the obstacles are to bodies of these classes; `None` without any.
+fn solids<'a>(obstacles: &'a Option<Arc<Obstacles>>, crush: &'a [u32], class_of: &'a [u8]) -> Option<Solids<'a>> {
+    let obstacles = obstacles.as_deref().filter(|o| !o.is_empty())?;
+    Some(Solids {
+        obstacles,
+        crush,
+        class_of,
+    })
 }
 
 fn sim_time_us(tick: u64) -> u64 {
@@ -5278,6 +5477,7 @@ pub fn brush_patch(
 fn same_body(a: &Body, b: &Body) -> bool {
     [a.pos.x, a.pos.y, a.vel.x, a.vel.y, a.radius].map(f32::to_bits)
         == [b.pos.x, b.pos.y, b.vel.x, b.vel.y, b.radius].map(f32::to_bits)
+        && a.pass == b.pass
 }
 
 /// The units' parts the physics step moves, in unit order.
@@ -5475,6 +5675,9 @@ nav_image! {
     terrain_bands: Vec<u64>,
     terrain_bands_layered: bool,
     unrepaired_patches: Vec<TerrainPatch>,
+    obstacles: Option<Arc<Obstacles>>,
+    obstacles_version: u32,
+    unrepaired_obstacles: Vec<(i32, i32, i32, i32)>,
     repair_rect: Option<(i32, i32, i32, i32)>,
     repair_ground: bool,
     cost_overlays: CostOverlays,
@@ -5564,6 +5767,7 @@ struct JobInputs {
 struct RepairInput {
     ground: Arc<GroundVersion>,
     patches: Vec<TerrainPatch>,
+    obstacles: Option<Arc<Obstacles>>,
     rects: Vec<(i32, i32, i32, i32)>,
 }
 
@@ -5618,6 +5822,7 @@ impl NavService {
                     previous,
                     ground,
                     patches,
+                    obstacles,
                     rects,
                     ..
                 }) => {
@@ -5627,6 +5832,7 @@ impl NavService {
                         RepairInput {
                             ground: Arc::clone(ground),
                             patches: patches.clone(),
+                            obstacles: obstacles.clone(),
                             rects: rects.clone(),
                         },
                     );
@@ -5787,6 +5993,7 @@ impl Saved {
                         previous: Arc::clone(&self.hierarchy),
                         ground: repair.ground,
                         patches: repair.patches,
+                        obstacles: repair.obstacles,
                         rects: repair.rects,
                         threads: nav.cfg.worker_count,
                     }

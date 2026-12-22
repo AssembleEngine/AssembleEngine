@@ -12,6 +12,8 @@ model. glTF 2.0 is converted offline; the runtime reads only the engine format.
 ae-tool model convert IN.gltf|IN.glb OUT.aemodel   # prints warnings, size, convert time
 ae-tool model convert --stance Idle IN.glb OUT.aemodel   # the footprint from clip Idle's first frame (a T-pose rig)
 ae-tool model convert --footprint 1.26 IN.glb OUT.aemodel   # the footprint given: a unit of radius r draws the model r / 1.26 times its size
+ae-tool model convert --scan 3000 IN.gltf OUT.aemodel   # a scan (ae_gltf::scan): 3,000 triangles at the full level, its normals baked into the normal map: the props (tools/props)
+ae-tool model convert --levels IN.gltf OUT.aemodel   # the file brings its levels of detail (ae_gltf::levels): the plants (tools/props/plants.py)
 ae-tool model info FILE.aemodel                    # parts, textures, clips, load time
 ```
 
@@ -325,13 +327,28 @@ Read: the default scene (or the first one; with no scene, every root node). It r
   source's. A flat-shaded mesh (no normals) has no shared corners, so nothing changes for it: the
   converted Fox is byte-identical.
 
+A scan (`--scan N`, `ae_gltf::scan`) is converted another way. It must be one rigid mesh of one material without clips,
+with a normal map on TEXCOORD_0:
+
+- its levels of detail are all made from the whole mesh, the full one of about N triangles;
+- its normals are baked into the normal map, in the model's space at rest (`Material::object_normals`), so every
+  level is shaded alike;
+- a level's error counts how far its texture moved, too;
+- the texels no triangle covers take the nearest covered one's colour.
+
+A plant (`--levels`, `ae_gltf::levels`) brings its levels of detail: simplifying drops whole leaves, and a crown would grow
+bald with the distance. The scene has a node `LOD0` (the full level), `LOD1`, … at its root, all in one place and
+of the same materials, and each after the first names its error in metres in `extras` (`{"error": 0.35}`). A cut-out
+texture's mips keep the share of texels that pass the cutoff, so leaves do not thin out far away.
+
 Decisions taken with the user (docs/PLAN.md, M11):
 
 - More than four influences: the four strongest kept and renormalised, with a warning.
 - TEXCOORD_2 and above, COLOR_1 and above: dropped, with a warning.
 - Non-uniform node scale: kept (bones are full matrices).
 - Taken extensions: `KHR_texture_transform`, `KHR_materials_emissive_strength`, `KHR_texture_basisu`,
-  `KHR_lights_punctual`. Any other required extension (Draco, meshopt, ...) fails the conversion,
+  `KHR_lights_punctual`, `KHR_materials_diffuse_transmission` (its factor alone: a leaf, `Material::transmission`,
+  whose normals hold from both sides). Any other required extension (Draco, meshopt, ...) fails the conversion,
   naming it; optional ones are ignored with a warning.
 - Morph targets and their weight channels, points and lines, cameras: dropped, with a warning.
 - Lights (`KHR_lights_punctual`): point and spot become model lights (above) with the intensity

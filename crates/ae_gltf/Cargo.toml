@@ -14,7 +14,7 @@ anyhow.workspace = true
 # unifies into every crate built with the converter (ae-tool, ae_render's
 # build script and tests), not into the client's own build.
 glam = { version = "0.30", features = ["scalar-math", "libm"] }
-gltf = { version = "1.4.1", default-features = false, features = ["utils", "names", "extensions", "allow_empty_texture", "KHR_texture_transform", "KHR_materials_emissive_strength", "KHR_lights_punctual"] }
+gltf = { version = "1.4.1", default-features = false, features = ["utils", "names", "extensions", "extras", "allow_empty_texture", "KHR_texture_transform", "KHR_materials_emissive_strength", "KHR_lights_punctual"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 base64 = "0.22"
 libm = "0.2.16"
@@ -22,6 +22,5 @@ zstd = "0.13"
 bevy_mikktspace = "1.0.0"
 basisu_c_sys = { version = "0.9.1", features = ["extra", "encoder"] }
 meshopt = "0.7.0"
-
-[dev-dependencies]
+rayon.workspace = true
 serde_json.workspace = true

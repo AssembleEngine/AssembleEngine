@@ -60,7 +60,13 @@ pub fn piece(points: &[Vec3], centre: Vec3, middle: Vec3, recipe: &Recipe, scale
     let mut best = (f32::INFINITY, Quat::IDENTITY);
     for _ in 0..ATTITUDES {
         let turn = if recipe.topple {
-            Quat::from_axis_angle(rng.heading(), rng.range(80.0f32, 100.0).to_radians())
+            let by = rng.heading();
+            // Over the axis level with the way it falls and across it.
+            let by = recipe.heading.map_or(by, |to| {
+                let (sin, cos) = libm::sincosf(to.to_radians());
+                Vec3::new(sin, 0.0, -cos)
+            });
+            Quat::from_axis_angle(by, rng.range(80.0f32, 100.0).to_radians())
         } else {
             Quat::IDENTITY.slerp(rng.rotation(), recipe.tumble)
         };

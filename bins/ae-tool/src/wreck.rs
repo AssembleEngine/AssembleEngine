@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! ae-tool model wreck list
+//! ae-tool model wreck SUBJECT --degree 0..1 [--living LIVING.aemodel] [--content DIR] [--error SHARE] [--centre] ... IN.aemodel OUT.aemodel
 //! ae-tool model wreck [WORKFLOW] [--recipe FILE.json] [--seed N] [--deform PCT] [--shred PCT]
 //!     [--set FIELD=VALUE]... [--preview FILE.ppm] IN.aemodel OUT.aemodel
 //! ```
@@ -11,12 +12,31 @@
 //! workflow when none is given), then the flags', in the order given.
 //! `--deform` and `--shred` are percentages of the surface: deform that much
 //! of the model, break off that much of the rest.
+//!
+//! With `--degree` the recipe is that for a thing of its kind (`ae_wreck::SUBJECTS`:
+//! `robot`, `rock`, ..) wrecked so far, and the other flags change it as they
+//! do a workflow.
+//!
+//! `IN` may be a wreck, for one that is wrecked again. `--living` then names the
+//! model it was: the limits are shares of its triangles, and what was done
+//! to it once is not done again (`Recipe::again`).
+//!
+//! With `--content` (the folder of the content the models are in) the wreck's
+//! textures are not written again: its file names the living model's
+//! (`Model::borrow_textures`), as `ae-client` reads it from the content.
+//!
+//! With `--centre` the wreck's middle is put over the origin, and where it was is
+//! printed: a unit's death takes it off its place.
+//!
+//! With `--error` the finest levels are left out for a coarser one whose surface is
+//! on average (RMS) within this share of a footprint of theirs: the flat faces
+//! of many cuts are in many triangles that show nothing.
 
 use ae_wreck::preview::{self, View};
-use ae_wreck::{Recipe, WORKFLOWS};
+use ae_wreck::{Recipe, SUBJECTS, WORKFLOWS};
 use anyhow::{Context, Result, bail, ensure};
 
-const USAGE: &str = "usage: ae-tool model wreck list | ae-tool model wreck [WORKFLOW] [--recipe FILE.json] [--seed N] [--deform PCT] [--shred PCT] [--set FIELD=VALUE]... [--preview FILE.ppm] IN.aemodel OUT.aemodel";
+const USAGE: &str = "usage: ae-tool model wreck list | ae-tool model wreck [WORKFLOW | SUBJECT --degree 0..1] [--living LIVING.aemodel] [--content DIR] [--error SHARE] [--centre] [--recipe FILE.json] [--seed N] [--deform PCT] [--shred PCT] [--set FIELD=VALUE]... [--preview FILE.ppm] IN.aemodel OUT.aemodel";
 
 /// The side of one picture of `--preview`, in pixels.
 const PREVIEW: usize = 640;
@@ -27,17 +47,28 @@ pub fn wreck(args: &[String]) -> Result<()> {
             println!("{name}: {what}");
             println!("  {}", serde_json::to_string(&Recipe::workflow(name)?)?);
         }
+        println!("by --degree, from 0 (worn, whole) to 1:");
+        for (name, what) in SUBJECTS {
+            println!("  {name}: {what}");
+        }
         return Ok(());
     }
     let mut words = Vec::new();
     // Field changes, in order: a field and its JSON value or string.
     let mut changes: Vec<(String, String)> = Vec::new();
     let (mut file, mut preview_file) = (None, None);
+    let (mut degree, mut living, mut content) = (None, None, None);
+    let (mut error, mut centre) = (0.0f32, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().cloned().with_context(|| format!("{name} needs a value"));
         match a.as_str() {
             "--recipe" => file = Some(value(a)?),
+            "--degree" => degree = Some(value(a)?.parse::<f32>().context("--degree")?),
+            "--content" => content = Some(value(a)?),
+            "--centre" => centre = true,
+            "--error" => error = value(a)?.parse().context("--error")?,
+            "--living" => living = Some(value(a)?),
             "--preview" => preview_file = Some(value(a)?),
             "--seed" => changes.push(("seed".into(), value(a)?)),
             "--deform" | "--shred" => {
@@ -79,7 +110,15 @@ pub fn wreck(args: &[String]) -> Result<()> {
         input.ends_with(".aemodel"),
         "{input}: a wreck is made from an .aemodel (convert the glTF first, so its stance and footprint are the model's)"
     );
-    let mut recipe = Recipe::workflow(&workflow)?;
+    let mut recipe = match degree {
+        Some(degree) => Recipe::degree(&workflow, degree)?,
+        None => Recipe::workflow(&workflow)?,
+    };
+    if let Some(path) = &living {
+        let bytes = std::fs::read(path).with_context(|| format!("read {path}"))?;
+        let living = ae_model::Model::from_bytes(&bytes).with_context(|| path.clone())?;
+        recipe = recipe.again((living.indices.len() / 3) as u32);
+    }
     if let Some(mut file) = file {
         file.as_object_mut()
             .context("a recipe file is a JSON object")?
@@ -94,11 +133,30 @@ pub fn wreck(args: &[String]) -> Result<()> {
     let bytes = std::fs::read(input).with_context(|| format!("read {input}"))?;
     let source = ae_model::Model::from_bytes(&bytes).with_context(|| input.clone())?;
     let (mut model, report) = ae_wreck::wreck(&source, &recipe).with_context(|| input.clone())?;
+    if centre {
+        let [x, z] = ae_wreck::centre(&mut model)?;
+        println!("  centred: its middle was at [{x:.2}, {z:.2}] footprints");
+    }
+    if let Some(content) = &content {
+        let whose = living.as_ref().unwrap_or(input);
+        let path = std::fs::canonicalize(whose).with_context(|| whose.clone())?;
+        let name = path
+            .strip_prefix(std::fs::canonicalize(content).with_context(|| content.clone())?)
+            .with_context(|| format!("{whose} is not in {content}"))?;
+        let of = ae_model::Model::from_bytes(&std::fs::read(&path)?)?;
+        let name = name.to_str().context("the model's path")?.replace('\\', "/");
+        println!("  {} textures left to {name}", model.borrow_textures(&of, &name));
+    }
     let rungs = ae_gltf::lod::generate_debris(&mut model);
+    let within = error * model.footprint();
+    let kept = rungs.iter().filter_map(|r| r.level.as_ref());
+    let first = kept.take_while(|l| l.full.rms <= within).count();
+    model.start_at(first);
     model.validate()?;
     let converted = ae_gltf::Converted {
         model,
         warnings: Vec::new(),
+        scan: None,
         lod: rungs,
     };
     println!("{workflow}: {}", serde_json::to_string(&recipe)?);
@@ -125,6 +183,9 @@ pub fn wreck(args: &[String]) -> Result<()> {
         report.triangles.1, report.triangles.0, report.unsimplified
     );
     super::print_lod_rungs(&converted);
+    if first > 0 {
+        println!("  of these, level {first} is the file's level 0");
+    }
     let model = converted.model;
     let bytes = model.to_bytes();
     std::fs::write(output, &bytes).with_context(|| format!("write {output}"))?;

@@ -92,7 +92,7 @@ pub fn golden(threads: usize) -> Vec<(&'static str, u64)> {
         }
         let p = terrain.world_of_cell(cell);
         agents.push(Agent { pos: p, vel: WorldPos::new(0.0, 0.0), radius: 5.0, max_speed: 60.0, pref: WorldPos::new(0.0, 0.0),
-            avoids: true, moving: true, horizon: 0.0 });
+            avoids: true, moving: true, horizon: 0.0, pass: None });
     }
     let ids: Vec<u32> = (0..agents.len() as u32).collect();
     let par = Par::new(threads);
@@ -107,7 +107,7 @@ pub fn golden(threads: usize) -> Vec<(&'static str, u64)> {
         }
         let velocities = compute_velocities(&agents, &avoidance, dt, &par);
         let mut bodies: Vec<Body> =
-            agents.iter().zip(&velocities).map(|(a, v)| Body { pos: a.pos, vel: *v, radius: a.radius }).collect();
+            agents.iter().zip(&velocities).map(|(a, v)| Body { pos: a.pos, vel: *v, radius: a.radius, pass: None }).collect();
         collider.step(&ids, &mut bodies, &terrain, &collision, dt, 2, &par, &mut contacts, 0);
         for (a, b) in agents.iter_mut().zip(&bodies) {
             a.pos = b.pos;

@@ -3,18 +3,33 @@
 //! and bounce, but makes no claim to solve congestion or deadlock globally.
 use crate::grid::Grid;
 use crate::math::WorldPos;
+use crate::obstacles::{Obstacles, Solids};
 use crate::par::Par;
 use crate::terrain::{Medium, Terrain, NO_WATER};
 use ae_ground::page::{in_page, PAGE_SHIFT};
 use ae_ground::version::Tile;
 use serde::{Deserialize, Serialize};
-use std::ops::Add;
+use std::ops::{Add, Sub};
 
 #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Body {
     pub pos: WorldPos,
     pub vel: WorldPos,
     pub radius: f32,
+    /// The obstacle it may walk out of, while it is in it.
+    pub pass: Option<Pass>,
+}
+
+/// A body's leave to walk out of an obstacle that lets out
+/// ([`crate::obstacles::Shape::lets_out`]), given when it is added inside one:
+/// that obstacle is not solid to it until it is clear of it.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Pass {
+    /// The obstacle's id.
+    pub obstacle: u64,
+    /// Where its routes start: outside, straight out from the obstacle's
+    /// axis through where the body was added.
+    pub exit: WorldPos,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -310,14 +325,50 @@ fn push_out(b: &mut Body, terrain: &Terrain, medium: &Medium, restitution: f32) 
     contacts
 }
 
-/// [`push_out`] twice: the contacts, and whether `b` ended clear. A pass that
+/// Push `b` out of the obstacles solid to its `crush`, one after the other,
+/// as [`push_out`] does of the closed cells. Returns those it was in.
+fn push_aside(b: &mut Body, obstacles: &Obstacles, crush: u32, restitution: f32) -> u32 {
+    let mut contacts = 0;
+    obstacles.solid_near(b.pos, b.radius, crush, b.pass.map(|p| p.obstacle), |_, s| {
+        let nearest = s.nearest(b.pos);
+        let (d, r) = (b.pos.dist(nearest), b.radius + s.radius);
+        if d >= r {
+            return;
+        }
+        contacts += 1;
+        let n = if d > 1e-6 {
+            b.pos.sub(nearest).scaled(1.0 / d)
+        } else if s.half > 0.0 {
+            // On the axis: to one side of it.
+            WorldPos::new(-s.dir.y, s.dir.x)
+        } else {
+            WorldPos::new(1.0, 0.0)
+        };
+        b.pos = b.pos.add(n.scaled(r - d + 0.01));
+        let vn = b.vel.x * n.x + b.vel.y * n.y;
+        if vn < 0.0 {
+            b.vel = b.vel.sub(n.scaled((1.0 + restitution) * vn));
+        }
+    });
+    contacts
+}
+
+/// [`push_aside`] and [`push_out`] twice (the cells last, so that no obstacle
+/// leaves a body in a wall): the contacts, and whether `b` ended clear. A pass that
 /// changes nothing would change nothing again, so it is the last, and a body
 /// that ended clear needs no other call until something moves it.
-fn resolve_obstacles(b: &mut Body, terrain: &Terrain, medium: &Medium, restitution: f32) -> (u32, bool) {
+fn resolve_obstacles(
+    b: &mut Body,
+    terrain: &Terrain,
+    medium: &Medium,
+    solid: Option<(&Obstacles, u32)>,
+    restitution: f32,
+) -> (u32, bool) {
     let mut contacts = 0;
     for _ in 0..2 {
         let from = b.pos;
-        let n = push_out(b, terrain, medium, restitution);
+        let aside = solid.map_or(0, |(o, crush)| push_aside(b, o, crush, restitution));
+        let n = aside + push_out(b, terrain, medium, restitution);
         contacts += n;
         // (A bound that turns the velocity moves the body too.)
         if n == 0 && b.pos == from {
@@ -371,6 +422,7 @@ impl Collider {
             bodies,
             terrain,
             None,
+            None,
             cfg,
             dt,
             substeps,
@@ -382,7 +434,7 @@ impl Collider {
 
     /// As [`Self::step`]; with `media`, each body also collides with the
     /// cells its medium may not enter (a ship with the shore, a tank with
-    /// deep water).
+    /// deep water); with `solids`, with the obstacles solid to its class.
     #[allow(clippy::too_many_arguments)]
     pub fn step_in_media(
         &mut self,
@@ -390,6 +442,7 @@ impl Collider {
         bodies: &mut [Body],
         terrain: &Terrain,
         media: Option<BodyMedia<'_>>,
+        solids: Option<Solids<'_>>,
         cfg: &CollisionConfig,
         dt: f32,
         substeps: u32,
@@ -401,6 +454,7 @@ impl Collider {
             assert_eq!(m.class_of.len(), bodies.len());
         }
         let medium = |i: usize| media.as_ref().map_or(&Medium::ANY, |m| m.of(i));
+        let solid = |i: usize| solids.map(|s| (s.obstacles, s.crush(i)));
         let start = std::time::Instant::now();
         let mut stats = CollisionStats {
             substeps,
@@ -423,12 +477,12 @@ impl Collider {
             let parts = par.each(n, work, |(c, (bodies, unclear))| {
                 let (mut contacts, mut max_radius) = (0, 0.0f32);
                 for (k, (b, unclear)) in bodies.iter_mut().zip(unclear).enumerate() {
-                    let m = medium(c * piece + k);
+                    let (m, o) = (medium(c * piece + k), solid(c * piece + k));
                     if *unclear {
-                        contacts += resolve_obstacles(b, terrain, m, r).0;
+                        contacts += resolve_obstacles(b, terrain, m, o, r).0;
                     }
                     b.pos = b.pos.add(b.vel.scaled(dt));
-                    let (n, clear) = resolve_obstacles(b, terrain, m, r);
+                    let (n, clear) = resolve_obstacles(b, terrain, m, o, r);
                     contacts += n;
                     *unclear = !clear;
                     max_radius = max_radius.max(b.radius);
@@ -457,7 +511,10 @@ impl Collider {
             let parts = par.each(n, work, |(c, (bodies, unclear))| {
                 let moved = bodies.iter_mut().zip(unclear).enumerate().filter(|(_, (_, &u))| u);
                 moved
-                    .map(|(k, (b, _))| resolve_obstacles(b, terrain, medium(c * piece + k), r).0)
+                    .map(|(k, (b, _))| {
+                        let i = c * piece + k;
+                        resolve_obstacles(b, terrain, medium(i), solid(i), r).0
+                    })
                     .sum::<u32>()
             });
             stats.obstacle_contacts += parts.iter().sum::<u32>();
@@ -653,6 +710,7 @@ mod tests {
                         pos: WorldPos::new(x, y),
                         vel: WorldPos::new(rng.range(-90.0, 90.0), rng.range(-90.0, 90.0)),
                         radius: rng.range(1.0, 6.0),
+                        pass: None,
                     }
                 })
                 .collect();
@@ -682,6 +740,7 @@ mod tests {
                         &mut bodies,
                         &terrain,
                         Some(media),
+                        None,
                         &cfg,
                         dt,
                         substeps,
@@ -714,6 +773,7 @@ mod tests {
                 pos: WorldPos::new(rng.range(0.0, 400.0), rng.range(0.0, 300.0)),
                 vel: WorldPos::ZERO,
                 radius: rng.range(1.5, 4.5),
+                pass: None,
             })
             .collect();
         let max_radius = bodies.iter().fold(0.0, |m: f32, b| m.max(b.radius));

@@ -232,15 +232,15 @@ pub const fn slot_bytes(sizes: &[u32]) -> u32 {
 #[macro_export]
 macro_rules! script_slots {
     // The death composite ([`resume_with_death`]): its slot holds one
-    // `with_death` future per unit.
-    ($slots:expr, with_death($life:expr, $death:expr) $(,)?) => {
+    // `with_death` future per unit, or one of the other scripts'.
+    ($slots:expr, with_death($life:expr, $death:expr) $(, $script:expr)* $(,)?) => {
         const _: () = {
             #[used]
             #[cfg_attr(target_family = "wasm", unsafe(link_section = "ae.schema"))]
             static RECORD: [u8; $crate::script::RECORD_LEN] = $crate::script::slots_record(
                 $crate::script::slot_bytes(&[$crate::script::future_bytes(&(
                     |u: $crate::script::Unit| $crate::script::with_death(u, $life, $death, 0u32)
-                ))]),
+                )) $(, $crate::script::future_bytes(&$script))*]),
                 $slots,
             );
         };
@@ -280,6 +280,13 @@ fn cx() -> &'static PollCx {
     let p = CX.with(|c| c.get());
     assert!(!p.is_null(), "a script's unit used outside its poll");
     unsafe { &*p }
+}
+
+/// Whether a script is being polled: what a script's value does as it is
+/// dropped may reach its [`Unit`] only then. (A script whose unit is gone is
+/// dropped later, outside any poll.)
+pub fn polling() -> bool {
+    CX.with(|c| !c.get().is_null())
 }
 
 /// This instance's tag (the address of a thread-local: one per instance).

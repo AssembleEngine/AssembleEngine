@@ -18,8 +18,9 @@ use ae_render_sdk::abi::module::{FRAME_STATE_FRESH, FrameData};
 use ae_render_sdk::abi::table::vk as tvk;
 use ae_render_sdk::scene::*;
 use ae_render_sdk::{spirv, vk};
+use std::collections::BTreeMap;
 
-pub const MAX_CLASSES: usize = 32;
+pub const MAX_CLASSES: usize = 128;
 pub const ATTRIBUTE_COUNT: u64 = crate::feed::ATTRIBUTE_COUNT as u64;
 /// Bytes of a palette entry (a 3x4 matrix).
 const PALETTE_ENTRY_BYTES: u64 = 48;
@@ -101,7 +102,8 @@ pub struct Shape {
     pub capacity: u32,
     pub min_pixels: f32,
     /// The most pixels a level of detail's error may cover on the screen
-    /// (`units.lod_pixels`; 0: every unit at its full level).
+    /// (`units.lod_pixels`; 0: every unit at its full level; a prop's half as
+    /// many).
     pub lod_pixels: f32,
     /// A coarser level while the finer one has more than this many
     /// triangles a pixel of the unit's box on the screen
@@ -227,6 +229,11 @@ struct FrameUbo {
     lod: [f32; 4],
     clouds: crate::clouds::CloudUniforms,
     sky: [u32; 4],
+    vision: [f32; 4],
+    decor: [u32; 4],
+    /// The wrecks of units' rows (the first, how many) and their palette
+    /// ranges (the first entry, the joints a range; 0: none is fitted).
+    wrecks: [u32; 4],
 }
 
 /// The engine's model and stream inputs.
@@ -259,6 +266,8 @@ struct ModelInputs {
     posing: BufferId,
     pose: PipelineId,
     scatter: PipelineId,
+    /// The wrecks' pieces on the ground (`units_wrecks_fit.comp`).
+    fit: PipelineId,
     append: PipelineId,
 }
 
@@ -298,6 +307,17 @@ struct Variant {
     resolve: &'static [u8],
     /// The shading of a multisampled visibility buffer (MSAA).
     resolve_ms: &'static [u8],
+}
+
+/// The palette ranges of the wrecks of units whose pieces are fitted to the
+/// ground: from entry `first`, `joints` a row kept for them (0: none).
+#[derive(Clone, Copy, Debug)]
+struct WreckFit {
+    first: u32,
+    joints: u32,
+    /// Each wreck row's tick to break at (`Wrecks::breaks`), written each
+    /// frame.
+    breaks: BufferId,
 }
 
 /// The vertex variants, indexed by bits: riding the waves, then SUB.
@@ -353,11 +373,22 @@ pub struct Units {
     samplers: Samplers,
     lights: LightBuffers,
     push: Push,
+    /// The map's props, the units' wrecks and the decor, the rows from the
+    /// capacity on.
+    pub props: crate::props::Props,
+    /// Rows that are others now than `props` has them (`change_props`), each
+    /// with the upload copies that still lack it.
+    props_changed: BTreeMap<u32, ([f32; 8], u32)>,
+    /// The frames left to write them (one per `Upload` copy).
+    props_pending: u32,
     /// The feed's shape (the animation table's layout).
     feed: crate::feed::Shape,
     /// The clip table's words (written when the state is fresh).
     clip_words: Vec<u32>,
     pose_bones: PoseBones,
+    wreck_fit: WreckFit,
+    /// Each wreck row's tick to break at, as the frame found them.
+    pub wreck_breaks: Vec<u32>,
     rows: u32,
     jobs: u32,
     writes: u32,
@@ -388,19 +419,41 @@ impl Units {
     ) -> Self {
         let shape = Shape::new(env);
         let feed = feed_shape(env);
+        let mut props = crate::props::Props::of(env);
+        // The units' rows, then what stands still.
+        let rows = shape.capacity as u64 + props.rows.len() as u64;
+        assert!(rows <= 1 << 20, "{rows} rows: the visibility buffer names 1048576");
         // The depth prepass's samples a pixel (`visibility.rs`).
         let msaa = crate::settings::msaa(env);
         let capacity = shape.capacity as u64;
         // The clip table, packed from the engine's models (none without a
-        // render world: nothing is posed).
-        let classes: Vec<u64> = feed.models.iter().map(|m| m.map_or(0, |m| m.posed)).collect();
-        let pose_bones = PoseBones::new(feed.max_bones(), (shape.models.palette / PALETTE_ENTRY_BYTES) as u32);
-        let clip_words = match feed.max_bones() {
+        // render world: nothing is posed): the units' classes', and the
+        // wrecks' of units whose models have a clip (their `Break`).
+        let mut classes: Vec<u64> = match feed.max_bones() {
             0 => Vec::new(),
-            _ => crate::pose::pack_clips(&classes, &mut |op, model, args, cap| {
+            _ => feed.models.iter().map(|m| m.map_or(0, |m| m.posed)).collect(),
+        };
+        if props.piece_joints() > 0 {
+            for (&name, &class) in &props.wrecks {
+                let c = class as usize;
+                classes.resize(classes.len().max(c + 1), 0);
+                classes[c] = ae_render_sdk::abi::module::model::still(name);
+            }
+        }
+        let pose_bones = PoseBones::new(feed.max_bones(), (shape.models.palette / PALETTE_ENTRY_BYTES) as u32);
+        let clip_words = match classes.iter().any(|&m| m != 0) {
+            false => Vec::new(),
+            true => crate::pose::pack_clips(&classes, &mut |op, model, args, cap| {
                 ae_render_sdk::model::query(op, model, args, cap)
             }),
         };
+        // `wrecks.break=0`: each lies broken from the start.
+        let breaks = env.setting_or("wrecks.break", 1u8) != 0;
+        props.breaks = (props.wrecks.values())
+            .filter(|_| breaks)
+            .copied()
+            .filter(|&c| crate::pose::first_clip_seconds(&clip_words, c).is_some_and(|s| s > 0.0))
+            .collect();
         let table_cells = feed.table_cells() as u64;
         let storage = vk::BUFFER_STORAGE;
         let upload =
@@ -409,13 +462,13 @@ impl Units {
         let probed = storage | vk::BUFFER_TRANSFER_SRC;
         let instances = g.buffer(
             "units.instances",
-            (capacity * ATTRIBUTE_COUNT * 4).max(16),
+            (capacity * ATTRIBUTE_COUNT * 4 + props.rows.len() as u64 * crate::props::ROW_BYTES).max(16),
             probed,
             Class::Upload,
         );
         let visible_len = shape.models.visible;
         let placement = visible_len.next_multiple_of(4);
-        let list_bytes = (placement + (PLACEMENT_WORDS + LEVEL_WORDS) * capacity) * 4;
+        let list_bytes = (placement + (PLACEMENT_WORDS + LEVEL_WORDS) * rows) * 4;
         let visible = g.buffer("units.visible", list_bytes, probed, Class::State);
         let indirect = g.buffer(
             "units.indirect",
@@ -423,9 +476,22 @@ impl Units {
             storage | vk::BUFFER_INDIRECT | vk::BUFFER_TRANSFER_DST | vk::BUFFER_TRANSFER_SRC,
             Class::State,
         );
+        // After the scratch, a range for each wreck row whose pieces are
+        // fitted to the ground (`units_wrecks_fit.comp`).
+        let wreck_fit = WreckFit {
+            first: pose_bones.scratch + pose_bones.scratch_entries,
+            joints: props.piece_joints(),
+            breaks: g.buffer(
+                "units.wrecks.breaks",
+                (props.wreck_rows().1 as u64 * 4).max(16),
+                storage,
+                Class::Upload,
+            ),
+        };
+        let wreck_entries = wreck_fit.joints as u64 * props.wreck_rows().1 as u64;
         let palette = g.buffer(
             "units.palette",
-            shape.models.palette + pose_bones.scratch_entries as u64 * PALETTE_ENTRY_BYTES,
+            shape.models.palette + (pose_bones.scratch_entries as u64 + wreck_entries) * PALETTE_ENTRY_BYTES,
             storage | vk::BUFFER_TRANSFER_DST | vk::BUFFER_TRANSFER_SRC,
             Class::State,
         );
@@ -527,6 +593,7 @@ impl Units {
                 spec: vec![1, pose_bones.bones, u32::from(pose_bones.shared)],
             }),
             scatter: compute(g, "units anim writes", spirv!("units_anim_writes.comp")),
+            fit: compute(g, "units wrecks fit", spirv!("units_wrecks_fit.comp")),
             append: compute(g, "units lights", spirv!("units_lights.comp")),
         };
         // One raster draw's pipelines (`Set`): the models cull back faces
@@ -741,9 +808,14 @@ impl Units {
             samplers,
             lights,
             push: Push::default(),
+            props,
+            props_changed: BTreeMap::new(),
+            props_pending: 0,
             feed,
             clip_words,
             pose_bones,
+            wreck_fit,
+            wreck_breaks: Vec::new(),
             rows: 0,
             jobs: 0,
             writes: 0,
@@ -757,6 +829,39 @@ impl Units {
     /// The frame's rows.
     pub fn rows(&self) -> u32 {
         self.rows
+    }
+
+    /// Props that are others from this frame on (`props::Fallen`): the row's
+    /// place and itself. Before [`Self::update`], which writes them.
+    pub fn change_props(&mut self, rows: &[(u32, [f32; 8])], copies: u32) {
+        let rows = rows.iter().map(|&(at, row)| (at, (row, copies)));
+        self.props_changed.extend(rows);
+    }
+
+    /// The units' capacity, past which the rows that stand still are (the
+    /// props', the decor's), and the rows with them.
+    pub fn row_ranges(&self) -> (u32, u32) {
+        (self.shape.capacity, self.shape.capacity + self.props.rows.len() as u32)
+    }
+
+    /// Nothing to draw: no unit and nothing that stands still.
+    pub fn is_empty(&self) -> bool {
+        let (units, rows) = self.row_ranges();
+        self.rows == 0 && rows == units
+    }
+
+    /// Dispatches the bound pass (64 rows a group, words.x the first) over
+    /// the first `rows` units, then over what stands still; `push` is left bound.
+    pub fn dispatch_rows(&self, r: &mut Recorder<'_>, push: &Push, rows: u32) {
+        let mut push = *push;
+        let (still, end) = self.row_ranges();
+        for (first, count) in [(0, rows), (still, end - still)] {
+            if count > 0 {
+                push.words[0] = first;
+                r.push(&push);
+                r.dispatch(count.div_ceil(64), 1, 1);
+            }
+        }
     }
 
     /// The push block of the units' passes (images, samplers, table).
@@ -799,7 +904,52 @@ impl Units {
             .read(mi.posing, cs)
             .uniform(self.frame, cs)
             .uniform(self.table, cs);
+        // The wrecks' pieces lie on the ground.
+        let pose = match self.wreck_fit.joints {
+            0 => pose,
+            _ => self.ground.sampled_heights(pose.read(self.wreck_fit.breaks, cs), cs),
+        };
         g.add_pass(pose.executes(move |m: &mut M, r| get(m).record_pose(r)));
+    }
+
+    /// Put the fires (`count` of them, `beams.rs`) on their joints, after the
+    /// pose.
+    pub fn declare_fires<M: 'static>(
+        &self,
+        g: &mut Graph<M>,
+        fires: crate::beams::Fires,
+        get: impl Fn(&mut M) -> (&Units, u32) + Copy + 'static,
+    ) {
+        let (mi, cs) = (self.models, ShaderStage::Compute);
+        let place = g.pipeline(&Pipeline::Compute {
+            name: "fires place",
+            code: spirv!("fires_place.comp"),
+            flags: 0,
+            spec: Vec::new(),
+        });
+        let pass = Pass::compute("fires place")
+            .read(fires.asked, cs)
+            .discard(fires.placed, Role::StorageBufferWrite(cs))
+            .read_write(fires.kept, cs)
+            .read(self.instances, cs)
+            .read(self.palette, cs)
+            .read(mi.rows, cs)
+            .read(mi.anim, cs)
+            .read(mi.classes, cs)
+            .uniform(self.frame, cs)
+            .uniform(self.table, cs);
+        let pass = self.ground.sampled_heights(pass, cs);
+        g.add_pass(pass.executes(move |m: &mut M, r| {
+            let (units, count) = get(m);
+            if count == 0 || units.rows == 0 {
+                return;
+            }
+            let [asked, placed, kept] = [fires.asked, fires.placed, fires.kept].map(|b| r.storage_buffer(b));
+            let words = [asked, count, placed, kept];
+            r.bind(place);
+            r.push(&units.with_words(words));
+            r.dispatch(count.div_ceil(64), 1, 1);
+        }));
     }
 
     /// A raster pass's reads of the models (the shadow casters).
@@ -844,27 +994,36 @@ impl Units {
 
     /// The shading, after the terrain (master's `units`): compute
     /// dispatches over the visibility buffer's models' pixels
-    /// (`visibility.rs`).
+    /// (`visibility.rs`). `fog`: the fog of war's field and its bank of cloud
+    /// ([`crate::terrain::Terrain::fog_images`]), which lie on the props.
     pub fn declare_draw<M: 'static>(
         &self,
         g: &mut Graph<M>,
         shading: crate::visibility::Shading,
         sun: Option<crate::sun_mask::SunMask>,
+        fog: [Option<ImageId>; 2],
         get: impl Fn(&mut M) -> &mut Units + Copy + 'static,
     ) {
         let cs = ShaderStage::Compute;
         let pass = self
             .camera_reads(Pass::compute("units"), true, Some(cs))
-            .sampled(self.visibility, cs);
+            .sampled(self.visibility, cs)
+            .read(self.received.vision, cs);
         let pass = self.ground.sky.reads(pass, cs);
-        let pass = self
-            .lights
-            .reads(self.received.sampled_shadows_at(shading.reads(pass), cs), cs);
+        let pass = self.lights.reads(
+            self.received
+                .sampled_shadows_at(shading.reads(pass, crate::visibility::KIND_MODEL), cs),
+            cs,
+        );
+        let pass = fog
+            .into_iter()
+            .flatten()
+            .fold(pass, |pass, image| pass.sampled(image, cs));
         let pass = match sun {
             Some(sun) => sun.reads(pass, cs),
             None => pass,
         };
-        g.add_pass(pass.executes(move |m: &mut M, r| get(m).record_resolve(r, &shading, sun)));
+        g.add_pass(pass.executes(move |m: &mut M, r| get(m).record_resolve(r, &shading, sun, fog)));
     }
 
     /// The water overlay: the blips and ghosts the SUB cull split off,
@@ -968,6 +1127,32 @@ impl Units {
                 up.write_pod(self.instances, a as u64 * capacity * 4, &column[..rows]);
             }
         }
+        if self.fresh {
+            self.props_pending = f.upload_copies;
+        }
+        if !self.props.rows.is_empty() && (f.upload_copies == 0 || self.props_pending > 0) {
+            self.props_pending = self.props_pending.saturating_sub(1);
+            up.write_pod(self.instances, capacity * ATTRIBUTE_COUNT * 4, &self.props.rows);
+        }
+        let first = capacity * ATTRIBUTE_COUNT * 4;
+        for (at, (row, left)) in &mut self.props_changed {
+            up.write_pod(self.instances, first + *at as u64 * crate::props::ROW_BYTES, row);
+            *left = left.saturating_sub(1);
+        }
+        // (A host that does not say how many copies there are gets all of
+        // them every frame.)
+        if f.upload_copies > 0 {
+            self.props_changed.retain(|_, c| c.1 > 0);
+        }
+        // The wrecks' ticks to break at, all of them each frame (a word a
+        // row kept for them).
+        if self.wreck_fit.joints > 0 {
+            let mut breaks = vec![0u32; self.props.wreck_rows().1 as usize];
+            for (b, &t) in breaks.iter_mut().zip(&self.wreck_breaks) {
+                *b = t;
+            }
+            up.write_pod(self.wreck_fit.breaks, 0, &breaks);
+        }
         let mi = &self.models;
         if write_rows {
             up.write_pod(mi.rows, 0, &feed.row_words);
@@ -1024,7 +1209,12 @@ impl Units {
             unit_shadow,
             anim: [(feed.tick as u32).wrapping_sub(1), f.alpha.to_bits(), self.writes, 0],
             photometry: c.photometry(),
-            lists: [self.placement as u32, ix.storage_buffer(self.selected), words as u32, 0],
+            lists: [
+                self.placement as u32,
+                ix.storage_buffer(self.selected),
+                words as u32,
+                self.row_ranges().1,
+            ],
             pose: [
                 self.feed.pool() as u32,
                 self.feed.frame_seconds().to_bits(),
@@ -1039,6 +1229,25 @@ impl Units {
             ],
             clouds,
             sky,
+            vision: c
+                .vision
+                .filter(|_| f.flags & ae_render_sdk::abi::module::debug::VISION != 0)
+                .unwrap_or([0.0; 4]),
+            decor: [
+                self.shape.capacity + self.props.decor,
+                self.props.flat as u32,
+                (self.props.flat >> 32) as u32,
+                crate::vision::choice() as u32,
+            ],
+            wrecks: {
+                let (first, rows) = self.props.wreck_rows();
+                [
+                    self.shape.capacity + first,
+                    rows,
+                    self.wreck_fit.first,
+                    self.wreck_fit.joints,
+                ]
+            },
         };
         up.write(self.frame, 0, bytes_of(&ubo));
         if self.mirror.is_some()
@@ -1081,6 +1290,8 @@ impl Units {
                 ix.storage_buffer(mi.posing),
                 ix.storage_buffer(mi.indices),
                 ix.storage_buffer(mi.triangles),
+                ix.storage_buffer(self.received.vision),
+                ix.storage_buffer(self.wreck_fit.breaks),
             ]);
         }
         up.write(self.table, 0, slice_bytes(&handles));
@@ -1106,6 +1317,13 @@ impl Units {
 
     fn record_pose(&self, r: &mut Recorder<'_>) {
         let mi = &self.models;
+        let lanes = self.wreck_fit.joints * self.props.wreck_rows().1;
+        if lanes > 0 {
+            r.barrier(Barrier::compute());
+            r.bind(mi.fit);
+            r.push(&self.with_words([0; 4]));
+            r.dispatch(lanes.div_ceil(64), 1, 1);
+        }
         if self.writes > 0 {
             r.barrier(Barrier::compute());
             r.bind(mi.scatter);
@@ -1142,7 +1360,7 @@ impl Units {
     }
 
     fn record_cull(&self, r: &mut Recorder<'_>) {
-        if self.rows == 0 {
+        if self.is_empty() {
             return;
         }
         let mirror = self.mirror.filter(|_| self.water_drawn);
@@ -1165,8 +1383,7 @@ impl Units {
             }
         }
         r.bind(self.active().map_or(self.cull, |s| s.cull));
-        r.push(&push);
-        r.dispatch(self.rows.div_ceil(64), 1, 1);
+        self.dispatch_rows(r, &push, self.rows);
     }
 
     /// The mirrored draw into the reflection (clockwise: the mirror flips
@@ -1261,6 +1478,7 @@ impl Units {
         r: &mut Recorder<'_>,
         shading: &crate::visibility::Shading,
         sun: Option<crate::sun_mask::SunMask>,
+        fog: [Option<ImageId>; 2],
     ) {
         let (visibility, sub) = (self.visibility, self.active().is_some());
         let mut push = self.push;
@@ -1277,6 +1495,8 @@ impl Units {
             .image(7, spans)
             .image(8, scene)
             .image(9, glow);
+        let [field, bank] = fog.map(|image| image.map_or(0, |image| r.sampled(image)));
+        push.image(10, field).image(12, bank);
         push.words[2] = shading.samples_index(r);
         if let Some(sun) = sun {
             push.image(2, r.sampled(sun.mask)).image(3, r.sampled(sun.tint));

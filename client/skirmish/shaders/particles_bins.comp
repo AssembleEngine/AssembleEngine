@@ -18,7 +18,7 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer TileMasks { u
 struct PackedPuff {
     vec4 geom;  // centre in view axes x, y; view depth; 1 / radius
     vec4 color; // premultiplied (alpha: what it covers)
-    vec4 ext;   // cos(angle), sin(angle), texture lod, 1: emissive (a bloom source)
+    vec4 ext;   // cos(angle), sin(angle), texture lod, its look (LOOK_*)
 };
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer PackedPuffs { PackedPuff puffs[]; } ae_PackedPuffs[];
 #define puffs ae_PackedPuffs[AE_BUF(11)].puffs
@@ -52,7 +52,7 @@ void main() {
     float lod = max(0.0, log2(128.0 / max(diameter, 1e-6)));
     float c = cos(f.angle);
     float s = sin(f.angle);
-    puffs[rank] = PackedPuff(vec4(centre, z, 1.0 / radius), f.color, vec4(c, s, lod, f.emissive ? 1.0 : 0.0));
+    puffs[rank] = PackedPuff(vec4(centre, z, 1.0 / radius), f.color, vec4(c, s, lod, f.look));
 
     // The quad's screen bounds (the rotated square lies inside the
     // unrotated one), from its four corners.

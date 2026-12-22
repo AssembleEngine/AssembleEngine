@@ -8,7 +8,10 @@
     "rock",
     "broken rock",
     "road",
-    "verge"
+    "verge",
+    "meadow",
+    "thin meadow",
+    "tufts"
   ],
   "seed": 7,
   "starts": [
@@ -94,6 +97,105 @@
       "material": "verge",
       "name": "verge cliff",
       "solid": true
+    },
+    {
+      "cost": 10,
+      "material": "meadow",
+      "name": "meadow",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "material": "meadow",
+      "name": "meadow cliff",
+      "solid": true
+    },
+    {
+      "cost": 10,
+      "material": "thin meadow",
+      "name": "thin meadow",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "material": "thin meadow",
+      "name": "thin meadow cliff",
+      "solid": true
+    },
+    {
+      "cost": 10,
+      "material": "tufts",
+      "name": "tufts",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "material": "tufts",
+      "name": "tufts cliff",
+      "solid": true
+    },
+    {
+      "cost": 10,
+      "hardness": 20,
+      "material": "sand",
+      "name": "hard sand",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "hardness": 20,
+      "material": "rippled sand",
+      "name": "hard rippled sand",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "hardness": 20,
+      "material": "stony ground",
+      "name": "hard stony ground",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "hardness": 20,
+      "material": "broken rock",
+      "name": "hard broken rock",
+      "solid": false
+    },
+    {
+      "cost": 8,
+      "hardness": 20,
+      "material": "road",
+      "name": "hard road",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "hardness": 20,
+      "material": "verge",
+      "name": "hard verge",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "hardness": 20,
+      "material": "meadow",
+      "name": "hard meadow",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "hardness": 20,
+      "material": "thin meadow",
+      "name": "hard thin meadow",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "hardness": 20,
+      "material": "tufts",
+      "name": "hard tufts",
+      "solid": false
     }
   ],
   "version": 2,

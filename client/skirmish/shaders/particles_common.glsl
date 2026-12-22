@@ -12,7 +12,7 @@
 // targets as storage images, 14..16 the lights.
 #define AE_LIGHT_BASE 14
 
-#define MAX_EFFECTS 16
+#define MAX_EFFECTS 32
 
 layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame {
     mat4 viewProj;
@@ -38,7 +38,8 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame
     // Per effect, six vec4s (EffectDef::words): colour at birth, colour at
     // death, (size birth, size death, life min, life max), (speed min,
     // speed max, up, spread), (gravity, drag, emissive, fade in), and
-    // (emission birth, emission death) in cd/m² for emissive effects.
+    // (emission birth, emission death) in cd/m² for emissive effects, what
+    // they cover, its shape (0 puff, 1 streak, 2 splash).
     vec4 effects[MAX_EFFECTS * 6];
     vec4 photometry;  // x: exposure, y: unused, z: sun lux, w: sky lux
     vec4 clouds;         // the clouds (clouds.glsl): cover, shadow, the base's height
@@ -53,6 +54,27 @@ struct Particle {
     vec4 velLife;
     uvec4 info;
 };
+
+// How a particle is drawn: a soft puff, one that is a bloom source, a streak
+// (how narrow it is, 0 to 1, taken off) or a splash (its seed, 0 to 15, twice
+// and its age, 0 to 1, taken off).
+const float LOOK_PUFF = 0.0, LOOK_EMISSIVE = 1.0, LOOK_STREAK = -2.0, LOOK_SPLASH = -4.0;
+#include "wet.glsl"
+
+// How much of a wet particle of `look` there is at `q` of its quad. A streak
+// flies along x, its thick end first.
+float wetShape(vec2 q, float look) {
+    if (look > LOOK_SPLASH) {
+        float along = 0.5 * q.x / 0.95 + 0.5;
+        float wide = mix(0.34, 0.07, LOOK_STREAK - look) * 1.6 * sqrt(max(1.0 - along, 0.0)) * smoothstep(0.0, 0.8, along);
+        return abs(q.x) < 0.95 ? 1.0 - smoothstep(0.6 * wide, wide + 0.02, abs(q.y)) : 0.0;
+    }
+    float of = LOOK_SPLASH - look, seed = floor(0.5 * of), age = of - 2.0 * seed;
+    // It thins, and holes open in it.
+    float thick = wetSplash(q * 1.05, 0.5, seed + 1.0) - 0.6 * age * age;
+    // Seen through where it is thin.
+    return smoothstep(0.0, 0.04, thick) * mix(0.55, 1.0, smoothstep(0.0, 0.3, thick)) * (1.0 - smoothstep(0.85, 1.0, length(q)));
+}
 
 // The compute shaders define PARTICLES_WRITE; the draw reads only.
 #ifdef PARTICLES_WRITE

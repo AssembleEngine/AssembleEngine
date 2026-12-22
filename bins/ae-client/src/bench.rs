@@ -1048,7 +1048,7 @@ fn model_setup(gpu: &Arc<GpuDevice>, s: &super::sim::SimOptions) -> Result<Sampl
             gpu,
             &mut bindless,
             &per_class,
-            s.unit_capacity(),
+            &vec![s.unit_capacity(); classes],
             ae_render::units::MAX_CLASSES,
         )?;
         times.push(started.elapsed().as_secs_f64() * 1e3);

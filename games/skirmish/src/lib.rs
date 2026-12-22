@@ -34,7 +34,8 @@
 //! Systems, in schedule order:
 //! * `map_starts` (host, tick 0): the map's start points.
 //! * `start` (tick 0): each allyteam's factory at its base and its
-//!   starting units ([`FACTIONS`]) in a disc around it ([`place`]), as
+//!   starting units ([`FACTIONS`]) in a disc around it ([`place`]; places a
+//!   unit cannot stand in are left out), as
 //!   `SpawnRequest`s, and the `Match` (with the bases); the
 //!   engine's catalogue service spawns the defs (`content/defs/`). The
 //!   starting units hold their places until ordered.
@@ -98,7 +99,7 @@
 //! * `fire` → `on_hit`, `blasts`: a weapon slot off cooldown whose aim the
 //!   script has answered shoots at its target's chest, unless something
 //!   its shot would hit blocks its line of fire from the muzzle (the
-//!   ground, the water, an ally it avoids: it holds its fire, the unit
+//!   ground, a rock, the water, an ally it avoids: it holds its fire, the unit
 //!   looks for a place to shoot from, and after [`PATIENCE`], or twice that
 //!   on its way to one, the slot gives up on the target for
 //!   [`GIVE_UP_FOR`]): a shot along a ray
@@ -118,8 +119,9 @@
 //!   radius, and only where the blast's collide mask lets it hurt the row
 //!   (enemies, by default); each hit does its share less armour (at least
 //!   1), a hit fox shows an impact at its chest and gets `HIT`, and one at
-//!   0 health is killed into its death script (`life::kill`), while a
-//!   building at 0 explodes and is despawned. `blasts` shows each blast's
+//!   0 health is killed into its death script (`life::kill`, [`deaths`]), as is a
+//!   building. Either leaves its
+//!   wreck ([`wrecks`]). `blasts` shows each blast's
 //!   effect where it goes off by medium (ground, water, under water, air:
 //!   the map's starting water), and digs its crater where it goes off on
 //!   the ground (`impact_crater`). A killed fox blows a crater where it
@@ -136,6 +138,10 @@
 //! * `census` → `judge`: factories counted per allyteam; when one has none
 //!   left, the other wins (`Match.winner`, `Match.ended_at`); when both lose
 //!   their last in the same tick it is a draw (`DRAW`).
+//! * `place_props`, `crush` ([`props`]): the map's props, spawned as entities
+//!   that stand in units' way, and felled when a unit strong enough walks
+//!   through one; `on_hit_props`, after `fire`: the explosions off their
+//!   health. `host(cover)`: the rocks, which stop shots.
 //! * `expire`: lasting effects' entities whose time is up are despawned.
 //! * `host(sensors)`: what each allyteam sees now and has seen
 //!   ([`Visibility`]), from where the tick left everyone.
@@ -160,41 +166,45 @@ use ae_sdk::anim::{self, AnimCmd, Animator, Axis, BoneAnim, BoneId, Layers, aim_
 use ae_sdk::catalog::{SpawnRequest, def_id};
 use ae_sdk::expire::{Expires, despawn_expired};
 use ae_sdk::fx;
-use ae_sdk::life::{Dying, Fate};
+use ae_sdk::life::Dying;
 use ae_sdk::nav::{
-    ANY_DEPTH, Body, CELL_SIZE, Ground, MapStart, MoveOrder, MovementClass, NavAgent, NavMode, Position, Team,
-    TerrainCrater, mode, start_ground, start_water,
+    ANY_DEPTH, Body, CELL_SIZE, Ground, MapProp, MapStart, MoveOrder, MovementClass, NavAgent, NavMode, Obstacle,
+    Position, Team, TerrainCrater, mode, start_ground, start_water,
 };
 use ae_sdk::script::{self, Callins, Either, Script, Unit, callin, join, race};
 use ae_sdk::shots::{self, Launch, Shot, ShotMotion};
-use ae_sdk::spatial::{HIT_GROUND, HIT_NONE, HIT_UNIT, HIT_WATER, Ray, RayHit};
+use ae_sdk::spatial::{HIT_COVER, HIT_GROUND, HIT_NONE, HIT_UNIT, HIT_WATER, Ray, RayHit};
 use ae_sdk::weapons::{
     Arms, Attacked, Ctx, Engage, Explosion, Loadout, Reach, Stance, arc, blocked, collide, domain, medium, outcome,
     shot_hash, spread, target, turned,
 };
 use ae_sdk::{Entity, Run, Spawn, emit, emit_all, schedule, set_single, system};
 
-/// The movement classes; a def's `NavAgent::profile` is an index.
+/// The movement classes; a def's `NavAgent::profile` is an index. A class's
+/// `radius` covers its widest def, `crush` is what its units walk through
+/// ([`props`]).
 pub const MOVERS: [MovementClass; 5] = [
     MovementClass {
         name: "Scout",
         clearance_cells: 1,
         max_slope: 135,
-        radius: CELL_SIZE * 0.34,
+        radius: 3.0,
         speed: CELL_SIZE * 14.0,
         min_depth: 0,
         max_depth: 20,
         hover: false,
+        crush: 60,
     },
     MovementClass {
         name: "Heavy",
         clearance_cells: 2,
         max_slope: 95,
-        radius: CELL_SIZE * 0.52,
+        radius: 5.0,
         speed: CELL_SIZE * 10.0,
         min_depth: 0,
         max_depth: 20,
         hover: false,
+        crush: 400,
     },
     MovementClass {
         name: "Ship",
@@ -205,6 +215,7 @@ pub const MOVERS: [MovementClass; 5] = [
         min_depth: 30,
         max_depth: ANY_DEPTH,
         hover: false,
+        crush: 0,
     },
     MovementClass {
         name: "Hover",
@@ -215,6 +226,7 @@ pub const MOVERS: [MovementClass; 5] = [
         min_depth: 0,
         max_depth: ANY_DEPTH,
         hover: true,
+        crush: 0,
     },
     MovementClass {
         name: "Amphibious",
@@ -225,6 +237,7 @@ pub const MOVERS: [MovementClass; 5] = [
         min_depth: 0,
         max_depth: ANY_DEPTH,
         hover: false,
+        crush: 150,
     },
 ];
 ae_sdk::movement_classes![MOVERS[0], MOVERS[1], MOVERS[2], MOVERS[3], MOVERS[4]];
@@ -233,26 +246,44 @@ ae_sdk::movement_classes![MOVERS[0], MOVERS[1], MOVERS[2], MOVERS[3], MOVERS[4]]
 // created by the catalogue service).
 ae_sdk::use_catalog!();
 
-/// Script slots: the most units with a script at once. A slot is one unit's
-/// script and death (352 bytes: 11 MiB in all).
-pub const SLOTS: u32 = 1 << 15;
-ae_sdk::script_slots!(SLOTS, with_death(unit, death));
+/// Script slots: the most units and wrecks with a script at once. A slot is
+/// one unit's script and death, or a building's, a wreck's or a burning prop's.
+pub const SLOTS: u32 = 1 << 16;
+ae_sdk::script_slots!(
+    SLOTS,
+    with_death(unit, deaths::death),
+    deaths::building,
+    props::burning,
+    wreck_scripts::wreck
+);
 
 pub use ae_skirmish_components::*;
 
 pub mod beams;
+pub mod damage;
 pub mod data;
+pub mod deaths;
 pub mod effect;
 pub mod flight;
 pub mod hooks;
 pub mod near;
+pub mod props;
 mod seen;
 pub mod view;
+pub mod wreck_scripts;
+pub mod wrecks;
 use beams::{beam_aims, beams};
+use deaths::buildings;
+use effect::held;
 use flight::{guide, impacts, incoming, shoot_down};
 use hooks::hooks;
 use near::Near;
-use view::{view_beams, view_bones, view_fx, view_fx_lasting, view_rows, view_shots, view_singles};
+use props::{Solids, burning_props, crush, on_hit_props, place_props, settle};
+use view::{
+    view_beams, view_bones, view_fx, view_fx_lasting, view_props, view_rows, view_shots, view_singles, view_wrecks,
+};
+use wreck_scripts::{crushed_wrecks, thin_wrecks, wreck_scripts};
+use wrecks::{on_hit_wrecks, settle_wrecks, trodden};
 
 // `Look`: only content sets it; no system names it. Its record goes in this
 // crate so it is in the module's schema.
@@ -297,6 +328,9 @@ pub const START_UNITS: u64 = 6;
 pub struct Faction {
     pub factory: &'static str,
     pub roster: [&'static str; 6],
+    /// The roster's movement classes ([`MOVERS`]): the defs'
+    /// `NavAgent::profile`.
+    pub classes: [usize; 6],
 }
 
 /// Each allyteam's faction: allyteam 0 fields the mechs, allyteam 1 the
@@ -308,10 +342,12 @@ pub const FACTIONS: [Faction; ALLIES as usize] = [
     Faction {
         factory: "factory",
         roster: ["fox", "gunner", "big_fox", "fox", "marsh_fox", "gunner"],
+        classes: [0, 0, 1, 0, 4, 0],
     },
     Faction {
         factory: "den",
         roster: ["alien", "demon", "orc", "alien", "frog", "demon"],
+        classes: [0, 0, 1, 0, 4, 0],
     },
 ];
 
@@ -362,6 +398,14 @@ pub fn crater_percent(param2: u64) -> u32 {
         n => n as u32,
     }
 }
+/// A blast whose overkill is this share of the unit's full health or more
+/// ([`Blow::severity`]) blows it apart ([`deaths`]).
+pub const APART: f32 = 0.2;
+/// How long a wreck takes to go into the ground at its end, milliseconds.
+pub const WRECK_SINKS_MS: u32 = 6000;
+/// The most wrecks that stay (`lasts_ms` 0) at once: past it the oldest go
+/// into the ground.
+pub const WRECKS_STAY: usize = 2048;
 /// A fallen unit's smoke (`content/data/effects.json`), at the scale of
 /// its radius.
 pub const WRECK_SMOKE: &str = "wreck_smoke";
@@ -507,7 +551,33 @@ fn spawn(def: &str, ally: u32, x: f32, y: f32) {
     });
 }
 
-#[system(reads_events(MapStart), emits(SpawnRequest))]
+/// How many of [`place`]'s places in a row may be none for a unit before it is
+/// put in the first of them after all: some 430 m around the base.
+const PLACES: u64 = 4096;
+
+/// Which of [`place`]'s places each starting unit of an army takes: the next
+/// one its class can stand in (`fits(class, x, y)`), so none starts in a
+/// cliff, a rock or water too deep for it. `classes`: the units'.
+fn places(classes: impl Iterator<Item = usize>, fits: impl Fn(usize, f32, f32) -> bool) -> Vec<(f32, f32)> {
+    let (mut next, mut nowhere) = (0, [false; MOVERS.len()]);
+    let mut out = Vec::new();
+    for class in classes {
+        let free = match nowhere[class] {
+            true => None,
+            false => (next..next + PLACES).find(|&i| {
+                let (x, y) = place(i);
+                fits(class, x, y)
+            }),
+        };
+        nowhere[class] = free.is_none();
+        let i = free.unwrap_or(next);
+        out.push(place(i));
+        next = i + 1;
+    }
+    out
+}
+
+#[system(reads_events(MapStart, MapProp), emits(SpawnRequest))]
 fn start(run: &Run) {
     if run.tick() != 0 {
         return;
@@ -532,14 +602,22 @@ fn start(run: &Run) {
         base_x: at.map(|b| b.0),
         base_y: at.map(|b| b.1),
     });
+    let solids = Solids::new(run);
     for ally in 0..ALLIES {
         let (bx, by) = at[ally as usize];
         let faction = &FACTIONS[ally as usize];
         spawn(faction.factory, ally, bx, by);
-        for i in 0..count[ally as usize] {
-            let (dx, dy) = place(i);
-            let roster = &faction.roster;
-            spawn(roster[i as usize % roster.len()], ally, bx + dx, by + dy);
+        let class = |i: u64| faction.classes[i as usize % faction.classes.len()];
+        let fits = |class: usize, dx: f32, dy: f32| {
+            let (class, x, y) = (&MOVERS[class], bx + dx, by + dy);
+            let cell = |v: f32| ae_sdk::math::floor(v / CELL_SIZE) as i32;
+            class.fits(cell(x), cell(y)) && solids.clear(x, y, class)
+        };
+        for (i, (dx, dy)) in places((0..count[ally as usize]).map(class), fits)
+            .into_iter()
+            .enumerate()
+        {
+            spawn(faction.roster[i % faction.roster.len()], ally, bx + dx, by + dy);
         }
     }
 }
@@ -560,7 +638,17 @@ fn cos_sin(a: f32) -> (f32, f32) {
     }
 }
 
-#[system(serial, read(Team, Position, Body), write(Factory), emits(SpawnRequest))]
+/// Each factory's production. A unit is made inside it, halfway to its edge
+/// on the side of its allyteam's rally point, and walks out: the factory's
+/// `Obstacle` lets out what is made in it and nothing in.
+#[system(
+    serial,
+    read(Team, Position, Body),
+    write(Factory),
+    single(Match),
+    emits(SpawnRequest),
+    without(Dying)
+)]
 fn produce(run: &Run) {
     let (teams, positions, bodies, factories) = (
         run.read::<Team>(),
@@ -589,12 +677,18 @@ fn produce(run: &Run) {
             };
             f.next = ((k + 1) % n) as u32;
             let (p, b) = (positions[i], bodies[i]);
+            let rally = run.single::<Match>().and_then(|m| rally_point(m, teams[i].ally));
+            let (dx, dy) = rally.map_or((1.0, 0.0), |(x, y)| {
+                let (dx, dy) = (x - p.x, y - p.y);
+                let d = ae_sdk::math::sqrt(dx * dx + dy * dy);
+                if d > 1e-3 { (dx / d, dy / d) } else { (1.0, 0.0) }
+            });
             emit(&SpawnRequest {
                 def: defs[k],
                 ally: teams[i].ally,
                 reserved: 0,
-                x: p.x + b.radius + 12.0,
-                y: p.y + b.radius + 12.0,
+                x: p.x + dx * 0.5 * b.radius,
+                y: p.y + dy * 0.5 * b.radius,
             });
         } else {
             f.progress += 1;
@@ -1844,7 +1938,7 @@ fn clear_lines(
             from: eye,
             to: aim_point(run, cache, p, tick, || dips.then_some(eye[1])),
             skip: who,
-            flags: w.collide & w.line() & (!collide::UNITS | w.avoid),
+            flags: w.collide & w.line() & (!collide::UNITS | w.avoid | collide::NEUTRAL),
             ally,
         })
         .collect();
@@ -2057,13 +2151,13 @@ const WADE: f32 = 0.1;
 
 /// Every unit's script and, once it is killed, its death.
 #[system(
-    read(Position, Body, Orientation, Layers, Death, Arms),
-    write(Script, Callins, Weapons),
-    get(BoneId, BoneAnim),
+    read(Position, Body, Orientation, Layers, Death, Arms, Health),
+    write(Script, Callins, Weapons, FxSlots),
+    get(BoneId, BoneAnim, Remains, Upright, Ground, Obstacle, Blow),
     emits(AnimCmd)
 )]
 fn scripts(run: &Run) {
-    script::resume_with_death(run, unit, death, CAP_MS);
+    script::resume_with_death(run, unit, deaths::death, CAP_MS);
 }
 
 /// Each armed unit's slots: a slot off cooldown, with a target and its aim
@@ -2524,16 +2618,16 @@ fn fire(run: &Run) {
                     }
                 }
             }
-            HIT_GROUND | HIT_WATER => {
+            HIT_GROUND | HIT_WATER | HIT_COVER => {
                 // Just short of the surface, on the side the shot came from.
                 let d = sub3(ray.to, ray.from);
                 let k = SURFACE_BACKOFF / ae_sdk::math::sqrt(dot3(d, d));
-                f.x.direct = Entity(0);
+                f.x.direct = h.entity;
                 f.x.point = [h.point[0] - d[0] * k, h.point[1] - d[1] * k, h.point[2] - d[2] * k];
-                if h.kind == HIT_GROUND {
-                    outcome::GROUND
-                } else {
-                    outcome::WATER
+                match h.kind {
+                    HIT_GROUND => outcome::GROUND,
+                    HIT_WATER => outcome::WATER,
+                    _ => outcome::NEUTRAL,
                 }
             }
             _ => {
@@ -2646,6 +2740,8 @@ fn fire(run: &Run) {
             let (end, on, met) = match f.outcome {
                 _ if f.at_shot => ([f.end[0] + on[0], f.end[1] + on[1], f.end[2] + on[2]], [0.0; 3], None),
                 outcome::LOST => (f.end, on, None),
+                // Nothing a client has a row of.
+                _ if f.x.hit == HIT_COVER => (f.end, on, Some(Entity(0))),
                 _ => (f.end, on, Some(f.x.direct)),
             };
             effect::line(tick, trace, (ids[i], m.world), end, on, met, seed);
@@ -2694,15 +2790,15 @@ fn go_off(run: &Run, x: &mut Explosion) {
     // ship on the surface, a walker on the bed), not the height of its chest;
     // one on a shot, where that was.
     let y = match run.get_of::<Position>(x.direct) {
-        Some(_) => at.ground,
-        None => x.point[1],
+        Some(_) if x.hit != HIT_COVER => at.ground,
+        _ => x.point[1],
     };
     x.medium = match x.hit {
         // The ground and the water a ray met are the map's as they stand, not
         // `site`'s: what it hit says where it went off.
         HIT_WATER => medium::WATER,
-        HIT_GROUND if at.surface.is_some_and(|s| y < s) => medium::UNDERWATER,
-        HIT_GROUND => medium::GROUND,
+        HIT_GROUND | HIT_COVER if at.surface.is_some_and(|s| y < s) => medium::UNDERWATER,
+        HIT_GROUND | HIT_COVER => medium::GROUND,
         _ => medium::of(y, at.ground, at.surface, x.radius),
     };
     emit(x);
@@ -2882,8 +2978,8 @@ impl Paths {
 /// Why a shot along `ray` (muzzle to aim point, with the weapon's collide
 /// mask as its flags) that first meets `h` would not get there, for a
 /// weapon that avoids `avoid` (an `ae_sdk::weapons::blocked`): an avoided
-/// unit, or the ground or the water more than [`LOF_SLACK`] before the
-/// point. An enemy in the way is as good a target.
+/// unit, or the ground, a rock or the water more than [`LOF_SLACK`] before
+/// the point. An enemy in the way is as good a target.
 fn blocks(run: &Run, ray: &Ray, h: &RayHit, last: bool, avoid: u32) -> Option<u32> {
     match h.kind {
         HIT_UNIT => {
@@ -2895,12 +2991,12 @@ fn blocks(run: &Run, ray: &Ray, h: &RayHit, last: bool, avoid: u32) -> Option<u3
     }
 }
 
-/// [`blocks`], of the ground and the water alone. `last`: `ray` ends at the
+/// [`blocks`], of the ground (a rock counts as it) and the water alone. `last`: `ray` ends at the
 /// point; on an earlier piece of an arc they are in the way wherever they are
 /// met.
 fn stops(ray: &Ray, h: &RayHit, last: bool) -> Option<u32> {
     match h.kind {
-        HIT_GROUND | HIT_WATER => {
+        HIT_GROUND | HIT_WATER | HIT_COVER => {
             let d = sub3(ray.to, ray.from);
             let len = ae_sdk::math::sqrt(dot3(d, d));
             let why = if h.kind == HIT_WATER {
@@ -2997,9 +3093,10 @@ fn find_spots(run: &Run, seekers: &[Seeker]) -> Vec<Option<(u32, [f32; 2])>> {
         .map(|&(n, [x, y], _)| Ray {
             from: [x, SKY, y],
             to: [x, -SKY, y],
+            // (`NEUTRAL`: a rock.)
             flags: match seekers[n].afloat {
-                true => collide::GROUND | collide::WATER,
-                false => collide::GROUND,
+                true => collide::GROUND | collide::WATER | collide::NEUTRAL,
+                false => collide::GROUND | collide::NEUTRAL,
             },
             ..seekers[n].line
         })
@@ -3008,13 +3105,15 @@ fn find_spots(run: &Run, seekers: &[Seeker]) -> Vec<Option<(u32, [f32; 2])>> {
     if !down.is_empty() {
         ae_sdk::spatial::rays(&down, &mut grounds);
     }
-    // Off the map there is no ground.
+    // Off the map there is no ground, and in a rock no room: a line of fire
+    // from inside one would pass it.
+    let stands = |g: &RayHit| !matches!(g.kind, HIT_NONE | HIT_COVER);
     let mut k = 0;
     places.retain(|_| {
         k += 1;
-        grounds[k - 1].kind != HIT_NONE
+        stands(&grounds[k - 1])
     });
-    grounds.retain(|g| g.kind != HIT_NONE);
+    grounds.retain(stands);
     let mut lines = Paths::default();
     for (&(n, [x, y], _), g) in places.iter().zip(&grounds) {
         let who = &seekers[n];
@@ -3090,7 +3189,7 @@ pub fn site(run: &Run, x: &Explosion) -> Site {
 #[system(
     read(Team, Position, Body, Ground, Armor),
     write(Health, Callins, Attacked),
-    get(Script, Death, Layers, Orientation, Dying, BoneId, BoneAnim, Position),
+    get(Layers, Orientation, Dying, BoneId, BoneAnim, Position),
     reads_events(Explosion)
 )]
 fn on_hit(run: &Run) {
@@ -3127,6 +3226,7 @@ fn on_hit(run: &Run) {
 /// handles (`handled` 0), in event order: one without a direct target, or
 /// with a radius, shows its weapon's effect for its [`medium`] at its point
 /// (a direct hit of radius 0 shows only the victim's impact, `on_hit`'s);
+/// so does one on a rock, where the shot met it;
 /// one with a crater that met dry ground, or that met no surface and whose
 /// point is within the crater's radius of the ground, on dry ground
 /// ([`site`]), digs it ([`impact_crater`]), for
@@ -3135,14 +3235,30 @@ fn on_hit(run: &Run) {
 fn blasts(run: &Run) {
     let tick = run.tick();
     let percent = crater_percent(run.param2());
-    for (k, x) in run.events::<Explosion>().iter().enumerate() {
+    let all = run.events::<Explosion>();
+    // How high on the rocks the shots met them: above the ground there.
+    let down = |x: &Explosion| Ray {
+        from: x.point,
+        to: [x.point[0], -SKY, x.point[2]],
+        flags: collide::GROUND,
+        ..Ray::default()
+    };
+    let on_rock: Vec<Ray> = all.iter().filter(|x| x.hit == HIT_COVER).map(down).collect();
+    let mut grounds = vec![RayHit::default(); on_rock.len()];
+    if !on_rock.is_empty() {
+        ae_sdk::spatial::rays(&on_rock, &mut grounds);
+    }
+    let mut grounds = grounds.iter();
+    for (k, x) in all.iter().enumerate() {
+        let under = (x.hit == HIT_COVER).then(|| grounds.next()).flatten();
         if x.handled != 0 {
             continue;
         }
         let blast = &data::weapon(x.weapon).explosion;
-        let effect = ((x.direct == Entity(0) || x.radius > 0.0) && beam_shows(x.beam, BEAM_SHOWN))
-            .then(|| blast.effect(x.medium))
-            .flatten();
+        let effect = ((x.direct == Entity(0) || x.radius > 0.0 || x.hit == HIT_COVER)
+            && beam_shows(x.beam, BEAM_SHOWN))
+        .then(|| blast.effect(x.medium))
+        .flatten();
         if effect.is_none() && blast.crater.is_none() {
             continue;
         }
@@ -3152,6 +3268,10 @@ fn blasts(run: &Run) {
             // under the water, its depth below the surface.
             let base = at.surface.unwrap_or(at.ground);
             let (height, depth) = match (x.medium, at.surface) {
+                (medium::GROUND, _) if under.is_some() => {
+                    let met = under.filter(|g| g.kind == HIT_GROUND);
+                    (met.map_or(0.0, |g| x.point[1] - g.point[1]), 0.0)
+                }
                 (medium::UNDERWATER, Some(s)) => (0.0, s - x.point[1]),
                 // On the surface a shot met, as it stands.
                 _ if matches!(x.hit, HIT_GROUND | HIT_WATER) => (0.0, 0.0),
@@ -3238,10 +3358,10 @@ fn crater(p: Position, b: Body, percent: u32) -> TerrainCrater {
     }
 }
 
-/// The [`crater`]s of the units killed in the previous tick (a kill's
+/// The [`crater`]s of the units (not buildings) killed in the previous tick (a kill's
 /// `Dying` is there from the next tick, so each kill digs once). Nav
 /// gathers them into its repairs (`ae_services::nav::REPAIR_EVERY_MS`).
-#[system(serial, read(Dying, Position, Body), emits(TerrainCrater))]
+#[system(serial, read(Dying, Position, Body), emits(TerrainCrater), without(Factory))]
 fn craters(run: &Run) {
     let tick = run.tick();
     let (dying, positions, bodies) = (run.read::<Dying>(), run.read::<Position>(), run.read::<Body>());
@@ -3253,7 +3373,7 @@ fn craters(run: &Run) {
     }
 }
 
-#[system(serial, read(Team, Factory), emits(FactoryCount))]
+#[system(serial, read(Team, Factory), emits(FactoryCount), without(Dying))]
 fn census(run: &Run) {
     let teams = run.read::<Team>();
     let mut count = [0u32; ALLIES as usize];
@@ -3311,6 +3431,13 @@ async fn or_callin<T>(u: Unit, wait: impl Future<Output = T>) -> u32 {
     }
 }
 
+/// A number from `least` up to below `most`, another for each unit, tick and
+/// `salt`.
+pub(crate) fn between(u: Unit, [least, most]: [u32; 2], salt: u16) -> u32 {
+    let share = fx::seed(u.entity(), u.tick(), 0, salt) as u64;
+    least + (share * (most - least) as u64 >> 32) as u32
+}
+
 /// How long a bone the script gives back to the clips fades over, ms.
 const RELEASE_MS: u32 = 200;
 /// How often a gun with no target looks whether its beam has gone off, ms.
@@ -3321,13 +3448,23 @@ fn dir_in(u: Unit, bone: u16, dir: [f32; 3]) -> [f32; 3] {
     anim::dir_in(u.entity(), u.get::<Layers>().model, bone, u.tick(), dir)
 }
 
-/// A unit's script (the gait is `face`'s): it aims weapon 0 when asked,
+/// A unit's script: it fights ([`fights`]), and a damaged machine shows it
+/// ([`damage`](mod@damage)).
+async fn unit(u: Unit) {
+    let n = names_of(u);
+    if deaths::is_machine(u) {
+        join(fights(u, n), damage::damaged(u, n)).await;
+    } else {
+        join(fights(u, n), damage::wounded(u, n)).await;
+    }
+}
+
+/// How a unit fights (the gait is `face`'s): it aims weapon 0 when asked,
 /// recoils when it fires, flinches when hit while not aiming, and gives
 /// its aim bones back to the clips when its target is lost. Its other
 /// weapons turn on their own, like turrets (`acquire` answers them), once the
 /// gun is up; with nothing for weapon 0 it is asked to point at theirs.
-async fn unit(u: Unit) {
-    let n = names_of(u);
+async fn fights(u: Unit, n: Names) {
     // Aimed from the chest (a stable origin), fired from the head or the
     // gun arm's palm (the muzzle): the head's forward, or the upper arm,
     // follows the chest-to-target line. The other weapons from the same
@@ -3514,59 +3651,6 @@ async fn aim(u: Unit, n: Names) -> u32 {
     other
 }
 
-/// The death: its death weapon's explosion at the spine, the aim bones
-/// back to the clips; then its `Death` clip once, or (the Fox) `Survey`
-/// once and a fall on its side; its pose held, smoke where it lies, a
-/// while lying still; then `Fate::Remove` despawns it.
-async fn death(u: Unit) -> Fate {
-    let n = names_of(u);
-    let r = u.get::<Body>().radius;
-    let at = u.at_bone(n.spine, [0.0; 3]);
-    explode(u.entity(), Some(u.get::<Death>().weapon), u.tick(), at.pos, r, n.spine);
-    let anim = u.anim();
-    for bone in [n.spine2, n.neck, n.head] {
-        anim.release(bone, RELEASE_MS);
-    }
-    let l = u.get::<Layers>();
-    if n.death != 0 {
-        if let Some(a) = n.arm {
-            anim.release(a.upper, RELEASE_MS);
-            anim.release(a.lower, RELEASE_MS);
-        }
-        anim.stop(SHOOT_LAYER, RELEASE_MS);
-        // The layer `crossfade` plays it on.
-        let layer = match gait(&l) {
-            (0, c) if c != 0 => 1,
-            _ => 0,
-        };
-        crossfade(&anim, &l, n.death, 200).once();
-        u.ended(layer).await;
-        // The sim sees a clip-posed bone at rest (standing): the smoke
-        // goes on the ground, under the model's root.
-        let at = u.at_bone(0, [0.0, 0.2 * r, 0.0]);
-        let smoke = data::effect_id(WRECK_SMOKE);
-        let seed = fx::seed(u.entity(), u.tick(), smoke as u64, 0);
-        let at = effect::At::new(at.pos, r, seed).on(u.entity(), at.local);
-        effect::spawn(u.tick(), smoke, at);
-        u.sleep(LIE_MS).await;
-        return Fate::Remove;
-    }
-    crossfade(&anim, &l, n.survey, 200).once();
-    anim.turn(n.root, Axis::FORWARD, deg(90.0), deg(360.0)).ramp(deg(720.0));
-    u.turned(n.root).await;
-    // Down: the pose holds while it lies (`Survey`'s layer, as the
-    // crossfade left it).
-    let layer = gait(&u.get::<Layers>()).0;
-    u.anim().layer(layer).speed(0.0);
-    let at = u.at_bone(n.spine, [0.0, 0.2 * r, 0.0]);
-    let smoke = data::effect_id(WRECK_SMOKE);
-    let seed = fx::seed(u.entity(), u.tick(), smoke as u64, n.spine);
-    let at = effect::At::new(at.pos, r, seed).on(u.entity(), at.local);
-    effect::spawn(u.tick(), smoke, at);
-    u.sleep(LIE_MS).await;
-    Fate::Remove
-}
-
 /// Each [`VOLUME_FIT`] volume fitted (once its row exists): a box around
 /// the model as it stands (its stance's bounds: a T-pose's arms are not
 /// part of it) scaled as the renderer draws it (`radius / footprint`), or
@@ -3623,14 +3707,23 @@ fn expire(run: &Run) {
 
 schedule!(
     host(map_starts),
+    host(map_props),
     start,
+    place_props,
     produce,
     host(catalog_spawn),
     host(ground),
+    host(nav_obstacles),
     host(nav),
+    crush,
+    trodden,
+    crushed_wrecks,
     host(ground_units),
     host(ground_fixed),
+    host(cover),
     host(spatial),
+    settle,
+    settle_wrecks,
     scan,
     incoming,
     sort_seen,
@@ -3642,6 +3735,11 @@ schedule!(
     face,
     acquire,
     scripts,
+    buildings,
+    burning_props,
+    thin_wrecks,
+    wreck_scripts,
+    held,
     animate,
     bones,
     impacts,
@@ -3650,6 +3748,8 @@ schedule!(
     beams,
     shoot_down,
     on_hit,
+    on_hit_props,
+    on_hit_wrecks,
     craters,
     blasts,
     census,
@@ -3658,6 +3758,8 @@ schedule!(
     fit_volumes,
     host(sensors),
     view_rows,
+    view_props,
+    view_wrecks,
     view_bones,
     view_shots,
     view_beams,

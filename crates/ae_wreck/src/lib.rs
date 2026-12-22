@@ -61,7 +61,7 @@ pub mod simplify;
 pub mod skin;
 
 pub use cut::Closed;
-pub use recipe::{Bones, Interior, Recipe, Split, WORKFLOWS, Way, Wound};
+pub use recipe::{Bones, Interior, Recipe, SUBJECTS, Split, WORKFLOWS, Way, Wound};
 
 use cut::{Cap, Face, Seg};
 use flesh::Flesh;
@@ -426,6 +426,23 @@ const IDENTITY: [f32; 16] = [
     1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
 ];
 
+/// A piece's bone at rest where its `foot` is (the middle of the piece where
+/// it lies, at its lowest point), and its joint's inverse bind, which takes
+/// the piece's vertices from the pose to the foot's frame: at rest each lies
+/// as `at` lays it, and a client that moves the bone moves the piece about
+/// its foot (Skirmish fits each to the ground under it).
+fn foot_bone(name: &str, at: &Placement, foot: Vec3) -> (Bone, [f32; 16]) {
+    let bone = Bone {
+        name: name.into(),
+        parent: Some(0),
+        rest: Mat4::from_translation(foot).to_cols_array(),
+        translation: foot.to_array(),
+        rotation: Quat::IDENTITY.to_array(),
+        scale: [1.0; 3],
+    };
+    (bone, (Mat4::from_translation(-foot) * at.matrix()).to_cols_array())
+}
+
 fn bone(name: &str, parent: Option<u32>, at: &Placement) -> Bone {
     Bone {
         name: name.into(),
@@ -452,30 +469,55 @@ pub fn rest_bounds(model: &Model) -> Bounds {
 }
 
 /// How many keys a `Break` track has.
-const BREAK_KEYS: usize = 6;
+const BREAK_KEYS: usize = 12;
+/// How high a piece of the `Break` is thrown over its flight's own arc, in
+/// footprints, at least and at most (each piece its own).
+const BREAK_THROW: [f32; 2] = [0.5, 1.1];
+/// How high the body jolts in the `Break`, in footprints.
+const BREAK_JOLT: f32 = 0.12;
 
 /// The `Break` clip: every bone from where the pose had it to where it
-/// lies. A piece turns about its own centre while that centre flies an arc;
-/// the body only comes down. `places`: a bone, its piece's placement and
-/// centre.
-fn break_clip(model: &mut Model, places: &[(u32, Placement, Vec3)], seconds: f32) {
+/// lies, thrown. A piece's centre flies a high arc (higher than its flight
+/// needs) while the piece tumbles a whole turn about its own axis on top of
+/// the turn it lies by; the body jolts up and comes down. `places`: a bone,
+/// its piece's placement, centre and foot (where the bone rests,
+/// [`foot_bone`]); `size` the model's footprint.
+fn break_clip(model: &mut Model, places: &[(u32, Placement, Vec3, Vec3)], seconds: f32, size: f32) {
     let mut tracks = Vec::new();
-    for &(bone, at, centre) in places {
+    for &(bone, at, centre, foot) in places {
+        // The piece's vertices are the pose's; its bone's is the foot's.
+        let from_bone = at.matrix().inverse() * Mat4::from_translation(foot);
         let offset = model.keys.len() as u64;
         // The short way round.
         let turn = if at.rotation.w < 0.0 { -at.rotation } else { at.rotation };
         let lands = at.apply(centre);
         let flight = Vec3::new(lands.x - centre.x, 0.0, lands.z - centre.z).length();
-        // The body (bone 1) has no flight.
-        let arc = if bone == 1 { 0.0 } else { 0.5 * flight };
+        // Each piece its own throw and axis, from its bone.
+        let share = ((bone as f32 * 0.618_034).fract() + 0.5).fract();
+        let (arc, tumbles) = if bone == 1 {
+            (BREAK_JOLT * size, false)
+        } else {
+            let throw = BREAK_THROW[0] + (BREAK_THROW[1] - BREAK_THROW[0]) * share;
+            (0.5 * flight + throw * size, true)
+        };
+        let angle = bone as f32 * 2.399_963;
+        let axis = Vec3::new(libm::cosf(angle), 0.35, libm::sinf(angle)).normalize();
         for k in 0..BREAK_KEYS {
             let s = k as f32 / (BREAK_KEYS - 1) as f32;
-            let rotation = Quat::IDENTITY.slerp(turn, s);
+            // A whole turn: it ends where it lies.
+            let spin = if tumbles {
+                Quat::from_axis_angle(axis, std::f32::consts::TAU * s)
+            } else {
+                Quat::IDENTITY
+            };
+            let rotation = Quat::IDENTITY.slerp(turn, s) * spin;
             let flown = centre.lerp(lands, s) + Vec3::Y * (arc * 4.0 * s * (1.0 - s));
+            let moved = Mat4::from_rotation_translation(rotation, flown - rotation * centre) * from_bone;
+            let (_, rotation, position) = moved.to_scale_rotation_translation();
             model.keys.push(Key {
-                position: (flown - rotation * centre).to_array(),
+                position: position.to_array(),
                 time: seconds * s,
-                rotation: rotation.to_array(),
+                rotation: rotation.normalize().to_array(),
                 scale: [1.0; 3],
                 flags: 0,
             });
@@ -527,6 +569,7 @@ fn emit(
             boned[p] = true;
         }
         let body = placements[0].matrix().inverse();
+        let low = lowest(mesh, placements);
         let mut places = Vec::new();
         for (p, at) in placements.iter().enumerate() {
             if !boned[p] {
@@ -535,16 +578,19 @@ fn emit(
             }
             let index = model.bones.len() as u32;
             let name = if p == 0 { "body".into() } else { format!("piece.{p}") };
-            model.bones.push(bone(&name, Some(0), at));
+            let middle = at.apply(centres[p]);
+            let foot = Vec3::new(middle.x, if low[p].is_finite() { low[p] } else { middle.y }, middle.z);
+            let (bone, inverse_bind) = foot_bone(&name, at, foot);
+            model.bones.push(bone);
             model.joints.push(Joint {
                 bone: index,
-                inverse_bind: IDENTITY,
+                inverse_bind,
             });
             pieces[p] = (index as u16, Mat4::IDENTITY);
-            places.push((index, *at, centres[p]));
+            places.push((index, *at, centres[p], foot));
         }
         if recipe.break_seconds > 0.0 {
-            break_clip(&mut model, &places, recipe.break_seconds);
+            break_clip(&mut model, &places, recipe.break_seconds, source.footprint());
         }
     }
 
@@ -645,11 +691,66 @@ fn lowest(mesh: &Mesh, placements: &[Placement]) -> Vec<f32> {
     low
 }
 
+/// Moves a wreck so that its surface's middle is over the origin, and says where
+/// that was (x and z, in footprints): a unit does not die where it stood. Of
+/// a wreck of one bone (`Bones::Collapse`).
+pub fn centre(model: &mut Model) -> Result<[f32; 2]> {
+    ensure!(
+        model.clips.is_empty() || model.bones.len() > 1,
+        "a wreck of one bone with a clip is not centred"
+    );
+    let palette = pose::rest_palette(model);
+    let (mut sum, mut whole) = (Vec3::ZERO, 0.0f32);
+    for p in &model.primitives {
+        let of = &model.indices[p.first_index as usize..][..p.index_count as usize];
+        for t in of.as_chunks::<3>().0 {
+            let [a, b, c] = t.map(|i| pose::skin(&model.vertices[(p.first_vertex + i) as usize], &palette));
+            let area = (b - a).cross(c - a).length();
+            sum += (a + b + c) / 3.0 * area;
+            whole += area;
+        }
+    }
+    let middle = sum / whole.max(f32::MIN_POSITIVE);
+    if model.bones.len() == 1 {
+        for v in &mut model.vertices {
+            v.position[0] -= middle.x;
+            v.position[2] -= middle.z;
+        }
+    } else {
+        // The pieces' bones (the root's children) rest at their feet.
+        for b in model.bones.iter_mut().filter(|b| b.parent.is_some()) {
+            b.translation[0] -= middle.x;
+            b.translation[2] -= middle.z;
+            b.rest = Mat4::from_translation(Vec3::from(b.translation)).to_cols_array();
+        }
+        // Their keys (the `Break` clip's) move with them: a key is the bone's
+        // local in its parent's frame, as its rest is.
+        let moved: Vec<ae_model::Range> = (model.clips.iter())
+            .flat_map(|c| &c.tracks)
+            .filter(|t| t.bone != 0)
+            .map(|t| t.keys)
+            .collect();
+        for r in moved {
+            for k in &mut model.keys[r.offset as usize..][..r.len as usize] {
+                k.position[0] -= middle.x;
+                k.position[2] -= middle.z;
+            }
+        }
+    }
+    model.bounds = rest_bounds(model);
+    Ok([middle.x, middle.z].map(|v| v / model.footprint()))
+}
+
 /// `source`'s wreck by `recipe`.
 pub fn wreck(source: &Model, recipe: &Recipe) -> Result<(Model, Report)> {
     recipe.check()?;
     source.validate()?;
     let mut source = source.clone();
+    // A scan's normal map holds the model's normals as it stood. A piece that
+    // was turned would be lit from the wrong side, so its own normals shade it.
+    for m in source.materials.iter_mut().filter(|m| m.object_normals) {
+        (m.object_normals, m.normal_texture) = (false, None);
+    }
     source.merge_primitives();
     ensure!(!source.indices.is_empty(), "the model has no triangles");
     let scale = source.footprint();
@@ -665,6 +766,11 @@ pub fn wreck(source: &Model, recipe: &Recipe) -> Result<(Model, Report)> {
     let palette = pose::palette(&source, &pose::globals(&source, &pose.locals(&source)));
     let mut mesh = Mesh::bake(&source, &palette);
     report.triangles.0 = mesh.tris.len() as u32;
+    // What the budget and the limit are shares of.
+    let living = match recipe.living {
+        0 => report.triangles.0,
+        n => n,
+    };
     report.stripped = strip(&mut mesh, &source.materials, recipe);
     ensure!(!mesh.tris.is_empty(), "nothing is left of the model");
 
@@ -843,7 +949,7 @@ pub fn wreck(source: &Model, recipe: &Recipe) -> Result<(Model, Report)> {
     // The budget: what the cuts and the stains cost is taken back.
     report.unsimplified = mesh.tris.len() as u32;
     if recipe.budget > 0.0 {
-        let target = (recipe.budget * report.triangles.0 as f32) as usize;
+        let target = (recipe.budget * living as f32) as usize;
         // A torn sheet's inner side and edge come after and take their part.
         let target = if rims.is_empty() { target } else { target * 11 / 20 };
         let care = if flesh {
@@ -901,7 +1007,7 @@ pub fn wreck(source: &Model, recipe: &Recipe) -> Result<(Model, Report)> {
     if recipe.most > 0.0 {
         // Everything drawn counts: the cables, the sheets' inner sides and
         // the rubble, which comes last.
-        let most = (recipe.most * report.triangles.0 as f32) as usize;
+        let most = (recipe.most * living as f32) as usize;
         simplify::thin(&mut mesh, (CABLES * most as f32) as usize);
         let cards: Vec<bool> = materials.iter().map(|m| m.alpha != AlphaMode::Opaque).collect();
         let care = Care::Texture { stains: 0.3 };

@@ -541,6 +541,26 @@ fn pieces_keep_their_bones() {
         assert!((half.x - straight.x).abs() < 0.05 && (half.z - straight.z).abs() < 0.05);
         assert!(half.y >= straight.y - 0.05, "{half} under {straight}");
     }
+    // Centred, the clip moves with the rest: it starts as far off the source
+    // and ends where the pieces rest.
+    let mut centred = model.clone();
+    let [x, z] = centre(&mut centred).unwrap();
+    let off = Vec3::new(x, 0.0, z) * model.footprint();
+    let skinned = |m: &Model, time: Option<f32>| -> Vec<Vec3> {
+        let mut pose = Pose::rest(m);
+        if let Some(t) = time {
+            pose.sample(m, 0, t);
+        }
+        let palette = pose::palette(m, &pose::globals(m, &pose.locals(m)));
+        m.vertices.iter().map(|v| pose::skin(v, &palette)).collect()
+    };
+    for (time, rest) in [(Some(0.0), None), (Some(1.5), None), (Some(1.5), Some(()))] {
+        let was = skinned(&model, time);
+        let now = skinned(&centred, if rest.is_some() { None } else { time });
+        for (a, b) in was.iter().zip(&now) {
+            assert!((*a - off - *b).length() < 1e-4, "{time:?}: {a} - {off} != {b}");
+        }
+    }
     // Past the cap, the smallest pieces ride the body's bone.
     let capped = Recipe { max_pieces: 1, ..boned };
     let (few, _) = wreck(&source, &capped).unwrap();
@@ -637,6 +657,35 @@ fn ears_cover_a_concave_polygon() {
         sum += a;
     }
     assert!((sum - 3.0f32).abs() < 1e-6);
+}
+
+/// A rock's scan is shaded by its vertices once its chunks have turned, and a
+/// tree's leaves still let light through.
+#[test]
+fn props_wreck() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content/models/props");
+    let wrecked = |name: &str, workflow: &str| {
+        let source = Model::from_bytes(&std::fs::read(format!("{dir}/{name}.aemodel")).unwrap()).unwrap();
+        let (model, _) = wreck(&source, &Recipe::workflow(workflow).unwrap()).unwrap();
+        model.validate().unwrap();
+        (source, model)
+    };
+    for name in ["boulder_a", "boulder_b", "boulder_c"] {
+        let (source, model) = wrecked(name, "rock_shatter");
+        assert!(source.materials[0].object_normals);
+        assert!(
+            model
+                .materials
+                .iter()
+                .all(|m| !m.object_normals && m.normal_texture.is_none())
+        );
+        assert!(model.textures.len() < source.textures.len(), "{name}");
+    }
+    let leaves = |m: &Model| m.materials.iter().any(|m| m.transmission > 0.0);
+    for name in ["tree_a", "tree_b"] {
+        let (source, model) = wrecked(name, "tree_fell");
+        assert!(leaves(&source) && leaves(&model), "{name}");
+    }
 }
 
 /// The game's models through every workflow.
@@ -1280,4 +1329,75 @@ fn ash_lightens_and_rubble_lies_about() {
         sum / model.vertices.len() as f32
     };
     assert!(light(1.0) > 1.1 * light(0.0), "{} {}", light(1.0), light(0.0));
+}
+
+/// A degree's recipe is the workflow's where it is one of them, lies between its
+/// neighbours elsewhere, and destroys more the higher it is.
+#[test]
+fn degrees_run_from_whole_to_heaps() {
+    for (subject, _) in SUBJECTS {
+        let at = |d: f32| Recipe::degree(subject, d).unwrap();
+        let whole = at(0.0);
+        assert_eq!((whole.shred, whole.fracture, whole.deform), (0.0, 0, 0.0), "{subject}");
+        let mut was = 0.0;
+        for k in 0..=20 {
+            let r = at(k as f32 / 20.0);
+            assert!(r.shred >= was - 1e-6, "{subject} at {k}: {} after {was}", r.shred);
+            was = r.shred;
+        }
+        assert!(was == 1.0, "{subject}");
+    }
+    let half = Recipe::degree("robot", 0.5).unwrap();
+    assert_eq!(half, Recipe::workflow("robot_deformation").unwrap());
+    let between = Recipe::degree("robot", 0.25).unwrap();
+    assert!((between.shred - 0.5 * half.shred).abs() < 1e-6);
+    assert!(Recipe::degree("robot", 1.1).is_err() && Recipe::degree("ship", 0.5).is_err());
+}
+
+/// A wreck is wrecked again: lower, in more pieces, within the living model's
+/// limit, with no second coat of soot and no second inner side to its
+/// sheets.
+#[test]
+fn a_wreck_is_wrecked_again() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content/models");
+    for (name, subject) in [("station", "metal_building"), ("mike", "robot")] {
+        let living = Model::from_bytes(&std::fs::read(format!("{dir}/{name}.aemodel")).unwrap()).unwrap();
+        let triangles = (living.primitives.iter().map(|p| p.index_count).sum::<u32>()) / 3;
+        let first = wreck(&living, &Recipe::degree(subject, 0.5).unwrap()).unwrap().0;
+        let again = Recipe::degree(subject, 1.0).unwrap().again(triangles);
+        let (second, report) = wreck(&first, &again).unwrap();
+        second.validate().unwrap();
+        assert!(report.pieces >= 2, "{name}: {} pieces", report.pieces);
+        assert!(
+            second.bounds.max[1] < 0.8 * first.bounds.max[1],
+            "{name}: a heap is lower"
+        );
+        assert!(report.triangles.1 < triangles * 3 / 2, "{name}: {}", report.triangles.1);
+        for (a, b) in first.materials.iter().zip(&second.materials) {
+            assert_eq!(a.base_color, b.base_color, "{name}: charred twice");
+        }
+    }
+}
+
+/// A tree falls the way it is told to, and a wreck is centred on itself.
+#[test]
+fn a_tree_falls_where_it_is_told_and_a_wreck_is_centred() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content/models");
+    let read = |name: &str| Model::from_bytes(&std::fs::read(format!("{dir}/{name}.aemodel")).unwrap()).unwrap();
+    let tree = read("props/dead_tree_b");
+    for (heading, axis, sign) in [(0.0, 0, 1.0), (90.0, 2, 1.0), (180.0, 0, -1.0)] {
+        let recipe = Recipe {
+            heading: Some(heading),
+            ..Recipe::workflow("tree_fell").unwrap()
+        };
+        let mut model = wreck(&tree, &recipe).unwrap().0;
+        let [x, z] = centre(&mut model).unwrap();
+        let lies = [x, 0.0, z];
+        assert!(
+            lies[axis] * sign > 0.3 && lies[2 - axis].abs() < 0.3,
+            "{heading}: {lies:?}"
+        );
+        let [x, z] = centre(&mut model).unwrap();
+        assert!(x.abs() < 1e-3 && z.abs() < 1e-3, "centred: {x}, {z}");
+    }
 }

@@ -39,6 +39,7 @@ mod pose;
 mod pose_tests;
 mod post;
 mod program;
+mod props;
 mod pyramid;
 mod radar;
 mod rays;
@@ -179,6 +180,12 @@ mod ae_render_abi_flags {
 struct Scene {
     config: Config,
     units: Option<units::Units>,
+    /// The props this player has seen gone, and whether the units' buffers
+    /// lack them all (made anew).
+    fallen: props::Fallen,
+    fallen_whole: bool,
+    /// The wrecks of units this player sees.
+    wrecks: props::Wrecks,
     /// The render world's rows for the units (with units).
     feed: Option<feed::Feed>,
     /// The last refraction the feed's light offsets were made for.
@@ -286,9 +293,9 @@ impl SceneModule for Scene {
         );
         let color = vk::USAGE_COLOR_ATTACHMENT | vk::USAGE_SAMPLED;
         // The terrain and the units are shaded in compute from the
-        // visibility buffer (`visibility.rs`), into the cleared scene and
+        // visibility buffer (`visibility.rs`), into the scene and
         // glow.
-        let shaded = color | vk::USAGE_STORAGE | vk::USAGE_TRANSFER_DST;
+        let shaded = color | vk::USAGE_STORAGE;
         let scene = g.image(
             "scene",
             ImageSpec::color_2d(SCENE_FORMAT, w, h, shaded),
@@ -483,18 +490,21 @@ impl SceneModule for Scene {
         });
         // The visibility buffer's pixels grouped by kind; each kind's
         // shading is a compute dispatch over its run (`visibility.rs`).
-        let shading =
-            visibility::Shading::declare(g, targets.visibility, ms, targets.scene, targets.glow, clear, (w, h));
+        let shading = visibility::Shading::declare(g, targets.visibility, ms, targets.scene, targets.glow, (w, h));
         terrain.declare_clouds(g, depth, (w, h), |s: &mut Scene| &mut s.terrain);
         terrain.declare_draw(g, targets, lights.buffers, shading, sun, |s: &mut Scene| &mut s.terrain);
         // The water's reflection: the terrain and the units mirrored in its
         // plane, before the water samples it.
         let reflection = reflect_tier.then(|| {
+            let needed = env
+                .has(ae_render_sdk::abi::module::DECLARE_FRAGMENT_STORES)
+                .then(|| water::Water::declare_mirror_test(g, &terrain, targets.depth, wave_images, water_of));
             reflect::Reflection::declare(
                 g,
                 w,
                 h,
                 c.reflection_scale,
+                needed,
                 &terrain,
                 c.shadows,
                 received,
@@ -504,7 +514,7 @@ impl SceneModule for Scene {
             )
         });
         if let Some(u) = &units {
-            u.declare_draw(g, shading, sun, units_of);
+            u.declare_draw(g, shading, sun, terrain.fog_images(), units_of);
         }
         // MSAA: every kind shaded, the samples averaged in.
         shading.declare_resolve(g, (w, h));
@@ -554,8 +564,15 @@ impl SceneModule for Scene {
             None
         };
         let exposure = post::exposure(g);
+        let fires = beams::Fires::new(g);
+        if let Some(u) = &units {
+            u.declare_fires(g, fires, |s: &mut Scene| {
+                let burning = s.beams.as_ref().map_or(0, |b| b.burning());
+                (s.units.as_ref().expect("units"), burning)
+            });
+        }
         let draw_beams =
-            |g: &mut Graph<Scene>| beams::Beams::declare(g, targets, ground.slopes, exposure, capture, beams_of);
+            |g: &mut Graph<Scene>| beams::Beams::declare(g, targets, ground.slopes, exposure, capture, fires, beams_of);
         let mut beams = capture.map(|_| draw_beams(g));
         if let Some(p) = &particles {
             if refraction.is_none() {
@@ -597,6 +614,9 @@ impl SceneModule for Scene {
         let mut scene = Scene {
             config: c,
             units,
+            fallen: props::Fallen::default(),
+            fallen_whole: true,
+            wrecks: props::Wrecks::default(),
             feed,
             feed_refract: false,
             shadows,
@@ -643,6 +663,7 @@ impl SceneModule for Scene {
             scene.explode = old.explode;
             scene.emitted = old.emitted;
             scene.fx = old.fx;
+            scene.fallen = old.fallen;
             scene.shells = old.shells;
             if let (Some(new), Some(old)) = (scene.beams.as_mut(), old.beams) {
                 new.rows = old.rows;
@@ -678,6 +699,9 @@ impl SceneModule for Scene {
         let mut movers = None;
         // A tick not drawn before.
         let mut ticked = false;
+        // The props that are others from this frame on.
+        let mut props = Vec::new();
+        self.fallen_whole |= f.flags & FRAME_STATE_FRESH != 0;
         if let (Some(feed), Some(u)) = (self.feed.as_mut(), self.units.as_ref()) {
             let fresh = f.flags & FRAME_STATE_FRESH != 0;
             let refract = u.refracts(&self.config, f);
@@ -699,6 +723,10 @@ impl SceneModule for Scene {
                             water_level,
                             f.focus[1],
                         ));
+                        let (whole, felled) = (std::mem::take(&mut self.fallen_whole), props::felled());
+                        let (tick, observer) = (frame.tick, frame.observer);
+                        (self.fallen).update(&u.props, tick, observer, felled.into_iter(), whole, &mut props);
+                        self.wrecks.update(&u.props, tick, props::wrecks(), whole, &mut props);
                         self.shells.set(shells::read());
                         if let Some(b) = self.beams.as_mut() {
                             b.rows = beams::read();
@@ -811,6 +839,9 @@ impl SceneModule for Scene {
             for &(pos, scale, seed) in &started.scars {
                 d.scar(pos, scale, seed);
             }
+            for &(pos, stain, seed) in &started.stains {
+                d.stain(pos, stain, seed, now);
+            }
             for m in left.iter().flat_map(|l| &l.marks) {
                 d.burn(m, now);
             }
@@ -879,6 +910,9 @@ impl SceneModule for Scene {
         };
         if let (Some(u), Some(feed)) = (self.units.as_mut(), self.feed.as_ref()) {
             u.ride = ride.filter(|_| u.waves.is_some());
+            u.change_props(&props, f.upload_copies);
+            u.wreck_breaks.clear();
+            u.wreck_breaks.extend(self.wrecks.breaks());
             u.update(c, f, feed, ix, unit_shadow, clouds, sky, up);
             (self.lights.unit_rows, self.lights.unit_lights) = u.light_rows();
         }
@@ -905,7 +939,15 @@ impl SceneModule for Scene {
             p.update(c, f, ix, tint, clouds, &mut self.lights.dynamic, up);
         }
         if let Some(b) = self.beams.as_mut() {
-            b.update(c, f, &self.started.lines, ix, &mut self.lights.dynamic, up);
+            b.update(
+                c,
+                f,
+                &self.started.lines,
+                &self.started.fires,
+                ix,
+                &mut self.lights.dynamic,
+                up,
+            );
             if let Some(p) = self.particles.as_mut() {
                 p.effects_drawn = b.capturing();
             }

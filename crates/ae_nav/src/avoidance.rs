@@ -11,8 +11,11 @@
 //! Each tick, every avoiding agent turns its preferred velocity (from
 //! navigation) into the closest velocity that keeps it collision-free with
 //! its nearest neighbours for `time_horizon` seconds, assuming they do the
-//! same. Static obstacles are not modelled here: navigation keeps routes
-//! clear of rock and the collision pass resolves the rest.
+//! same. The cells closed to it are not modelled here: navigation keeps routes
+//! clear of rock and the collision pass resolves the rest. The obstacles solid
+//! to it (`crate::obstacles`) are: the nearest few are constraints of their own,
+//! which the agents' give way to where both cannot hold, as RVO2's static
+//! obstacles are.
 //!
 //! Determinism: an agent's result depends only on the tick's input arrays,
 //! and neighbours are chosen and ordered by (distance², index). Agents can
@@ -20,6 +23,7 @@
 //! bit-identical results.
 use crate::grid::Grid;
 use crate::math::WorldPos;
+use crate::obstacles::Solids;
 use crate::par::Par;
 use std::ops::{Add, Range, Sub};
 
@@ -63,6 +67,8 @@ pub struct Agent {
     /// A unit settling into its slot uses a short one, or the neighbours
     /// already standing in their slots would keep it from closing in.
     pub horizon: f32,
+    /// The obstacle it may walk out of (its body's [`crate::collision::Pass`]).
+    pub pass: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -72,6 +78,12 @@ struct Line {
 }
 
 const EPS: f32 = 1e-5;
+
+/// Seconds ahead an agent steers around an obstacle. Less than for other
+/// agents: an obstacle does not move, and one farther off is the route's.
+const OBSTACLE_HORIZON: f32 = 0.7;
+/// Obstacles considered per agent (nearest first), besides its neighbours.
+const MAX_OBSTACLES: usize = 5;
 
 #[inline]
 fn det(a: WorldPos, b: WorldPos) -> f32 {
@@ -171,6 +183,18 @@ impl Near {
 /// The agents are solved in pieces on `par`; the result is identical for any
 /// number of threads.
 pub fn compute_velocities(agents: &[Agent], cfg: &AvoidanceConfig, dt: f32, par: &Par) -> Vec<WorldPos> {
+    compute_velocities_around(agents, None, cfg, dt, par)
+}
+
+/// [`compute_velocities`] that steer around `solids` too (agent `i` is its
+/// body `i`).
+pub fn compute_velocities_around(
+    agents: &[Agent],
+    solids: Option<Solids<'_>>,
+    cfg: &AvoidanceConfig,
+    dt: f32,
+    par: &Par,
+) -> Vec<WorldPos> {
     if agents.is_empty() {
         return Vec::new();
     }
@@ -214,7 +238,7 @@ pub fn compute_velocities(agents: &[Agent], cfg: &AvoidanceConfig, dt: f32, par:
     // their neighbours.
     let solved = par.ranges(agents.len(), |lo, hi| {
         let mut nbrs = Vec::with_capacity(cfg.max_neighbors);
-        let mut lines = Vec::with_capacity(cfg.max_neighbors);
+        let mut lines = Vec::with_capacity(cfg.max_neighbors + MAX_OBSTACLES);
         let mut proj = Vec::with_capacity(cfg.max_neighbors);
         let mut solve = |i: u32| {
             let a = &agents[i as usize];
@@ -229,6 +253,10 @@ pub fn compute_velocities(agents: &[Agent], cfg: &AvoidanceConfig, dt: f32, par:
                 return WorldPos::ZERO;
             }
             grid.nearest(i, a.pos, cfg.max_neighbors, range, &mut nbrs);
+            lines.clear();
+            if let Some(s) = &solids {
+                obstacle_lines(a, s, s.crush(i as usize), dt, &mut lines);
+            }
             agent_velocity(agents, i as usize, &nbrs, cfg, dt, &mut lines, &mut proj)
         };
         grid.ids[lo..hi].iter().map(|&i| solve(i)).collect::<Vec<_>>()
@@ -240,6 +268,85 @@ pub fn compute_velocities(agents: &[Agent], cfg: &AvoidanceConfig, dt: f32, par:
     out
 }
 
+/// The half-planes of velocities that keep `a` clear of the nearest obstacles
+/// solid to it for its horizon, the nearest first. They take all of the
+/// avoiding on `a`, and standing still satisfies each, unless it is in one.
+fn obstacle_lines(a: &Agent, solids: &Solids<'_>, crush: u32, dt: f32, lines: &mut Vec<Line>) {
+    let horizon = if a.horizon > 0.0 {
+        a.horizon.min(OBSTACLE_HORIZON)
+    } else {
+        OBSTACLE_HORIZON
+    };
+    let range = a.max_speed * horizon + a.radius;
+    // (gap, place in the index) ascending; no more than `found` of them.
+    let mut near = [(f32::MAX, u32::MAX); MAX_OBSTACLES];
+    let mut found = 0;
+    solids.obstacles.solid_near(a.pos, range, crush, a.pass, |k, s| {
+        let c = (s.nearest(a.pos).dist(a.pos) - s.radius, k as u32);
+        if c.0 > range || (found == MAX_OBSTACLES && c >= near[MAX_OBSTACLES - 1]) {
+            return;
+        }
+        let mut at = found.min(MAX_OBSTACLES - 1);
+        while at > 0 && near[at - 1] > c {
+            near[at] = near[at - 1];
+            at -= 1;
+        }
+        near[at] = c;
+        found = (found + 1).min(MAX_OBSTACLES);
+    });
+    for &(_, k) in &near[..found] {
+        let s = &solids.obstacles.shapes()[k as usize];
+        let rel_pos = s.nearest(a.pos).sub(a.pos);
+        let (dir, u) = keep_clear(rel_pos, a.vel, a.radius + s.radius, 1.0 / horizon, dt);
+        lines.push(Line {
+            point: a.vel.add(u),
+            dir,
+        });
+    }
+}
+
+/// The edge of the velocity obstacle of a body `rel_pos` away, `r` the sum of
+/// the radii, that is nearest to the relative velocity `rel_vel`: its
+/// direction, and the change of velocity that reaches it.
+#[inline]
+fn keep_clear(rel_pos: WorldPos, rel_vel: WorldPos, r: f32, inv_tau: f32, dt: f32) -> (WorldPos, WorldPos) {
+    let (dist_sq, r_sq) = (len_sq(rel_pos), r * r);
+    let (dir, u);
+    if dist_sq > r_sq {
+        // No collision yet: project onto the truncated velocity obstacle.
+        let w = rel_vel.sub(rel_pos.scaled(inv_tau));
+        let w_len_sq = len_sq(w);
+        let dot1 = dot(w, rel_pos);
+        if dot1 < 0.0 && dot1 * dot1 > r_sq * w_len_sq {
+            // Cut-off circle.
+            let w_len = ae_math::sqrt(w_len_sq);
+            let unit_w = w.scaled(1.0 / w_len);
+            dir = WorldPos::new(unit_w.y, -unit_w.x);
+            u = unit_w.scaled(r * inv_tau - w_len);
+        } else {
+            // Legs.
+            let leg = ae_math::sqrt(dist_sq - r_sq);
+            dir = if det(rel_pos, w) > 0.0 {
+                WorldPos::new(rel_pos.x * leg - rel_pos.y * r, rel_pos.x * r + rel_pos.y * leg).scaled(1.0 / dist_sq)
+            } else {
+                WorldPos::new(rel_pos.x * leg + rel_pos.y * r, -rel_pos.x * r + rel_pos.y * leg).scaled(-1.0 / dist_sq)
+            };
+            u = dir.scaled(dot(rel_vel, dir)).sub(rel_vel);
+        }
+    } else {
+        // Already overlapping: separate within one step.
+        let inv_dt = 1.0 / dt;
+        let w = rel_vel.sub(rel_pos.scaled(inv_dt));
+        let w_len = ae_math::sqrt(len_sq(w)).max(EPS);
+        let unit_w = w.scaled(1.0 / w_len);
+        dir = WorldPos::new(unit_w.y, -unit_w.x);
+        u = unit_w.scaled(r * inv_dt - w_len);
+    }
+    (dir, u)
+}
+
+/// `lines` comes with the obstacles' ([`obstacle_lines`]), which the others
+/// give way to.
 fn agent_velocity(
     agents: &[Agent],
     i: usize,
@@ -251,46 +358,12 @@ fn agent_velocity(
 ) -> WorldPos {
     let a = &agents[i];
     let inv_tau = 1.0 / if a.horizon > 0.0 { a.horizon } else { cfg.time_horizon };
-    lines.clear();
+    let hard = lines.len();
     for &near in nbrs {
-        let (b, dist_sq) = (&agents[near.index()], near.dist_sq());
+        let b = &agents[near.index()];
         let rel_pos = b.pos.sub(a.pos);
         let rel_vel = a.vel.sub(b.vel);
-        let r = a.radius + b.radius;
-        let r_sq = r * r;
-        let (dir, u);
-        if dist_sq > r_sq {
-            // No collision yet: project onto the truncated velocity obstacle.
-            let w = rel_vel.sub(rel_pos.scaled(inv_tau));
-            let w_len_sq = len_sq(w);
-            let dot1 = dot(w, rel_pos);
-            if dot1 < 0.0 && dot1 * dot1 > r_sq * w_len_sq {
-                // Cut-off circle.
-                let w_len = ae_math::sqrt(w_len_sq);
-                let unit_w = w.scaled(1.0 / w_len);
-                dir = WorldPos::new(unit_w.y, -unit_w.x);
-                u = unit_w.scaled(r * inv_tau - w_len);
-            } else {
-                // Legs.
-                let leg = ae_math::sqrt(dist_sq - r_sq);
-                dir = if det(rel_pos, w) > 0.0 {
-                    WorldPos::new(rel_pos.x * leg - rel_pos.y * r, rel_pos.x * r + rel_pos.y * leg)
-                        .scaled(1.0 / dist_sq)
-                } else {
-                    WorldPos::new(rel_pos.x * leg + rel_pos.y * r, -rel_pos.x * r + rel_pos.y * leg)
-                        .scaled(-1.0 / dist_sq)
-                };
-                u = dir.scaled(dot(rel_vel, dir)).sub(rel_vel);
-            }
-        } else {
-            // Already overlapping: separate within one step.
-            let inv_dt = 1.0 / dt;
-            let w = rel_vel.sub(rel_pos.scaled(inv_dt));
-            let w_len = ae_math::sqrt(len_sq(w)).max(EPS);
-            let unit_w = w.scaled(1.0 / w_len);
-            dir = WorldPos::new(unit_w.y, -unit_w.x);
-            u = unit_w.scaled(r * inv_dt - w_len);
-        }
+        let (dir, u) = keep_clear(rel_pos, rel_vel, a.radius + b.radius, inv_tau, dt);
         // Reciprocal: half the correction when the other agent also avoids.
         let share = if b.avoids { 0.5 } else { 1.0 };
         lines.push(Line {
@@ -306,7 +379,9 @@ fn agent_velocity(
     let mut result = WorldPos::ZERO;
     let fail = linear_program2(lines, a.max_speed, pref, false, &mut result);
     if fail < lines.len() {
-        linear_program3(lines, fail, a.max_speed, proj, &mut result);
+        // Obstacles that leave no velocity (it stands in one) give way too.
+        let hard = if fail < hard { 0 } else { hard };
+        linear_program3(lines, hard, fail, a.max_speed, proj, &mut result);
     }
     result
 }
@@ -423,14 +498,23 @@ fn linear_program2(lines: &[Line], radius: f32, opt: WorldPos, direction_opt: bo
     lines.len()
 }
 
-/// Infeasible: minimise the largest constraint violation.
+/// Infeasible: minimise the largest constraint violation, the first `hard`
+/// constraints kept as they are.
 /// `proj` is scratch space.
-fn linear_program3(lines: &[Line], begin: usize, radius: f32, proj: &mut Vec<Line>, result: &mut WorldPos) {
+fn linear_program3(
+    lines: &[Line],
+    hard: usize,
+    begin: usize,
+    radius: f32,
+    proj: &mut Vec<Line>,
+    result: &mut WorldPos,
+) {
     let mut distance = 0.0f32;
     for i in begin..lines.len() {
         if det(lines[i].dir, lines[i].point.sub(*result)) > distance {
             proj.clear();
-            for j in 0..i {
+            proj.extend_from_slice(&lines[..hard]);
+            for j in hard..i {
                 let d = det(lines[i].dir, lines[j].dir);
                 let point = if d.abs() <= EPS {
                     if dot(lines[i].dir, lines[j].dir) > 0.0 {
@@ -477,6 +561,7 @@ mod tests {
             avoids: true,
             moving: true,
             horizon: 0.0,
+            pass: None,
         }
     }
 
@@ -577,6 +662,7 @@ mod timing {
                 avoids: true,
                 moving: k % 5 != 0,
                 horizon: 0.0,
+                pass: None,
             });
         }
         let cfg = AvoidanceConfig::default();

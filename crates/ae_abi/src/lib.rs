@@ -506,6 +506,15 @@ pub mod engine {
     /// Event `MapStart { index, count: u32, x, y, extent: f32, reserved }`:
     /// a start point of the loaded map (the nav plugin's `map_starts`).
     pub const MAP_START: u64 = super::name_id("MapStart");
+    /// Event `MapProp { kind: u64, index: u32, radius, x, y, turn, foot, nx,
+    /// nz, sink, lean: f32, reserved }`: a prop of the loaded map (the nav
+    /// plugin's `map_props`).
+    pub const MAP_PROP: u64 = super::name_id("MapProp");
+    /// `Obstacle { radius, half, dx, dy: f32, strength: u32 }`: what stands in
+    /// units' way at a `Position` (the nav plugin's `nav_obstacles`).
+    pub const OBSTACLE: u64 = super::name_id("Obstacle");
+    /// Event `Crushed { obstacle, by: u64 }`: a unit went through an obstacle.
+    pub const CRUSHED: u64 = super::name_id("Crushed");
     /// `Script { state, polls: u32, due: u64, ... }`: a unit's coroutine
     /// (M14; the layout is `ae_sdk::script::Script`'s).
     pub const SCRIPT: u64 = super::name_id("Script");
@@ -532,6 +541,10 @@ pub mod engine {
     /// [`super::volume`]'s (`ae_sdk::spatial::Volume`). `host(spatial)`
     /// reads it where a row has one, for [`super::query::SPATIAL_RAYS`].
     pub const VOLUME: u64 = super::name_id("Volume");
+    /// `Cover { rot: [f32; 4], centre, half: [f32; 3], foot: f32, shape: u32 }`:
+    /// a solid that stands still at a `Position` and stops shots
+    /// (`ae_sdk::spatial::Cover`), which `host(cover)` reads.
+    pub const COVER: u64 = super::name_id("Cover");
     /// `Shot { owner, target, weapon: u64, .. }`: a shot in flight
     /// (`ae_sdk::shots::Shot`), which `host(shots)` reads.
     pub const SHOT: u64 = super::name_id("Shot");
@@ -577,7 +590,8 @@ pub mod collide {
     /// The owner itself. A ray never hits its `skip` entity (the shooter),
     /// so in a ray's mask this bit matches nothing.
     pub const OWN: u32 = 4;
-    /// Rows of no allyteam (without a `Team`; none exist yet).
+    /// Rows of no allyteam (without a `Team`), and what stands on the map as
+    /// cover ([`engine::COVER`](super::engine::COVER)).
     pub const NEUTRAL: u32 = 8;
     /// The ground (a ray: the ground's surface, or the bed under water).
     pub const GROUND: u32 = 16;
@@ -737,6 +751,14 @@ pub mod query {
     /// (`i32`), 0 on dry ground or a map without water. A cell off the
     /// map is clamped to it.
     pub const NAV_WATER: &str = "nav:water";
+    /// Whether units of a movement class may stand in a cell as the map
+    /// starts (content, as [`NAV_GROUND`]): the square of the class's
+    /// clearance around it is on the map, open, of a depth it may enter and
+    /// no steeper than it climbs. Input: the cell's x and y (2 × `i32`), then
+    /// the class's clearance (cells, at most 16), steepest climb, least and
+    /// most depth (decimetres) and whether it hovers (5 × `u32`, as in the
+    /// `nav.classes` record). Output: 1 or 0 (`u32`).
+    pub const NAV_FITS: &str = "nav:fits";
     /// A content file's bytes (`ae_services::catalog`: the files under
     /// `data/` the catalogue loaded with its defs; content, so in the
     /// content hash). Input: the byte offset (`u64`), then the path (UTF-8,
@@ -769,8 +791,11 @@ pub mod query {
     /// ray, in order, its first hit in [`HIT_BYTES`]: `entity` (`u64`, the
     /// unit; 0 for the ground, the water or no hit), `toi` (`f32`, where
     /// along the segment, 0..=1), `kind` (`u32`, [`HIT_NONE`],
-    /// [`HIT_UNIT`], [`HIT_GROUND`] or [`HIT_WATER`]), `point` (3 ×
-    /// `f32`, `from + (to - from) * toi`), 4 bytes of padding. The first
+    /// [`HIT_UNIT`], [`HIT_GROUND`], [`HIT_WATER`] or [`HIT_COVER`]), `point` (3 ×
+    /// `f32`, `from + (to - from) * toi`), 4 bytes of padding. Cover
+    /// (`host(cover)`, in a module that schedules it) is hit by a ray with
+    /// [`super::collide::NEUTRAL`], and `entity` is it; one that the ray starts
+    /// inside is passed. The first
     /// hit is the least by (`toi`, `kind`, `entity`). A segment that starts
     /// inside a volume or under the ground hits it at 0; the water is hit
     /// where the segment crosses its surface, from above or from below.
@@ -797,4 +822,6 @@ pub mod query {
     pub const HIT_NEAR: u32 = 4;
     /// Another flying shot, the one it was fired at (never a ray's).
     pub const HIT_SHOT: u32 = 5;
+    /// What stands on the map as cover ([`super::engine::COVER`]).
+    pub const HIT_COVER: u32 = 6;
 }

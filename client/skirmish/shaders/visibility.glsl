@@ -4,8 +4,10 @@
 // `units_models_prepass.frag` for the alpha-masked models). 64 bits:
 //   x: bit 31 the kind (0 terrain, 1 model), bit 30 spare (0), bits 20..29
 //      the normal's first octahedral coordinate, bits 0..19 the object;
-//   y: bits 29..31 spare (0), bit 28 the wireframe (terrain), bits 18..27
-//      the normal's second octahedral coordinate, bits 0..17 the triangle.
+//   y: bits 11..31 the triangle, bits 1..10 the normal's second
+//      octahedral coordinate, bit 0 the wireframe (terrain). (Not the
+//      wireframe in bit 31: with its test there the terrain's shading ran
+//      9 to 12% slower on NVIDIA.)
 // The sky is all ones (the prepass's clear): a surface's x has bit 30
 // clear, so no surface reads as the sky.
 //   terrain: the object and the triangle hold the CBT leaf (its instance in
@@ -33,11 +35,11 @@
 #define AE_VISIBILITY_GLSL
 const uint VIS_SKY = 0xffffffffu;
 const uint VIS_MODEL = 1u << 31u;
-const uint VIS_WIRE = 1u << 28u;
+const uint VIS_WIRE = 1u;
 const uint VIS_OBJECT_BITS = 20u;
-const uint VIS_TRIANGLE_BITS = 18u;
+const uint VIS_NORMAL_SHIFT = 1u; // in y
+const uint VIS_TRIANGLE_SHIFT = 11u;
 const uint VIS_OBJECT_MASK = (1u << VIS_OBJECT_BITS) - 1u;
-const uint VIS_TRIANGLE_MASK = (1u << VIS_TRIANGLE_BITS) - 1u;
 // The kinds the classify pass groups by (src/visibility.rs).
 const uint VIS_KIND_SKY = 0u;
 const uint VIS_KIND_TERRAIN = 1u;
@@ -67,7 +69,7 @@ vec3 visUnfoldNormal(uvec2 f) {
 uvec2 visPack(bool model, uint object, uint triangle, vec3 n) {
     uvec2 f = visFoldNormal(dot(n, n) > 1e-24 ? n : vec3(0.0, 1.0, 0.0));
     return uvec2((model ? VIS_MODEL : 0u) | (f.x << VIS_OBJECT_BITS) | (object & VIS_OBJECT_MASK),
-                 (f.y << VIS_TRIANGLE_BITS) | (triangle & VIS_TRIANGLE_MASK));
+                 (triangle << VIS_TRIANGLE_SHIFT) | (f.y << VIS_NORMAL_SHIFT));
 }
 
 // The terrain's texel for leaf `leaf`.
@@ -84,7 +86,7 @@ uint visObject(uvec2 v) {
 }
 
 uint visTriangle(uvec2 v) {
-    return v.y & VIS_TRIANGLE_MASK;
+    return v.y >> VIS_TRIANGLE_SHIFT;
 }
 
 uint visLeaf(uvec2 v) {
@@ -96,6 +98,6 @@ bool visWire(uvec2 v) {
 }
 
 vec3 visNormal(uvec2 v) {
-    return visUnfoldNormal(uvec2((v.x >> VIS_OBJECT_BITS) & 1023u, (v.y >> VIS_TRIANGLE_BITS) & 1023u));
+    return visUnfoldNormal(uvec2((v.x >> VIS_OBJECT_BITS) & 1023u, (v.y >> VIS_NORMAL_SHIFT) & 1023u));
 }
 #endif

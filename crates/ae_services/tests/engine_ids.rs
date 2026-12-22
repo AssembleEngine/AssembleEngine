@@ -32,6 +32,9 @@ fn engine_ids_match_the_sdk_types() {
     event::<nav::OrderPoint>(engine::ORDER_POINT);
     event::<nav::CostOverlay>(engine::COST_OVERLAY);
     event::<nav::MapStart>(engine::MAP_START);
+    event::<nav::MapProp>(engine::MAP_PROP);
+    component::<nav::Obstacle>(engine::OBSTACLE);
+    event::<nav::Crushed>(engine::CRUSHED);
     event::<catalog::SpawnRequest>(engine::SPAWN_REQUEST);
     component::<catalog::Def>(engine::DEF);
     component::<script::Script>(engine::SCRIPT);
@@ -41,6 +44,7 @@ fn engine_ids_match_the_sdk_types() {
     component::<life::Dying>(engine::DYING);
     component::<rotation::RotationSnap>(engine::ROTATION_SNAP);
     component::<spatial::Volume>(engine::VOLUME);
+    component::<spatial::Cover>(engine::COVER);
     component::<shots::Shot>(engine::SHOT);
     component::<shots::ShotMotion>(engine::SHOT_MOTION);
     event::<shots::ShotImpact>(engine::SHOT_IMPACT);

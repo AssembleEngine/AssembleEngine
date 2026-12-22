@@ -19,10 +19,9 @@ ShadowCaster currentCaster(uint row) {
     ModelClass model = modelClasses[unit.cls];
     if (model.cmd.y != 0u) {
         vec4 sphere = model.sphere;
-        uint pose = attru(ATTR_POSE, row);
-        dynamic = pose != NO_POSE;
+        dynamic = !isStill(row) && attru(ATTR_POSE, row) != NO_POSE;
         centre = place(unit, sphere.xyz);
-        radius = sphere.w * unit.size;
+        radius = sphere.w * unit.size + fitMargin(row, unit);
         level = min(ae_Levels[UNIT_VISIBLE_INDEX].levelWords[levelAt(row)], model.levels.x - 1u);
     }
     // Wave riding tilts the sphere around the unit and raises or lowers its base.
@@ -54,13 +53,23 @@ void markPages(vec4 bounds, uint flags) {
 }
 
 void main() {
-    uint row = gl_GlobalInvocationID.x;
+    uint row = ae.words.x + gl_GlobalInvocationID.x;
     uint casterCount = shadowCache.casterCount;
     uint oldRows = shadowCache.previousRows;
+    if (isStill(row)) {
+        // Every prop, each frame: the last frame's are known while the
+        // cache is reused.
+        casterCount = u.lists.w;
+        oldRows = shadowCache.reuse != 0u ? u.lists.w : 0u;
+    }
     if (row >= max(casterCount, oldRows)) return;
 
     ShadowCaster current = ShadowCaster(vec4(0.0), vec4(0.0), vec4(0.0), uvec4(0u));
     if (row < casterCount && eligible(row)) current = currentCaster(row);
+    // Decor too small to see, or too low to cast.
+    if (current.positionSize.w <= 0.0 || (current.state.x != 0u && castsNone(current.state.x - 1u))) {
+        current.state = uvec4(0u);
+    }
 
     bool changed = true;
     if (row < oldRows) {

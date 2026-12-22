@@ -301,6 +301,9 @@ pub struct App {
     probes: Vec<Probe>,
     /// The module's sound (`with_audio`).
     audio: Option<Arc<dyn ae_render::module::AudioOut>>,
+    /// The map's `props.json`, beside the game's content.
+    props: Option<String>,
+    decor: Option<String>,
     app: Option<SceneApp>,
 }
 
@@ -356,8 +359,22 @@ impl App {
             settings: String::new(),
             probes: Vec::new(),
             audio: None,
+            props: None,
+            decor: None,
             app: None,
         }
+    }
+
+    /// The map has these props.
+    pub fn with_props(mut self, file: String) -> Self {
+        self.props = Some(file);
+        self
+    }
+
+    /// The map has this decor.
+    pub fn with_decor(mut self, file: String) -> Self {
+        self.decor = Some(file);
+        self
     }
 
     /// The module plays through `audio`.
@@ -637,13 +654,19 @@ impl App {
                 setup.capacity,
             ));
         }
+        let (game, props, decor) = (content(), self.props.clone(), self.decor.clone());
+        let files: ae_store::channel::Content = Arc::new(move |path: &str| match path {
+            "props.json" => props.clone().map(String::into_bytes),
+            "decor.json" => decor.clone().map(String::into_bytes),
+            _ => game(path),
+        });
         let mut app = SceneApp::new(
             module(),
             Tail::new(Output::Readback, self.spec).with_scaling(self.scaling),
             Box::new(inputs),
             Box::new(NoAssets),
         )
-        .with_content(Some(content()), Default::default())
+        .with_content(Some(files), Default::default())
         .with_audio(self.audio.clone());
         if let Some(frames) = self.ui.clone() {
             app = app.with_client(Box::new(move || {
@@ -1705,6 +1728,7 @@ fn water_covers_the_low_ground_only() {
             },
         ];
         let mut app = App::new(source.clone()).with_units(UnitsSetup {
+            still: Vec::new(),
             world: feed,
             looks: 0,
             posed: Vec::new(),
@@ -2154,6 +2178,7 @@ fn moving_rows_hum_through_the_scene() {
         }
     }
     let setup = UnitsSetup {
+        still: Vec::new(),
         world: unit_world(7, columns, 0),
         looks: 0,
         posed: Vec::new(),
@@ -2425,6 +2450,7 @@ fn the_module_draws_the_units_its_hud_selected() {
     let mut render = |models: bool, click: bool| -> Vec<[i32; 3]> {
         let feed = unit_world(7, at_rest(columns.clone()), 0);
         let setup = UnitsSetup {
+            still: Vec::new(),
             world: feed,
             looks: 0,
             posed: Vec::new(),
@@ -2585,6 +2611,7 @@ fn units_render_over_terrain() {
         )
     };
     let setup = UnitsSetup {
+        still: Vec::new(),
         world: feed.clone(),
         looks: 0,
         posed: Vec::new(),
@@ -2774,6 +2801,7 @@ fn beams_glow_along_their_lines() {
             });
         });
         let mut app = App::new(source.clone()).with_units(UnitsSetup {
+            still: Vec::new(),
             world: Arc::new(link),
             looks: 0,
             posed: Vec::new(),
@@ -2822,6 +2850,7 @@ fn beams_glow_along_their_lines() {
                 emission: [0.0; 2],
                 cover: 0.0,
                 fade_in: 0.0,
+                shape: Default::default(),
                 light: None,
             };
             app.settings += &format!(
@@ -2924,6 +2953,7 @@ fn a_bolt_of_plasma_is_white_in_red() {
     let source = Arc::new(TerrainSource::corners(heightmap, info));
     let render = |settings: &str, packets: bool| -> Vec<u8> {
         let mut app = App::new(source.clone()).with_units(UnitsSetup {
+            still: Vec::new(),
             world: Arc::new(ae_render::units::RenderLink::new(unit_components())),
             looks: 0,
             posed: Vec::new(),
@@ -3041,6 +3071,7 @@ fn terrain_edits_reach_the_heightfield() {
         },
     ];
     let mut app = App::new(source.clone()).with_units(UnitsSetup {
+        still: Vec::new(),
         world: feed,
         looks: 0,
         posed: Vec::new(),
@@ -3209,6 +3240,17 @@ fn terrain_edits_reach_the_heightfield() {
     run.frames(&mut app, 6).unwrap();
     run.wait().unwrap();
     assert_eq!(edits.lock().unwrap().applied, 2);
+
+    // Two ticks edit the same corners before the next frame. A later
+    // copy must win when reusing a slot from a previous upload.
+    let middle = CellArray::new(cells, |x, y| if inside(x, y) { 70.0 } else { 50.0 }, |_, _| 1);
+    let flat = CellArray::new(cells, |_, _| 50.0, |_, _| 0);
+    let first = editor.edit(5, &[(58, 58, 70, 70)], &middle).unwrap();
+    let last = editor.edit(6, &[(58, 58, 70, 70)], &flat).unwrap();
+    edits.lock().unwrap().pending.extend([first, last]);
+    let lowered = step(&mut run, &mut app);
+    assert!(red(rgb(&lowered, low)), "the red unit returned to the original height");
+    assert_eq!(edits.lock().unwrap().version, 6);
     run.finish().unwrap();
     ae_render::thread::RenderApp::destroy(&mut app, &gpu);
     assert_clean(&gpu);
@@ -3875,6 +3917,7 @@ fn hills_shade_away_from_the_sun() {
             floats: false,
         }];
         let mut app = App::new(source.clone()).with_units(UnitsSetup {
+            still: Vec::new(),
             world: feed,
             looks: 0,
             posed: Vec::new(),
@@ -4560,6 +4603,7 @@ fn units_cast_shadows() {
             floats: false,
         }];
         let mut app = App::new(source.clone()).with_units(UnitsSetup {
+            still: Vec::new(),
             world: feed.clone(),
             looks: 0,
             posed: Vec::new(),
@@ -4854,6 +4898,7 @@ fn soft_shadow_noise_holds_as_the_cascades_snap() {
             floats: false,
         }];
         let mut app = App::new(source.clone()).with_units(UnitsSetup {
+            still: Vec::new(),
             world: unit_world(1, columns, 0),
             looks: 0,
             posed: Vec::new(),
@@ -5037,22 +5082,24 @@ fn shadow_levels_follow_the_receiver() {
         let diagonal = (tan * w as f32 / h as f32).hypot(tan);
         let size_log = (camera.distance * 1.8f32.hypot(2.8 * diagonal) * 1.05).log2();
         let octave = size_log.ceil();
-        let smooth = |t: f32| {
-            let t = t.clamp(0.0, 1.0);
-            t * t * (3.0 - 2.0 * t)
-        };
         let finest = 2.0 * (octave.exp2() / 4.0) / 2048.0;
         let coarsest = (2.0 * (size_log - (octave - 1.0))).clamp(0.0, 1.0);
-        (finest, smooth((octave - size_log) / 0.1), coarsest)
+        (finest, (octave - size_log).clamp(0.0, 1.0), coarsest)
     };
     // A camera's view-projection, as the renderer builds it.
     let view_proj = |camera: &Camera| lod_view(&source, camera, extent.width, extent.height).view_proj;
-    // `shadowLodAt` for a ground point.
-    let expected_lod = |camera: &Camera, vp: &Mat4, p: Vec3| -> f32 {
+    // `shadowLodAt` for a ground point, at a blend (the floor: `shadows.rs`'s
+    // `ShadowLod::floor`, the level whose coarse share is the fade's).
+    let expected_lod = |camera: &Camera, vp: &Mat4, p: Vec3, band: f32| -> f32 {
         let (finest, fw, cw) = cascades(camera);
         let z = (*vp * p.extend(1.0)).w;
         let pixel = 2.0 * (camera.fov_y * 0.5).tan() / h as f32 * z;
-        (pixel / finest).log2().clamp(1.0 - fw, 1.0 + cw)
+        let slack = 2.0e-3;
+        let floor = match fw < 1.0 {
+            true => 0.5 - 0.5 * band + slack + (1.0 - fw) * (band - slack),
+            false => 0.0,
+        };
+        (pixel / finest).log2().clamp(floor, 1.0 + cw)
     };
 
     // Ground points on a 1 m grid 200 m around the target (past the finest
@@ -5098,6 +5145,7 @@ fn shadow_levels_follow_the_receiver() {
         }];
         let mut app = App::new(source.clone())
             .with_units(UnitsSetup {
+                still: Vec::new(),
                 world: unit_world(1, columns.clone(), 0),
                 looks: 0,
                 posed: Vec::new(),
@@ -5264,7 +5312,7 @@ fn shadow_levels_follow_the_receiver() {
                 }
                 sums += 1;
                 worst_sum = worst_sum.max((shot.weights[i].iter().sum::<f32>() - 1.0).abs());
-                let want = expected_lod(camera, vp, p);
+                let want = expected_lod(camera, vp, p, band);
                 let reach = finest * 1024.0 * want.floor().exp2();
                 // The blend's band (`shadowBlendShare`): the coarse share
                 // rising over its middle of the step.
@@ -5393,7 +5441,7 @@ fn shadow_levels_follow_the_receiver() {
     let behind = points
         .iter()
         .filter_map(|&p| pixel(&base_vp, p).map(|i| (p, i)))
-        .filter(|&(p, i)| shot.ground[i] && expected_lod(&base, &base_vp, p) >= 1.5)
+        .filter(|&(p, i)| shot.ground[i] && expected_lod(&base, &base_vp, p, 0.125) >= 1.5)
         .map(|(_, i)| level(shot.weights[i]))
         .fold(0.0f32, f32::max);
     println!(
@@ -5588,6 +5636,9 @@ fn a_map_shows_the_materials_it_names_and_nothing_else() {
         [0.15, 0.35, 0.95],
         [0.90, 0.45, 0.10],
         [0.45, 0.25, 0.10],
+        [0.95, 0.10, 0.85],
+        [0.10, 0.85, 0.80],
+        [0.95, 0.95, 0.95],
     ]
     .map(srgb_bytes);
     assert_eq!(t.layers.len(), colours.len());
@@ -6719,6 +6770,7 @@ fn units_draw_models() {
     let mut render = |shadows: bool, draws: bool| -> Vec<u8> {
         let feed = unit_world(1, at_rest(columns.clone()), 0);
         let mut app = App::new(source.clone()).with_units(UnitsSetup {
+            still: Vec::new(),
             world: feed,
             looks: 0,
             posed: Vec::new(),
@@ -6875,21 +6927,21 @@ fn units_draw_models() {
     );
     // The visibility buffer names each pixel's surface (`visibility.glsl`):
     // its kind (x's top bit; all ones the sky), its object (x's low 20
-    // bits), its triangle (y's low 18) and its normal (10 + 10 bits folded
+    // bits), its triangle (y's top 21) and its normal (10 + 10 bits folded
     // onto the octahedron).
     let surface = |p: Vec3| -> (u32, u32, u32, Vec3) {
         let i = index(p) / 4 * 8;
         let word = |at: usize| u32::from_le_bytes(visibility[at..at + 4].try_into().unwrap());
         let (x, y) = (word(i), word(i + 4));
         let kind = if x == u32::MAX { 0 } else { (x >> 31) + 1 };
-        let o = Vec2::new(((x >> 20) & 1023) as f32, ((y >> 18) & 1023) as f32) / 1023.0 * 2.0 - 1.0;
+        let o = Vec2::new(((x >> 20) & 1023) as f32, ((y >> 1) & 1023) as f32) / 1023.0 * 2.0 - 1.0;
         let mut n = Vec3::new(o.x, 1.0 - o.x.abs() - o.y.abs(), o.y);
         if n.y < 0.0 {
             let (nx, nz) = (n.x, n.z);
             n.x = (1.0 - nz.abs()) * nx.signum();
             n.z = (1.0 - nx.abs()) * nz.signum();
         }
-        (kind, x & ((1 << 20) - 1), y & ((1 << 18) - 1), n.normalize())
+        (kind, x & ((1 << 20) - 1), y >> 11, n.normalize())
     };
     let (terrain, model) = (1, 2);
     let (kind, leaf, _, normal) = surface(open);
@@ -7114,6 +7166,7 @@ fn units_pose_matches_the_cpu_reference() {
         let capacity = 256u32;
         let mut app = App::new(source.clone())
             .with_units(UnitsSetup {
+                still: Vec::new(),
                 world: Arc::new(world),
                 looks: 0,
                 posed: vec![Some(id)],
@@ -7216,6 +7269,414 @@ fn units_pose_matches_the_cpu_reference() {
         );
         assert_clean(&gpu);
     }
+}
+
+/// A prop of the map's `props.json` is drawn, and casts its shadow, as a unit
+/// of its model would that stands at its place: two darts as units, then the
+/// same two as props of a scene with no unit in it.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn props_are_drawn_as_units_that_stand_still() {
+    use ae_render::terrain::heightmap::Heightmap;
+    use ae_render::thread::{Headless, TargetInfo};
+    use ae_render::units::{UnitClass, UnitsSetup};
+    use glam::Vec2;
+
+    let gpu = gpu();
+    let heightmap = Heightmap {
+        width: 129,
+        height: 129,
+        data: vec![0.5; 129 * 129],
+    };
+    let source = source(heightmap, 8.0, 100.0, None);
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    // x, z, the turn in degrees, the radius.
+    let darts = [(500.0f32, 505.0f32, 30.0f32, 14.0f32), (530.0, 520.0, 200.0, 9.0)];
+    let render = |name: &str, units: &[(f32, f32, f32, f32)], props: &[(f32, f32, f32, f32)]| -> Vec<u8> {
+        let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
+        for &(x, z, turn, r) in units {
+            let (sin, cos) = turn.to_radians().sin_cos();
+            // A unit's heading runs from x to z, a turn the other way.
+            let words = [x, z, x, z]
+                .into_iter()
+                .chain(yaw(cos, -sin))
+                .chain(yaw(cos, -sin))
+                .chain([r, 0.0]);
+            for (k, v) in words.enumerate() {
+                columns[k].push(v.to_bits());
+            }
+            columns[ATTR_VIEW].push(0);
+        }
+        let class = UnitClass {
+            gamut: ae_render::colorspace::Gamut::Bt709,
+            color: [0.45, 0.45, 0.45],
+            floats: false,
+        };
+        let file = serde_json::json!({
+            "version": 1,
+            "kinds": ["dart"],
+            "props": props.iter().map(|&(x, z, turn, r)| (0, x, z, turn, r, 0.0, 0.0)).collect::<Vec<_>>(),
+        })
+        .to_string();
+        let mut app = App::new(source.clone())
+            .with_units(UnitsSetup {
+                still: if props.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![(props.len() as u32).into()]
+                },
+                world: unit_world(1, columns, 0),
+                looks: 0,
+                posed: Vec::new(),
+                capacity: 16,
+                tick_hz: 30,
+                classes: vec![class; 1 + usize::from(!props.is_empty())],
+                min_pixels: 0.0,
+                models: Vec::new(),
+            })
+            .with_shadows()
+            .with_props(file);
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera.target = Vec2::new(512.0, 512.0);
+            view.camera.distance = 130.0;
+            view.camera.pitch = 0.9;
+            view.fog = false;
+        }
+        let target = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        let config = ExecutorConfig {
+            frames_in_flight: 2,
+            profile: false,
+            bake: BakeOptions::default(),
+            record_threads: 1,
+        };
+        let mut run = Headless::new(&gpu, &mut app, target, config).unwrap();
+        run.frames(&mut app, 8).unwrap();
+        run.wait().unwrap();
+        run.finish().unwrap();
+        let pixels = app.readback().unwrap();
+        capture(name, &pixels, extent.width, extent.height);
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let units = render("props-as-units", &darts, &[]);
+    let props = render("props", &[], &darts);
+    let bare = render("props-none", &[], &[]);
+    let differing = |a: &[u8], b: &[u8]| {
+        a.chunks(4)
+            .zip(b.chunks(4))
+            .filter(|(p, q)| (0..3).any(|c| p[c].abs_diff(q[c]) > 3))
+            .count()
+    };
+    let (shown, off) = (differing(&units, &bare), differing(&units, &props));
+    println!("{shown} pixels show the darts and their shadows; {off} differ as props");
+    assert!(shown > 2000, "the darts show: {shown} pixels");
+    assert!(off * 200 < shown, "{off} of {shown} pixels differ as props");
+    assert_clean(&gpu);
+}
+
+/// One frame of what stands still on level ground: `props` and `decor` (x, z,
+/// turn in degrees, radius) of `model`, the camera 130 m from (512, 512).
+fn still_frame(
+    gpu: &Arc<GpuDevice>,
+    name: &str,
+    props: &[(f32, f32, f32, f32)],
+    decor: &[(f32, f32, f32, f32)],
+    model: Arc<ae_model::Model>,
+    settings: &str,
+) -> Vec<u8> {
+    still_frame_from(gpu, name, props, decor, model, settings, 130.0, (320, 240), false)
+}
+
+/// [`still_frame`] from `distance` metres, `width` x `height` pixels, with or
+/// without the units' shadows.
+#[allow(clippy::too_many_arguments)]
+fn still_frame_from(
+    gpu: &Arc<GpuDevice>,
+    name: &str,
+    props: &[(f32, f32, f32, f32)],
+    decor: &[(f32, f32, f32, f32)],
+    model: Arc<ae_model::Model>,
+    settings: &str,
+    distance: f32,
+    (width, height): (u32, u32),
+    shadows: bool,
+) -> Vec<u8> {
+    use ae_render::thread::{TargetInfo, run_headless};
+    use ae_render::units::{UnitClass, UnitsSetup};
+
+    let heightmap = ae_render::terrain::heightmap::Heightmap {
+        width: 129,
+        height: 129,
+        data: vec![0.5; 129 * 129],
+    };
+    let file = |things: &[(f32, f32, f32, f32)]| {
+        let rows: Vec<_> = things
+            .iter()
+            .map(|&(x, z, turn, r)| (0, x, z, turn, r, 0.0, 0.0))
+            .collect();
+        serde_json::json!({"version": 1, "kinds": ["thing"], "props": rows}).to_string()
+    };
+    let class = UnitClass {
+        gamut: ae_render::colorspace::Gamut::Bt709,
+        color: [0.45, 0.45, 0.45],
+        floats: false,
+    };
+    let mut app = App::new(source(heightmap, 8.0, 100.0, None))
+        .with_units(UnitsSetup {
+            world: unit_world(1, Default::default(), 0),
+            looks: 0,
+            posed: Vec::new(),
+            capacity: 16,
+            tick_hz: 30,
+            classes: vec![class; 3],
+            still: vec![(props.len() as u32).into(), (decor.len() as u32).into()],
+            min_pixels: 0.0,
+            models: vec![None, Some(model.clone()), Some(model)],
+        })
+        .with_props(file(props))
+        .with_decor(file(decor));
+    if shadows {
+        app = app.with_shadows();
+    }
+    app.settings += settings;
+    {
+        let view = app.view();
+        let mut view = view.lock().unwrap();
+        view.camera.target = glam::Vec2::new(512.0, 512.0);
+        view.camera.distance = distance;
+        view.camera.pitch = 0.9;
+        view.fog = false;
+    }
+    let extent = vk::Extent2D { width, height };
+    let target = TargetInfo {
+        extent,
+        format: vk::Format::R8G8B8A8_SRGB,
+        color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+    };
+    let config = ExecutorConfig {
+        frames_in_flight: 2,
+        profile: false,
+        bake: BakeOptions::default(),
+        record_threads: 1,
+    };
+    run_headless(gpu, &mut app, target, 8, config).unwrap();
+    let pixels = app.readback().unwrap();
+    capture(name, &pixels, extent.width, extent.height);
+    ae_render::thread::RenderApp::destroy(&mut app, gpu);
+    pixels
+}
+
+/// Pixels whose red, green or blue differ by more than `by`.
+fn pixels_differing(a: &[u8], b: &[u8], by: u8) -> usize {
+    a.chunks(4)
+        .zip(b.chunks(4))
+        .filter(|(p, q)| (0..3).any(|c| p[c].abs_diff(q[c]) > by))
+        .count()
+}
+
+/// A scan's normal map holds normals of the model's space
+/// (`Material::object_normals`): they turn with the prop, and the vertices'
+/// own do not show. A plate whose map says its normal leans is lit as a plate
+/// whose vertices say so.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn a_scans_normals_turn_with_its_prop() {
+    use ae_model::ktx;
+
+    let gpu = gpu();
+    // Whole steps of the map's 8 bits from the middle: 127.5 is 0.
+    let texel = [210u8, 225, 110, 255];
+    let leaning = glam::Vec3::from([0, 1, 2].map(|k| texel[k] as f32 / 127.5 - 1.0)).normalize();
+    let plate = |normal: glam::Vec3, map: bool| {
+        let mut m = (*red_box_model()).clone();
+        for v in &mut m.vertices {
+            v.normal = normal.to_array();
+            v.tangent = [1.0, 0.0, 0.0, 1.0];
+        }
+        m.materials[0].base_color = [0.5, 0.5, 0.5, 1.0];
+        if map {
+            let image = ktx::Image {
+                format: ktx::Format::RGBA8_UNORM,
+                width: 4,
+                height: 4,
+                levels: vec![texel.repeat(16)],
+            };
+            m.textures = vec![ktx::write(&image, false).unwrap()];
+            m.texture_names = vec!["normals".into()];
+            m.materials[0].object_normals = true;
+            m.materials[0].normal_texture = Some(ae_model::TextureRef {
+                texture: 0,
+                uv: 0,
+                sampler: Default::default(),
+                transform: None,
+            });
+        }
+        m.validate().unwrap();
+        Arc::new(m)
+    };
+    // Turned so that they lean toward the eye.
+    let frame = |name: &str, turn: f32, m| still_frame(&gpu, name, &[(505.0, 508.0, turn, 22.0)], &[], m, "");
+    let vertices = frame("scan-vertices", 310.0, plate(leaning, false));
+    let map = frame("scan-map", 310.0, plate(glam::Vec3::Y, true));
+    let upright = frame("scan-upright", 310.0, plate(glam::Vec3::Y, false));
+    let (off, plain) = (
+        pixels_differing(&map, &vertices, 4),
+        pixels_differing(&upright, &vertices, 4),
+    );
+    println!("{off} pixels differ from the leaning plate, {plain} the upright one's");
+    assert!(plain > 1500, "the normal shows: {plain}");
+    assert!(off * 50 < plain, "{off} pixels of {plain}");
+    assert_clean(&gpu);
+}
+
+/// The map's decor is drawn as its props are, unless `decor=0`. What is too
+/// small to see is left out, shadow and all, and a field of it thins out
+/// before that: at one size some is gone and some is not.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn decor_is_drawn_while_it_can_be_seen() {
+    let gpu = gpu();
+    let big = [(505.0, 508.0, 30.0, 12.0)];
+    // About 2 pixels a metre from here.
+    let field = |radius: f32| -> Vec<_> {
+        let at = |i: i32| 480.0 + 3.0 * i as f32;
+        (0..400).map(|i| (at(i % 20), at(i / 20), 0.0, radius)).collect()
+    };
+    let frame =
+        |name: &str, props: &[_], decor: &[_], set: &str| still_frame(&gpu, name, props, decor, red_box_model(), set);
+    let nothing = frame("decor-none", &[], &big, "decor=0\n");
+    let prop = frame("decor-as-prop", &big, &[], "");
+    let decor = frame("decor", &[], &big, "");
+    assert_eq!(pixels_differing(&nothing, &frame("decor-empty", &[], &[], ""), 0), 0);
+    assert_eq!(pixels_differing(&prop, &decor, 0), 0);
+    assert!(pixels_differing(&nothing, &decor, 8) > 500);
+    assert_eq!(
+        pixels_differing(&nothing, &frame("decor-small", &[], &field(0.18), ""), 0),
+        0
+    );
+    let some = pixels_differing(&nothing, &frame("decor-thin", &[], &field(0.5), ""), 4);
+    let all = pixels_differing(&nothing, &frame("props-thin", &field(0.5), &[], ""), 4);
+    println!("{some} pixels of the {all} that props cover");
+    assert!(some > 10 && some * 10 < all * 7, "{some} of {all}");
+    assert_clean(&gpu);
+}
+
+/// A thin caster shades as much of the ground from every distance: slats
+/// about a shadow texel wide, over the zoom where the cascades' texels
+/// double. Before it the receivers fade onto a level derived from the one
+/// below (`shadow_derive.comp`), after it the same texels are drawn. Checked
+/// to fail (the shadow grows by two fifths over less than a metre of zoom,
+/// then falls back) when a derived texel takes the nearest to the sun of its
+/// four.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn a_thin_casters_shadow_keeps_its_weight_over_the_zoom() {
+    let gpu = gpu();
+    let mut slats = (*red_box_model()).clone();
+    slats.vertices.clear();
+    slats.indices.clear();
+    slats.primitives.clear();
+    for k in 0..9 {
+        let z = -0.8 + 0.2 * k as f32;
+        model_box(&mut slats, [-0.6, 0.2, z], [0.6, 0.21, z + 0.012], 0);
+    }
+    slats.bounds = ae_model::Bounds {
+        min: [-0.6, 0.0, -0.8],
+        max: [0.6, 0.21, 0.812],
+    };
+    slats.merge_primitives();
+    slats.validate().unwrap();
+    let slats = Arc::new(slats);
+    let size = (1280u32, 960u32);
+    // Square metres of full shadow, about: of the ground's pixels (the slats
+    // are red), how much darker than the ground.
+    let shade = |distance: f32| {
+        let name = format!("slats-{distance}");
+        let props = [(512.0, 512.0, 27.0, 14.0)];
+        let frame = still_frame_from(&gpu, &name, &props, &[], slats.clone(), "", distance, size, true);
+        let ground = frame[4 * (40 * size.0 as usize + 640) + 1] as f32;
+        let dark: f32 = frame
+            .chunks(4)
+            .filter(|p| (p[0] as u32) < 2 * p[1] as u32)
+            .map(|p| 1.0 - p[1] as f32 / ground)
+            .filter(|&d| d > 0.1)
+            .sum();
+        let pixel = 2.0 * 0.4f32.tan() / size.1 as f32 * distance;
+        dark * pixel * pixel
+    };
+    // The cascades double at 91 m; a derived page is read for a metre or so
+    // of zoom before it.
+    let shades: Vec<f32> = (0..12).map(|k| shade(86.0 + 0.4 * k as f32)).collect();
+    println!("{shades:.1?}");
+    assert!(shades[0] > 5.0, "the slats cast a shadow: {shades:?}");
+    for w in shades.windows(2) {
+        assert!((w[1] / w[0] - 1.0).abs() < 0.1, "{} to {}: {shades:?}", w[0], w[1]);
+    }
+    assert_clean(&gpu);
+}
+
+/// A leaf (`Material::transmission`) is lit by the plant's normal from both
+/// sides, where another two-sided surface turns its normal round: a card
+/// seen from behind, its normal up, is as bright as one seen from the front.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn a_leafs_normal_holds_from_both_sides() {
+    let gpu = gpu();
+    let card = |behind: bool, transmission: f32| {
+        let mut m = (*red_box_model()).clone();
+        // One level square, a footprint up.
+        m.vertices.truncate(4);
+        for (v, (x, z)) in m
+            .vertices
+            .iter_mut()
+            .zip([(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)])
+        {
+            v.position = [x, 0.5, z];
+            v.normal = [0.0, 1.0, 0.0];
+        }
+        m.indices = if behind {
+            vec![0, 1, 2, 0, 2, 3]
+        } else {
+            vec![0, 2, 1, 0, 3, 2]
+        };
+        let p = &mut m.primitives[0];
+        (p.vertex_count, p.index_count) = (4, 6);
+        m.primitives.truncate(1);
+        m.materials[0].double_sided = true;
+        m.materials[0].transmission = transmission;
+        m.bounds = ae_model::Bounds {
+            min: [-1.0, 0.0, -1.0],
+            max: [1.0, 0.5, 1.0],
+        };
+        m.validate().unwrap();
+        Arc::new(m)
+    };
+    let light = |name: &str, m| {
+        let frame = still_frame(&gpu, name, &[(505.0, 508.0, 0.0, 12.0)], &[], m, "");
+        let at = 4 * (120 * 320 + 152);
+        frame[at..at + 3].iter().map(|&c| c as u32).sum::<u32>()
+    };
+    let (front, behind) = (
+        light("leaf-front", card(false, 0.5)),
+        light("leaf-behind", card(true, 0.5)),
+    );
+    let (lit, turned) = (
+        light("card-front", card(false, 0.0)),
+        light("card-behind", card(true, 0.0)),
+    );
+    println!("a leaf: {front} and {behind}; a card: {lit} and {turned}");
+    assert!(front.abs_diff(behind) <= 3, "{front} {behind}");
+    assert!(turned * 10 < lit * 8, "{turned} of {lit}");
+    assert_clean(&gpu);
 }
 
 /// The units' shadow map draws a model unit into the cascades the cull
@@ -7372,6 +7833,7 @@ fn units_model_shadows_culled() {
         columns[ATTR_VIEW][0] = state;
         let feed = unit_world(1, columns, 0);
         let mut app = App::new(source.clone()).with_units(UnitsSetup {
+            still: Vec::new(),
             world: feed,
             looks: 0,
             posed: Vec::new(),
@@ -7546,6 +8008,7 @@ fn units_pick_levels_by_screen_error() {
     let render = |settings: &str| -> (Vec<u32>, Vec<u32>) {
         let mut app = App::new(source.clone())
             .with_units(UnitsSetup {
+                still: Vec::new(),
                 world: unit_world(1, at_rest(columns.clone()), 0),
                 looks: 0,
                 posed: Vec::new(),
@@ -7737,6 +8200,7 @@ fn speculars_follow_material_and_lights() {
     let render = |model: Arc<Model>, light: Option<Light>, sun: f32| -> Vec<u8> {
         let feed = unit_world(1, at_rest(columns.clone()), 0);
         let setup = UnitsSetup {
+            still: Vec::new(),
             world: feed,
             looks: 0,
             posed: Vec::new(),
@@ -8003,6 +8467,7 @@ fn model_lights_light_the_ground() {
             },
         ];
         let setup = UnitsSetup {
+            still: Vec::new(),
             world: feed,
             looks: 0,
             posed: Vec::new(),
@@ -8528,6 +8993,7 @@ fn still_effect(color: [f32; 4], size: f32, emissive: bool) -> EffectDef {
         emission: if emissive { [19_660.8; 2] } else { [0.0; 2] },
         cover: 0.0,
         fade_in: 0.0,
+        shape: Default::default(),
         light: None,
     }
 }
@@ -8610,6 +9076,7 @@ fn particles_sort_blend_and_soften() {
         emission: if emissive { [19_660.8; 2] } else { [0.0; 2] },
         cover: 0.0,
         fade_in: 0.0,
+        shape: Default::default(),
         light: None,
     };
     // 0 red, 1 blue, 2 a big grey puff, 3 red that dies at once.
@@ -8852,6 +9319,7 @@ fn particles_packets_both_resolutions() {
             emission: if emissive { [40_000.0; 2] } else { [0.0; 2] },
             cover: 0.0,
             fade_in: 0.0,
+            shape: Default::default(),
             light: None,
         }
     };
@@ -9151,6 +9619,7 @@ fn check_particle_reconstruction(quad: bool) {
         emission: [40_000.0; 2],
         cover: 0.0,
         fade_in: 0.0,
+        shape: Default::default(),
         light: None,
     };
     let none = render(&[], &[spark], true);
@@ -9736,6 +10205,7 @@ fn particles_cast_coloured_shadows() {
         }];
         let mut app = App::new(source.clone())
             .with_units(UnitsSetup {
+                still: Vec::new(),
                 world: feed,
                 looks: 0,
                 posed: Vec::new(),
@@ -10043,6 +10513,7 @@ fn particle_shadows_ramp_across_texels_and_keep_small_puffs() {
         }
         let mut app = App::new(source.clone())
             .with_units(UnitsSetup {
+                still: Vec::new(),
                 world: unit_world(1, at_rest(columns), 0),
                 looks: 0,
                 posed: Vec::new(),
@@ -10651,6 +11122,7 @@ fn decals_wrap_over_cliffs() {
             floats: false,
         }];
         let mut app = App::new(source.clone()).with_units(UnitsSetup {
+            still: Vec::new(),
             world: feed,
             looks: 0,
             posed: Vec::new(),
@@ -12944,6 +13416,7 @@ fn refraction_probe(
         .map(|word| vec![word]);
         let feed = unit_world(1, columns, 0);
         app = app.with_units(UnitsSetup {
+            still: Vec::new(),
             world: feed,
             looks: 0,
             posed: Vec::new(),
@@ -13283,6 +13756,7 @@ fn coast_planar_reflection_is_clipped_and_observer_safe() {
             ..Default::default()
         })
         .with_units(UnitsSetup {
+            still: Vec::new(),
             world: feed.clone(),
             looks: 0,
             posed: Vec::new(),
@@ -13457,6 +13931,7 @@ fn described_plan_matches_the_declared_one() {
             .with_shadows()
             .with_particles()
             .with_units(UnitsSetup {
+                still: Vec::new(),
                 world: Arc::new(ae_render::units::RenderLink::new(unit_components())),
                 looks: 0,
                 posed: Vec::new(),
@@ -13705,6 +14180,7 @@ fn scene_app(gpu: &Arc<GpuDevice>) -> App {
         },
     ];
     let mut app = App::new(source).with_units(UnitsSetup {
+        still: Vec::new(),
         world: feed,
         looks: 0,
         posed: Vec::new(),
@@ -13818,6 +14294,7 @@ fn mirror_tiles_keep_the_reflections_the_water_shows() {
                 ..Default::default()
             })
             .with_units(UnitsSetup {
+                still: Vec::new(),
                 world: unit_world(1, at_rest(columns.clone()), 0),
                 looks: 0,
                 posed: Vec::new(),

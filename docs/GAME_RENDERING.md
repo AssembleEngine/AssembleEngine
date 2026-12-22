@@ -56,6 +56,12 @@ Decided with the user (2026-11-30):
 | heavy CPU work on map data: corner heights from the ground's cells, the height range, terrain edits as texture regions (`terrain/cells.rs`, `terrain/heightmap.rs`, `terrain/edit.rs`) | post: exposure, bloom, tonemap to `display` |
 | the render world's link: the sim thread streams into the module's memory (`units::RenderLink`) | sky, the camera's shading inputs, debug views |
 
+The render thread stages terrain edits in the current frame slot after its fence signals.
+The executor records the copies in the primary command buffer before any scene pass.
+Image barriers order them after earlier sampling and before the new frame's reads. Multiple
+ticks can change the same region, so each tick's copies stay in order. The terrain edit
+time in the client log measures CPU preparation.
+
 Tonemapping is the game's; the engine's tail starts at `display`.
 
 ## 1. The render contract (new version 5, replaces 4)
@@ -343,6 +349,10 @@ variants and water overlay, the underwater frame block from `water/underwater.rs
 shore bake; units and particles riding them). The seabed layers and the caustic web are
 CPU-made textures: engine inputs (`engine.water.seabed`, `engine.water.caustics`).
 
+The visibility pass clears the list counters. Terrain (including sky) and models
+write every pixel of the scene and glow images between them. With MSAA, the
+classifier specializes its distinct-surface loop for the prepass sample count.
+
 Refraction and volume (done, `70f803c`): `water.rs` (underwater view, refract/full/rich surfaces,
 volume pass), `params.rs` (`WaterParams` from `water.*` settings, `UnderwaterFrame`), the
 terrain's `terrain_refract_owner` draw over the map's own materials, the units' `SUB` variants and
@@ -356,6 +366,20 @@ The units' `SUB` variants are also used only while some row is a blip, a ghost o
 water (`Feed::overlay_rows`, `submerged_rows`): without one they draw what the plain ones do,
 and the overlay, which holds only blips and ghosts, records nothing (`battle-mech`, full
 tier, after the riding gate: `units` 3.97 → 3.74–3.77 ms). The reflection's lists are filled only while the water is drawn.
+
+Terrain and wave mesh updates share `cbt_reduce.comp`. Each workgroup sums up to
+256 bitfield words into a subtree in shared memory, writing every level back for
+leaf decoding. Later dispatches combine the subtree roots. The first dispatch also
+saves the bits that produced the counts, so the next split or merge can decode a
+stable snapshot as it changes the live bits. A fresh tree starts with both copies
+equal. The root sets the next indirect dispatch size within the pass. The terrain
+merge emits its draw before reduction and keeps that draw's original leaf count.
+
+On devices with fragment stores, `mirror needed` draws the surface mesh with the same
+vertex shader and read-only depth test as the water. Any passing fragment sets a flag.
+With no passing fragments, the terrain mirror's indirect cull dispatch and draw are empty.
+Even one passing fragment keeps the whole reflection because the surface can sample away
+from its own pixel. The units keep their own mirror cull.
 Casters ride the waves with the full tier (`units_shadow_wave*`), as master's `wave_casters` did,
 when some unit class floats.
 
@@ -494,11 +518,16 @@ module both need rebuilding to enable capture.
   than it is, so that a beam ends inside its flare and the sparks fly before it from any view.
 - The packet walk picks the 16 nearest fragments of each pixel's list and merges them with
   puffs in ascending view depth. Those past them are added up in eight bins by depth, and a
-  bin is blended at its mean depth: its mean colour by what it covers together. Fragments are
-  picked by depth. Colour, glow and opacity order those at one depth, and the list is walked
-  again only where the 16th and 17th share a depth. So a list is walked three times at most.
-  The choice does not go by the order fragments arrive in, so a frame drawn twice is the same
-  but for rounding.
+  bin is blended at its mean depth using the combined coverage. Colour, glow and
+  opacity break depth ties. The order of arrival affects only rounding.
+  With 2×2 reconstruction, each 16×16 tile's captured fragment count selects the
+  shader. The GPU builds three tile lists in the packet mask buffer, one per
+  indirect dispatch. Each list can hold the whole screen. Tiles with no captured
+  fragments reconstruct smoke or write zeros when the smoke mask is also empty.
+  Up to four fragments per pixel
+  on average, insertion sort touches only occupied slots. Denser tiles update all
+  16 slots in parallel and revisit the list for ties across the cutoff. Both
+  sorters trace every pixel and use the same ordering and overflow bins.
   Foreground opacity attenuates both light and glow.
   In checkerboard mode a skipped pixel is traced where it or a neighbour has a captured fragment.
 - `particles bins` also writes a word for each 16x16 tile: whether a puff may touch it. The packet walk does not look for
@@ -536,6 +565,20 @@ atlas loading and the cone bake (loaders): `scene/decals.rs` gives `engine.decal
   only. `DecalSet::take_changes` gives the changed runs and the `decals store` pass copies them in;
   a new store is written whole. The words read as master's rebuild (per bucket the newest 255,
   oldest first), which the module's host tests check frame by frame against a full rebuild.
+  A bucket offset counts indices. In the arena each group of 32 indices has 64 extra
+  words, one mask per 4 m square of the 32 m cell. Bit `i` includes the group's index
+  `i` if the decal's bounding circle may touch that square. The masks repeat across cells
+  so a decal can use the same bits in every bucket it touches. The terrain scans the
+  selected bits oldest first, then tests the bounding circle and unfolded footprint.
+  The dominant RCSM search scans the same masks in reverse for the newest visible
+  source. Lists of at most 16 use their indices directly.
+  The terrain shades decals in a second stage: the first compute dispatch shades each sample
+  without them and queues those a decal covers (`terrain.scars`), and an indirect dispatch over
+  the queue shades them again with decals, so the decal-free stage needs fewer registers.
+  CPU bucket membership changes immediately for clearance queries. At upload each
+  changed bucket is encoded once. Appending within a block preserves the previous
+  indices and dirties the suffix and its groups' masks. Removals, block moves and
+  a sliding 255-entry window rewrite the displayed list. Nearby patches are merged.
   Decals can be removed early by id. The overlap clearance (RCSM's normal-fallback policy) is the
   least gap over all pairs; master's loop skipped pairs within 1 mm of the current value.
 - CPU frame after the light and decal stores (RTX 3060 Ti, 1280×720, the bench's warm-up without
@@ -737,6 +780,8 @@ decides what goes on it, as it does for rows.
   (`ae_sdk::channel::send`). The runtime merges the workers' sends in key order into the channel's
   outbox. A lasting one (the explosion, 1.5 s) is an entity of its own: `Fx` and an `Expires`, no
   `Position` or `Body`, so nothing targets, senses or streams it as a unit. `expire` despawns it.
+  One a script holds (`effect::hold`, `held` in the file) is such an entity with no `Expires`: it is
+  on until the script lets go of it, which its owner's `FxSlots` say and the system `held` acts on.
   Sends never change the sim: with no channel (headless, replays) they are dropped. An effect may
   be on its `from` unit (`FX_ATTACHED`; Skirmish's flashes, impacts and smoke): `local` is where on
   the unit, in its frame from its ground point (`fx::at_bone`'s `BonePoint::local`), and `pos`
@@ -745,7 +790,8 @@ decides what goes on it, as it does for rows.
   It appends the outbox's records whose point the observer has in line of sight (all for the
   spectator), flagging one over water (`nav:water`). It drops what has expired, and empties the
   buffer for a new observer. `view_fx_lasting` adds each `Fx` entity the observer sees and the
-  buffer lacks, with its start. Each record is sent once and kept until it expires.
+  buffer lacks, with its start. Each record is sent once and kept until it expires; a held one
+  (`FX_HELD`) until it ends or goes out of sight.
 - **The module** (`client/skirmish/src/fx.rs`). Each frame it takes its turn. It acknowledges each
   record not drawn yet once the frame shows its tick (`ack`, that tick), and starts it as far into
   its life as the frame is past its start. Each layer of an effect on a unit is placed from the
@@ -756,7 +802,8 @@ decides what goes on it, as it does for rows.
   spawn aged, and the spawn shader moves each particle where the simulation's step would have it by
   then (gravity, then exponential drag, in closed form). An emitter skips what it would have
   emitted. A new observer drops what runs and wipes the particles, so what it sees starts again
-  without drawing twice; a lasting effect already started lays no second scar or blast.
+  without drawing twice; a lasting effect already started lays no second scar or blast. A held one
+  stops once its record is gone, and its particles live on.
 - **The client's explosions.** The X key (under the cursor) and `--exercise` (three around the
   target every second) queue up to three shells a frame in `FrameData::shells` (x, z, scale, a seed
   whose top bit says the host's heights put the point under water). A shell is the catalogue's

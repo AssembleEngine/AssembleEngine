@@ -313,10 +313,34 @@ impl SimOptions {
             }
             for f in vfs.list("models", "aemodel")? {
                 let name = f.trim_start_matches("models/").trim_end_matches(".aemodel").to_string();
+                // The props' (`models/props/`) are the renderer's alone.
+                if name.contains('/') {
+                    continue;
+                }
                 if !out.iter().any(|(n, _)| *n == name) {
                     let model = ae_model::Model::from_bytes(&vfs.read(&f)?).with_context(|| format!("model {f}"))?;
                     out.push((name, Arc::new(model)));
                 }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The wrecks of units with a clip (`models/wrecks/*.aemodel`), the
+    /// renderer's alone, by the id the module asks about a still class's
+    /// model by (`ae_render_abi::module::model::still`): their `Break` clips.
+    fn still_models(&self) -> Result<Vec<(u64, Arc<ae_model::Model>)>> {
+        let mut vfs = ae_vfs::Vfs::new();
+        for m in &self.mounts {
+            vfs.mount(m)?;
+        }
+        let mut out = Vec::new();
+        for f in vfs.list("models/wrecks", "aemodel")? {
+            let name = f.trim_start_matches("models/wrecks/").trim_end_matches(".aemodel");
+            let model = ae_model::Model::from_bytes(&vfs.read(&f)?).with_context(|| format!("model {f}"))?;
+            if !model.clips.is_empty() {
+                let id = ae_render_abi::module::model::still(ae_abi::name_id(name));
+                out.push((id, Arc::new(model)));
             }
         }
         Ok(out)
@@ -335,11 +359,12 @@ impl SimOptions {
     /// models (the scene module asks about them: `ae_model` imports).
     pub fn render_link(&mut self) -> Result<Arc<RenderLink>> {
         let schema = ae_sim::schema::Schema::from_module(&self.module()?)?;
-        let models = self
+        let mut models: std::collections::BTreeMap<_, _> = self
             .models_by_name()?
             .into_iter()
             .map(|(n, m)| (ae_sdk::anim::model_id(&n), m))
             .collect();
+        models.extend(self.still_models()?);
         Ok(Arc::new(
             RenderLink::new(schema.render_components()).with_models(models),
         ))
@@ -404,6 +429,18 @@ impl SimOptions {
             teams: if self.skirmish() { 0 } else { self.teams },
             ..base
         }
+    }
+
+    /// The loaded map's props (a map `extent` metres a side).
+    fn props(&self, extent: f32) -> Result<Option<ae_map::props::Props>> {
+        if self.loaded_map.is_none() {
+            return Ok(None);
+        }
+        let mut vfs = ae_vfs::Vfs::new();
+        for m in &self.mounts {
+            vfs.mount(m)?;
+        }
+        ae_map::props::Props::load(&vfs, ae_map::props::PROPS_JSON, extent)
     }
 
     pub fn skirmish(&self) -> bool {
@@ -543,7 +580,8 @@ impl Sim {
             Some(w) => w.to_vec(),
             None => ae_sim::build::game(&o.game).with_context(|| format!("building games/{}", o.game))?,
         };
-        let nav = NavPlugin { ground, ..o.plugin() };
+        let mut nav = NavPlugin { ground, ..o.plugin() };
+        nav.props = o.props(nav.extent())?.map(Arc::new);
         let spatial = SpatialPlugin::square(nav.extent(), 64.0);
         let sensors = SensorsPlugin::new(nav.extent());
         let cfg = RuntimeConfig {

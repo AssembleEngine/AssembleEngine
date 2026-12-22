@@ -53,14 +53,11 @@ layout(r11f_g11f_b10f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) unifo
 
 ivec2 shadePixel; // the pixel shaded
 vec2 shadeXY;     // its centre (gl_FragCoord.xy)
+uint shadeEntry;  // its pixel list entry
 
-// This invocation's pixel of kind `kind`: false past the kind's count.
-bool shadeBegin(uint kind) {
-    uint i = gl_GlobalInvocationID.x;
-    if (i >= ae_ShadeSpans[SHADE_SPANS].shadeSpans[4u * kind]) {
-        return false;
-    }
-    uint p = ae_ShadePixels[SHADE_PIXELS].shadePixels[ae_ShadeSpans[SHADE_SPANS].shadeSpans[4u * kind + 1u] + i];
+// Shade the pixel (with MSAA, the sample) of pixel list entry `p`.
+void shadeAt(uint p) {
+    shadeEntry = p;
 #ifdef MSAA
     shadePixel = ivec2(p & 0x3fffu, (p >> 14u) & 0x3fffu);
     shadeSample = int(p >> 28u);
@@ -69,6 +66,15 @@ bool shadeBegin(uint kind) {
     shadePixel = ivec2(p & 0xffffu, p >> 16u);
     shadeXY = vec2(shadePixel) + 0.5;
 #endif
+}
+
+// This invocation's pixel of kind `kind`: false past the kind's count.
+bool shadeBegin(uint kind) {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= ae_ShadeSpans[SHADE_SPANS].shadeSpans[4u * kind]) {
+        return false;
+    }
+    shadeAt(ae_ShadePixels[SHADE_PIXELS].shadePixels[ae_ShadeSpans[SHADE_SPANS].shadeSpans[4u * kind + 1u] + i]);
     return true;
 }
 

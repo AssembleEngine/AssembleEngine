@@ -13,6 +13,8 @@ ae-tool model wreck shot_organic --set sear=0.25 frog.aemodel OUT.aemodel       
 ae-tool model wreck robot_deformation --set mangle=0.5 --set 'ways=["dent","sever"]' mike.aemodel OUT.aemodel
 ae-tool model wreck metal_building_damaged --seed 4 --set warp=0.28 station.aemodel OUT.aemodel   # more crooked
 ae-tool model wreck --recipe hulk.json --preview hulk.ppm mike.aemodel OUT.aemodel
+ae-tool model wreck rock --degree 0.4 boulder.aemodel OUT.aemodel                # how far gone, 0 to 1
+ae-tool model wreck robot --degree 1 --living mike.aemodel mike.wreck.aemodel OUT.aemodel   # a wreck, wrecked again
 cargo run -p ae_wreck --example sheet -- MODEL.aemodel SHEET.ppm    # a model and every workflow's wreck, on the CPU
 ```
 
@@ -21,7 +23,7 @@ cargo run -p ae_wreck --example sheet -- MODEL.aemodel SHEET.ppm    # a model an
 - `bins/ae-tool/src/wreck.rs`: the command. It adds the levels of detail
   (`ae_gltf::lod::generate_debris`) and writes the file.
 
-Nothing in the game uses a wreck yet (see "Not built yet").
+- `tools/wrecks/make.sh`: makes the game's 30 wrecks (see "The game's wrecks").
 
 ## What comes out
 
@@ -30,10 +32,15 @@ Nothing in the game uses a wreck yet (see "Not built yet").
   stood, so its own box would draw it smaller: the wreck's `footprint` is set to the source's,
   and its `stance` is dropped.
 - **One bone** (`bones = "collapse"`, the default): every vertex is where it lies. Or **a bone per
-  piece** (`bones = "pieces"`): the vertices stay where they were in the pose, each piece rides a
-  bone whose rest transform lays it down, and `break_seconds` adds a `Break` clip from the pose
-  to the wreck (each piece turns about its own centre while the centre flies an arc). At most
-  `max_pieces` pieces get a bone; the smallest past that ride the body's.
+  piece** (`bones = "pieces"`): the vertices stay where they were in the pose, and each piece rides a
+  bone that rests at its **foot** (its middle where it lies, at its lowest point); the joint's
+  inverse bind lays the piece down. A client that moves a bone moves its piece about its foot
+  (Skirmish lays each on the ground under it: `docs/PLAN.md` § Wrecks lie on their ground).
+  `break_seconds` adds a `Break` clip from the pose to the wreck: each piece is thrown up (0.5 to 1.1
+  footprints over the arc its flight needs) while it tumbles a whole turn about an axis of its own on
+  top of the turn it lies by, and the body jolts up 0.12 footprints and comes down; 12 keys a
+  track. At most `max_pieces` pieces get a bone; the smallest past that ride the body's.
+  `--centre` moves the feet and the clip's keys with them.
 - The source's textures, without those no material uses any more (a dead machine's emission map).
 - The same model, recipe and seed give the same bytes.
 
@@ -82,7 +89,9 @@ Nothing in the game uses a wreck yet (see "Not built yet").
 10. **Break.** Each piece gets its own vertices. A piece no cut freed parts along its triangles'
    edges, and with `cap` the hole it leaves and its own open end are closed. With `fall`, a shell
    that no longer stands on the ground, or on something that does, becomes a piece too and comes
-   down; two shells hold together where they touch, unless a tear parted them. (With `cap` as well,
+   down; two shells hold together where they touch, pass through each other (a machine's boxes are
+   set into one another at its joints) or one lies in the other's box, unless a tear parted them.
+   The machines' and the buildings' workflows fall. (With `cap` as well,
    what the model left open is closed before the cuts: the altar has no underside.)
 11. **Stain.** Soot, blood and burns go into the vertex colours (see "Stains"). The materials
     lose their finish (`dull`) and their emission (`lights_out`), and `team_colour = false` takes
@@ -177,6 +186,8 @@ A stain is a vertex colour, so it is as fine as the mesh.
   yellow frog).
 - **A textured material can only be darkened**, since vertex colour multiplies the texture. The
   team-colour material (`ae.class_colour`) is treated the same.
+- **A scan** (`object_normals`: its normal map holds the model's normals as it stood) loses its normal map: a chunk
+  that was turned would be lit as if it had not been.
 - **On machines, rocks and trees** soot (`char`) lies in patches, strongest at the dents and the
   cuts. Bare metal keeps most of its light.
 - **`ash`** is pale and lies in patches on what faces up, over the soot. It can lighten a textured
@@ -229,8 +240,8 @@ pruning drops whole parts at once.
 
 | Workflow | For | What it does |
 |---|---|---|
-| `robot_deformation` | machines | two tears, 88% of the parts mangled, 60% of the surface deformed (7 dents, crumpled), 30% of the limbs bent by up to 40°, 15% of the rest broken off, a 12% sag, charred and matt |
-| `robot_shred_to_pieces` | machines | six tears with cables, 88% of the parts mangled, 25% of the surface deformed, 70% of the rest scattered up to 1.1 footprints out, charred and matt |
+| `robot_deformation` | machines | two tears, 88% of the parts mangled, 60% of the surface deformed (7 dents, crumpled), 30% of the limbs bent by up to 40°, 15% of the rest broken off, a 12% sag, what nothing holds up fallen, charred and matt |
+| `robot_shred_to_pieces` | machines | six tears with cables, 88% of the parts mangled, 25% of the surface deformed, 70% of the rest scattered up to 1.1 footprints out, what nothing holds up fallen, charred and matt |
 | `bloody_organic` | creatures, an explosion | limbs bent, 20% dented, 35% of the rest torn off by limb with ragged wounds, an 18% sag, blood; a crust over 0.72 |
 | `shot_organic` | creatures, a blaster (`sear=0.25`: bullets) | whole; eight shots of 0.276 footprints, the craters burnt shut; a crust over 0.9 |
 | `seared_organic` | creatures, a beam | one slash, half of what lies between the cuts moved off, three grazes, the cut faces flat and cooked, no blood; a crust over 0.9 |
@@ -257,6 +268,71 @@ gives a JSON object of fields (its `"workflow"` names the workflow to start from
 
 Shares are of the surface's area, 0 to 1. Lengths are in footprints, so one recipe fits a small
 model and a large one.
+
+## Degrees
+
+`ae-tool model wreck SUBJECT --degree D` takes a kind of thing and how far gone it is, from 0 (worn,
+whole) to 1 (a heap), in place of a workflow. The other flags change the recipe as they do a workflow's.
+
+| Subject | 0.5 | 0.75 | 1 |
+|---|---|---|---|
+| `robot` | `robot_deformation` | `robot_shred_to_pieces` | a heap: nine tears, all of it broken off, a 35% sag |
+| `creature` | `bloody_organic` | | nothing but pieces |
+| `metal_building` | `metal_building_damaged` | `metal_building_destroyed` | a low heap of scrap |
+| `stone_building` | `stone_building_damaged` | `stone_building_destroyed` | a low heap of rubble |
+| `rock` | split into six chunks that still stand together | `rock_shatter` | low rubble: 15 chunks or more, bedded in |
+| `tree` | `tree_fell` | | the trunk in pieces, no leaves |
+
+Between two of them every number of the recipe is in proportion, and what is no number (a flag, a list) is the
+nearer one's (`Recipe::degree`). The workflows themselves are what they were, byte for byte.
+
+**A wreck of a wreck.** The input may be a wreck. `--living FILE` then names the model it was
+(`Recipe::again`):
+
+- `budget` and `most` are shares of the living model's triangles.
+- Its sheets have their inner sides, its wounds their layers and all of it its stains, so it is not torn,
+  mangled, charred or bloodied again. A machine and a creature are cut straight through and come apart there;
+  stone is broken as before. Without this a torn mech wrecked again went from 2,770 triangles to 7,658; with it to 4,302.
+- A creature is better made from the living model at a degree of 1: cutting its wounds again costs
+  10,450 triangles against 5,506.
+
+Three more flags are for a game's content:
+
+- `--content DIR` leaves the textures to the living model: the file names them (`models/stan.aemodel#0`,
+  `Model::borrow_textures`) and the client fetches them when it loads the wreck. The renderer keeps one image for equal
+  textures, so a wreck costs no texture memory beyond its model's.
+- `--centre` puts the wreck's middle over the origin and prints where it was: the units' `Death` clips throw
+  the body 1.1 to 2.1 footprints off the place the unit stood.
+- `--error SHARE` starts the file at the coarsest level that is on average (RMS) within that share of a
+  footprint of the full one. The flat faces of many cuts are in thousands of triangles that show nothing.
+
+`--set heading=DEGREES` is the way a toppling piece falls, from +x toward +z (random by default).
+
+## The game's wrecks
+
+`tools/wrecks/make.sh` makes all 30 from the content's models, in about a minute, the same files each time: 18 MB, as they
+leave their textures to the living models. How the game uses them is in `docs/PLAN.md` § Wrecks by degrees. Those
+of units and buildings have a bone per piece (`bones=pieces`). The first wrecks of the machines and the
+buildings (leela, stan, george, mike, station, altar) have a 1.8 s `Break` clip, which Skirmish plays as
+they cook off (`docs/PLAN.md` § Wrecks cook off); the creatures' corpses and the heaps have none.
+
+Rebuilt on 2026-12-20 with the machines' fall and the bones. The creatures' and the buildings'
+triangles stayed as in the table. The mechs' are now leela 3,989, stan 3,223, george 3,328, mike
+2,762 and mike's heap 4,328. George's wreck lies differently: its middle moved by 0.28 footprints,
+and `wrecks.json`'s `at` was kept, so the sim plays as before and the wreck appears that far off the
+dying body.
+
+| | First | Then |
+|---|---|---|
+| leela, stan, george | `robot` 0.5: 3,884, 3,235, 3,149 triangles | goes |
+| mike | `robot` 0.5: 2,770 | `robot` 1 from it: 4,302 |
+| alien, demon, frog | `creature` 0.5: 5,755, 5,031, 3,758 | goes |
+| orc | `creature` 0.5: 5,505 | `creature` 1 from the living: 5,506 |
+| station | `metal_building` 0.5: 2,068 | `metal_building` 1 from it: 2,142 |
+| altar | `stone_building` 0.5: 1,218 | `stone_building` 1 from it: 2,625 |
+| the boulders, outcrop, cliff | `rock` 0.5: 1,588, 1,854, 1,266, 2,048, 4,041 | `rock` 1 from it: 2,017, 2,374, 1,920, 2,464, 3,639 |
+| slab, log | `rock` 1: 870, 1,024 | |
+| the four trees | `tree` 0.5, along +x: 2,521, 1,495, 1,276, 750 | |
 
 ## Looking at one
 
@@ -329,8 +405,7 @@ All on 2026-12-20, with a dev build.
 
 ## Limits
 
-- **A wreck's textures are the source's, stored again.** The renderer keeps a model's textures per
-  model, so a wreck on screen with its source costs their GPU memory twice.
+- **A wreck's textures are the source's, stored again** unless `--content` leaves them to it.
 - **Stains are as fine as the mesh.** The textures are block-compressed and the repository has no
   decoder, so no texture is changed. On a textured material a stain can only darken. There is no
   grain finer than a triangle.
@@ -347,10 +422,11 @@ All on 2026-12-20, with a dev build.
   plane parts along its triangles' edges instead, and that wound's edge follows the mesh.
 - **Shots avoid the model's own openings** (an eye socket, a mouth), so a model with many of
   them takes fewer holes than asked.
-- **A wreck of a wreck** works (the destroyed workflow on a damaged building), but `most` is a share
-  of the model it is given: 3,099 triangles for the station, 1.9 times the living. The ash lies on
-  ash, so the altar comes out paler.
+- **A wreck of a wreck of stone** may miss its limit: the altar's heap has 2,625 triangles, 3.2 times the
+  living's. Its seams are its borders.
 - **Pieces may overlap.** There is no physics: a piece does not rest on another.
+- **"Held" is a test of touch, not of weight**: a limb set into the body stands as it did in the
+  pose, wherever it points, and a scrap that touches a held part hangs from it.
 - **A dent may push a surface through another.**
 - **A loop inside a loop is filled twice.** A cut through a hollow body with an inner wall would
   need the inner loop as a hole in the outer face; both are filled, so the cavity is closed
@@ -358,24 +434,11 @@ All on 2026-12-20, with a dev build.
 
 ## Not built yet
 
-- **The game does not use a wreck.** A dying unit plays `Death`, lies for 3 s and is removed
-  (`games/skirmish/src/lib.rs`, `death`). Showing a wreck needs a model per look
-  (`LOOK_MODELS` in `bins/ae-client/src/main.rs`) and a `Fate::Corpse` that swaps to it. No wreck
-  is in `games/skirmish/content/models`: every model there is loaded by name.
-- **A wreck by the weapon that killed.** The three creature workflows are three files of one
-  model; nothing picks one by the killing blow.
-- **One dial for the degree of damage.** The degree is set field by field (`warp`, `chips`,
-  `fracture`, `--shred`, `scatter`, `rubble`); nothing runs from scratched to blown apart. Nor does a
-  wreck remember the living model, which a wreck of a wreck would need to keep to its limit.
-- **Props.** The props (rocks, trees) are on the `props` branch. Its two new material fields are
-  not on this branch, so a prop written from here loses them:
-  - `object_normals` (a scan's normal map holds model-space normals): the renderer turns those
-    normals by the unit's rotation only, so a chunk that was turned would be lit as if it had
-    not been. After the merge the tool must clear the flag and drop the normal map on a model
-    whose pieces turn, or keep such pieces unturned.
-  - `transmission` (leaves) only needs to be carried through.
-  - A plant brings its own levels of detail (`--levels`); `ae-tool model wreck` makes a wreck's
-    levels with the simplifier, which thins a crown with distance.
+- **A wreck by the weapon that killed**, or by how hard: the three creature workflows could be three files of one
+  model, and a kill far past the last hit point could leave the second wreck at once. Nothing picks one.
+- **Moss, sand drifts**: an old wreck looks like a new one.
+- **Plants** bring their own levels of detail (`--levels`); `ae-tool model wreck` makes a wreck's levels with the
+  simplifier, which thins a crown with distance.
 - **Texture stains** (scorch and blood in the base colour texture, a darker roughness): needs a
   BC7 decoder, or the source images from the glTF.
 - **A decal under the wreck** (a blood pool, a scorch).

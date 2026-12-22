@@ -1,36 +1,45 @@
 #version 460
-// Sum-reduction of the CBT, level by level.
-// mode 0: depth T nodes = popcount of their bitfield word
-// mode 1: one level `level` (>= 8) from the level below
-// mode 2: single workgroup finishing levels min(T,8)-1 .. 0 in shared memory
+// Sum a subtree per workgroup. The first dispatch starts at the
+// bitfield, subsequent ones at the subtree roots of the previous dispatch.
 #include "terrain_common.glsl"
 
 layout(local_size_x = 256) in;
-// The bindless push block's words: x mode, y writeDraw, z level, w pad.
-
-shared uint s[512];
+shared uint sums[512];
 
 void main() {
-    uint j = gl_GlobalInvocationID.x;
-    uint t = CBT_TREE_DEPTH;
-    if (ae.words.x == 0u) {
-        if (j < (1u << t)) tree[(1u << t) + j] = bitCount(bits[j]);
-    } else if (ae.words.x == 1u) {
-        uint id = (1u << ae.words.z) + j;
-        if (j < (1u << ae.words.z)) tree[id] = tree[2u * id] + tree[2u * id + 1u];
-    } else {
-        uint top = min(t, 8u);
-        uint n = 1u << top;
-        if (j < n) s[n + j] = tree[n + j];
+    uint depth = ae.words.z;
+    uint width = 1u << min(depth, 8u);
+    uint lane = gl_LocalInvocationID.x;
+    uint base = (1u << depth) + gl_WorkGroupID.x * width;
+    if (lane < width) {
+        uint id = base + lane;
+        if (depth == CBT_TREE_DEPTH) {
+            // Preserve the bits behind these counts. The next update
+            // decodes this snapshot while splitting or merging live bits.
+            uint word = bits[gl_GlobalInvocationID.x];
+            snap[gl_GlobalInvocationID.x] = word;
+            sums[width + lane] = bitCount(word);
+            tree[id] = sums[width + lane];
+        } else {
+            sums[width + lane] = tree[id];
+        }
+    }
+    // Shared indices follow the same heap layout as the global tree,
+    // with this group's root at 1. Each level reads a disjoint range.
+    while (width > 1u) {
         barrier();
-        for (int d = int(top) - 1; d >= 0; --d) {
-            uint m = 1u << uint(d);
-            if (j < m) {
-                uint id = m + j;
-                s[id] = s[2u * id] + s[2u * id + 1u];
-                tree[id] = s[id];
+        width >>= 1u;
+        base >>= 1u;
+        if (lane < width) {
+            uint i = width + lane;
+            sums[i] = sums[2u * i] + sums[2u * i + 1u];
+            tree[base + lane] = sums[i];
+            // The root sizes the next update. The terrain merge emits
+            // its draw before reducing, so leave its count intact.
+            if (base == 1u && ae.words.x != 0u) {
+                ind[IND_LEAF_COUNT] = sums[i];
+                ind[0] = (sums[i] + 63u) / 64u;
             }
-            barrier();
         }
     }
 }

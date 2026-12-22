@@ -35,7 +35,7 @@
 // motion.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
-pub const MAX_CLASSES: usize = 32;
+pub const MAX_CLASSES: usize = 128;
 /// A class without a model in the clip table.
 pub const NO_MODEL: u32 = u32::MAX;
 /// Words of a key.
@@ -181,6 +181,14 @@ pub fn pack_clips(classes: &[u64], query: &mut Query<'_>) -> Vec<u32> {
         }
     }
     t
+}
+
+/// The duration of the first clip of class `class`'s model in table `t`
+/// ([`pack_clips`]'s), if it has one.
+pub fn first_clip_seconds(t: &[u32], class: u32) -> Option<f32> {
+    let base = *t.get(class as usize).filter(|&&b| b != NO_MODEL)? as usize;
+    let (bones, clips) = (*t.get(base)? as usize, *t.get(base + 1)?);
+    (clips > 0).then_some(f32::from_bits(*t.get(base + 4 + 12 * bones)?))
 }
 
 fn pad4(t: &mut Vec<u32>) {

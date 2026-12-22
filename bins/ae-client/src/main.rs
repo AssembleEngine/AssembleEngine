@@ -1,7 +1,7 @@
 //! Windowed client.
 //!
 //! ```text
-//! ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--mailbox]
+//! ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--mailbox] [--maximized]
 //!           [--frames-in-flight N] [--units N] [--workers N] [--ticks N]
 //!           [--client-module NAME|FILE.wasm] [--capture FILE.ppm]
 //! ```
@@ -100,7 +100,7 @@
 //! `[`/`]` more or less terrain detail, T wireframe, L colour by LOD depth,
 //! G fog, C freeze the LOD, P print the camera (as `--camera`, at the
 //! distance the zoom settles at), V v-sync (on by default;
-//! `--mailbox` starts it off), N toggle render module flag bit 0, M tileset,
+//! `--mailbox` starts it off; `--maximized` opens the window maximized), N toggle render module flag bit 0, M tileset,
 //! B blend weights, O water surface, H shadows, Z bloom, X explosion,
 //! U HDR/SDR, F8 GPU profiling, Esc quits. Skirmish's HUD has I (intelligence),
 //! K (the fog of war's look). How its beams and the ends of its
@@ -241,7 +241,7 @@ use ae_render::terrain::info::Wireframe;
 use ae_render::terrain::tileset::{self, Tileset};
 use ae_render::terrain::view::{TerrainSource, TerrainView, VisionFeed};
 use ae_render::thread::{GpuRenderConfig, GpuRenderThread, HdrControl};
-use ae_render::units::{RenderLink, UnitsSetup};
+use ae_render::units::{RenderLink, Still, UnitClass, UnitsSetup};
 use ae_render::window::{HeldKeys, SdlWindow, SurfaceSource as _, keys};
 use ae_services::nav::Map;
 use anyhow::{Context, Result, bail};
@@ -290,6 +290,8 @@ struct Options {
     gpu_profile: bool,
     game_ui: Option<hud::Source>,
     present: PresentPolicy,
+    /// `--maximized`: open the window maximized.
+    maximized: bool,
     frames_in_flight: usize,
     /// Render offscreen without a window and write this PPM file.
     capture: Option<String>,
@@ -460,6 +462,7 @@ impl Default for Options {
             gpu_profile: false,
             game_ui: None,
             present: PresentPolicy::Fifo,
+            maximized: false,
             frames_in_flight: 2,
             capture: None,
             units: 10_000,
@@ -541,7 +544,7 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 1.0;
 
-const USAGE: &str = "ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--mailbox] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset NAME|none] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE [--trust-images]] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--mailbox] [--maximized] [--frames-in-flight N] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset NAME|none] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE [--trust-images]] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full] [--bench-shadow-pages] [--bench-vision]";
 
 fn parse() -> Result<Options> {
@@ -946,6 +949,7 @@ fn parse() -> Result<Options> {
             }
             "--fifo" => o.present = PresentPolicy::Fifo,
             "--mailbox" => o.present = PresentPolicy::Mailbox,
+            "--maximized" => o.maximized = true,
             "--frames-in-flight" => {
                 o.frames_in_flight = value("--frames-in-flight", &mut args)?
                     .parse()
@@ -1373,7 +1377,7 @@ fn content_files(o: &Options) -> Result<Option<ae_vfs::Vfs>> {
 /// (`link`), the classes, each class's model and the rig and model id it
 /// is posed by.
 fn units_setup(s: &sim::SimOptions, link: Arc<RenderLink>, min_pixels: f32) -> Result<UnitsSetup> {
-    let classes = s.classes();
+    let mut classes = s.classes();
     if let Some(c) = s
         .models
         .iter()
@@ -1388,11 +1392,13 @@ fn units_setup(s: &sim::SimOptions, link: Arc<RenderLink>, min_pixels: f32) -> R
     }
     // With an observer the classes end with the blips'.
     let blip = s.observer.map(|_| classes.len() - 1);
-    let models = models::per_class(&s.models, classes.len(), blip);
+    let mut models = models::per_class(&s.models, classes.len(), blip);
     // Each class's model by name; the module poses a unit whose `Layers`
     // names that model (its clips through the `ae_model` imports).
     let names = models::names_per_class(&s.models, classes.len(), blip);
+    let still = add_still(s, &mut classes, &mut models)?;
     Ok(UnitsSetup {
+        still,
         world: link,
         looks: s.own_classes().len() as u32,
         posed: names
@@ -1405,6 +1411,79 @@ fn units_setup(s: &sim::SimOptions, link: Arc<RenderLink>, min_pixels: f32) -> R
         tick_hz: (1.0 / ae_nav::math::TICK_SECONDS).round() as u32,
         models,
     })
+}
+
+/// The most wrecks of units drawn at once, of all models together.
+const WRECK_ROWS: u32 = 2048;
+
+/// What stands still, as classes after the units': a class and a model for
+/// each kind of the map's props, then for each of its decor; then, by name,
+/// those for what is left of a prop of each of those kinds
+/// (`models/props/wrecks/<kind>`, and `<kind>_broken` for a large rock's first
+/// end), where the content has them, and for each
+/// wreck of a unit (`models/wrecks/<name>`, which `Wreck::model` names).
+fn add_still(
+    s: &sim::SimOptions,
+    classes: &mut Vec<UnitClass>,
+    models: &mut Vec<Option<Arc<ae_model::Model>>>,
+) -> Result<Vec<Still>> {
+    use ae_map::props::{DECOR_JSON, PROPS_JSON, Props};
+    let mut vfs = ae_vfs::Vfs::new();
+    for m in &s.mounts {
+        vfs.mount(m)?;
+    }
+    let extent = s.map_cells as f32 * ae_nav::service::NavConfig::default().cell_size;
+    let mut still = Vec::new();
+    let mut add = |file: String, as_: Still| -> Result<()> {
+        let mut model = ae_model::Model::from_bytes(&vfs.read(&file)?).with_context(|| file.clone())?;
+        // A wreck's textures are those of the model it was.
+        (model.fetch_textures(|f| vfs.read(f))).with_context(|| file.clone())?;
+        models.resize(classes.len(), None);
+        classes.push(UnitClass {
+            color: [1.0; 3],
+            gamut: ae_render::colorspace::Gamut::Bt709,
+            floats: false,
+        });
+        models.push(Some(Arc::new(model)));
+        still.push(as_);
+        Ok(())
+    };
+    let mut wrecks = Vec::new();
+    for (list, folder) in [(PROPS_JSON, "models/props"), (DECOR_JSON, "client/decor")] {
+        let Some(props) = Props::load(&vfs, list, extent)? else {
+            continue;
+        };
+        let file = |kind: &String| format!("{folder}/{kind}.aemodel");
+        // A test guest on the game's map has none of the game's models.
+        if !props.kinds.iter().any(|k| vfs.exists(&file(k))) {
+            eprintln!("the map's {list} is not drawn: the content has no models for it");
+            break;
+        }
+        for (kind, rows) in props.kinds.iter().zip(props.counts()) {
+            add(file(kind), rows.into())?;
+            for left in [kind.clone(), format!("{kind}_broken")] {
+                let wreck = format!("models/props/wrecks/{left}.aemodel");
+                if list == PROPS_JSON && vfs.exists(&wreck) {
+                    let name = ae_abi::name_id(&left);
+                    wrecks.push((wreck, Still { rows, name }));
+                }
+            }
+        }
+    }
+    for file in vfs.list("models/wrecks", "aemodel")? {
+        let name = file.trim_start_matches("models/wrecks/").trim_end_matches(".aemodel");
+        let name = ae_abi::name_id(name);
+        anyhow::ensure!(
+            wrecks.iter().all(|w| w.1.name != name),
+            "{file}: a prop's wreck has its name"
+        );
+        let rows = WRECK_ROWS;
+        wrecks.push((file, Still { rows, name }));
+    }
+    for (file, as_) in wrecks {
+        add(file, as_)?;
+    }
+    Ok(still)
 }
 
 /// The render source of the nav terrain's ground (bed under water), with
@@ -2370,6 +2449,9 @@ fn run(o: Options) -> Result<ExitCode> {
         return capture(source, nav, &o, path);
     }
     let mut window = SdlWindow::new("AssembleEngine", 1280, 720)?;
+    if o.maximized {
+        window.maximize();
+    }
     // The run's one Vulkan instance: held until the run ends, dropped before
     // the window.
     let vulkan = Arc::new(GpuInstance::new(&window.instance_extensions()?, None)?);
@@ -2718,10 +2800,11 @@ fn run(o: Options) -> Result<ExitCode> {
         if o.exercise {
             exercise(&mut window, started, &mut step);
         }
-        let elapsed = sample.0.elapsed().as_secs_f64();
+        let now = Instant::now();
+        let elapsed = now.duration_since(sample.0).as_secs_f64();
         if elapsed >= 0.5 {
+            let frames = thread.presented_frames();
             let render = thread.stats();
-            let frames = render.frames;
             let fps = frames.saturating_sub(sample.1) as f64 / elapsed;
             // The terrain's leaf counts were a readback of the engine's
             // terrain (on the missing-data list).
@@ -2798,7 +2881,7 @@ fn run(o: Options) -> Result<ExitCode> {
                 _ => String::new(),
             };
             window.set_title(&format!("AssembleEngine | {fps:.0} fps{gpu}{detail}"));
-            sample = (Instant::now(), frames);
+            sample = (now, frames);
         }
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -2813,7 +2896,7 @@ fn run(o: Options) -> Result<ExitCode> {
         let e = e.lock().unwrap_or_else(|p| p.into_inner());
         if e.applied > 0 {
             println!(
-                "terrain edits: {} applied (version {}), last {} bytes uploaded in {:.2} ms",
+                "terrain edits: {} applied (version {}), last {} bytes staged in {:.2} ms",
                 e.applied, e.version, e.last_bytes, e.last_ms
             );
         }

@@ -52,12 +52,16 @@ impl ModelPlugin {
     }
 
     /// The content's models: every `models/*.aemodel` (`models/fox.aemodel`
-    /// is model `fox`); none without any.
+    /// is model `fox`), but not those in folders of it (the props', which
+    /// only the client draws); none without any.
     pub fn from_content(vfs: &ae_vfs::Vfs) -> Result<Self> {
         let mut models = Vec::new();
         for f in vfs.list("models", "aemodel")? {
-            let model = Model::from_bytes(&vfs.read(&f)?).with_context(|| format!("model {f}"))?;
             let name = f.trim_start_matches("models/").trim_end_matches(".aemodel").to_string();
+            if name.contains('/') {
+                continue;
+            }
+            let model = Model::from_bytes(&vfs.read(&f)?).with_context(|| format!("model {f}"))?;
             models.push((name, model));
         }
         Ok(Self::new(models))

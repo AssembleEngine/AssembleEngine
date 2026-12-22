@@ -42,6 +42,6 @@ void append(uint i, ModelClass mc, uint level, uint l) {
     for (uint k = 1u; k < mc.cmd.y; k++) {
         atomicAdd(cmdWords[countWord(classCommands[at + k] + shift)], 1u);
     }
-    visible[draws[first].visibleBase + l * u.counts.y + slot] = i;
+    visible[draws[first].visibleBase + l * mc.levels.y + slot] = i;
     queuePose(i);
 }

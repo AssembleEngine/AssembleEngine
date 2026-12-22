@@ -32,6 +32,10 @@
 //!   (`ae_abi::collide::relation`: the ray's `skip` and `ally`) is in the
 //!   ray's flags, so an ally a weapon does not collide with is passed
 //!   through as the shooter is.
+//! * **Cover**: what stands on the map and stops shots
+//!   ([`crate::cover`]'s index, in a module that schedules `host(cover)`),
+//!   for a ray with `collide::NEUTRAL`. One that a ray starts inside is
+//!   passed.
 //! * **Ground and water**: the ground store's current version when the
 //!   system runs ([`crate::ground::WorldGround`], which `host(ground)`
 //!   shares each time it runs), marched by [`ae_ground::ray::march`].
@@ -39,6 +43,7 @@
 //!   `after_scheduled` edge), so this is the tick's commit, from tick 0. A
 //!   ray that asks for the ground in a world without `host(ground)` traps.
 
+use crate::cover::Standing;
 use ae_abi::engine::{BODY, GROUND, ORIENTATION, POSITION, TEAM, VOLUME};
 use ae_abi::{collide, name_id, query};
 use ae_ground::version::GroundVersion;
@@ -118,8 +123,8 @@ impl HostPlugin for SpatialPlugin {
         d.optional = vec![GROUND, ORIENTATION, VOLUME, TEAM, POSITION_PREV, GROUND_PREV];
         // The rays' ground is the version `ground` commits: after it, in a
         // module that schedules it (a module without it has no ground).
-        d.after_scheduled = vec![crate::ground::NAME.into()];
-        vec![d, crate::shots::decl()]
+        d.after_scheduled = vec![crate::ground::NAME.into(), crate::cover::NAME.into()];
+        vec![d, crate::shots::decl(), crate::cover::decl()]
     }
 
     fn check(&self, name: &str, schema: &Schema) -> Result<()> {
@@ -127,6 +132,9 @@ impl HostPlugin for SpatialPlugin {
             return crate::shots::check(schema);
         }
         expect_component(schema, Position::SCHEMA)?;
+        if name == crate::cover::NAME {
+            return expect_component(schema, ae_sdk::spatial::Cover::SCHEMA).map(drop);
+        }
         expect_component(schema, Body::SCHEMA)?;
         // The optional ones, where the module declares them.
         for (id, record) in [
@@ -150,6 +158,9 @@ impl HostPlugin for SpatialPlugin {
             .map(|&n| -> Result<Box<dyn HostSystem>> {
                 if n == crate::shots::NAME {
                     return Ok(Box::new(crate::shots::Shots::new(init, Arc::clone(&slot))));
+                }
+                if n == crate::cover::NAME {
+                    return Ok(Box::new(crate::cover::Gather::new(self.bounds, self.cell)));
                 }
                 if n != NAME {
                     bail!("no host system `{n}` in the spatial plugin");
@@ -283,6 +294,7 @@ impl HostSystem for Spatial {
         rays.solids.rebuild(&self.solids, &self.ids);
         rays.allies.clone_from(&self.allies);
         rays.moved.clone_from(&self.moved);
+        rays.cover = ctx.shared::<Standing>();
         rays.ground = ground;
         index.ops = vec![name_id(query::SPATIAL_RAYS)];
         index.answers = Some(Arc::clone(&self.rays) as Arc<dyn StreamAnswers>);
@@ -357,6 +369,7 @@ pub(crate) struct Rays {
     solids: Solids,
     allies: Vec<Option<u32>>,
     moved: Vec<[f32; 3]>,
+    cover: Option<Arc<Standing>>,
     ground: Option<(Arc<GroundVersion>, f32)>,
     /// The sim's pool (`Par::shared`), which takes a call's rays
     /// from [`MIN_POOLED_RAYS`] up.
@@ -376,6 +389,7 @@ impl Rays {
             solids: Solids::new(bounds, cell),
             allies: Vec::new(),
             moved: Vec::new(),
+            cover: None,
             ground: None,
             par,
         }
@@ -383,7 +397,7 @@ impl Rays {
 
     /// One ray's first hit by (toi, kind, entity), if any: among the units
     /// whose relation to the shooter (`skip`, of allyteam `ally`) is in
-    /// `flags`, the ground and the water (by `flags`). A `flight` takes the
+    /// `flags`, the cover, the ground and the water (by `flags`). A `flight` takes the
     /// tick from end to end and each unit is where it was meanwhile; else all
     /// stand where the tick left them. With a fuse (`flight`'s metres, above
     /// 0) it also ends where it passes nearest the middle of a unit it comes
@@ -466,6 +480,19 @@ impl Rays {
                     toi,
                     kind: if near { query::HIT_NEAR } else { query::HIT_UNIT },
                     entity: self.solids.id(item),
+                });
+            }
+        }
+        if let Some(Standing(cover)) = self.cover.as_deref().filter(|_| flags & collide::NEUTRAL != 0) {
+            let q = Segment3 { from, to, skip: None };
+            // Not one it starts inside.
+            let keep = |item: u32| cover.solid(item).enter(from, from).is_none();
+            cover.segment_one_where(&q, true, keep, hits);
+            if let Some(&(toi, item)) = hits.first() {
+                take(Hit {
+                    toi,
+                    kind: query::HIT_COVER,
+                    entity: cover.id(item),
                 });
             }
         }

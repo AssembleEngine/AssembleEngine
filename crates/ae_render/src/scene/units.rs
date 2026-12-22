@@ -73,7 +73,17 @@ impl Units {
                 )
             })
             .collect();
-        let model_set = Some(ModelSet::new(gpu, bindless, &models, capacity, MAX_CLASSES).context("unit models")?);
+        // A still class is never drawn for more rows than it has.
+        let still = &self.setup.still;
+        anyhow::ensure!(
+            self.setup.classes.len() <= MAX_CLASSES && still.len() <= classes_len,
+            "{} unit classes, {} of them still (at most {MAX_CLASSES})",
+            self.setup.classes.len(),
+            still.len()
+        );
+        let mut rows = vec![capacity; classes_len - still.len()];
+        rows.extend(still.iter().map(|s| s.rows.max(1)));
+        let model_set = Some(ModelSet::new(gpu, bindless, &models, &rows, MAX_CLASSES).context("unit models")?);
         let mut classes = [[0.8, 0.8, 0.8, 0.0]; MAX_CLASSES];
         for (slot, class) in classes.iter_mut().zip(&self.setup.classes) {
             let c = working.from_gamut(class.gamut, class.color);
@@ -148,7 +158,10 @@ impl Units {
         let _ = writeln!(s, "units.capacity={capacity}");
         let _ = writeln!(s, "units.min_pixels={}", self.setup.min_pixels);
         let _ = writeln!(s, "units.tick_hz={}", self.setup.tick_hz);
-        for (i, c) in self.classes.iter().enumerate() {
+        // The classes there are, and the lights of those that have any: the
+        // block has room for 8,124 bytes of settings, and the module takes
+        // the rest as left out.
+        for (i, c) in self.classes.iter().enumerate().take(self.setup.classes.len()) {
             let _ = writeln!(s, "units.class.{i}={},{},{},{}", c[0], c[1], c[2], c[3]);
         }
         if let Some(m) = &self.set {
@@ -159,15 +172,19 @@ impl Units {
             let [g0, g1, g2, g3] = m.groups;
             let _ = writeln!(s, "models.groups={g0},{g1},{g2},{g3}");
             let _ = writeln!(s, "models.lights={}", m.light_count);
-            let _ = writeln!(s, "models.visible={}", m.visible_len(capacity));
+            let _ = writeln!(s, "models.visible={}", m.visible_len());
             let _ = writeln!(s, "models.palette={}", entries * models::PALETTE_ENTRY_BYTES);
             let _ = writeln!(s, "models.rest={}", m.rest_palettes().len());
             let _ = writeln!(s, "models.template={}", m.template.len());
             let _ = writeln!(s, "models.ranges={ranges}");
-            for (class, lights) in m.class_lights.iter().enumerate().take(MAX_CLASSES) {
+            for (class, lights) in m.class_lights.iter().enumerate().filter(|(_, l)| l[1] > 0) {
                 let _ = writeln!(s, "models.class_lights.{class}={}", lights[1]);
             }
             for (class, model) in m.class_model.iter().enumerate().take(MAX_CLASSES) {
+                // (What stands still has no palette of its own and no pose.)
+                if class + self.setup.still.len() >= self.setup.classes.len() {
+                    break;
+                }
                 if let Some(mc) = model.map(|i| &m.classes[i]) {
                     let posed = self.setup.posed.get(class).copied().flatten().unwrap_or(0);
                     let _ = writeln!(
@@ -179,6 +196,17 @@ impl Units {
             }
         }
         let _ = writeln!(s, "units.looks={}", self.setup.looks);
+        let still = &self.setup.still;
+        let _ = writeln!(s, "units.still.first={}", self.setup.classes.len() - still.len());
+        let _ = writeln!(s, "units.still={}", still.len());
+        // `class:rows:name` each.
+        let named: Vec<String> = (still.iter().zip(self.setup.classes.len() - still.len()..))
+            .filter(|(s, _)| s.name != 0)
+            .map(|(s, class)| format!("{class}:{}:{:x}", s.rows, s.name))
+            .collect();
+        if !named.is_empty() {
+            let _ = writeln!(s, "units.still.named={}", named.join(","));
+        }
         s
     }
 

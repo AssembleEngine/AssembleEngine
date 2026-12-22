@@ -877,6 +877,7 @@ impl Simulation {
                 pos,
                 vel: WorldPos::ZERO,
                 radius,
+                pass: None,
             },
             max_speed: speed,
             accel: speed * 4.0,
@@ -2971,6 +2972,7 @@ impl Simulation {
                         } else {
                             0.0
                         },
+                        pass: None,
                     }
                 })
                 .collect();

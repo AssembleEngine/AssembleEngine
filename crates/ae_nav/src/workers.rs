@@ -4,6 +4,7 @@
 //! that changes only when a result is ready, never what it is.
 use crate::nav::fields::{build_flow_field, FieldKey, FlowField};
 use crate::nav::hierarchy::NavHierarchy;
+use crate::obstacles::Obstacles;
 use crate::terrain::{Terrain, TerrainPatch};
 use ae_ground::version::GroundVersion;
 use std::collections::{BTreeMap, VecDeque};
@@ -32,6 +33,8 @@ pub enum WorkerJob {
         previous: Arc<NavHierarchy>,
         ground: Arc<GroundVersion>,
         patches: Vec<TerrainPatch>,
+        /// The obstacles to route around from then on.
+        obstacles: Option<Arc<Obstacles>>,
         rects: Vec<(i32, i32, i32, i32)>,
         threads: usize,
     },
@@ -119,11 +122,13 @@ fn run(job: &WorkerJob, worker_count: usize) -> WorkerResult {
             previous,
             ground,
             patches,
+            obstacles,
             rects,
             threads,
         } => {
             let mut terrain: Terrain = (*previous.terrain).clone();
             terrain.ground = Arc::clone(ground);
+            terrain.obstacles = obstacles.clone();
             for p in patches {
                 terrain.apply_costs_ref(p);
             }

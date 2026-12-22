@@ -128,7 +128,7 @@
     "unit_death": {
       "explosion": {
         "effect": {
-          "ground": "explosion"
+          "ground": "unit_blast"
         }
       }
     },

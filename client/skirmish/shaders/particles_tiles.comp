@@ -1,0 +1,33 @@
+#version 460
+// Build three disjoint lists of 16x16 tiles. Each list has room for the
+// whole target. The bins pass cleared the counts and indirect arguments.
+#define SPLIT
+#define AE_PUSH_WORDS uint width; uint height; uint bin_size; uint bins_x; uint summary_words; uint mask_words; uint smoke_words; uint aeTable;
+#define AE_TABLE ae.aeTable
+#include "particles_common.glsl"
+#include "effects_oit.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer TileMasks { uint masks[]; } ae_TileMasks[];
+#define masks ae_TileMasks[AE_BUF(10)].masks
+
+void main() {
+    uvec2 size = uvec2(ae.width, ae.height);
+    uvec2 grid = (size + 15u) / 16u;
+    uvec2 tile = gl_GlobalInvocationID.xy;
+    if (any(greaterThanEqual(tile, grid))) return;
+    uint n = grid.x * grid.y;
+    uint fragments = fxWords[effectTile(tile * 16u, size)];
+    // Up to four fragments per pixel on average use insertion sort.
+    // Both sorters retain the same exact prefix and overflow bins.
+    uint queue = fragments == 0u ? 2u : (fragments > 4u * 16u * 16u ? 0u : 1u);
+    uint args = ae.smoke_words + n + 4u * queue;
+    uint slot = atomicAdd(masks[args + 3u], 1u);
+    // Use the target's grid width to keep both dimensions in range.
+    if (slot == 0u) {
+        masks[args] = grid.x;
+        masks[args + 2u] = 1u;
+    }
+    if (slot % grid.x == 0u) atomicAdd(masks[args + 1u], 1u);
+    masks[ae.smoke_words + n + 12u + queue * n + slot] = tile.y * grid.x + tile.x;
+}

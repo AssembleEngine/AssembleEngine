@@ -440,6 +440,7 @@ mod tests {
             unit_radius: 0.4,
             base_speed: 1.0,
             medium: crate::terrain::Medium::ANY,
+            crush: 0,
         }];
         let mut compared = 0;
         let mut worst_ratio = 1.0f64;
@@ -502,6 +503,7 @@ mod tests {
             unit_radius: 0.4,
             base_speed: 1.0,
             medium: crate::terrain::Medium::ANY,
+            crush: 0,
         }];
         let h = NavHierarchy::build(t.clone(), &profile);
         let (a, b) = (CellPos::new(2, 4), CellPos::new(37, 4));

@@ -20,7 +20,7 @@ layout(location = 2) flat out uint outMaterial;
 
 void main() {
     DrawRecord d = draws[ae.words.y + uint(gl_DrawID)];
-    uint row = visible[d.visibleBase + (ae.words.x + 1u) * u.counts.y + uint(gl_InstanceIndex)];
+    uint row = visible[d.visibleBase + (ae.words.x + 1u) * modelClasses[d.cls].levels.y + uint(gl_InstanceIndex)];
     // Only eligible rows are in the cascades' lists (units_models_cull.comp).
     Unit unit = placedUnit(row);
     // The position and skin streams alone (the masked caster adds a uv

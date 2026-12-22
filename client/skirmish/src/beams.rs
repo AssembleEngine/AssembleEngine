@@ -13,6 +13,7 @@ use crate::effects::{BeamLook, Glow, MOST_BURSTS, MOST_LOOKS, MOST_PLASMAS, MOST
 use crate::feed::Feed;
 use crate::flares::{self, FlareUbo, Flares, MOST_FLARES, MOST_SPRAYS, Shot, SparkUbo};
 use crate::frame::mat;
+use crate::fx::Fire;
 use crate::lights::Light;
 use crate::program::{TABLE_WORDS, bytes_of, slice_bytes};
 use crate::rays::{self, Rays, Shown, Tuning, layer};
@@ -29,7 +30,13 @@ use glam::{Vec2, Vec3};
 /// The most beams a frame draws (the nearest).
 pub const MOST: usize = 8192;
 /// Where the sprays begin in the list: what comes before is written every frame.
-const SPRAYS: usize = MOST + MOST_FLARES;
+const SPRAYS: usize = MOST + MOST_FLARES + MOST_FIRES;
+/// The most fires a frame draws (the nearest), and those that light.
+pub const MOST_FIRES: usize = 1024;
+const FIRE_LIGHTS: usize = 128;
+/// As wide as a fire's light is, metres a unit of its scale: about its unit. A
+/// narrower one is a bright spot on the armour next to it, with no flame there.
+const FIRE_LIGHT_RADIUS: f32 = 2.5;
 /// The most of them that light what is round them: a long light reaches many
 /// clusters.
 pub const MOST_LIGHTS: usize = 512;
@@ -53,7 +60,9 @@ pub const ROCKET: u32 = 3;
 /// `flares.rs` has these; their fields are `flares.vert`'s and `sparks.vert`'s.
 pub const FLARE: u32 = 4;
 pub const SPARK: u32 = 5;
-const KINDS: usize = 6;
+/// Flames on a unit's joint ([`crate::fx::Fire`]), where `fires_place.comp` puts them.
+pub const FIRE: u32 = 6;
+const KINDS: usize = 7;
 /// The sparks' of a spray, a quad each.
 const SPRAY_VERTICES: u32 = 6 * flares::SPARKS;
 
@@ -403,11 +412,47 @@ fn parted(all: &[Ribbon], order: &[u32]) -> (Vec<Ribbon>, [u32; KINDS]) {
     (out, counts)
 }
 
+/// A fire as `fires_place.comp` reads it.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Asked {
+    row: u32,
+    bone: u32,
+    seed: u32,
+    slot: u32,
+    offset: [f32; 4],
+    near: [f32; 4],
+}
+/// What it writes of one (`fires.glsl`), and keeps of its gas.
+const PLACED_BYTES: usize = 80;
+const KEPT_BYTES: usize = 32;
+
+/// The fires' buffers: what is asked for, where each is, and where their gas
+/// was.
+#[derive(Clone, Copy)]
+pub struct Fires {
+    pub asked: BufferId,
+    pub placed: BufferId,
+    pub kept: BufferId,
+}
+
+impl Fires {
+    pub fn new<M>(g: &mut Graph<M>) -> Self {
+        let bytes = |one: usize| (MOST_FIRES * one) as u64;
+        let storage = vk::BUFFER_STORAGE;
+        Self {
+            asked: g.buffer("fires.asked", bytes(size_of::<Asked>()), storage, Class::Upload),
+            placed: g.buffer("fires.placed", bytes(PLACED_BYTES), storage, Class::Transient),
+            kept: g.buffer("fires.kept", bytes(KEPT_BYTES), storage, Class::State),
+        }
+    }
+}
+
 /// A fragment's in a [`Capture`].
 const NODE_BYTES: u64 = 16;
 
 /// Sparse lists shared by the effect draws and full-resolution packet walk.
-/// Two counters, the cut, one flag per tile, a head per pixel, then a pool
+/// Two counters, the cut, a fragment count per tile, a head per pixel, then a pool
 /// of four-word nodes shared across the screen (effects_oit.glsl).
 #[derive(Clone, Copy)]
 pub struct Capture {
@@ -456,6 +501,9 @@ pub struct Beams {
     pub flares: Flares,
     /// One a kind, and its vertices.
     pipelines: [(PipelineId, u32); KINDS],
+    fires: Fires,
+    /// The age of the fire in each slot the last frame drew.
+    burnt: Vec<Option<f32>>,
     frame: BufferId,
     table: BufferId,
     list: BufferId,
@@ -502,6 +550,7 @@ impl Beams {
         slopes: ImageId,
         exposure: ImageId,
         capture: Option<Capture>,
+        fires: Fires,
         get: impl Fn(&mut M) -> &Beams + Copy + 'static,
     ) -> Self {
         let mut draws = |name, vertex, fragment, topology, cull| {
@@ -590,6 +639,17 @@ impl Beams {
             tvk::TOPOLOGY_TRIANGLE_LIST,
             tvk::CULL_NONE,
         );
+        let flames = draws(
+            "fires",
+            spirv!("fires.vert"),
+            if capture.is_some() {
+                spirv!("fires_oit.frag")
+            } else {
+                spirv!("fires.frag")
+            },
+            strip,
+            tvk::CULL_BACK,
+        );
         let uniform = |g: &mut Graph<M>, name: &str, bytes: usize| {
             g.buffer(name, bytes as u64, vk::BUFFER_UNIFORM, Class::Upload)
         };
@@ -638,6 +698,7 @@ impl Beams {
             .sampled(slopes, ShaderStage::Vertex)
             .uniform(frame, ShaderStage::Graphics)
             .uniform(table, ShaderStage::Graphics)
+            .read(fires.placed, ShaderStage::Vertex)
             .read(list, ShaderStage::Vertex);
         if let Some(c) = capture {
             let budget = g.pipeline(&Pipeline::Compute {
@@ -730,7 +791,10 @@ impl Beams {
                 (rockets, 6 * (10 * 5 + 4 * 2)), // five rings and four two-sided fins
                 (flares, 14),
                 (sparks, SPRAY_VERTICES),
+                (flames, 14),
             ],
+            fires,
+            burnt: vec![None; MOST_FIRES],
             frame,
             table,
             list,
@@ -782,12 +846,13 @@ impl Beams {
     }
 
     /// What it draws of them (after [`Self::advance`]), with the shots' lines
-    /// (`flashes`), and their lights into `lit`.
+    /// (`flashes`) and the fires, and their lights into `lit`.
     pub fn update(
         &mut self,
         c: &Config,
         f: &FrameData,
         flashes: &[Ribbon],
+        fires: &[Fire],
         ix: &Indices<'_>,
         lit: &mut Vec<Light>,
         up: &mut Uploads,
@@ -810,6 +875,7 @@ impl Beams {
         let flares = self.flares.draw(cat, &t, focus, |glow| c.working.unit_tint(glow), lit);
         self.drawn[FLARE as usize] = flares.len() as u32;
         ribbons.extend(flares);
+        ribbons.extend(self.fires(c, f, fires, lit, up));
         // The sprays are written once, whatever is drawn.
         let fresh = f.flags & FRAME_STATE_FRESH != 0;
         self.flares.sprays.write(f.upload_copies as usize, fresh, |at, run| {
@@ -890,7 +956,84 @@ impl Beams {
         }
         table[7] = ix.asset(self.noise)[0];
         table[8] = ix.sampler(self.noise_sampler);
+        table[9] = ix.storage_buffer(self.fires.placed);
         up.write_pod(self.table, 0, &table);
+    }
+
+    /// The nearest of `fires`, in the order they are drawn, and what places
+    /// them; the light of the closest to the camera target.
+    fn fires(
+        &mut self,
+        c: &Config,
+        f: &FrameData,
+        fires: &[Fire],
+        lit: &mut Vec<Light>,
+        up: &mut Uploads,
+    ) -> Vec<Ribbon> {
+        let eye = Vec3::new(f.eye[0], f.eye[1], f.eye[2]);
+        // (Their ground is about as high as what the camera looks at.)
+        let at = |x: &Fire| Vec3::from(x.near) + Vec3::Y * f.focus[1];
+        let sorted = |from: Vec3| {
+            let mut order: Vec<(f32, u32)> = (0..).zip(fires).map(|(k, x)| (at(x).distance(from), k)).collect();
+            order.sort_by(|a, b| a.0.total_cmp(&b.0));
+            order
+        };
+        for (_, k) in sorted(Vec3::from_slice(&f.focus))
+            .into_iter()
+            .filter(|(_, k)| fires[*k as usize].look.light > 0.0)
+            .take(FIRE_LIGHTS)
+        {
+            let x = &fires[k as usize];
+            let beat = x.age * 9.0 + (x.seed & 255) as f32;
+            let flicker = 0.8 + 0.12 * beat.sin() + 0.08 * (2.3 * beat).sin();
+            let light = x.look.light * x.on * flicker * x.scale;
+            let over = Vec3::Y * 0.35 * x.look.height * x.scale;
+            let place = Vec3::from(x.near) + over;
+            let tint = c.working.unit_tint(x.look.tint);
+            let radius = FIRE_LIGHT_RADIUS * x.scale;
+            lit.push(Light::point_raw(place, tint, light, x.look.range, radius).on_ground(true));
+        }
+        let mut order = sorted(eye);
+        order.truncate(MOST_FIRES);
+        if self.capture.is_none() {
+            order.reverse();
+        }
+        self.drawn[FIRE as usize] = order.len() as u32;
+        let (mut asked, mut ribbons) = (Vec::new(), Vec::new());
+        let fresh = f.flags & FRAME_STATE_FRESH != 0;
+        let burnt = std::mem::replace(&mut self.burnt, vec![None; MOST_FIRES]);
+        for (_, k) in order {
+            let x = &fires[k as usize];
+            let [a, b, d] = x.offset;
+            // (A slot's next fire is younger than its last.)
+            let since = burnt[x.slot as usize].map_or(-1.0, |age| x.age - age);
+            let since = if fresh { -1.0 } else { since };
+            self.burnt[x.slot as usize] = Some(x.age);
+            asked.push(Asked {
+                row: x.row,
+                bone: x.bone,
+                seed: x.seed,
+                slot: x.slot,
+                offset: [a, b, d, x.look.height * x.scale],
+                near: [x.near[0], x.near[1], x.near[2], since],
+            });
+            let size = [x.look.width, x.look.height, x.look.wound].map(|m| m * x.scale);
+            let mut r = Ribbon::new(x.near, size, x.on, 0.0, [0.0; 3]);
+            r.flight[..2].copy_from_slice(&[x.age, x.look.glow]);
+            r.look = [0, x.seed, FIRE, x.look.look as u32];
+            let [red, green, blue] = x.look.tint;
+            r.life = [red, green, blue, 0.0];
+            ribbons.push(r);
+        }
+        if !asked.is_empty() {
+            up.write(self.fires.asked, 0, slice_bytes(&asked));
+        }
+        ribbons
+    }
+
+    /// How many fires there are to place.
+    pub fn burning(&self) -> u32 {
+        self.drawn[FIRE as usize]
     }
 
     pub fn capturing(&self) -> bool {
@@ -949,7 +1092,7 @@ mod tests {
         let mut order = nearest(&all, [0.0; 3]);
         order.reverse();
         let (all, counts) = parted(&all, &order);
-        assert_eq!(counts, [2, 2, 2, 0, 0, 0]);
+        assert_eq!(counts, [2, 2, 2, 0, 0, 0, 0]);
         let order: Vec<f32> = all.iter().map(|r| r.from[2]).collect();
         assert_eq!(order, [30.0, 5.0, 40.0, 20.0, 50.0, 10.0]);
     }

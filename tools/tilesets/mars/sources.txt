@@ -15,3 +15,7 @@ cdd2d7a65ddb048329147596b97dcca5ea9508d3458a1c62400906c24c9eea31  dry_ground_roc
 c6432c6a3948fe7bb56a263019de750eaba779dfd572136c643a6214337e4183  dry_ground_rocks/Displacement.png  https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/dry_ground_rocks/dry_ground_rocks_disp_1k.png
 8de38381d101458e6500366d5e509d2c4abf5a79c2ff3353dc120554186a7a2e  dry_ground_rocks/nor_gl.png  https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/dry_ground_rocks/dry_ground_rocks_nor_gl_1k.png
 c765530e2999910dbd3b1ae34f9409042067c1d9e9a7aa5e5cc95e72da702379  dry_ground_rocks/Rough.png  https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/dry_ground_rocks/dry_ground_rocks_rough_1k.png
+ab60bc2f607801de291b826514cd13615397a903e861f0974c61c67849b7eb2d  sparse_grass/Diffuse.png  https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/sparse_grass/sparse_grass_diff_1k.png
+5922c7018521317c5b5ba6875431baf8578d11165662acd76e718015554d5364  sparse_grass/Displacement.png  https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/sparse_grass/sparse_grass_disp_1k.png
+6b46042ca4b8890067a1f930b40580b9f21a5096d7e9ecd883fa4af223dc1b3a  sparse_grass/nor_gl.png  https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/sparse_grass/sparse_grass_nor_gl_1k.png
+342c5325307da44077ac7486c996f10954947c5946d257b2d92e7091363f6a04  sparse_grass/Rough.png  https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/sparse_grass/sparse_grass_rough_1k.png

@@ -5,7 +5,7 @@
 //! Each tick every row with a `Shot` and a `ShotMotion` is moved one step
 //! (`ae_sdk::shots::step`) and the step is swept against what its flags
 //! allow, by the rule of `spatial:rays` (the first of the units whose
-//! relation to the owner is in them, the ground and the water), but each
+//! relation to the owner is in them, the cover, the ground and the water), but each
 //! unit where it was meanwhile: a unit's end-of-tick place is up to a tick
 //! of its speed from where the shot met it. With a fuse it also goes off where
 //! it passes nearest a unit it comes that near to (`HIT_NEAR`). One with `collide::PROJECTILE` that was fired at

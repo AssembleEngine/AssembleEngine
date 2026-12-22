@@ -7,6 +7,10 @@
 layout(local_size_x = 1) in;
 // The bindless push block's words: x mode, y writeDraw, z level, w pad.
 
+#ifdef MIRROR
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer MirrorFlags { uint needed; } flags[];
+#endif
+
 void main() {
     if (ae.words.x == 0u) {
         uint count = tree[1];
@@ -20,6 +24,7 @@ void main() {
         ind[5] = 0u;
         ind[6] = 0u;
 #elif defined(MIRROR)
+        if (ae.words2.y != 0u && flags[ae.words2.x].needed == 0u) ind[0] = 0u;
         ind[3] = ae.words.y; // Index count of the sub-mesh.
         ind[5] = 0u;
         ind[6] = 0u;

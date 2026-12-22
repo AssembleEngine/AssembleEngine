@@ -25,12 +25,11 @@
 layout(local_size_x = 256) in;
 
 #ifdef MSAA
-// The most samples a pixel has (visibility.rs checks the setting).
-#define MAX_SAMPLES 8u
+// The prepass sample count (visibility.rs), fixed for the pipeline.
+layout(constant_id = 0) const uint samples = 1u;
 layout(set = AE_BINDLESS_SET, binding = 0) uniform utexture2DMS ae_ClassifyVisibilityMs[];
 #define visibilityImage ae_ClassifyVisibilityMs[ae.words.x]
 #else
-#define MAX_SAMPLES 1u
 layout(rg32ui, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform readonly uimage2D ae_ClassifyVisibility[];
 #define visibilityImage ae_ClassifyVisibility[ae.words.x]
 #endif
@@ -68,9 +67,6 @@ void main() {
     uint lane = gl_LocalInvocationIndex;
     uvec2 size = uvec2(ae.words2.x, ae.words2.y);
     uvec2 block = gl_WorkGroupID.xy * 32u;
-#ifdef MSAA
-    uint samples = min(uint(textureSamples(visibilityImage)), MAX_SAMPLES);
-#endif
     // A pixel's listed samples (entryBit), and whether it is an edge.
     const uint EDGE = 1u << 16u;
     uint entries[4];
@@ -84,7 +80,7 @@ void main() {
             continue;
         }
 #ifdef MSAA
-        uvec2 seen[MAX_SAMPLES];
+        uvec2 seen[samples];
         seen[0] = texelFetch(visibilityImage, ivec2(at[j]), 0).xy;
         uint e = entryBit(seen[0], 0u);
         for (uint s = 1u; s < samples; s++) {

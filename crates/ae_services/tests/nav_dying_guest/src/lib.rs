@@ -18,7 +18,8 @@ movement_classes![
         speed: 4.0,
         min_depth: 0,
         max_depth: ANY_DEPTH,
-        hover: false
+        hover: false,
+        crush: 0,
     },
     MovementClass {
         name: "Fast",
@@ -28,7 +29,8 @@ movement_classes![
         speed: 6.0,
         min_depth: 0,
         max_depth: ANY_DEPTH,
-        hover: false
+        hover: false,
+        crush: 0,
     }
 ];
 

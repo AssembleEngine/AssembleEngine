@@ -62,6 +62,7 @@
 use ae_model::{Lod, LodPrimitive, Model, Vertex};
 use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 use meshopt::{SimplifyOptions, SimplifyVertex, VertexDataAdapter};
+use rayon::prelude::*;
 use std::collections::HashMap;
 
 /// The coarsest level's triangles, whatever the model.
@@ -634,7 +635,7 @@ impl<'a> Surface<'a> {
 }
 
 /// The root of `i` in the union-find forest `parent`, halving the path.
-fn root(parent: &mut [u32], mut i: u32) -> u32 {
+pub(crate) fn root(parent: &mut [u32], mut i: u32) -> u32 {
     while parent[i as usize] != i {
         let up = parent[parent[i as usize] as usize];
         parent[i as usize] = up;
@@ -974,7 +975,7 @@ pub fn distances(a: &[[Vec3; 3]], b: &[[Vec3; 3]], step: f32) -> Distances {
 
 /// Points sampled per edge of triangle `t`: one per `step` of its longest
 /// edge, within [`SAMPLES`].
-fn samples(t: &[Vec3; 3], step: f32) -> usize {
+pub(crate) fn samples(t: &[Vec3; 3], step: f32) -> usize {
     let longest = (t[1] - t[0])
         .length()
         .max((t[2] - t[1]).length())
@@ -990,19 +991,29 @@ fn samples(t: &[Vec3; 3], step: f32) -> usize {
 /// weighted squared distances and of weights (each point weighs its
 /// triangle's area over its points).
 fn one_way(from: &[[Vec3; 3]], to: &Grid<'_>, step: f32) -> (f32, f64, f64) {
-    let (mut worst, mut sq, mut weight) = (0.0f32, 0.0f64, 0.0f64);
-    for t in from {
+    // The distances on every core, then the sums in the triangles' order: the
+    // same to the bit on any machine.
+    let near = |t: &[Vec3; 3]| -> Vec<f32> {
         let [p, q, r] = *t;
         let n = samples(t, step);
-        let w = 0.5 * (q - p).cross(r - p).length() as f64 / ((n + 1) * (n + 2) / 2) as f64;
-        for i in 0..=n {
-            for j in 0..=n - i {
-                let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
-                let d = to.nearest(p + (q - p) * u + (r - p) * v);
-                worst = worst.max(d);
-                sq += w * (d as f64) * (d as f64);
-                weight += w;
-            }
+        let at = |i: usize, j: usize| {
+            let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
+            to.nearest(p + (q - p) * u + (r - p) * v)
+        };
+        (0..=n)
+            .flat_map(|i| (0..=n - i).map(move |j| (i, j)))
+            .map(|(i, j)| at(i, j))
+            .collect()
+    };
+    let all: Vec<Vec<f32>> = from.par_iter().with_min_len(8).map(near).collect();
+    let (mut worst, mut sq, mut weight) = (0.0f32, 0.0f64, 0.0f64);
+    for (t, near) in from.iter().zip(all) {
+        let [p, q, r] = *t;
+        let w = 0.5 * (q - p).cross(r - p).length() as f64 / near.len() as f64;
+        for d in near {
+            worst = worst.max(d);
+            sq += w * (d as f64) * (d as f64);
+            weight += w;
         }
     }
     (worst, sq, weight)
@@ -1010,7 +1021,7 @@ fn one_way(from: &[[Vec3; 3]], to: &Grid<'_>, step: f32) -> (f32, f64, f64) {
 
 /// Triangles bucketed by a uniform grid over the bounds of both surfaces,
 /// for nearest-distance queries.
-struct Grid<'a> {
+pub(crate) struct Grid<'a> {
     triangles: &'a [[Vec3; 3]],
     lo: Vec3,
     cell: f32,
@@ -1019,7 +1030,7 @@ struct Grid<'a> {
 }
 
 impl<'a> Grid<'a> {
-    fn new(triangles: &'a [[Vec3; 3]], lo: Vec3, hi: Vec3) -> Self {
+    pub(crate) fn new(triangles: &'a [[Vec3; 3]], lo: Vec3, hi: Vec3) -> Self {
         let extent = (hi - lo).max(Vec3::splat(1e-6));
         // About one triangle per cell, at most 64 cells a side.
         let cell =
@@ -1061,7 +1072,7 @@ impl<'a> Grid<'a> {
     /// The nearest triangle to `p` that `keep` keeps, and the barycentric
     /// of its point nearest `p`: rings of cells outward from `p`'s (clamped
     /// to the grid) until no farther ring can hold a nearer one.
-    fn nearest_where(&self, p: Vec3, keep: impl Fn(usize) -> bool) -> Option<(usize, Vec3)> {
+    pub(crate) fn nearest_where(&self, p: Vec3, keep: impl Fn(usize) -> bool) -> Option<(usize, Vec3)> {
         let c = (p - self.lo) / self.cell;
         let home = [0, 1, 2].map(|k| (c[k].max(0.0) as usize).min(self.dims[k] - 1) as isize);
         // How far `p` lies outside the grid: rings must reach that much

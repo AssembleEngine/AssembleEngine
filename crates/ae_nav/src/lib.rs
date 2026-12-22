@@ -13,6 +13,7 @@ pub use ae_ground::crater;
 mod grid;
 pub mod math;
 pub mod nav;
+pub mod obstacles;
 pub mod par;
 pub mod reference;
 pub mod rng;

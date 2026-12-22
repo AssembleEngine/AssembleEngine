@@ -6,17 +6,17 @@
 //! ([`Standard::on_hit`]).
 
 use crate::{
-    ACQUIRE, Armor, BEAM_FELT, BEAM_SHOWN, Death, HOLD_WITHIN, Health, LEASH, PATIENCE, beam_shows, data, effect,
-    explode, names,
+    ACQUIRE, Armor, BEAM_FELT, BEAM_SHOWN, BLOW_BEAM, BLOW_BLAST, BLOW_SHOT, Blow, HOLD_WITHIN, Health, LEASH,
+    PATIENCE, beam_shows, damage, data, effect, names,
 };
 use ae_sdk::aim::Orientation;
 use ae_sdk::anim::Layers;
 use ae_sdk::fx;
 use ae_sdk::life::{self, Dying};
 use ae_sdk::nav::{Body, Position, Team};
-use ae_sdk::script::{Callins, Script, callin};
-use ae_sdk::weapons::{Arms, Attacked, Ctx, Engage, Hit, UnitHooks, collide, medium, tick_share};
-use ae_sdk::{Entity, despawn};
+use ae_sdk::script::{Callins, callin};
+use ae_sdk::weapons::{Arms, Attacked, Ctx, Engage, Explosion, Hit, UnitHooks, collide, medium, tick_share};
+use ae_sdk::{Entity, add};
 
 /// The hooks of the row's kind (one for now).
 pub fn hooks() -> &'static dyn UnitHooks {
@@ -52,18 +52,18 @@ impl UnitHooks for Standard {
     /// less the row's [`Armor`] (at least 1); the tick's first hit by
     /// (allyteam, amount, weapon, owner) shows its weapon's impact, and the
     /// first such from an enemy that lives (a shell may land after its
-    /// shooter died) is recorded ([`Attacked`]). A building at
-    /// 0 health explodes (its [`Death`] weapon) and is despawned. A unit
-    /// (with a script) that is not dying shows the impact at its chest and
-    /// gets `HIT`; at 0 health it is killed (`life::kill`: its death script
-    /// runs). A dying unit only loses health. A beam's hit
+    /// shooter died) is recorded ([`Attacked`]). A unit that is not dying shows
+    /// the impact at its chest and gets `HIT`, and `HURT` when little health is
+    /// left ([`damage`](mod@damage)); a unit or a building at 0 health is
+    /// killed (`life::kill`: its death script runs, with the [`Blow`] that did
+    /// it). A dying one only loses health. A beam's hit
     /// (`Explosion::beam`) is a second's damage less the armour, of which
     /// the tick does its share; it shows every [`BEAM_SHOWN`] and gives `HIT`
     /// every [`BEAM_FELT`].
     ///
     /// The calling system (`on_hit`) declares `read(Team, Position, Body,
-    /// Ground, Armor)`, `write(Health, Callins, Attacked)` and `get(Script,
-    /// Death, Layers, Orientation, Dying, BoneId, BoneAnim, Position)`.
+    /// Ground, Armor)`, `write(Health, Callins, Attacked)` and `get(Layers,
+    /// Orientation, Dying, BoneId, BoneAnim, Position)`.
     fn on_hit(&self, ctx: Ctx, hits: &[Hit]) {
         let (run, i, e) = (ctx.run, ctx.row, ctx.entity);
         let ally = run.read::<Team>()[i].ally;
@@ -77,6 +77,8 @@ impl UnitHooks for Standard {
         let (mut hurt, mut felt) = (false, false);
         let mut first: Option<(u32, u32, u64, u64)> = None;
         let mut enemy: Option<(u32, u32, u64, u64)> = None;
+        // What the hardest did this tick (the first of equals).
+        let mut hardest: Option<(u32, &Hit)> = None;
         for h in hits {
             let x = &h.x;
             if x.handled != 0 || x.flags & collide::relation(x.owner, x.ally, e, ally) == 0 {
@@ -84,10 +86,14 @@ impl UnitHooks for Standard {
             }
             let amount = h.amount().saturating_sub(armor).max(1);
             // A beam's is a second's, less the armour once.
-            total = total.saturating_add(match x.beam {
+            let done = match x.beam {
                 0 => amount,
                 n => tick_share(amount, n, ae_sdk::tick_hz()),
-            });
+            };
+            total = total.saturating_add(done);
+            if hardest.is_none_or(|(most, _)| done > most) {
+                hardest = Some((done, h));
+            }
             (hurt, felt) = (true, felt | beam_shows(x.beam, BEAM_FELT));
             let k = (x.ally, amount, x.weapon, x.owner.0);
             if beam_shows(x.beam, BEAM_SHOWN) && first.is_none_or(|f| k < f) {
@@ -102,7 +108,8 @@ impl UnitHooks for Standard {
         }
         let tick = run.tick();
         let health = &mut run.write::<Health>()[i];
-        health.hp = health.hp.saturating_sub(total);
+        let had = *health;
+        health.hp = had.hp.saturating_sub(total);
         let hp = health.hp;
         if let Some((.., owner)) = enemy {
             run.write::<Attacked>()[i] = Attacked {
@@ -110,24 +117,15 @@ impl UnitHooks for Standard {
                 at: tick,
             };
         }
-        if run.get_of::<Script>(e).is_none() {
-            if hp == 0 {
-                let (p, b) = (run.read::<Position>()[i], run.read::<Body>()[i]);
-                let death = run.get_of::<Death>(e).map(|d| d.weapon);
-                explode(e, death, tick, [p.x, 1.0, p.y], b.radius, 0);
-                despawn(e);
-            }
-            return;
-        }
         if run.get_of::<Dying>(e).is_some() {
             return;
         }
-        let (Some(l), Some(o)) = (run.get_of::<Layers>(e), run.get_of::<Orientation>(e)) else {
-            return;
-        };
         let (p, b) = (run.read::<Position>()[i], run.read::<Body>()[i]);
         let effect = first.and_then(|(_, _, weapon, _)| data::weapon(weapon).explosion.effect(medium::GROUND));
-        if let (Some(n), Some(effect)) = (names(l.model), effect) {
+        // (A building has no chest to show it at.)
+        if let (Some(l), Some(o)) = (run.get_of::<Layers>(e), run.get_of::<Orientation>(e))
+            && let (Some(n), Some(effect)) = (names(l.model), effect)
+        {
             let at = fx::at_bone(e, l.model, tick, n.spine2, [0.0; 3], &p, &b, &o);
             let seed = fx::seed(e, tick, effect as u64, n.spine2);
             let at = effect::At::new(at.pos, b.radius, seed).on(e, at.local);
@@ -136,9 +134,37 @@ impl UnitHooks for Standard {
         let posts: &mut Callins = &mut run.write::<Callins>()[i];
         if felt {
             posts.post(callin::HIT);
+            if damage::left(&Health { hp, ..had }) <= damage::SPARKS {
+                posts.post(damage::HURT);
+            }
         }
         if hp == 0 {
             life::kill(e, posts, tick, 0);
+            if let Some((_, h)) = hardest {
+                add(e, &blow(&h.x, &p, total, had));
+            }
         }
+    }
+}
+
+/// The blow that killed what is at `p`, which `had` this health before the
+/// tick's hits, `x` the hardest of them and `damage` what they did together.
+pub(crate) fn blow(x: &Explosion, p: &Position, damage: u32, had: Health) -> Blow {
+    let (dx, dy) = (p.x - x.point[0], p.y - x.point[2]);
+    let len = ae_sdk::math::sqrt(dx * dx + dy * dy);
+    let [dx, dy] = if len > 0.1 { [dx / len, dy / len] } else { [0.0; 2] };
+    Blow {
+        weapon: x.weapon,
+        by: x.owner,
+        damage,
+        overkill: damage.saturating_sub(had.hp),
+        max: had.max,
+        how: match (x.beam, x.radius > 0.0) {
+            (0, false) => BLOW_SHOT,
+            (0, true) => BLOW_BLAST,
+            _ => BLOW_BEAM,
+        },
+        dx,
+        dy,
     }
 }

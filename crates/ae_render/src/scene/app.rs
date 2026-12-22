@@ -17,6 +17,9 @@ use std::sync::{Arc, Mutex};
 /// The engine's side of a scene: its inputs, what it tells the module to
 /// declare for, and each frame's data.
 pub trait EngineSide: EngineInputs + Send {
+    /// Record updates to external inputs before any pass reads them.
+    fn record_uploads(&self, _gpu: &GpuDevice, _cmd: vk::CommandBuffer, _slot: usize) {}
+
     /// Create the inputs' GPU objects (device idle).
     fn create(&mut self, _gpu: &Arc<GpuDevice>, _bindless: &mut Bindless, _frames: usize) -> Result<()> {
         Ok(())
@@ -590,6 +593,10 @@ impl RenderApp for SceneApp {
 }
 
 impl Recorder<GamePass> for SceneApp {
+    fn record_uploads(&self, gpu: &GpuDevice, cmd: vk::CommandBuffer, slot: usize) {
+        self.inputs.record_uploads(gpu, cmd, slot);
+    }
+
     fn skip(&self, pass: &GamePass) -> bool {
         match (pass, &self.scene) {
             (GamePass::Module(p), Some(s)) => s.skip(*p),

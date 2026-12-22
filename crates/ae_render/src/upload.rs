@@ -2,7 +2,8 @@
 //! through a staging buffer, outside the frame graph: the call waits for
 //! the copy, so the data is ready (images in `SHADER_READ_ONLY_OPTIMAL`)
 //! before any frame uses it. For data that never changes after creation;
-//! per-frame data goes through graph resources.
+//! per-frame data goes through graph resources. Edits to existing sampled
+//! images go through `ImageUpdates`, recorded in the frame's command buffer.
 
 use crate::device::{GpuDevice, fatal};
 use crate::memory::{OwnedBuffer, OwnedImage};
@@ -766,114 +767,108 @@ pub struct Region {
     pub bytes: Vec<u8>,
 }
 
-/// Rewrite `regions` of sampled images made by [`image`] (in
-/// `SHADER_READ_ONLY_OPTIMAL`, which they are left in again), keeping every
-/// texel outside them. The caller makes sure no submitted work still uses
-/// the images (a device wait-idle); the copy itself is waited for.
-pub fn update_images(gpu: &GpuDevice, updates: &[(&OwnedImage, &[Region])]) -> Result<()> {
-    // Each region starts at a multiple of 16 bytes: a copy's buffer offset
-    // must be a multiple of its image's texel size (1 to 16 bytes here).
-    const ALIGN: usize = 16;
-    let mut bytes = Vec::new();
-    let mut offsets = Vec::new();
-    for r in updates.iter().flat_map(|(_, regions)| regions.iter()) {
-        bytes.resize(bytes.len().next_multiple_of(ALIGN), 0);
-        offsets.push(bytes.len() as u64);
-        bytes.extend_from_slice(&r.bytes);
+/// Edits for one frame slot. Keep successive regions of the same image
+/// in separate batches because edits from different ticks can overlap.
+#[derive(Default)]
+pub(crate) struct ImageUpdates {
+    source: Option<OwnedBuffer>,
+    bytes: Vec<u8>,
+    batches: Vec<(vk::Image, vk::ImageSubresourceRange, Vec<vk::BufferImageCopy>)>,
+}
+
+impl ImageUpdates {
+    pub fn clear(&mut self) {
+        self.bytes.clear();
+        self.batches.clear();
     }
-    if bytes.is_empty() {
-        return Ok(());
-    }
-    let mut source = staging(gpu, &bytes, "staging")?;
-    let barrier = |image: &OwnedImage,
-                   old: vk::ImageLayout,
-                   new: vk::ImageLayout,
-                   src: (vk::PipelineStageFlags2, vk::AccessFlags2),
-                   dst: (vk::PipelineStageFlags2, vk::AccessFlags2)| {
-        vk::ImageMemoryBarrier2::default()
-            .src_stage_mask(src.0)
-            .src_access_mask(src.1)
-            .dst_stage_mask(dst.0)
-            .dst_access_mask(dst.1)
-            .old_layout(old)
-            .new_layout(new)
-            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .image(image.image)
-            .subresource_range(image.range())
-    };
-    let read = (
-        vk::PipelineStageFlags2::ALL_COMMANDS,
-        vk::AccessFlags2::SHADER_SAMPLED_READ,
-    );
-    let copy = (vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_WRITE);
-    let copied = one_shot(gpu, |cmd| unsafe {
-        let to_dst: Vec<_> = updates
-            .iter()
-            .filter(|(_, r)| !r.is_empty())
-            .map(|(image, _)| {
-                barrier(
-                    image,
-                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    read,
-                    copy,
-                )
-            })
-            .collect();
-        gpu.device
-            .cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&to_dst));
-        let mut offsets = offsets.iter();
-        for (image, regions) in updates {
-            let copies: Vec<vk::BufferImageCopy> = regions
-                .iter()
-                .map(|r| {
-                    vk::BufferImageCopy::default()
-                        .buffer_offset(*offsets.next().expect("an offset per region"))
-                        .image_subresource(vk::ImageSubresourceLayers {
-                            aspect_mask: vk::ImageAspectFlags::COLOR,
-                            mip_level: r.mip,
-                            base_array_layer: 0,
-                            layer_count: 1,
-                        })
-                        .image_offset(vk::Offset3D {
-                            x: r.x as i32,
-                            y: r.y as i32,
-                            z: 0,
-                        })
-                        .image_extent(vk::Extent3D {
-                            width: r.width,
-                            height: r.height,
-                            depth: 1,
-                        })
-                })
-                .collect();
-            if !copies.is_empty() {
-                gpu.device.cmd_copy_buffer_to_image(
-                    cmd,
-                    source.buffer,
-                    image.image,
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    &copies,
-                );
-            }
+
+    pub fn push(&mut self, image: &OwnedImage, regions: &[Region]) {
+        if regions.is_empty() {
+            return;
         }
-        let to_read: Vec<_> = updates
+        let copies = regions
             .iter()
-            .filter(|(_, r)| !r.is_empty())
-            .map(|(image, _)| {
-                barrier(
-                    image,
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                    copy,
-                    read,
-                )
+            .map(|r| {
+                // A multiple of every supported texel size.
+                self.bytes.resize(self.bytes.len().next_multiple_of(16), 0);
+                let offset = self.bytes.len() as u64;
+                self.bytes.extend_from_slice(&r.bytes);
+                vk::BufferImageCopy::default()
+                    .buffer_offset(offset)
+                    .image_subresource(vk::ImageSubresourceLayers {
+                        aspect_mask: vk::ImageAspectFlags::COLOR,
+                        mip_level: r.mip,
+                        base_array_layer: 0,
+                        layer_count: 1,
+                    })
+                    .image_offset(vk::Offset3D {
+                        x: r.x as i32,
+                        y: r.y as i32,
+                        z: 0,
+                    })
+                    .image_extent(vk::Extent3D {
+                        width: r.width,
+                        height: r.height,
+                        depth: 1,
+                    })
             })
             .collect();
-        gpu.device
-            .cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&to_read));
-    });
-    source.destroy(gpu);
-    copied
+        self.batches.push((image.image, image.range(), copies));
+    }
+
+    pub fn stage(&mut self, gpu: &GpuDevice) -> Result<()> {
+        if self.bytes.is_empty() {
+            return Ok(());
+        }
+        if let Some(source) = self.source.as_mut().filter(|b| b.size >= self.bytes.len() as u64) {
+            source.mapped().context("image staging buffer is not host-visible")?[..self.bytes.len()]
+                .copy_from_slice(&self.bytes);
+        } else {
+            self.destroy(gpu);
+            self.source = Some(staging(gpu, &self.bytes, "image edits")?);
+        }
+        Ok(())
+    }
+
+    pub fn destroy(&mut self, gpu: &GpuDevice) {
+        if let Some(mut source) = self.source.take() {
+            source.destroy(gpu);
+        }
+    }
+
+    pub fn record(&self, gpu: &GpuDevice, cmd: vk::CommandBuffer) {
+        let Some(source) = &self.source else { return };
+        let read = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+        let dst = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
+        let copy = (vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_WRITE);
+        let sample = (
+            vk::PipelineStageFlags2::ALL_COMMANDS,
+            vk::AccessFlags2::SHADER_SAMPLED_READ,
+        );
+        for (image, range, copies) in &self.batches {
+            let transition = |old, new, src: (_, _), dest: (_, _)| {
+                let barriers = [vk::ImageMemoryBarrier2::default()
+                    .src_stage_mask(src.0)
+                    .src_access_mask(src.1)
+                    .dst_stage_mask(dest.0)
+                    .dst_access_mask(dest.1)
+                    .old_layout(old)
+                    .new_layout(new)
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .image(*image)
+                    .subresource_range(*range)];
+                unsafe {
+                    gpu.device
+                        .cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().image_memory_barriers(&barriers));
+                }
+            };
+            transition(read, dst, sample, copy);
+            unsafe {
+                gpu.device
+                    .cmd_copy_buffer_to_image(cmd, source.buffer, *image, dst, copies);
+            }
+            transition(dst, read, copy, sample);
+        }
+    }
 }

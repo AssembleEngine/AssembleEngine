@@ -53,6 +53,9 @@ pub struct GroundVersion {
     corners: Paged<i16>,
     blocked: Paged<u8>,
     material: Paged<u8>,
+    /// How hard each cell is ([`Self::with_hardness`]), row by row; none where
+    /// all is ordinary ground. Not in the digest: it is the map's, as its size is.
+    hard: Option<Arc<[u8]>>,
     /// Derived: each corner's slopes ([`slope_of`]).
     slopes: Paged<Slope>,
     /// Derived: each cell's slopes, steepness and height.
@@ -202,6 +205,7 @@ impl GroundVersion {
             && self.cells_y == other.cells_y
             && self.water_level == other.water_level
             && self.wet == other.wet
+            && self.hard == other.hard
             && (0..self.corners.page_count()).all(|p| self.corners.page_at(p) == other.corners.page_at(p))
             && (0..self.blocked.page_count()).all(|p| {
                 self.blocked.page_at(p) == other.blocked.page_at(p)
@@ -232,6 +236,7 @@ impl GroundVersion {
             corners: Paged::from_flat(cells_x + 1, cells_y + 1, corners),
             blocked: Paged::from_flat(cells_x, cells_y, blocked),
             material: Paged::from_flat(cells_x, cells_y, material),
+            hard: None,
             slopes: Paged::from_flat(0, 0, &[]),
             shape: Pages::build(0, 0, |_, _| unreachable!()),
         };
@@ -257,6 +262,34 @@ impl GroundVersion {
             page
         });
         v
+    }
+
+    /// This ground with cells as hard as `hard` says (of x and y): how many
+    /// times as hard to dig as ordinary ground (1). It is the map's to say, and
+    /// every version of the ground has the same.
+    pub fn with_hardness(mut self, hard: impl Fn(i32, i32) -> u8) -> Self {
+        let cells = (0..self.cells_y).flat_map(|y| (0..self.cells_x).map(move |x| (x, y)));
+        let all: Vec<u8> = cells.map(|(x, y)| hard(x, y).max(1)).collect();
+        self.hard = all.iter().any(|&h| h > 1).then(|| all.into());
+        self
+    }
+
+    /// How hard cell `(x, y)`, which is on the map, is.
+    #[inline]
+    pub fn cell_hardness(&self, x: i32, y: i32) -> u8 {
+        let at = || y as usize * self.cells_x as usize + x as usize;
+        self.hard.as_ref().map_or(1, |hard| hard[at()])
+    }
+
+    /// How hard the ground at corner `(x, y)` is: as the hardest cell around it.
+    #[inline]
+    pub fn hardness(&self, x: i32, y: i32) -> i32 {
+        if self.hard.is_none() {
+            return 1;
+        }
+        let cells = |c: i32, n: i32| (c - 1).max(0)..=c.min(n - 1);
+        let around = cells(y, self.cells_y).flat_map(|y| cells(x, self.cells_x).map(move |x| (x, y)));
+        around.map(|(x, y)| self.cell_hardness(x, y)).max().unwrap_or(1) as i32
     }
 
     /// [`Self::from_corners`] of a map given as a height per cell
@@ -600,6 +633,7 @@ impl serde::Serialize for GroundVersion {
             self.corners_flat(),
             self.blocked.to_flat(),
             self.material.to_flat(),
+            &self.hard,
         )
             .serialize(s)
     }
@@ -607,18 +641,20 @@ impl serde::Serialize for GroundVersion {
 
 impl<'de> serde::Deserialize<'de> for GroundVersion {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        type GroundData = (i32, i32, u32, i16, bool, Vec<i16>, Vec<u8>, Vec<u8>);
-        let (w, h, seq, water, wet, corners, blocked, material): GroundData = serde::Deserialize::deserialize(d)?;
+        type GroundData = (i32, i32, u32, i16, bool, Vec<i16>, Vec<u8>, Vec<u8>, Option<Arc<[u8]>>);
+        let (w, h, seq, water, wet, corners, blocked, material, hard): GroundData = serde::Deserialize::deserialize(d)?;
         if !(1..=32768).contains(&w)
             || !(1..=32768).contains(&h)
             || corners.len() != ((w + 1) * (h + 1)) as usize
             || blocked.len() != (w * h) as usize
             || material.len() != blocked.len()
+            || hard.as_ref().is_some_and(|h| h.len() != blocked.len())
         {
             return Err(serde::de::Error::custom("invalid ground dimensions"));
         }
         let mut version = Self::from_corners(w, h, &corners, &blocked, &material, water, wet);
         version.seq = seq;
+        version.hard = hard;
         Ok(version)
     }
 }
@@ -1149,6 +1185,43 @@ mod tests {
             assert_eq!(dug.corner(x, y), want, "({x}, {y})");
         });
         assert_derived(&dug, "a dig");
+    }
+
+    /// Hard ground is lowered by as much less, to its border; a height is set
+    /// as asked.
+    #[test]
+    fn hard_ground_is_lowered_less() {
+        let start = GroundVersion::from_cells(20, 20, &[500; 400], &[0; 400], &[0; 400], NO_WATER, false)
+            .with_hardness(|x, _| if x >= 10 { 8 } else { 1 });
+        let mut store = GroundStore::new(Arc::new(start));
+        let lower = |x| CellEdit {
+            lower: Some(80),
+            ..edit(x, 5)
+        };
+        let v = store.commit(&[lower(4), lower(14)], &[]).version;
+        assert_eq!((v.corner(4, 5), v.corner(14, 5)), (4200, 4900));
+        assert_eq!((v.hardness(9, 5), v.hardness(10, 5)), (1, 8));
+        assert_derived(&v, "a dig");
+        let pad = CellEdit {
+            height: Some(900),
+            ..edit(14, 5)
+        };
+        assert_eq!(store.commit(&[pad], &[]).version.corner(14, 5), 9000);
+    }
+
+    /// A version read back from its bytes is dug as the one written.
+    #[test]
+    fn a_saved_version_keeps_its_hardness() -> Result<(), postcard::Error> {
+        let start = GroundVersion::from_cells(20, 20, &[500; 400], &[0; 400], &[0; 400], NO_WATER, false)
+            .with_hardness(|x, _| if x >= 10 { 8 } else { 1 });
+        let read: GroundVersion = postcard::from_bytes(&postcard::to_allocvec(&start)?)?;
+        assert!(read.same_content(&start));
+        let dug = |v| {
+            let commit = GroundStore::new(Arc::new(v)).commit(&[], &[crater(10.0, 10.0, 20, 20)]);
+            commit.version.corners.to_flat()
+        };
+        assert_eq!(dug(read), dug(start));
+        Ok(())
     }
 
     /// The corners of a blocked cell stay where a crater digs.

@@ -10,8 +10,8 @@
 // blend's (half or full).
 //
 // QUAD traces one pixel per 2x2 and repairs from a tile-local queue.
-// With SPLIT, the two dispatches use the same 16x16 capture bit:
-// QUAD for smoke alone, full sampling and depth sorting for effects.
+// With SPLIT, the 16x16 tile's captured fragment count selects QUAD
+// for smoke alone or one of two full-resolution effect sorters.
 //
 // CHECKERBOARD (particles_packets_checker.comp, full resolution;
 // ~/particles' --packet-checkerboard-repair): a packet is 8x8 pixels and a
@@ -43,7 +43,7 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Tile
 struct PackedPuff {
     vec4 geom;  // centre in view axes x, y; view depth; 1 / radius
     vec4 color; // premultiplied (alpha: what it covers)
-    vec4 ext;   // cos(angle), sin(angle), texture lod, 1: emissive (a bloom source)
+    vec4 ext;   // cos(angle), sin(angle), texture lod, its look (LOOK_*)
 };
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer PackedPuffs { PackedPuff puffs[]; } ae_PackedPuffs[];
 #define puffs ae_PackedPuffs[AE_BUF(11)].puffs
@@ -123,12 +123,11 @@ struct Pixel {
 #ifdef EFFECT_OIT
 bool effectsInTile;
 
-// The nearest fragments of a pixel are blended in exact order: one walk of
-// its list picks them by depth (gatherEffects), and another settles which of
-// the fragments at the last one's depth are kept, only where that depth has
-// more than fit. A last walk adds up those past them by depth (binEffects),
-// and each bin is blended at its mean depth. So a list is walked three times
-// at most, however many puffs it meets.
+// Both sorters retain the nearest 16 fragments, ordered by depth and
+// then payload. SHORT_LISTS inserts into the occupied prefix. The dense
+// sorter updates all 16 slots together and resolves ties afterwards,
+// revisiting the list only for ties across the cutoff. Both paths bin
+// the remaining fragments in a final walk on overflow.
 const uint EFFECTS_ORDERED = 16u;
 const uint EFFECT_BINS = 8u;
 uint nearNodes[EFFECTS_ORDERED];
@@ -168,6 +167,35 @@ void gatherEffects(inout Pixel p) {
     uint second = effectNext(p.head, size);
     if (second == 0u) return;
     p.farthest = p.nextDepth;
+#ifdef SHORT_LISTS
+    // Insert only into the occupied prefix. Compare payloads for
+    // coincident fragments as they arrive, including at the cutoff.
+    nearNodes[0] = p.head;
+    nearDepths[0] = p.nextDepth;
+    for (uint i = second; i != 0u; i = effectNext(i, size)) {
+        float z = uintBitsToFloat(fxWords[i + 1u]);
+        p.farthest = max(p.farthest, z);
+        uint k = p.gathered;
+        p.more = p.more || k == EFFECTS_ORDERED;
+        while (k > 0u) {
+            float prev = nearDepths[k - 1u];
+            uint id = nearNodes[k - 1u];
+            if (z > prev || (z == prev && !effectBefore(i, id))) break;
+            if (k < EFFECTS_ORDERED) {
+                nearNodes[k] = id;
+                nearDepths[k] = prev;
+            }
+            --k;
+        }
+        if (k < EFFECTS_ORDERED) {
+            nearNodes[k] = i;
+            nearDepths[k] = z;
+        }
+        p.gathered = min(p.gathered + 1u, EFFECTS_ORDERED);
+    }
+    p.node = nearNodes[0];
+    p.nextDepth = nearDepths[0];
+#else
     // Keep the sort indices constant after unrolling. Only advanceEffect
     // and binEffects need the dynamically indexed copy, written once below.
     uint ids[EFFECTS_ORDERED];
@@ -238,6 +266,7 @@ void gatherEffects(inout Pixel p) {
     }
     p.node = nearNodes[0];
     p.nextDepth = depths[0];
+#endif
 }
 
 // The fragments past the sorted ones, by depth from the last of those to
@@ -318,6 +347,7 @@ void blendEffects(inout Pixel p, float depth) {
 }
 #endif
 
+uvec2 packetTile;
 vec2 g_size;
 vec2 g_proj;
 
@@ -396,7 +426,7 @@ void walk(inout Pixel pix, uint base, vec2 rayLo, vec2 rayHi, vec2 partner, inou
     uint past = min(first + share, ae.summary_words);
     // A bin is many tiles at a large size: no need to look through it where
     // no puff is in this one (particles_bins.comp).
-    uvec2 at = gl_WorkGroupID.xy;
+    uvec2 at = packetTile;
     if (ae.smoke_words != 0u && masks[ae.smoke_words + at.y * ((ae.width + 15u) / 16u) + at.x] == 0u) {
         past = first;
     }
@@ -512,7 +542,7 @@ void walk(inout Pixel pix, uint base, vec2 rayLo, vec2 rayHi, vec2 partner, inou
                 }
                 vec2 cs = p.ext.xy;
                 vec2 q = vec2(dot(local, cs), dot(local, vec2(-cs.y, cs.x)));
-                float shape = textureLod(puffTex, q * 0.5 + 0.5, p.ext.z).r;
+                float shape = p.ext.w < -0.5 ? wetShape(q, p.ext.w) : textureLod(puffTex, q * 0.5 + 0.5, p.ext.z).r;
                 float radius = 1.0 / inv;
                 float front = p.geom.z - sqrt(1.0 - r2) * radius;
                 float soft = clamp((pix.scene - front) / max(radius, 1e-3), 0.0, 1.0);
@@ -721,19 +751,44 @@ void main() {
     vec4 pu = u.viewProj * vec4(u.camPos.xyz + u.camForward.xyz + u.camUp.xyz, 1.0);
     g_proj = vec2(pr.x / pr.w, pu.y / pu.w);
 
-    uvec2 tile = gl_WorkGroupID.xy * 16u;
-#if defined(EFFECT_OIT) || defined(SPLIT)
-    bool captured = fxWords[effectTile(tile, uvec2(ae.width, ae.height))] != 0u;
-#ifdef EFFECT_OIT
-    effectsInTile = captured;
+#ifdef SPLIT
+#ifdef QUAD
+    const uint queue = 2u;
+#elif defined(SHORT_LISTS)
+    const uint queue = 1u;
+#else
+    const uint queue = 0u;
 #endif
-#if defined(SPLIT) && defined(QUAD)
-    if (captured) return;
-#elif defined(SPLIT)
-    if (!captured) return;
+    uint columns = (ae.width + 15u) / 16u;
+    uint n = columns * ((ae.height + 15u) / 16u);
+    uint slot = gl_WorkGroupID.y * columns + gl_WorkGroupID.x;
+    if (slot >= masks[ae.smoke_words + n + 4u * queue + 3u]) return;
+    uint id = masks[ae.smoke_words + n + 12u + queue * n + slot];
+    packetTile = uvec2(id % columns, id / columns);
+#else
+    packetTile = gl_WorkGroupID.xy;
+#endif
+    uvec2 tile = packetTile * 16u;
+#ifdef EFFECT_OIT
+#ifdef SPLIT
+    effectsInTile = true;
+#else
+    effectsInTile = fxWords[effectTile(tile, uvec2(ae.width, ae.height))] != 0u;
 #endif
 #endif
 #ifdef QUAD
+#ifdef SPLIT
+    // No captured effect and no smoke in this tile. The targets
+    // still need zeros for the full-screen composite.
+    if (ae.smoke_words != 0u &&
+        masks[ae.smoke_words + packetTile.y * ((ae.width + 15u) / 16u) + packetTile.x] == 0u) {
+        uint lane = gl_LocalInvocationID.x;
+        for (uint y = 0u; y < 16u; y += 4u) {
+            store(tile + uvec2(lane % 16u, y + lane / 16u), vec4(0.0), vec3(0.0));
+        }
+        return;
+    }
+#endif
     adaptive(tile);
 #else
     uint lane = gl_SubgroupInvocationID;

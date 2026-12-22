@@ -243,9 +243,10 @@ pub const SHADOW_CASCADES: u32 = 3;
 
 /// The render contract a game's scene module is built for.
 /// Version 9 added the sound imports ([`audio`]), version 10 `ae_world`'s
-/// `single` (the render world's singletons).
-pub const CONTRACT_VERSION: u32 = 10;
-pub const DECLARE_AREA_BYTES: usize = 4096;
+/// `single` (the render world's singletons), version 11 doubled the declare
+/// input area.
+pub const CONTRACT_VERSION: u32 = 11;
+pub const DECLARE_AREA_BYTES: usize = 8192;
 pub const SETTINGS_OFFSET: usize = 64;
 pub const MAX_SETTINGS_BYTES: usize = DECLARE_AREA_BYTES - SETTINGS_OFFSET - 4;
 
@@ -492,6 +493,22 @@ pub mod model {
     /// A clip's track of a bone: presence, key count, keys.
     pub const TRACK: u32 = 4;
     pub const MISSING: u32 = u32::MAX;
+
+    /// The id a named still class's model is asked about by, from its name in
+    /// `units.still.named`: the name's id (`ae_abi::name_id`) continued with
+    /// `#still`, apart from a model of that name. The engine answers about
+    /// the wrecks of units (`models/wrecks/<name>.aemodel`) that have a clip.
+    pub const fn still(name: u64) -> u64 {
+        let bytes = b"#still";
+        let mut h = name;
+        let mut i = 0;
+        while i < bytes.len() {
+            h ^= bytes[i] as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            i += 1;
+        }
+        h
+    }
 }
 
 /// The channel and content imports: the module's side of the sim's

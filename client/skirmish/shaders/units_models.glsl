@@ -36,7 +36,7 @@ struct Material {
     vec4 baseColor;
     vec4 emissive;  // rgb; w: alpha cutoff (negative: opaque)
     vec4 params;    // normal scale, occlusion strength, double-sided, class colour (models.rs CLASS_COLOUR)
-    vec4 pbr;       // x: metallic factor, y: roughness factor
+    vec4 pbr;       // x: metallic factor, y: roughness factor, z: the normal map is in the model's space (objectNormals), w: the sunlight let through (leaves)
     uvec4 tex;      // texture slots: base colour, normal, occlusion, emissive (0: none)
     uvec4 uvSet;
     uvec4 tex2;     // x: metallic-roughness (0: none)
@@ -48,6 +48,11 @@ struct Material {
 };
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Materials { Material materials[]; } ae_Materials[];
 #define materials ae_Materials[AE_BUF(8)].materials
+// The material's normal map holds normals of the model's space at rest (a
+// scan's, ae_gltf::scan): the shading is the texture's alone, whatever the
+// level's vertices, whose normals serve the shadows' offset. The surface's
+// tangent is then the unit's rotation, the same at every vertex.
+bool objectNormals(uint material) { return materials[material].pbr.z > 0.5; }
 // Skinning matrices, 3x4: each column holds a row of the affine transform
 // (p' = vec4(p, 1) * m). The models' rest palettes, then a range per posed
 // unit (rows' palette offsets point into either).
@@ -64,7 +69,7 @@ struct ModelClass {
     uvec4 cmd;   // first entry in classCommands, commands per level (0: no model, not drawn), rest palette offset, joints
     vec4 fit;    // x: 1 / footprint radius
     uvec4 pose;  // in anim[]: first bone, bones, first joint, 0
-    uvec4 levels;  // x: levels of detail (1: the full one alone)
+    uvec4 levels;  // x: levels of detail (1: the full one alone); y: the entries of each of its regions of the visible list
     vec4 lodError[2];      // levels 1..7: how far each strays from the full mesh at rest, fitted units
     uvec4 lodTriangles[2]; // levels 0..6: triangles (the budget's test)
 };
@@ -149,7 +154,7 @@ bool posePending = false;
 
 // A view keeps a posed row: queue it for the pose (flushPose).
 void queuePose(uint row) {
-    if (attru(ATTR_POSE, row) != NO_POSE) {
+    if (!isStill(row) && attru(ATTR_POSE, row) != NO_POSE) {
         posePending = true;
     }
 }
@@ -205,7 +210,29 @@ void flushPose(uint row) {
 // `ae.words.x`: the shadow caster's cascade; `ae.words.y`: the
 // multi-draw's first command.
 
-uint poseOffset(uint row) { return rows[row]; }
+// A wreck of a unit whose pieces each have a joint (at least two): each
+// piece lies on the ground under it, by its row's palette range
+// (units_wrecks_fit.comp).
+bool piecesFitted(uint row) {
+    uint joints = modelClasses[rowClass(row)].cmd.w;
+    return row - u.wrecks.x < u.wrecks.y && joints >= 2u && joints <= u.wrecks.w;
+}
+uint fittedRange(uint row) { return u.wrecks.z + (row - u.wrecks.x) * u.wrecks.w; }
+// How far a fitted piece may be moved up or down, in body radii (the cull's
+// and the shadows' spheres widen by it).
+const float FIT_REACH = 0.35;
+float fitMargin(uint row, Unit unit) {
+    return piecesFitted(row) ? FIT_REACH * modelClasses[rowClass(row)].sphere.w * unit.size : 0.0;
+}
+
+// A prop stands at its model's rest pose; a wreck's fitted pieces as they
+// lie.
+uint poseOffset(uint row) {
+    if (!isStill(row)) {
+        return rows[row];
+    }
+    return piecesFitted(row) ? fittedRange(row) : modelClasses[rowClass(row)].cmd.z;
+}
 
 struct Skinned {
     vec3 pos;

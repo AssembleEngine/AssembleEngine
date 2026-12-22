@@ -4,11 +4,18 @@
     "alien": {
       "extends": "fox",
       "components": {
+        "Death": {
+          "script": "beast"
+        },
         "Layers": {
           "model": "alien"
         },
         "Look": {
           "class": 5
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "alien"
         }
       }
     },
@@ -38,17 +45,28 @@
         "NavAgent": {
           "max_speed": 16.0,
           "profile": 1
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "mike"
         }
       }
     },
     "demon": {
       "extends": "gunner",
       "components": {
+        "Death": {
+          "script": "beast"
+        },
         "Layers": {
           "model": "demon"
         },
         "Look": {
           "class": 8
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "demon"
         }
       }
     },
@@ -63,6 +81,9 @@
         },
         "Look": {
           "class": 9
+        },
+        "Remains": {
+          "wreck": "altar"
         }
       }
     },
@@ -92,6 +113,14 @@
         },
         "Look": {
           "class": 0
+        },
+        "Obstacle": {
+          "lets_out": 1,
+          "radius": 20.0,
+          "strength": 1000000
+        },
+        "Remains": {
+          "wreck": "station"
         },
         "Sensor": {
           "los": 500.0,
@@ -124,17 +153,28 @@
         "NavAgent": {
           "max_speed": 26.0,
           "profile": 0
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "leela"
         }
       }
     },
     "frog": {
       "extends": "marsh_fox",
       "components": {
+        "Death": {
+          "script": "beast"
+        },
         "Layers": {
           "model": "frog"
         },
         "Look": {
           "class": 7
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "frog"
         }
       }
     },
@@ -163,6 +203,10 @@
         "NavAgent": {
           "max_speed": 20.0,
           "profile": 0
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "stan"
         }
       }
     },
@@ -192,17 +236,28 @@
         "NavAgent": {
           "max_speed": 18.0,
           "profile": 4
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "george"
         }
       }
     },
     "orc": {
       "extends": "big_fox",
       "components": {
+        "Death": {
+          "script": "beast"
+        },
         "Layers": {
           "model": "orc"
         },
         "Look": {
           "class": 6
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "orc"
         }
       }
     },
@@ -212,6 +267,7 @@
         "Attacked": {},
         "Callins": {},
         "Death": {
+          "script": "building",
           "weapon": "structure_death"
         },
         "Ground": {},
@@ -219,6 +275,7 @@
           "hp": 1000,
           "max": 1000
         },
+        "Script": {},
         "Sensor": {
           "los": 400.0,
           "radar": 0.0
@@ -236,9 +293,11 @@
         },
         "Callins": {},
         "Death": {
+          "script": "machine",
           "weapon": "unit_death"
         },
         "Engage": {},
+        "FxSlots": {},
         "Ground": {},
         "NavAgent": {},
         "Orientation": {},

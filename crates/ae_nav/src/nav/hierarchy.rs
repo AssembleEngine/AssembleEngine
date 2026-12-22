@@ -851,6 +851,7 @@ mod tests {
             unit_radius: 0.4,
             base_speed: 10.0,
             medium: crate::terrain::Medium::ANY,
+            crush: 0,
         }]
     }
 

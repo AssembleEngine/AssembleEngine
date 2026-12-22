@@ -7,12 +7,14 @@
 //!   the navigation service over every entity with a `Body` and a
 //!   `NavAgent`, taking `MoveOrder` events as group commands; `ground`
 //!   ([`ground`]), before `nav`, commits the terrain edits to the world's
-//!   ground store and carries its digest.
+//!   ground store and carries its digest; `nav_obstacles` ([`obstacles`])
+//!   hands it what stands in the units' way.
 //! * [`spatial::SpatialPlugin`]: `spatial` rebuilds the spatial index from
 //!   every `Body`, for module systems' `ae_sdk::spatial_radius` queries,
 //!   and with it the answers to `spatial:rays` (`ae_sdk::spatial::rays`):
 //!   segments against the bodies' volumes, the ground and the water.
-//!   With it comes `shots` ([`shots`]), which flies the module's shots
+//!   With it come `cover` ([`cover`]), what stands on the map and stops
+//!   shots, and `shots` ([`shots`]), which flies the module's shots
 //!   (`ae_sdk::shots`) through the same build.
 //! * [`catalog::CatalogPlugin`]: `catalog_spawn` spawns catalogue defs
 //!   from `SpawnRequest` events, with their allyteam and position, and
@@ -25,9 +27,11 @@
 //!   (`ae_sdk::vision`), at the end of each tick.
 
 pub mod catalog;
+pub mod cover;
 pub mod ground;
 pub mod model;
 pub mod nav;
+pub mod obstacles;
 pub mod sensors;
 pub mod shots;
 pub mod spatial;

@@ -1716,8 +1716,8 @@ Terrain edits on screen (`TerrainChanged` reaching the render heightfield):
   around them as at load, `Heightmap::from_cells`, normalised with the load-time scale, so an edit
   may leave [0, 1]; the textures are float). Unit test: after edits the copy equals a map built from
   scratch from the edited cells. `TerrainApp::terrain_edits` takes updates; the render thread
-  applies them at the start of the next frame: device wait-idle (every frame in flight samples the
-  textures), then `upload::update_images` (`SHADER_READ_ONLY` → `TRANSFER_DST` → back, so texels
+  now stages them in a frame slot and records the copies before its passes
+  (`SHADER_READ_ONLY` → `TRANSFER_DST` → back, so texels
   outside the regions are kept; each region at a 16-byte staging offset). Heights, pyramid, errors
   and materials change in the same frame.
 - `ae-client --quake TICK` sets the crossing game's quake tick; a thread runs the editor (the
@@ -2608,7 +2608,7 @@ Archives and packages (`ae_vfs`):
 
 Map packages (`ae_map`) and games from archives:
 - A map package (kind `map`) is `map.json` (version, side in cells, terrain seed, water level in
-  dm or none, a terrain-type table of name / cost / solid / material, start points, description) and
+  dm or none, a terrain-type table of name / cost / solid / hardness / material, start points, description) and
   two PNGs an image editor opens: `height.png` (16-bit greyscale, a pixel per
   corner of the cell grid, ground height in cm, 0..=24000, under any water) and `types.png` (8-bit, indices into the type table). Colour and normal detail stay
   in the shared tilesets. Loading checks sizes, bit depths, height range, type indices, materials and
@@ -3199,19 +3199,69 @@ Decals (`cargo test -p ae_render --test gpu decals -- --ignored --nocapture`, `c
     blended into the ground by the decal's coverage.
   - Specialization constant 1 (`DECALS`): the terrain pipeline with decals is built only with
     `with_decals`. Each frame it is used only while some decal's box (its square in plan, the map's
-    height range) meets the view frustum. Decals never expire, so without this gate the first death
-    would turn it on for good, at about 5 % of the terrain pass. With none in view, the frame is the
-    one without decals (byte-identical, the same pipeline).
+    height range) meets the view frustum or a decal debug view is on. The module removes
+    expired decals before upload. With none in view it uses the decal-free pipeline.
 - **Binning: a spatial hash, not a grid over the map.** The world's 32 m cells hash into
   `buckets(capacity)` (four per decal, a power of two); each bucket lists its decals oldest first,
   so newer decals cover older ones. Another cell's decal in the same bucket fails the footprint
   test before anything else is read. A decal's bounding radius is clamped to 32 m (at most 3x3
-  cells), so the buffers have a fixed size. The encode is a counting sort into buffers kept
-  between frames.
+  cells), so the buffers have a fixed size. The module patches the changed records and buckets.
   - The planned grid over the map was 320x320 cells on the 10 km map: in `battle`, which places
     two decals a frame, rebuilding it cost the CPU frame 1.7 ms (one `Vec` per cell), 73 µs as a
     counting sort with the hash. With each decal's words and buckets computed at placement, it is
     12 µs for 1024 decals.
+- **Skirmish decal masks (2026-12-22).** Buckets over 16 use an 8×8 mask grid per
+  32 indices. Terrain checks the selected bits oldest first, and the dominant RCSM
+  search uses them newest first. The module encodes each changed bucket once per
+  upload and keeps unchanged index prefixes on append.
+  - On the RTX 3060 Ti, changing the grid from 4×4 to 8×8 reduced
+    `pass/terrain` from 3.178 (3.168–3.201) to 3.106 (3.104–3.115) ms.
+    Three alternating pairs, release, rocky, `hurt/final`, 120 units,
+    observer all, camera `5158,4040,60,0.5,0.6`, 3840×1600 SDR, MSAA 4,
+    240 offscreen frames, per-draw timestamps, 4.42M terrain invocations.
+    The arena reserves 96 words per 32 indices, up from 48. Lists of
+    at most 16 still read only indices.
+  - Earlier 4×4 grid, median of three alternating A/B pairs per device, release, offscreen with
+    per-draw timestamps, rocky, `hurt/final`, 120 units, observer all, camera
+    `5158,4040,60,0.5,0.6`, 3072×1208 SDR, MSAA 4, six simulated seconds.
+    Against `f3408027`, terrain / `gpu_total` (sum of pass medians), ms:
+    RTX 3060 Ti 3.157 / 11.549 → 2.281 / 10.693, DGX Spark GB10 4.774 / 16.451 → 4.026 / 15.734.
+    With `--decal-relief rcsm --rcsm-overlap dominant`, masking the reverse
+    search alone took terrain from 3.763 to 3.010 ms and 9.018 to 7.445 ms respectively.
+  - With eight fixed decals at camera `4500,4000,60,0.5,0.6`, the forward
+    mask change alone took terrain from 2.547 to 2.546 ms on the PC and
+    4.387 to 4.452 ms on Spark. Without visible decals the same camera used
+    the decal-free pipeline (2.183 to 2.182 ms and 4.044 to 4.037 ms).
+  - With 32 extra scars per frame in four cells (two lists at 255), batching
+    reduced the masked module's CPU update through patch upload from 95 to 23 µs
+    on the RTX host and 114 to 30 µs on Spark. The GPU store stayed at 2 and
+    1 µs respectively. See `docs/GAME_RENDERING.md` for the arena layout.
+- **Skirmish terrain shading in two stages (2026-12-22, `a23fb618`).** With decals the terrain's
+  compute shading runs twice (specialization constant 3, `SCAR_STAGE`). Stage 1 shades every
+  sample and, at the first decal that covers it, appends the sample to a queue (`terrain.scars`,
+  262,144 entries; samples past that lose their scars) instead of shading the decal. Stage 2 is an
+  indirect dispatch over the queue that shades the sample again with decals. Stage 1 needs 80
+  registers a thread, down from 96 for the one-stage shader, so more warps fit; stage 2 needs 96
+  (128 with RCSM relief). The same commit skips the palette fallback under a tileset, and fades
+  out a faint second tileset material (its weight times `smoothstep(0.15, 0.3, w)`), which
+  saves its texture reads where it is near invisible. Only pixels at material boundaries change.
+  - On the RTX 3060 Ti, `pass/terrain` went from 3.13 to 2.57 ms: the median of the frames the
+    GPU ran undisturbed (within 1.3× the run's fastest), two alternating runs each against
+    `92cb06b2` (3.127 and 3.135 ms; 2.556 and 2.593 ms; fastest frames 2.88 and 2.34 ms).
+    Release, rocky with its own content, 120 units, observer all, camera
+    `5158,4040,60,0.5,0.6`, 3840×1600 SDR, MSAA 4, 240 offscreen frames, per-draw
+    timestamps, 4.10M terrain invocations.
+  - The same static frame's terrain pass sometimes takes about 2 ms longer, in stretches of a
+    second or more, at the same clocks and power (the 200 W limit), with video playback and
+    without it; no other pass moves. A run's median then follows whichever state filled its
+    2 s window: four alternating pairs in the slow state read 4.842 → 4.137 ms. Compare
+    per-frame times (the undisturbed frames), not runs' medians.
+  - Tried and dropped: skipping a light whose diffuse plus specular-peak estimate adds under
+    0.5–2 % of the sun's and sky's light. Per terrain sample the lights loop runs 6.6
+    lights (5.8 of them beams), 3.5 of them light the point and 1.4 add under 2 %; skipping
+    those saved nothing measurable (2.43 and 2.61 ms against 2.56 and 2.59).
+  - In the prototype, with `hurt/final` content (4.42M invocations), the steps were 3.335 ms,
+    3.247 with the palette skipped, 2.961 with the second stage, 2.71 with the fade.
 - **Projection: unfolded over the ground** (replaced the first version's three projections, below).
   A point's offset from the centre is walked along the straight plan line from the centre to it
   (`unfold` in `terrain_decals.glsl`, 2026-12-17; the method it replaced is below):
@@ -9042,8 +9092,8 @@ driver 620.85.2), release, `AE_BENCH_MACHINE=rtx3060ti`, the machine otherwise i
 - **Visibility buffer** (`R32G32_UINT`, a transient image; `visibility.glsl`), written from the
   provoking vertex through a flat varying (no geometry shader, so no `gl_PrimitiveID`). 64 bits
   (branch `feat/vis-layout`): x holds the kind (bit 31: 0 terrain, 1 model), a spare bit, the
-  normal's first octahedral coordinate (10 bits) and the object (20 bits); y three spare bits,
-  the wireframe bit, the normal's second coordinate (10 bits) and the triangle (18 bits). The
+  normal's first octahedral coordinate (10 bits) and the object (20 bits); y the
+  triangle (21 bits), the normal's second coordinate (10 bits) and the wireframe bit. The
   prepass clears it to all ones, the sky; a surface's spare bit in x is 0, so none reads as the
   sky.
   - terrain: the object and the triangle hold the CBT leaf (20 bits, and the rest of its up to
@@ -10462,7 +10512,7 @@ The units' virtual shadow map has three nested clipmap levels centred on the cam
 doubling a level (2,048 texels across, pages of 64, a pool of 2,048 pages). Pages are addressed in
 each level's own light space from its snapped origin (no toroidal wrap). When the focus distance
 crosses an octave, every level doubles; `finest_weight` fades level 0 out over the last tenth of an
-octave before.
+octave before (since 2026-12-20 over the whole octave, `shadows.fade`; § Props, Drawing).
 
 What changed:
 
@@ -10736,7 +10786,7 @@ load average about 5 during the runs):
   or when it switches between drawn and derived. The allocation lists the dirty derived pages
   (`derivePages` in the history) and writes their indirect dispatches into `shadows.derived`;
   `shadow_derive.comp` runs a group a page in the `shadow tiles` pass, before the tiles' summary, each
-  texel the nearest to the sun of the four below it (an edge can move by half a coarse texel). A pass
+  texel one of the four below it (until 2026-12-19 the nearest to the sun; see below). A pass
   of its own cost about 5 µs with nothing to derive (orbit, lights-200: 8 µs).
   The cull and the raster skip derived pages. `--bench-shadow-pages` counts them.
   - **Why it was needed.** At 1280x720 live-fox's level-1 pages (21, each 256 m across) lie over the
@@ -10747,6 +10797,15 @@ load average about 5 during the runs):
   - **Against drawn pages**, the receiver test's zoom (ground pixels reading level 1): 3 of 575,886
     move over 0.05 at blend 0.125 (worst 0.16), 17 of 690,269 at 0.5 (2 over 0.25). The test
     asserts under one in 10,000 over 0.05. The units' own pixels are not compared.
+  - **One texel of the four, not the nearest to the sun** (2026-12-19). The nearest widens a caster by
+    up to a coarse texel: nothing on a tank, but a dead tree's twigs are about a texel wide. While
+    zooming out, the receivers fade onto level 1 just before the cascades double, where it is derived;
+    then the same texels are drawn. The shadows of two dead trees grew by 43% at 155 m (1672x920; areas
+    799, 1,143, 794 at 153, 155, 157 m) and fell back at once. A derived texel now copies one texel, as
+    a drawn page samples its casters at one point: at most 2% a step over 130-194 m. The corner taken
+    alternates with the level, so that two derivations' quarter-texel shifts do not add up. The
+    comparison against drawn pages above is from before. Test:
+    `a_thin_casters_shadow_keeps_its_weight_over_the_zoom`.
 - **Casters' vertices** (`stats/shadows/vertices`, bench scenes):
 
   | scene | master | blend 0.5 | blend 0.125 | 0.125, derived |
@@ -15303,7 +15362,7 @@ robots' `factory` is an assembly station ("Build Station" by Heathal), the demon
   the teal station and the dark altar (`a`, the default). Sources and commands:
   `assets/models/buildings/README.md`.
 - **Looks.** `den` has a look of its own (`Look.class` 9; `factory` keeps 0), so there are 10 looks
-  and 21 classes with an observer, of `MAX_CLASSES` 32. The GPU bench's fox scenes leave the
+  and 21 classes with an observer, of `MAX_CLASSES` 128. The GPU bench's fox scenes leave the
   buildings as they are (`BUILDINGS` in `ae-client`).
 - **The station is exported at 0.8 of its size.** At 4.66 units tall it passed 4, where half-float
   positions are twice as coarse, and its packing error was 0.104 of level 1's error (the bound of
@@ -15338,7 +15397,820 @@ picture had.
   triangles are at most 0.16 m off the bilinear ground (at least 2.5 m before).
 - Not measured: the frame time and the number of triangles.
 
+## Props (2026-12-19, design; steps 1 to 5 built)
+
+Rocks, trees, wrecks and cliff dressing for Skirmish, and with them a better Mesas. Decided by the user on
+2026-12-19:
+
+- **Every prop has health, and units have crush damage.** A unit whose crush is higher than a prop's remaining
+  health destroys it by walking into it; any other unit goes around.
+- Green grows along the whole river and at the ponds, and thins out over a long way; the rest of the map has dead wood.
+- Reclaiming and restoring (and with them metal per player and an engineer) are for later. Nothing below
+  depends on them.
+
+### Props and decor
+
+Two things with nothing in common but looking like part of the land, and so apart by name, file and code (the
+user, 2026-12-19): **props** are the sim's, **decor** is the client's.
+
+| | Prop | Decor |
+|---|---|---|
+| What | rocks, trees, fallen trunks, crashed ships; wrecks | stones under 1.5 m in radius; grass, bushes, branches, tumbleweeds |
+| In the sim | an entity with health, solid or crushed; a rock stops shots | nothing: units walk over it, shots pass through it |
+| Named in | the map's `props.json`, what each kind is like in `content/data/props.json` | the map's `decor.json`, which the sim never reads |
+| Models in | `content/models/props/` | `content/client/decor/`, which the lockstep hash leaves out |
+| Placed by | the map, one by one; a death script (wrecks) | the map, one by one |
+| Drawn by | `client/skirmish/src/props.rs`: rows after the units' | the same, the last rows; it shrinks away where it is too small to see, and `decor=0` leaves it out |
+| How many | 13,098 on the Mesas | 116,638 on the Mesas |
+
+There is no kind between them and nothing turns from one into the other. Whatever is tall enough to look like
+an obstacle is a prop, so that what a player sees agrees with what units do. A wreck is a prop that a battle
+makes, with a cap and a lifetime.
+
+### Crushing
+
+- `MovementClass::crush` (a word of its record that was unused). Crush belongs to the class and not to the unit
+  def because routes are per class: whether a prop closes a cell depends on who asks. Two units with different
+  crush need two classes, each with a navigation hierarchy of its own.
+- A prop's row has an `Obstacle { radius, half, dx, dy, strength }`, an `ae-sdk` component that `host(nav_obstacles)` reads for nav.
+  It is a capsule, not a disc as first designed: a log is four times as long as it is wide, a slab twice, a cliff piece five times.
+  The game keeps `strength` equal to the remaining health, so a damaged rock becomes crushable.
+- The rule, everywhere: the prop gives way if `crush > strength`, and is solid otherwise (equal: solid). A failed
+  push does no damage.
+- `host(nav)` emits `Crushed { obstacle, by }` for each prop a unit overlaps and may crush, in a fixed order, and
+  does not push or slow the unit. A game system then fells the prop: its effect, its end.
+
+Starting values, to be tuned in play (`content/data/props.json`: a kind's health grows with the square of the prop's drawn radius, so
+a rock twice as wide is four times as strong):
+
+| | Crush | Logs, dead trees (15 to 54) | Live trees (70 to 361) | Boulders, slabs (116 to 3,179) | Outcrops, cliffs (2,671 and up) |
+|---|---|---|---|---|---|
+| `Scout` (`fox`, `gunner`) | 60 | crushes | around | around | around |
+| `Amphibious` (`marsh_fox`) | 150 | crushes | up to 6.1 m of crown | around, but for slabs up to 1.8 m | around |
+| `Heavy` (`big_fox`) | 400 | crushes | crushes | up to 2.6 m, slabs to 3.0 m | around |
+
+### Going around
+
+Navigation knows closed cells of 8 m, and a class needs the whole square of cells around it open: one closed
+cell shuts 24 m to the classes with a clearance of 1 and 40 m to `Heavy`. Closing a cell per tree would wall off
+every grove. So there are three layers, each with the rule above:
+
+1. **Collision.** `push_out` also pushes a body out of the discs solid to its class.
+2. **Steering.** The nearest few solid discs become constraints of the avoidance solver, before the units' own.
+   `linear_program3` is to give way on the units' constraints and keep these, as RVO2 does with obstacles. They
+   are searched for in a grid of their own and take none of the ten neighbours.
+3. **Routes.** Steering alone gets stuck in a row of trees or a pocket between rocks. A cell is closed to a class
+   where its centre is nearer to a big solid disc (4 m, half a cell, or more) than the two radii together, or where
+   it is touched by the line between two solid discs whose gap is narrower than the class's unit. A lone tree
+   closes nothing; a thicket is a wall to those who cannot crush it. Both rules use the class's nominal radius,
+   which must first cover its largest def (`big_fox` is 5 m, `Heavy` 4.16 m).
+
+The third layer is worked out where each class's passability grid (`ProfileGrid`) is made, from the obstacles that nav's `Terrain`
+holds as of its last repair; `blocked` belongs to the ground, repaints the cell and holds for everyone. The grid closes these cells
+after its clearance squares and not in `base_ok`: the two rules count the unit's width already, and
+the squares would widen every closed cell to 24 or 40 m again. Collision (`open_in_tile`) does not: a body is pushed out of the discs, not out of the cells
+between them.
+
+- A map prop's strength only falls, so cells only open after the start and no unit is buried. They open with the
+  existing repair (at most one every 2 s). Until then routes still avoid a prop that is gone, while collision
+  and steering already pass through.
+- Wrecks appear in the middle of a battle and join all three layers like any prop, with a strength of a quarter of the unit's health
+  (`fox` 40, `gunner` 55, `marsh_fox` 65, `big_fox` 130): of the classes in play only `Scout` goes around any, a `marsh_fox`'s and a `big_fox`'s.
+  The plan was to keep them out of the routes; scouts then jam among them (§ Wrecks in units' way).
+- Arrival slots do not lie in anything solid. Factory exits and start positions need no rule: no prop lies within 300 m of a base.
+- The reference simulation has no obstacles: the two layers it shares with the service (collision, avoidance) take none from it, and the service
+  equals it bit for bit where there are none. With no obstacles every result stays as it was.
+
+### Damage, shots and the ground
+
+- Props carry no `Team`, so `on_hit` skips them and a system of their own (`on_hit_props`) takes blasts and
+  direct hits on rows with `Prop` and `Health`. Giving them a neutral allyteam instead would clash with `Seen`,
+  which uses allies 2 and 3 for shots. Units do not pick props as targets.
+- A kind says whether it is **cover** (`content/data/props.json`): the rocks, and later the crashed ships. It stops shots, and the line of fire counts it
+  as the ground: a unit holds its fire, looks for a clear place, and an arc may go over it. Trees and logs stop nothing and
+  are hurt by blasts and crushing.
+- Cover does not go into `host(spatial)`'s grids, which are rebuilt every tick. It has an index of its own (`host(cover)`), changed only
+  when a prop goes or sinks.
+- **No prop holds the ground** (the user, 2026-12-20; § Hard ground). Where something should not sink the map has hard ground under it.
+
+### What a client knows
+
+The map's props are in its package, so every client draws them from the start. Only a prop's end is streamed, to
+sides that see the place: until then they keep seeing it standing. So a destroyed prop stays an entity, without its `Obstacle` and `Health` and with a
+`Felled` (`view_props` sends those in sight), and the client remembers what it was told (`props.rs`'s `Fallen`). A wreck is streamed while in sight.
+
+### Drawing
+
+Not as unit rows: those cost about 11 KB each on the GPU (derived from the buffers' sizes; 340 MB for 30,000),
+and are walked, sorted and uploaded every tick.
+
+- The props are the rows after the units' capacity (`client/skirmish/src/props.rs`, `units_common.glsl`'s `isStill`):
+  32 bytes each beside the units' columns (place, radius, sink, turn, lean, class), written once and not per
+  tick. They go through the units' own cull, levels of detail, prepass, visibility buffer, shading, reflection and
+  shadow pages. A prop keeps its row, so its shadow pages stay cached while the cascades do not move.
+- Each class has lists of its own size (`UnitsSetup::still`, `ModelClass::rows`): as long as there are props of it,
+  where a unit's are as long as the capacity.
+- The fog of war dims a prop as it dims the ground (`vision.glsl`): it is part of the land and shows when out of
+  sight; on ground never seen it lies under the look's clouds too. The looks' stripes and the radar's outline are not drawn on it.
+  The camera leaves out a prop less than a pixel wide.
+- A wreck, a unit's or a prop's, is a model of its own that stands still (§ Wrecks, prepared).
+- Decor is listed in the map and not scattered around the camera. The first version was: a window of 640 m ahead of the
+  eye, its stones computed by the shaders. From 500 m up the window's edge lay across the screen, with stones some pixels wide on
+  one side of it and none on the other, and swept over the ground as the camera zoomed (the user, 2026-12-19). A list
+  has no edge, and it lets the map say why a thing lies where it lies.
+- Grass casts no shadow (`props.rs`'s `FLAT`, `castsNone`). It is lower than the shadow lookup's offset of 2.5 texels, and the texels double at
+  one distance, so its shadows went out in two steps as the camera rose, at about 39 and 80 m: at each a patch lost a fifth of
+  what it does to the picture (the user, 2026-12-19). Its blades are painted dark toward the root instead (`plants.py`'s `root`), and the green has the
+  painted grass's hue. Now that stays within 7% from 30 to 90 m and falls to two fifths by 1,000 m without a step. The rest is cover: 6.6% of the
+  ground at 60 m, 4.8% at 170 m, 2.3% at 1,200 m (at one meadow's edge). Open: it is lost at the full level too, so not by the levels.
+- **Dry bushes popped** (the user, 2026-12-20) for three reasons, the largest not their levels: with the full level alone they jumped at the same places.
+  - The finest shadow level handed over to the next within a tenth of an octave before the cascades double, and by the narrow blend band in a few
+    percent of zoom. What is a few texels tall loses much of its shade with each doubling. `shadows.fade` (1: the whole octave) spreads it, linearly,
+    and `ShadowLod::floor` undoes the band there. This is for every caster. More receivers look up two levels: the cost is not measured.
+  - The masked textures' mips kept their cover counted at the texels, not as a sampler sees it between them: a bush lost 20 to 32% of its twigs
+    at its first mips, a tumbleweed 12%, leaves and grass 2 to 4% (`ae_gltf::levels`' `passing`). All nine plants are converted again.
+  - The bush's first simpler level came at about 250 m; its errors are twice as large now.
+
+  What the decor does to the picture over a field of 32 bushes (mean difference of 255 against none, 1600x900): before 0.59, 0.47, 0.37, 0.34, 0.23 and 0.18 at
+  78, 81, 161, 300, 360 and 500 m, with the steps in between; now 0.54, 0.53, 0.46, 0.41, 0.43 and 0.35.
+- Each piece of decor fades by its own size on the screen (`units_common.glsl`'s `decorShown`): whole while it is more than about
+  1.6 pixels in radius, gone under about 0.6, both limits moved by up to 1.4 times either way from one to the next, so a field
+  thins out over a long way. Over ten steps of zoom from 400 to 943 m every strip of the screen had its share of decor.
+
+### Art
+
+All CC0; no texture goes in uncompressed. From Poly Haven:
+
+| Use | Scans |
+|---|---|
+| Boulders and stones | `namaqualand_boulder_02` to `_06`, `namaqualand_boulders_01`, `namaqualand_rocks_01`, `namaqualand_stones_01` |
+| Cliff feet and rims | `namaqualand_cliff_02` (`namaqualand_cliff_01` was tried: of its face only round lumps show once its rim is in the wall) |
+| Fallen trunks | `dead_tree_trunk_02` |
+| Dead trees, branches, bushes, tumbleweeds | the twigs and the bark of `searsia_burchellii` |
+| Trees on the banks | the leaves of `jacaranda_tree`, the bark of `searsia_burchellii` |
+| Grass, green and dry | `grass_medium_01` |
+
+Crashed ships and rovers come from Quaternius' Ultimate Space Kit, by the author of the mechs.
+
+- The scans are far too fine: `namaqualand_boulder_03` is 64,826 triangles. `ae-tool model convert --scan N`
+  (`ae_gltf::scan`, below) makes every level from them.
+- The six rocks (`boulder_a` to `_c`, `outcrop`, `slab`, `cliff`; 2,000 to 8,000 triangles at the full level)
+  are 54,450 triangles with every level (the units' are 94,600; the visibility buffer names 2,097,152), the decor's two stones 1,720. Colour and normal at 1K in BC7 are 2.8 MB a rock, at 512 0.7 MB a stone, 21 MB in all (derived);
+  the roughness is one value, and the scan's occlusion is in the colour.
+- They are drawn up to twelve times the size of the scans (the small `boulder_c`), and coloured to the `mars` tileset (`tools/props/props.json`).
+  `tools/props/build.sh WORK_DIR` fetches and rebuilds them in about 8 minutes.
+- The plants are grown by `tools/props/plants.py`, with leaves, twigs and bark cut from the scans: the scans' own trees have
+  300,000 to 8 million triangles. Wood is tubes about a skeleton grown into the crown's volume, leaves are cards. Each makes
+  its own levels of detail: the first so many of its cards, each as much larger as keeps what the crown covers from above and from the
+  side. `ae-tool model convert --levels` (`ae_gltf::levels`) takes them as they are, and gives the cut-out texture mips that keep
+  its cover. A leaf's normals are the crown's from both sides and let light through (`Material::transmission`).
+- All kinds with every level are 74,504 triangles.
+
+### The Mesas
+
+`tools/maps/scatter.py` gives everything a cause in the land (the user, 2026-12-19: not random); noise only varies how much
+there is. `mesas.py` mirrors it for the other side.
+
+- **Rock falls from walls.** Cliff pieces stand out of the walls near their feet. The piece is a scan of a face, a shell with no back:
+  `Land.fit` tries 300 places, turns and sizes for each, keeps its whole rim 0.3 m in the ground (`tools/maps/shells.json`)
+  and takes the one that shows the most, or none (754 stand; 0 with a rim over the ground). The first placement did not look at the rim: all
+  2,118 showed a hollow edge, by 5 to 7 m on the median. Where none fits, a closed rock (`outcrop`) lies now and then. Boulders, then stones, lie out from them, the more the
+  higher the wall, the farther the fewer; slabs along the rims. Elsewhere rock shows only where a rise is worn down to it: 44 outcrops,
+  each with its rubble on ground painted as broken rock.
+- **Dead wood stands where water once ran.** Each cell sends its rain the cheapest way to the river, a pond or the map's edge
+  (`drainage`); where that of 600 cells comes together there is a wash, painted as stony ground. Groves of dead trees stand
+  along the washes, fallen trunks and branches at their feet, dry bushes and grass down the bed. None within 800 m of a base.
+- **Tumbleweeds** lie where something stopped the wind that brought them: walls that face it, dead groves, outcrops.
+- **Green** grows along all the water (`green`), the widest at the ponds and at four stretches of each bank (`GREEN`). It falls off with the
+  distance from the shore over 130 to 290 m, more or less in places: meadow, thin meadow, tufts (`docs/tilesets.md`), each giving way to the next by
+  patches, the trees and the green grass thinning out on the way and dry grass taking over.
+  It took a tileset of 12 layers and maps of 12 materials (8 before); the ground's shader blends three groups of four shares where
+  materials meet, and its cost is not measured.
+- Nothing lies on the crossings or within 300 m of a base.
+- Not built: crashed ships as landmarks.
+
+It refuses a map whose bases `Heavy` cannot walk between. That every class finds its way with the props in is a test on nav itself
+(`ae_services --test props`).
+
+### Steps
+
+1. **Rocks on the map:** the converter's option, six to eight rock models, `props.json`, the static list and its drawing,
+   `mesas.py`'s feet, rims and flats. Units still walk through them.
+2. **Solid and crushable:** `Obstacle`, `crush`, the three layers, `Crushed`; props as sim rows, the streaming of their end.
+3. **Damage:** `on_hit_props`, cover and the line of fire. (Rocks held their ground at first: § Hard ground.)
+4. **Trees and grass** on the banks, dead wood, tumbleweeds. Built on 2026-12-19, before steps 2 and 3.
+5. **Wrecks and crashed ships.**
+
+Each step ends with captures of the same views. Frame and tick times are measured last, with the user's consent.
+
+### A scan's levels of detail (2026-12-19)
+
+The first rocks went through the units' ladder (`ae_gltf::lod`) and visibly changed as the camera zoomed. Their shape
+was right; their shading was not. A level kept some of the scan's vertices with their normals, and a normal
+from inside a crack, spread over a triangle a hundred times the size, drew a dark smudge, another one at every level.
+The ladder measures only how far the shape lies off, so it took these levels for good. The full level
+had the same fault: 3,000 of 65,000 triangles.
+
+`ae_gltf::scan` replaces it for scans (`--scan N`; the units' models convert as before):
+
+- The scan's normals, its normal map's in them, are baked into one map in the model's space
+  (`Material::object_normals`). The shading is the texture's alone, the same on every level.
+- Every level comes from the whole scan: with the UVs in the simplifier's cost and never across a texture
+  island's edge, or by the positions alone, its triangles then fitted into the islands; the one with the smaller error.
+- The error is the larger of the shape's and the texture's: how far 99.5% of a level's surface shows a texel that
+  belongs elsewhere.
+- The light model gives no diffuse light edge on, and drew black specks along a scan's outline and around its
+  cracks, where the normals turn away from the eye. The eye was taken at most 73° off a scan's
+  normal for that; since the light model keeps the diffuse light of a surface seen edge on (OpenPBR's albedo scaling) it is not needed, and gone.
+- A prop's error on the screen is held to half a unit's (1 pixel at the default): it stands still, so a change shows.
+
+Pixels that change by more than 16 of 255 between every rock at its full level and at the one the camera picks
+(1280x720, one place seen from three distances):
+
+| Distance | Before | The new levels | and at half the error, without the specks |
+|---|---|---|---|
+| 60 m | 7,306 | 932 | 17 |
+| 120 m | 9,037 | 2,292 | 273 |
+| 240 m | 13,007 | 3,246 | 1,553 |
+
+On the map as it is now, with more rocks and without the decor: 0, 493 and 1,896.
+
+### Step 1, built (2026-12-19)
+
+The first version had 8,740 rocks, placed by noise; what is on the map now is in The Mesas, above. The sim reads neither
+file: units walk through everything. Captures at 1280x720 to 2560x1440 show no validation message.
+
+- `props_are_drawn_as_units_that_stand_still` (GPU): two props are drawn, and cast their shadows, as two units
+  with the same model, place and turn.
+- The engine's settings for the module had room for 4,028 bytes (8,124 since the wrecks); seven more classes went past it, so classes
+  that are not there and classes without lights are left out of them.
+- `MAX_CLASSES` went from 32 to 64 (128 since § Wrecks by degrees).
+- `a_scans_normals_turn_with_its_prop` and `decor_is_drawn_while_it_can_be_seen` (GPU) cover the normals and the decor,
+  `a_leafs_normal_holds_from_both_sides` the leaves.
+- TODO: a scene without units (`--units 0`, and the benchmarks' terrain scenes) draws no rocks, as the units' renderer
+  draws them.
+- The decor's bushes reach 3 m in radius and its stones 1.5 m, and units walk through them: as they should (the user, 2026-12-22: "small props are fine to walk over").
+- The plants' levels against the full one, at 1280x720 (4x4 blocks of pixels whose mean changes by more than 16 of 255, of 57,600): the
+  pond's shore 3, 35, 120 and 338 at 60, 120, 240 and 480 m; a dead grove 7 to 62; the mesas' feet 21 to 137.
+- The frame's cost, with 112,852 rows culled each frame: § What the props branch costs. The committed GPU baseline is of the Mesas without rocks.
+
+### Step 2, built (2026-12-20)
+
+Props are entities of the sim: `place_props` (`games/skirmish/src/props.rs`) spawns one with a `Prop` (its place in the map's `props.json`),
+`Position`, `Obstacle` and `Health` for each `MapProp` event of the engine's `map_props`. Without a `Team`, `Body` or `Ground`, no system for
+units finds them. Nav knows them only from those rows.
+
+- `ae_nav::obstacles` is the index (a grid over the capsules, made anew when one comes; a felled one only loses its strength) and the rule for
+  closed cells. Where an obstacle's end may open cells, the repair that lands terrain edits takes it in.
+- Steering: the nearest five obstacles, looked for 0.7 s ahead.
+- The classes' nominal radius now covers their largest def (`Scout` 3 m, `Heavy` 5 m).
+- A tree topples the way the unit went and goes into the ground, a rock breaks down into it, in red dust. No sound yet.
+- On the Mesas 10,038 props are solid to `Scout`, 4,124 to `Heavy`, 8,400 to `Amphibious`, all to `Hover`. They close 0.1 to 0.3% of the cells open to a class;
+  each one's bases stay connected.
+- The golden bot match (a map without props) kept its winner, its tick (28,364) and the hash of every part but the events', which name the reading systems
+  by their place in the schedule.
+- Tests: `ae_nav --test obstacles` (one gives way or is gone around, a row of trees, 150 units through 420 obstacles at 1, 2 and 5 threads, slots),
+  `ae_nav --lib obstacles` (the grid against a search of all, local repairs against full builds), `ae_services --test props` (on the Mesas: the obstacles are where the models are,
+  the bases connected, 60 units through the groves at 1 and 4 workers, what each side is told).
+- Not measured: what it costs a tick and the start (the routes are built once more with the props in).
+- Open: the same small rock may stop a unit and not its larger neighbour, and nothing on the screen says so. No unit has a `Ship` or `Hover` class; their crush is 0.
+
+### Step 3, built (2026-12-20)
+
+- **Cover** (`ae_sdk::spatial::Cover`, `ae_services::cover`): a solid at a `Position` and a height of its own. A ray or a shot with `neutral` in its
+  weapon's `collide` (the default) ends on it: `HIT_COVER`, with the entity. One that a ray starts inside is passed, so a gun pushed into a rock shoots out of it.
+  A place to shoot from is never in one (`find_spots`).
+- Each rock's is one ellipsoid, fitted to its model's outline from 12 sides: it and the outline share 84 to 92% for boulders, slabs and outcrops, 76% for the
+  cliff pieces, which stand against a wall. Boxes were no better for any but the cliffs, by 0.3 points. On the Mesas 75 to 90% of the level lines that meet a rock or its
+  cover above the ground meet both (`ae_services --test props`).
+- `MapProp` carries the height and the lean a prop is drawn with (`foot`, `nx`, `nz`), worked out as the client does. Props have no `Ground` row:
+  `settle` moves them with the ground (§ Hard ground).
+- **Damage** (`on_hit_props`): a shot that ends on a rock in full, a blast by its falloff to the prop's capsule as high as the prop. No armour. At 0 the
+  prop is felled away from what hit it hardest, as by a unit.
+- Seen on the Mesas with bases put beside a field of rocks, 120 a side: a boulder of 4.9 m went from 1,446 to 598 in 23 s, and a fifth or less of
+  the slots with a target were blocked at a time, by hills too. The bots' own battles there are on the flats, where cover changes neither the losses nor the blocked
+  lines (300 a side, 9,000 ticks).
+- The golden bot match and the archives' run (no props) keep every part but the events', against the build before step 2 too. Re-pinned: `f56d96e1…`, `a7a89722…`.
+- Tests: duels with rocks in the line, beside it and under shells (`ae_services --test skirmish -- rock`: seeking a place, rays, shells and a beam,
+  1 and 4 workers), a battle of 60 a side among groves and rocks at 1 and 4 workers (`--test props`).
+- The ellipsoids were fitted once, by a script that is not kept. The test on the Mesas says when a model no longer fits.
+- Not measured: nav's obstacles made anew in each tick a prop's strength changes (a beam on a rock does that every tick; all 13,098 are walked), the rays' second
+  index, `on_hit_props` over all props in each tick with an explosion.
+- Not built: an order to shoot at a prop. Clients draw props from the map and know no entity to name, and the units have no attack on a place.
+- Open: a worn rock looks like a whole one.
+
+### Wrecks, prepared (2026-12-20)
+
+The change from the living to the dead, built before there were models; § Wrecks by degrees has what came with them. A def without a `Remains` leaves no wreck,
+and a prop without a wreck's model goes into the ground.
+
+- **A unit** leaves a wreck if its def has a `Remains`. When its `Death` clip has ended (`death`, `leaves_wreck` in
+  `games/skirmish/src/lib.rs`) a `Wreck` entity takes its place in the same tick, turned and leaning as the unit, and the unit does not lie there for
+  its 3 s. `blast` names a weapon whose explosion covers the change, as `Death.weapon` does the kill: without one a clean unit turned into a black hulk in
+  plain sight, as the kill's own smoke is gone by then. The sim goes by the def alone and never by whether there is a model.
+- A wreck is sent while its place is in sight (`view_wrecks`), and goes into the ground in its last 2 s. The client draws the newest 2,048 in sight, in rows kept for them between the props' and the decor's
+  (`props.rs`'s `Wrecks`).
+- **A prop** that was felled gets its kind's wreck in its own row (`Props::felled`): a rock at once, under its dust; a tree once it has fallen over, turned the way it fell. It stays for
+  good, and is in nobody's way: the sim knows nothing of it.
+- Tests: `a_dead_unit_gives_way_to_its_wreck` (`ae_services --test skirmish`: the tick, the place, the end, 1 and 4 workers), `a_felled_prop_leaves_its_wreck` and
+  `a_wreck_has_a_row_while_it_is_seen` (the module's host tests).
+- Tried with stand-ins for all 8 unit models and 11 kinds from that branch's tool: both limits below were passed, and raised. The golden match and the
+  archives' run keep their digests.
+
+What the models have to be, and where the numbers are now: § Wrecks by degrees.
+
+### Wrecks in units' way (2026-12-20)
+
+A unit's wreck is an `Obstacle` unless its kind's `way` is false, as strong as its health (§ Wrecks by degrees has the numbers; a share of the unit's health at first).
+
+- The dying unit is the obstacle from the kill on (`in_the_way`, in `death`), and its wreck takes it over. (The bodies lie 1 to 2 radii off, as it turned out: § Wrecks by degrees.) `host(nav_obstacles)` therefore no longer leaves out `Dying` rows.
+- A class with more crush than that walks over it: the wreck goes into the ground within 0.4 s, under smoke (`wrecks::trodden`). One walked over while it
+  still dies leaves no wreck (`leaves_wreck`).
+- **The routes know wrecks.** Tried both ways in `ae_nav` with 60 scouts (2.5 m) and wrecks of 5 m in a square of 200 m; those still inside 60 s after the order to leave:
+
+| | routes blind to them | routes know them |
+|---|---|---|
+| Crossing a field of 20 / 40 / 60 / 80 / 100 | 1 / 1 / 8 / 14 / 20 of 60 | none |
+| A closed row of 12 / 24, 120 and 240 m long | 44 / 60 of 60 | none |
+| Wrecks coming up among them, 20 / 40 / 60 / 80 / 100 / 120 (4 runs) | 3 / 0 / 5 / 7 / 11 / 30 of 240 | 0 / 0 / 0 / 1 / 5 / 6 of 240 |
+
+- Those left with the routes knowing them stand in pockets between wrecks, until the wrecks go.
+- The golden match with stand-in wrecks for all 8 models plays out (851 killed, winner 1 at tick 30,824), the same on one worker and on several.
+- Tests: `units_go_round_a_wreck_or_over_it` and `no_wreck_of_a_unit_walked_over_as_it_died` (`ae_services --test skirmish`),
+  `a_crowd_gets_out_from_among_new_wrecks` (`ae_nav --test obstacles`).
+- **The cost: about 0.7 ms a tick in a battle**, nearly all of it the obstacles' index made anew. Measured on 2026-12-20: bots, 5,000 a side on the Mesas, 10,500 ticks,
+  8 workers, `--par-stats` on, the `powersave` governor, stand-in wrecks of 60 s, three runs of each in turn (the same digest each time). The fight is ticks 5,000 to 10,500:
+
+  | | no wrecks | wrecks not in the way | wrecks in the way |
+  |---|---|---|---|
+  | `host(nav_obstacles)`, mean | 0.075 ms | 0.074 to 0.082 ms | 0.66 to 0.70 ms |
+  | Whole tick, mean | 6.9 to 7.0 ms | 6.9 to 7.4 ms | 7.6 to 8.1 ms |
+  | Whole tick, p99 | 15.3 to 15.9 ms | 15.5 to 16.7 ms | 16.1 to 17.5 ms |
+  | Repairs of the routes, whole run | 134, 1.3 s | 134, 1.3 to 1.4 s | 134, 1.4 to 1.5 s |
+  | Most wrecks at once | 0 | 2,208 | 241 |
+
+  - The three are different battles, so the whole ticks only show the order of it; the first row is the measurement.
+  - An index over about 13,000 obstacles takes 1.05 ms (2.0 at most) on one thread, at most once a tick; 61% of the fight's ticks made one. `set_obstacles` adds about 0.05 ms each time.
+  - Repairs are no more than before: craters ask for one every 2 s as it is. Avoidance and physics show no clear difference, with at most 241 wrecks.
+- Far fewer wrecks lie about when they are in the way. Probably they are walked over: the planned strengths of the fox's (40) and the gunner's (55) are below the scouts' crush (60).
+- The props' index is not made anew for each wreck any more: § What the props branch costs.
+- **Stronger since 2026-12-22** (the user: "do"): the fox's and alien's wrecks 40 → 60, the stan's and demon's 55 → 62, so scouts (crush 60) go round them; george
+  and frog stay 65, mike and orc 130. Heavy and amphibious units still walk over them all, and a wreck hit by blasts weakens below 60 again. The golden match: the
+  same winner at tick 28,878 (31,484 before). Measured as above (bots, 5,000 a side, 10,500 ticks, 8 workers, `--par-stats`, the PC), three rounds of each in turn;
+  per-tick means over the whole run, the fight (ticks 5,000 on) for the whole tick:
+
+  | | 40 / 55 | 60 / 62 |
+  |---|---|---|
+  | `host(nav)` | 3.53 to 3.55 ms | 3.63 to 3.64 (4.08 in the third run, slower throughout) |
+  | of it steering / avoidance / physics | 0.91 / 1.02 / 0.57 | 1.01 / 1.06 / 0.60 |
+  | `host(nav_obstacles)` | 0.15 | 0.13 |
+  | Whole tick in the fight, mean / p99 | 7.57 to 7.59 / 16.3 to 16.6 | 7.57 to 7.65 / 19.7 to 20.5 |
+  | Units left / wrecks at the end | 18,769 / 185 | 21,354 / 286 |
+
+  - They are two battles (the same digest in each of its runs): with more wrecks standing, fewer units died. The steering costs about 0.1 ms more a tick; the
+    higher p99 comes with 2,600 more units alive.
+
+### Wrecks by degrees (2026-12-20)
+
+The models are made (`tools/wrecks/make.sh`, `docs/wrecks.md` § The game's wrecks) and in the game. Big things are destroyed in two steps (the user, 2026-12-20: "for big
+enough objects we want wrecks of wrecks").
+
+- **Units and buildings.** A def's `Remains { wreck, blast }` names the first wreck; `data/wrecks.json` says what each is like: `health`, `lasts_ms` (0: it stays), `at`,
+  `radius`, `half` and `height` in body radii, `way` (in units' way), `cover` (stops shots), `next`, `effect`. A name that is missing stops the match in the first place it is asked for.
+  - A wreck has `Health`: explosions take from it as from a prop's (`on_hit_wrecks`), and its strength in units' way goes with it. At 0, or run over (`trodden`), it is its `next` in the same
+    place, else it goes into the ground in 0.4 s.
+  - The big ones have a `next`: mike and orc, a heap that units walk over, for 60 s; the two factories, a ruin that still stands and stops shots low down, then a heap that stays.
+  - Healths as planned: 40 (leela, alien), 55 (stan, demon), 65 (george, frog), 130 (mike, orc). New: 800 and 1,000 for the factories' ruins.
+  - **A body does not lie where the unit stood**: the `Death` clips throw it 1.1 to 2.1 radii off, the mechs ahead and the monsters behind. The wreck's `Position` is where it lies (`at`); the
+    dying unit is in the way where it stood until then.
+  - Buildings have no script: `demolish` takes those at 0 health off the map and leaves their ruin. It is in nobody's way (a living factory is since 2026-12-22:
+    § Factories let their units out).
+- **Rocks.** A kind may have `"broken": {"above": 3.5, "health": 0.4, "height": 0.9}`: one drawn at least that wide is in chunks first, which stand in the way and stop shots with that share of its
+  health and height (`Felled::degree` 1), then rubble (2). The boulders from 3.5 m, the outcrops from 4 m, every cliff piece. Smaller ones, slabs, trees and logs are gone at once, as
+  before, but now leave rubble or the trunk.
+- **The client** draws degree 1 as `models/props/wrecks/<kind>_broken`, 2 as `<kind>`. `MAX_CLASSES` went from 64 to 128: 30 models more. A class above 63 always casts a shadow (the
+  mask of those that do not, the grass, is 64 bits).
+- Wreck files name their source's textures, and the renderer keeps one image for equal ones (`image_by` in `ae_render::models`), over all models.
+- The golden match is another battle now: the same winner, at tick 31,071 (28,364 before), 1 worker and 4. Re-pinned: `04c852de…`, `419841c3…`.
+- Tests: `big_things_are_destroyed_by_degrees` (`ae_services --test skirmish`: unit, wreck, heap; boulder, chunks, rubble; 1 and 4 workers), a factory's ruin at the end of the golden match,
+  `a_felled_prop_leaves_its_wreck` (the module's), `degrees_run_from_whole_to_heaps`, `a_wreck_is_wrecked_again` (`ae_wreck`), `borrowed_textures_are_fetched` (`ae_model`).
+- Seen in the client: all 30 beside their living models, and a battle with its dead, no validation message.
+- Not measured: what it costs. Wrecks with health change the obstacles' index more often than those of § Wrecks in units' way, and `on_hit_wrecks` walks all wrecks in each tick with an explosion.
+- Open: units pushed into a wreck that comes 1 to 2 radii from where the dying one stood; a kill far past the last hit point could leave the heap at once; a wreck's fire, sounds; a player who looks
+  away forgets a wreck until they look again.
+
+### Wrecks lie on their ground (2026-12-20)
+
+Mechs' wrecks had legs in the air (the user's screenshot, 2026-12-20). Two causes: the tool left parts hanging where the `Death` pose had them once
+what held them up was broken off, and a wreck lay rigid at the ground height of its middle, so on a slope or over a crater its outer pieces floated
+or sank. The user chose to lay each piece on the ground in the client over making pieces entities of the sim.
+
+- **The tool** (`ae_wreck`): the machines' workflows `fall`, and two shells hold together where they pass through each other or one lies in the
+  other's box, not only where they touch (`fall.rs`). With `bones = "pieces"` a piece's bone rests at its foot; `--centre` works with bones.
+  `tools/wrecks/make.sh` gives the wrecks of units and buildings a bone per piece (3 to 34 bones). In george's wreck the shells held by nothing
+  went from 73 of 82 (90% of the surface) to 8 of 85 (4%), by a check that counts touch only.
+- **The client** (`client/skirmish`): `units_wrecks_fit.comp`, in the pose pass, a lane a joint of each of the 2,048 rows kept for wrecks: each piece
+  is moved by the ground at its foot against the ground under the row's middle, at most 0.35 of the model's radius, and turned about its foot to
+  the slope there, into the row's palette range (`poseOffset`; 34 joints a row, 3.3 MB). Every frame, from the ground as it is: a crater dug later
+  lowers the pieces over it. The row no longer leans whole. The cull's and the shadows' spheres grow by the same 0.35. `--set wrecks.fit=0`
+  turns it off.
+- The engine says no still class's joints (`models.class.N` is the units' only), so the range is fixed and the shader takes a class's from the
+  class table (2 to 34 joints: fitted).
+- The sim is unchanged: no digest moved. A wreck's obstacle and the band explosions test (`on_hit_wrecks`: from the ground at its middle up
+  to `height`) are as before, so on a slope a drawn piece may lie up to 0.35 radii above or below the band.
+- Checked: `ae_wreck`'s 39 tests, the module's props tests, captures of `--battle` (300 a side, tick 3,000 and, with `--crater-scale 8`,
+  3,900) before and after and with the fit off and on, no validation message. Not run: the GPU tests, a 10,000-a-side battle, the cost
+  (not measured).
+- Open: the band explosions test could follow the ground under the wreck; pieces past `max_pieces` and the rubble ride the body's bone; a
+  wreck of one bone no longer leans with the ground while the fit is on (the `Break` clip is played since: § Wrecks cook off).
+
+### Wrecks cook off (2026-12-21)
+
+The `Break` clip was made and never played (`make.sh` gave no `break_seconds`). Played as the wreck came, it was lost in the death's blast;
+played after a delay with nothing to cause it, the user found it looked as if the wreck fell apart on its own. Of three variants tried side
+by side (after a delay, burning; at the first shot or blast that lands on it; as it comes), the user kept the first and asked that the
+burning and the smoke be plain to see.
+
+- **A machine's first wreck cooks off** (`client/skirmish`, `props.rs` `Wrecks`): 0.6 s after it came it starts burning (`wreck_fire`:
+  flames and a column of `black_smoke`, more flames and sparks at the end), 2.5 to 4 s after it came (its own share, from its entity and tick)
+  it blows up (`wreck_burst`, heard) and its pieces are thrown and land where the wreck lies (the `Break` clip, 1.8 s). The burning is
+  started so far into its 3.4 s that it ends as the wreck blows up. Client-side only: the sim's wreck is the same throughout.
+- **The fit shader** (`units_wrecks_fit.comp`) holds the body's pose (the clip at 0) until the row's tick to break at
+  (`units.wrecks.breaks`, a word a row), then plays the clip; over its last 40% each piece goes from the whole's lean to its own ground,
+  and after it the wreck lies as the fit lays it (as before). The clip helpers moved to `units_clips.glsl`, shared with `units_pose.comp`.
+  The wrecks' clips are packed into the clip table under `model::still(name)` (`ae_render_abi`: the wreck `mike` and the unit `mike` share a
+  name); `ae-client` lists `models/wrecks/*.aemodel` with clips for it.
+- **Corpses rot** (since § Wrecks have scripts, `"script": "still"`): `data/wrecks.json`'s `"remains": "rots"` (alien, demon, frog, orc, orc_heap) is read by the client; the sim reads and
+  ignores it. A corpse has no `Break` clip (`make.sh`) and does not burn. A heap does not burn either, nor does a wreck that comes already
+  sinking (crushed: below).
+- **The fire's light** made the smoke bright: each `fire` particle is a 3.17 million cd light reaching 40 m, and smoke over a fire was lit
+  by about 10^6 lux, ten times the sun, so a near-black smoke drew as bright as the ground, and orange. `wreck_flame` is `fire` with a tenth of
+  the light reaching 15 m; explosions keep theirs.
+- **Wrecks no longer vanish** (the user's report): of 565 deaths in `--battle --units 300` to tick 3,900, 256 left no wreck (a unit walked
+  over the body while it died: it lay 3 s and was gone), and of the 309 wrecks 95 were destroyed within 1 s and sank in 0.4 s. Now a body
+  walked over leaves its wreck crushed (`wrecks::leave`): its `next` one, or sinking from the start; a wreck sinks in 1.8 s when destroyed
+  (`SINKS_MS`, was 0.4) and in 6 s at its end (`WRECK_SINKS_MS`, was 2); leela's, stan's and george's show `wreck_burst` when destroyed.
+  Being run over shows only the smoke puff that hides the swap (no blast, no effect), as the user asked.
+- **The death blast** (`unit_death`) was `explosion` at the unit's radius (4 to 5): twice a death, about 96 fire particles, 160 sparks and 80
+  smoke puffs each. It is `unit_blast` now: the same layers at 0.4 of the size and fixed counts, the scar half as wide, the same sound.
+- The sim's behaviour changed on purpose: the golden bot match (winner 1 at tick 33,199, was 31,071) is re-pinned, and
+  `a_unit_walked_over_as_it_died_leaves_its_wreck_crushed` replaces the test that a body walked over leaves none. At a destroyed wreck's
+  sink of 1.5 s the bot match did not end by its cap of 45,000 ticks: both sides kept building, and the attackers came strung out and
+  died at a belt of wrecks before the defenders' base, both factories whole. At 1.2 s it ended at tick 31,011 and at 1.8 s at 33,199,
+  so it is a stalemate on one trajectory, not a deadlock; the bot match can stall so on any change (TODO).
+- Checked: the workspace's tests (before the sink was 1.8 s and the two `ae_services` test files were fixed; both files rerun after),
+  clippy and the guests', `check-math`, the module's 133 host tests, `ae_gltf`'s content tests, the GPU tests (`gpu`, `skirmish`, the
+  `.dot` goldens unchanged), captures of `--battle` (300 a side) about tick 3,800 to 3,990 with no validation message. Not measured: the
+  cost.
+- Open: a corpse shot apart has only the smoke puff; a stain under a rotting corpse; the wide view's haze is the battle's smoke; a wreck
+  that comes into sight after it blew up lies broken without its blast; the burst's light and the `wreck_fire` sizes were judged in
+  captures only.
+
+### Deaths know what killed the unit (2026-12-21)
+
+The user wants the scripts of units and props to say how they react to damage, what is left of them and what becomes of it, and which effects play
+while they live. This is the first of four steps; the second is § Wrecks have scripts.
+
+- **The blow.** `on_hit` adds a `Blow` with `Dying`: the weapon and the owner of the tick's hardest hit (after armour), how it did it (shot, blast or
+  beam), which way it pushed, the tick's damage and how much of it was overkill. `severity` is the overkill as a share of the full health.
+- **Death scripts by def** (`games/skirmish/src/deaths.rs`): `Death.script` names one, `machine` or `beast`. A blast with a severity of 0.2 or more
+  (`APART`) blows a machine apart where it stands: no `Death` clip, and its wreck flies apart as it comes (`Wreck::breaks`, the tick, which the
+  client plays the `Break` clip from). It leaves a beast's heap, where it has one (the orc). Every other death falls as before.
+- The content's largest hit is 60, so one shell can blow apart a Scout (160 health) but not a Heavy (520): that takes several in one tick.
+- Checked: `a_blast_much_too_hard_blows_a_unit_apart` (the same on 1 and 4 workers) and the guests' clippy. Not run: every other test. The golden bot
+  match and the archive's digest have to be pinned again.
+
+The other steps: § Buildings, props and damage have scripts, § Scripts hold effects.
+
+### Wrecks have scripts (2026-12-21)
+
+What becomes of a wreck is a script of the sim's (`games/skirmish/src/wreck_scripts.rs`). Before, `wrecks.json` and two systems said when it broke
+and went, and the client made up its fire and blast on its own.
+
+- **`machine`** (the mechs' and the buildings' first wrecks) burns, blows up and flies apart, with the times the client had, then lies its time.
+  **`still`** (corpses and heaps) only lies. `wrecks.json` names the script (`script`, was `"remains": "rots"`) and keeps the numbers and names the
+  scripts go by: `lasts_ms`, `next`, `effect`.
+- **Shot apart or run over**, a wreck is only told so (a callin); its script shows the smoke and the effect and turns it into its `next`, or sinks it.
+  A machine's wreck shot apart before it blew up flies apart then.
+- **`lasts_ms` 0 stays for good.** Past 2,048 such wrecks (`WRECKS_STAY`) the oldest go into the ground. No test covers the limit.
+- The fire is an effect the script holds (3.4 s of it in `effects.json`; § Scripts hold effects), started so far into itself that it ends with the
+  blast, so one who comes to see it late sees it part way. `Wreck::breaks` and `ends` are set as they happen (`u64::MAX` until then). The setting `wrecks.break_at` is gone.
+- A wreck takes a script slot, so there are 65,536 (were 32,768). One more than that stops the sim.
+- The blast hurts nobody.
+- Checked: the four tests of wrecks and deaths in `ae_services`' `skirmish.rs`, the guests' clippy, captures of a fight of 120 a side with no validation
+  message. Not measured: the cost.
+
+### Buildings, props and damage have scripts (2026-12-21)
+
+- **Buildings** have a script and die as units do (`demolish` is gone): four blasts go off over one, 1 to 1.5 s in all, then its death weapon, in
+  which its wreck takes its place. A blast with an overkill of 0.2 of its full health does it at once. While it dies it builds nothing and no
+  longer counts for its side, so a match ends as its last building begins to die. It digs no crater, as before.
+- **Props**: a prop is felled by a `Blow` too (`BLOW_CRUSHED`: run over). Only one that something happens to gets a script: wood (`burns` in
+  `props.json`: the trees and the log) that a blast or a beam felled, and half of what a shot did, burns for 1 to 3 fires along where it fell.
+- **Damaged machines** (the user's wish; `games/skirmish/src/damage.rs`, a second part of the unit's script): from 70% of the health down sparks fly
+  off it, from 50% it also smokes, from 30% it burns (where and how: § Scripts hold effects). One hit in three starts it, or it starts by itself after 1.5 to 5 s, with a chance of nothing.
+  Smoke and fire last 4 to 9 s and go out, or stop as it dies. An unhurt machine's part only waits. Beasts bleed: § Beasts bleed.
+- A capture at a tick (`--ticks`) misses effects sent before it: `--capture-seconds` plays on and shows them.
+- Checked: `the_hurt_and_the_dying_show_it` (the same on 1 and 4 workers), five tests of deaths, wrecks and props, the guests' clippy, captures with
+  no validation message. No test covers wood burning. Not measured: the cost.
+- Open: a wreck's script does not get the blow that broke it.
+
+### Scripts hold effects (2026-12-21)
+
+A script starts an effect and stops it: `let fire = effect::hold(u, effect, at, ms)` is on for as long as the script keeps `fire`
+(`games/skirmish/src/effect.rs`). What drops that part of the script (a race lost, the unit's death) puts it out, so no script has to remember to.
+
+- **An effect of this kind** is `"held": true` in `effects.json`. Its emitters may have no `duration`: they run until it is let go of. One with a `life`
+  builds up to something (a wreck's fire to its blast) and may start part way. Only scripts start them, and only so.
+- **In the sim** it is an `Fx` entity with no `Expires`. A script cannot know the entity it spawns, so the owner's `FxSlots` say what is on: four slots
+  (`FX_SLOTS`; a fifth effect at once stops the sim), each a count that is odd while it holds one. The system `held` ends an effect whose slot has moved on or
+  whose owner is gone, and moves the others with their owners, so sight is judged where the owner is now.
+- **On the client** a record with `FX_HELD` runs until it leaves the channel: `view_fx` drops it as the effect ends or goes out of sight. No more
+  particles are made then, and those that are out live on. It comes back part way when it is seen again. It is not on radar, so it could not be heard there.
+- **Who holds one**: a burning wreck (shot apart, its fire stops now), burning wood, a smoking or burning machine. The first damage effects were single
+  puffs that the user could hardly see, the next ones a haze about the whole machine.
+- **Fires on a machine** burn just outside its armour (`damage.rs`, `on`), at one of five spots: its back, a shoulder, the belly, the back of its head,
+  the chest. At 30, 20 and 10% of its health one more of them burns.
+- **Flames** (a `fire` layer in `effects.json`, only in a held effect) are thin glowing gas the fragment shader marches
+  (`client/skirmish/shaders/fires.frag`), see-through, with its noise standing in the world. Puffs of particles, tried first at several sizes, looked like
+  candles and left tails; a dense volume, tried next, looked like a picture stuck to the unit, as nothing of it lagged.
+- **The gas lags the joint**: `fires_place.comp` keeps each fire's middle and tip from frame to frame (`fires.kept`, by the fire's slot). The middle follows the foot
+  and the tip the middle, 0.09 s behind each, so the flame bends as the machine moves.
+- **The wound**: the armour within `wound` metres of a fire is burnt black, with cracks that glow (`glow`). The shader finds the armour from the depth, and the
+  pattern turns with the joint. It can spill onto another surface within about 1 m.
+- **The light** of a fire reaches wide and soft (`FIRE_LIGHT_RADIUS`): a small source beside the plate drew a bright yellow spot on it.
+- **The smoke** (`damage_soot`) is dark grey and faint (an opacity of 0.3 a puff, 24 to 26 puffs a second), 0.9 m wide at birth and 4.6 m at its end. The user chose it from
+  several (2026-12-21): denser ones hid the machines behind them.
+- **They stay on the joint as it is drawn**: the record names the bone and the offset from it (`FX_JOINT`), and after the pose `fires_place.comp` finds the place
+  from the palette. At most 1,024 are drawn (the nearest), and 128 give light.
+- The client took the first 16 kinds of particles and dropped the rest without a word, and the game had 16. It takes 32 now (`MOST_KINDS`), and a file
+  with more is an error.
+- Smoke and sparks start from the place the bone has at rest, on the unit: only flames follow the bone's animation. The scorch goes with the fire.
+- Checked: `the_hurt_and_the_dying_show_it` (effects that go out by themselves and as their machine dies, no fire without its wreck; the same on 1 and 4
+  workers), `a_held_effect_stops_with_its_record` and
+  `a_fire_burns_on_its_joint_and_goes_out_when_let_go_of` (the client module), captures from 24 to 140 m with no validation message.
+- The golden bot match (winner 1 at tick 29,832, was pinned at 33,199) and the archives' run are re-pinned: `638377be…`, `85961e85…`. The pin was already old: the commit before
+  ends it at 30,459. What moves it since is the ids: a held effect is an entity, the entities after it get other ids, and the scripts' random
+  times come from those. With the old entities in their place the match ends at 30,459 too, and only `Fx`, `FxSlots`, `Script` and the events' part differ.
+- The render plans gain one pass, `fires place`, with its buffer.
+- The cost: § What the props branch costs. Not measured: the longer channel buffer.
+
+### Beasts bleed (2026-12-21)
+
+What a hurt monster (alien, demon, orc, frog) shows, from the second part of its script (`games/skirmish/src/damage.rs`, `wounded`).
+
+- **Wounds**: at 50, 30 and 15% of its health one more opens (`wound_open`, the last `wound_dire`), held until it dies, at one of five spots of the beasts' own.
+  A wound is the `fire` layer's `"look": "flesh"`: torn hide and wet flesh of its `tint`, with blood that runs down the hide.
+- **A hit**: one in two (`SPLASHES`) throws blood (`wound_spurt`): ragged sheets that tear apart and a fine spray.
+- **Between hits** a few thin drops fall from each wound, 2.5 a second (4.5 from the last), at uneven times (`"uneven"`), and it leaves a trail of stains.
+- **Wet particles** (`"shape"` of a kind: `streak`, drawn out along its way on the screen, or `splash`) have a shape made in the shader
+  (`client/skirmish/shaders/wet.glsl`). Light from close by is held down on them, as a blast turned dark blood bright pink.
+- **Stains** (a `stain` layer: `radius`, `color`, `life`) are decals of a new blend, their shape from the same noise: they spread as they land, shine, and dry over 25 s. They
+  use no texture. At most 384 lie at once (`MOST_STAINS`; the oldest go first), so that they do not push out the explosions' scars, and where two lie already a third adds nothing.
+- **Transparency**: the wounds go through the effects' lists as the fires do, the particles are sorted against those lists, and the stains are part of the ground's colour.
+- **How it got there**: the user chose flesh and blood over a glowing ichor and hide that turns to ash. A steady drip looked like a hose, then like teardrops hung in the
+  air. In the games looked at (screenshots of Total War: Warhammer; write-ups of others) nothing drips: blood is a burst at the hit, patches on the body and stains on the ground.
+  Of three versions of that (nothing between hits, wounds that pump, thin drops) the user chose the last.
+- **Fixed with it**: an effect's offset was applied in its bone's own axes, which on the monsters' rigs (centimetres, z up) put it metres off (`fires_place.comp`,
+  `restTurn`). A held emitter of fewer than 2 a second never made anything. Fires that give no light no longer take a place among the 128 that do.
+- Tests: `the_hurt_and_the_dying_show_it` (only beasts bleed, their wounds stay open while they live), `a_wound_drips_and_stains_the_ground` (the client module).
+- Re-pinned: `68a2b6c2…` (the golden bot match: the same winner, at tick 31,484 instead of 29,832) and `66e5184e…` (the archives' run). The bleeding adds entities and draws
+  on the scripts' random numbers, and the three effects move the numbers of those after them in `effects.json`. Without the bleeding and with the effects as they were, both are the old ones.
+- `effects_on_radar_only_reach_the_buffer_as_radar_records` fights with 250 units a side, not 200: in the new fight of 200 no explosion known by radar came into sight, which it wants to
+  see once. Its checks of each tick held.
+- The cost: § What the props branch costs.
+- Open: a wound can spill onto an arm close to it; purple aliens show it least; a monster that aims far to its side turns its chest up to 180° in one joint, which
+  pinches its waist (older than this); drops do not mark where they land, the stains come by themselves.
+
+### Factories let their units out (2026-12-22)
+
+The user (2026-12-22): "factories need to be exit only", with units made inside that walk out (rather than a solid factory with a door at its edge).
+
+- **One-way obstacles** (`ae_nav`, for any game): an `Obstacle` with `lets_out` 1 is solid as any other. A unit added inside one (deepest in, if several) gets a
+  `collision::Pass` on its `Body`: the obstacle's id and an exit point, straight out from the axis through where it was added, half a cell past the edge. The
+  obstacle push, avoidance and crushing (`Obstacles::solid_near` and `crushed` take the id to leave out) let it be; its routes start from the exit point
+  (`Unit::nav_pos`), so a unit whose nav cell is not its own walks there first, as one pushed off the grid does. The pass goes after the physics step in which the
+  body is clear of the obstacle, or the obstacle is gone. It is saved with the body and, only when a unit has one, hashed.
+- A pass is given only when a unit is added, never to a unit that comes in: a crowd pressed against the obstacle cannot get one.
+- An obstacle that does not let out still pushes a unit added inside it out (`a_unit_in_a_rock_is_put_beside_it`).
+- **Skirmish**: the factory def has an `Obstacle` (radius 20, as its body; strength 1,000,000; `lets_out` 1), so units go round factories. `produce` makes each unit
+  inside, halfway to the edge on the side of its allyteam's rally point (220 m toward the enemy); its first order takes it there. Before, units walked through
+  factories and came into the world 12 m past a corner. Every weapon reaches 160 m or more, so a factory can still be shot from beside it.
+- The ruins (`station`, `altar`) stay out of units' way: a unit that was in the factory when it fell would be pushed out of a solid ruin.
+- **Tests**: `units_made_in_a_building_walk_out_and_stay_out` (both classes, one at the middle and one whose way out is on the far side; no step longer than a run;
+  a save halfway out restores the same) and `nobody_gets_into_a_building` (36 units sent to its middle and 8 through it) in `ae_nav --test obstacles`;
+  `a_factory_lets_its_units_out_and_none_in` (`ae_services --test skirmish`: bots, tick 3,600; 56 units made, all out within 10 s, none in again).
+- **What it changed**: the golden match is another battle, won by allyteam 0 at tick 17,712 (allyteam 1 at 28,878 before) with 427 killed (783): the bots send
+  their units at the enemy's base, whose middle is now closed, and shots blocked by the ground went from 122 to 1,379. Re-pinned, with one part fewer (no custom
+  bones at its end); the archive's run too. A battle among rocks (`a_battle_wears_the_props_down`) wears or fells 2 rocks where it did 4, which was its bound:
+  now 2. The radar fight of `skirmish_stream` saw no lasting radar record come into sight in 3,000 ticks; it runs 4,000 (22 do).
+- Checked: the workspace's tests (798, x86), clippy and the guests', `check-math`, the module's 137 host tests; on the DGX Spark (ARM) `ae_nav`'s,
+  `ae_services`' and `ae-headless`' (191), so the pinned matches agree. Not run: the GPU tests (no module or renderer change).
+- Open: units of the bots' attacks crowd the open cells nearest the enemy factory's middle.
+
+### What the props branch costs (2026-12-21)
+
+Master (`cd0f192a`) against the branch (`da935261`), and the branch after `f6984c69`. Both machines were idle but for a desktop.
+
+**The sim**: bots, 5,000 a side on the Mesas, the 3,000 ticks from tick 5,000 (the armies meet there), from a save, 8 workers, `--par-stats` on, the x86 PC with the
+`powersave` governor, three rounds in turn (two of the last column). Master's battle is another one, so against it the whole ticks show only the order of it. The last two columns are one battle:
+the digest is the same.
+
+| | master | branch | after `f6984c69` |
+|---|---|---|---|
+| Whole tick, mean | 7.0 to 7.2 ms | 8.3 to 8.5 ms | 7.7 to 7.8 ms |
+| Whole tick, median | 6.6 to 6.7 ms | 8.0 to 8.2 ms | 7.3 ms |
+| Whole tick, p99 | 14.2 ms | 16.0 to 16.6 ms | 15.7 to 15.8 ms |
+| `host(nav_obstacles)`, mean | none | 0.73 ms | 0.21 ms |
+| `host(cover)`, mean | none | 0.18 to 0.20 ms | 0.035 ms |
+
+- **The obstacles' index** is changed where a wreck comes or goes (`Obstacles::changed`), not made anew from all 13,000. It finds the same ones in the same order
+  (`a_changed_index_is_the_one_made_anew`), so nothing else can tell. The strengths alone still make no new index.
+- **Cover** turned its 6,700 rows into solids each tick to see that none had changed; it compares the rows now.
+- With the armies standing still the branch's median tick was 3.1 to 3.3 ms against 2.8 to 2.9 (before `f6984c69`).
+
+**The GPU**: `ae-client --bench` at 2560x1440 on the DGX Spark, two rounds in turn, which agree within 0.3%; milliseconds a frame, before `f6984c69`.
+
+| Scene | master | branch | |
+|---|---|---|---|
+| `overview` | 5.76 | 7.09 | +23% |
+| `battle2-mech` | 7.85 | 9.18 | +17% |
+| `army` | 5.41 | 6.25 | +16% |
+| `battle-mech` | 7.59 | 8.74 | +15% |
+| `near-fox` | 7.00 | 7.83 | +12% |
+| `cliffs` | 4.63 | 5.02 | +9% |
+| `close` | 4.57 | 4.96 | +9% |
+
+Where it comes from, commit by commit (`close` and `overview`):
+
+- **The terrain pass, +0.39 ms in every scene**, also where no prop is in view and with master's map. 0.12 is from the twelve ground materials (`c1895dc8`; eight before). 0.27 was from `9fa4a424`,
+  **and is gone**: to give the triangle 21 bits it had put the visibility texel's wireframe flag in y's top bit, and with the test of that bit NVIDIA's compiler makes slower code of the whole pass. Swapping that one shader file between the
+  builds before and after moved the cost with it (3.16 and 3.43 ms, both ways); leaving out the test, or moving the flag, gave it back. The flag is y's lowest bit now and the triangle its top 21 (`visibility.glsl`).
+- With that and `f6984c69`'s terrain shader (two rounds in turn, within 0.3%):
+
+  | Scene | before | after | terrain pass | over master |
+  |---|---|---|---|---|
+  | `overview` | 7.06 | 6.71 | 3.45 → 3.10 | +16% (was +23%) |
+  | `battle-mech` | 8.71 | 8.37 | 3.10 → 2.77 | +10% (was +15%) |
+  | `close` | 4.94 | 4.66 | 3.40 → 3.11 | +2% (was +9%) |
+
+- The materials' shares are picked without a varying index since `f6984c69`: 3.43 to 3.40 ms, no more. Eight materials instead of twelve would give 3.33. The debug view's layer colours cost nothing.
+- **The props and decor themselves**: the depth prepass +0.27 ms with `5fee9f22` and +0.12 with the cliff pieces (`overview`), the shadow pages about +0.12.
+- **The shadow levels' longer hand-over** (`e66d3fdb`): the sun mask +0.17 ms (`overview`). It is what stopped the shadows' popping.
+
+**Fires, blood and stains.** `overview` and `close`, with none in view: nothing (within 0.02 ms between `bb6ee59f`, `6e041668` and `da935261`). The worst case is `live-mech` (1,000 a side) from 150 m with
+every unit at about a quarter of its health or less from the start, against the same battle with those effects' layers taken out (the digests are equal): **14.2 ms against 13.8, +0.37 ms (2.7%)**.
+
+- Without the flames and wounds, the particles or the stains alone it is 14.20, 14.07 and 14.10 ms: no one of them stands out.
+- On the render thread the median frame rose from about 1.2 ms to 1.9, but it varies by 0.3 between runs, as only every second frame has a tick.
+- A fire that started made a set of all that burn to find a free slot: 17 µs each with 1,000 burning (native, on its own), so some 8 ms where 1,000 come into view at once. It is a bitmap now. The
+  median frame shows no difference.
+
+**Tests**, x86 and ARM (the DGX Spark, the first time for this branch), at `da935261`: 794 of the workspace, 20 and 86 GPU tests, all passed on both, so the pinned matches agree. After the changes, on x86
+only: `ae_nav`, `ae_services`, `ae-headless`, the client module's and the 86 scene tests.
+
+- `ae-headless --script bot` plays only with `--record` or `--connect`: a plain run takes it and does nothing, so nobody fights. The runs above used a build that does.
+- Not measured: the frames at 10,000 a side with fires, the start of a match, the Spark's sim.
+- The visibility texel's new layout: the 86 scene GPU tests pass on x86; not run on ARM.
+
+### The 10,000-a-side battle, looked over (2026-12-21)
+
+The Mesas at 10,000 a side, bots on both sides, 8 workers on the PC (Ryzen 9 5900X); GPU at 2560x1440 on the DGX Spark.
+
+- **The sim**, 3,000 ticks from tick 5,000, as the armies meet (19,429 units to 16,290): median tick 12.6 to 12.8 ms,
+  p99 25 to 26 (two runs, one digest). `host(nav)` takes 7.1 ms (steering 2.1, avoidance 1.9, physics 1.1, statuses 0.6,
+  contexts 0.5), `host(spatial)` 1.0, `host(sensors)` 0.5, `sort_seen` 0.4. Nothing new to take: those have had their passes
+  (above). Left as they are:
+  - `host(spatial)` gathers its 29,600 rows on one thread (about 0.5 ms) and rebuilds the grid (0.27); 13,000 of the rows
+    are props, which never move. Spreading the gather over the pool would save some 0.35 ms of a tick with 20 ms to spare.
+  - `floorf` from libc (about 1% of the CPU): baseline x86-64 has no rounding instruction.
+- **The GPU**: `battle2-mech` 8.80 ms, `battle-mech` 8.38, `live-fox` 8.41, `overview` 6.71, `army` 5.96. The terrain's
+  shading is 3.0 to 3.2 ms of each; `units pose` 1.19 and the depth prepass 1.19 in `battle2-mech`. The sky's bake (0.15 ms)
+  runs every frame because the clouds move.
+- **The render thread** in `live-fox` (the sim ticking every second frame) was the one clear target, 6 ms a frame:
+  - `Rays::stand`, which finds what stands at each beam's end, looked up a `BTreeMap` of cells for every row of the feed
+    in every cell its reach covers: 10% of the thread. The ends are sorted by cell now, with a table of where each cell's run
+    starts where they lie close enough together, else a binary search (as `ae_nav`'s grid): 1.5%. Rows still go in order,
+    so the last that stands at an end is still what it met (`cells_find_the_keys_of_a_row_by_table_or_by_search`).
+  - `feed::read` pushed its 20,000 rows into a list that grew as it went, and each growth copied it: the list is sized from
+    the query's chunks now. The function went from 16% to 14% of the thread, the reallocations from 3.7% to 1.4%.
+  - Median CPU frame, two rounds in turn: PC (1920x1080) 6.23 and 6.08 ms before, 5.16 and 5.21 after; Spark (2560x1440)
+    4.73 and 6.50 before, 4.31 and 4.20 after. The GPU's time is the same.
+  - What is left there is the feed's build and pose (21%), the flares (6%), each doing work of its own.
+- Tests: the client module's 137 host tests and the 86 scene GPU tests pass (x86).
+
+### Starting units stand where they can (2026-12-20)
+
+A test map with a base in the river showed it: `start` laid the starting units out round the base whatever
+was there. Scouts stood in 6 m of water (they wade 2 m), and heavies, wider than a cell, were pushed from closed cell to
+closed cell, 32 m a tick, until they were ashore.
+
+- `start` gives each unit the next of its places (`place`) that its class can stand in: a cell nav would route it from
+  (`MovementClass::fits`, the query `nav:fits`), and in no prop that is solid to it. With none in 4,096 places (about 430 m
+  round) it takes the next place as before.
+- The guest does not see the defs, so `Faction::classes` repeats the roster's movement classes.
+- The golden match plays the same; only its event part changed (`start` reads the map's props too).
+- Not done: the factory itself is put on the start point whatever is there; the places are not checked to be joined to each other
+  (units may start on both banks of a river).
+
+### Hard ground (2026-12-20)
+
+The map says how hard the ground is, not what stands on it, and as a number (the user, 2026-12-20). Rocks held their ground at first, and then cells were
+either ordinary or not to be moved at all; both are gone.
+
+- A terrain type has a `hardness`, 1 to 255 (`map.json`, `ae_map::TerrainType`): how many times as hard to dig as ordinary ground. A crater's depth at a corner is
+  divided by that of the hardest cell around it, its rim and ejecta shrink as its bowl does, and an edit's `lower` is divided too. An edit's `height` is set as asked.
+- Where a step is too steep the two corners share the move by their hardness (`crater.rs`'s `even_out`): the soft side of an edge slumps, the hard one hardly.
+- It is a byte a cell on the `GroundVersion`, the map's and the same in every version: not in the digest, but in the saves (`a_saved_version_keeps_its_hardness`). A shell digs whole centimetres: one of 0.2 m digs
+  nothing from a hardness of about 40 on.
+- **On the Mesas** (`tools/maps/mesas.py`, `HARD`) the mesas are of 20 from wall to wall, with their ramps, and so are the cells beside every wall (the hills', the banks' and the
+  causeway's too) and those under the rims of the open scans (`cliff`, `outcrop`: hollow, so a rim should not show): 30% of the map. Heights, props and decor are the same files.
+- 6,000 shells on 240 m of a mesa's edge, metres dug of the open ground of the mesa (but for that beside a wall), and beside its walls:
+
+  | Hardness | Mesa, mean | most | Beside walls, most |
+  |---|---|---|---|
+  | 1 | 2.04 | 5.20 | 6.67 |
+  | 5 | 0.54 | 1.19 | 1.36 |
+  | 10 | 0.36 | 0.78 | 0.75 |
+  | 20 | 0.21 | 0.43 | 0.39 |
+  | 50 | 0.04 | 0.14 | 0.13 |
+
+  With 1 the rim was left standing as a thin wall: a wall's own corners never move.
+- **Props go down with their ground** (`props::settle`): where an edit or a crater landed this tick, five rays each find the ground as the client samples it, and the prop's
+  foot, top, lean and `Cover` follow, when they are off by more than 5 cm. A boulder of 4 m that sank up to 8 m under shells was within a millimetre of its ground.
+- The golden match and the archives' run keep every part but the events' (a system more reads the craters). Re-pinned: `d99ef3a1…`, `e296c899…`;
+  `bd41ef99…`, `54e2afe5…` after the rebase onto the saves and the station (the same winner and tick, 28,364).
+- Tests: `hard_ground_is_dug_less` and `hard_ground_is_lowered_less` (`ae_ground`), `the_mesas_are_the_same_for_both_sides` (`ae_map`: every open cell by a wall is hard),
+  `blasts_fell_props_and_rocks_sink_with_their_ground` (`ae_services --test skirmish`, 1 and 4 workers).
+- Not measured: `settle`'s rays, and the index of all cover made anew in each tick a rock sinks.
+- Open: a rock that sinks is harder to hit: a 1.6 m boulder outlived the shells that felled it when it held its ground.
+
+Later: reclaiming, restoring.
+
+## Skirmish battle frame time (2026-12-22)
+
+RTX 3060 Ti, release, rocky and hurt/final, 120 units per side, observer all,
+camera `5158,4040,77,0.5,0.6`, 3072×1208 SDR, MSAA 4. Medians of three alternating
+pairs per change. Offscreen `--ticks 0 --capture-seconds 7.733333 --gpu-profile`
+ends at tick 232. The per-draw timestamps add overhead. GPU totals sum the pass
+medians over the last two wall-clock seconds.
+
+- The maximized FIFO window stages the ground patches per frame slot. The same
+  queue orders the copies before the graph. In two seconds around tick 232, the
+  95th percentile between presents fell from 27.10 to 14.69 ms. Across all three
+  runs, 109 intervals exceeded 20 ms before and six after. Application presents
+  rose from 76.18 to 77.51 per second. This comparison had profiling off.
+- The water surface needs no reflection where none of its fragments pass depth.
+  Testing its mesh cost 0.014 ms and terrain reflection fell from 0.666 to
+  0.016 ms. GPU total fell from 13.208 to 12.513 ms. Looking straight at water
+  (`3424,1568,38,0.1,1.2`, no units, two seconds), the test added 0.101 ms
+  and GPU total went from 5.466 to 5.580 ms. Spreading the flag writes over
+  4096 words avoids contending on a single atomic (2.040 ms in this view).
+- Sample zero of every pixel has a shader invocation, including sky. Clearing only
+  the counters took 0.002 ms against 0.114 ms clearing scene and glow too.
+  GPU total went from 12.562 to 12.474 ms.
+- Specializing the visibility classifier for the prepass sample count reduced
+  scatter from 0.344 to 0.196 ms and GPU total from 12.372 to 12.227 ms.
+
+Together against `1782a2b8`, GPU total fell from 13.244 to 12.376 ms in the
+battle and from 5.543 to 5.333 ms in the lake view. The main terrain pass
+stayed at 2.33 ms. The maximized window presented 76.25 then 83.97 frames/s,
+with p95 intervals of 27.08 then 13.74 ms. The title now samples a live frame
+count. Reading the quarter-second stats snapshots twice a second could give
+44 fps for 42 actual presents in half a second.
+
+## Skirmish mesh and particle work (2026-12-22)
+
+RTX 3060 Ti, release, rocky with hurt/final, 120 units per side, observer all,
+camera `5158,4040,77,0.5,0.6`, 3072×1208 SDR, MSAA 4. The baseline includes
+the preceding frame-time changes. Three alternating pairs per comparison.
+Offscreen captures ran to tick 232 with two frames per tick.
+
+- Shared-memory subtree reductions cut terrain and wave reduction dispatches
+  from 35 to 10 here. The reduction saves the snapshot and sizes the next
+  dispatch, removing six buffer copies and four more dispatches.
+- Each 16×16 tile's fragment count selects smoke reconstruction, insertion sort
+  or the dense sorter. The GPU compacts the three lists before dispatch.
+  Packet invocations fell from 4.67M to 1.96M. Both sorters retain 16 exact
+  fragments and eight overflow bins. Insertion sort alone regressed the
+  200-beam convergence test at 720p from 1.976 to 3.277 ms for the packet pass.
+- Combined, with pass-level timestamps over the last two seconds, the median
+  GPU total fell from 11.858 to 10.344 ms including 0.571 ms readback in both.
+  Median frame sums fell from 12.197 to 10.637 ms. Packets took 2.153 then
+  0.795 ms, beams 1.198 then 1.077 ms, terrain and wave LOD together 0.368
+  then 0.251 ms. Terrain shading took 2.307 then 2.350 ms.
+- With profiling off in the maximized FIFO window, application presents in
+  the two seconds around tick 232 rose from 83.94 to 90.49 per second. The
+  95th percentile between presents fell from 13.78 to 12.85 ms.
+- The final 1280×720 `lasers` comparison with 200 converging beams and
+  100 measured frames per run took 6.479 then 6.315 ms without readback.
+  The packet pass took 2.016 then 1.924 ms. The rocky lake and converging
+  beam capture comparisons were byte-identical.
+
 ## TODO (open, not a priority now)
+
+- **The golden bot match can stalemate** (§ Wrecks cook off): on one trajectory the attackers came strung out and died at a belt
+  of wrecks before the defenders' base until the cap, both factories whole.
 
 - **The schema hash depends on link order.** Two builds of the same game (another machine, LTO) can
   refuse each other's replays ("the game schema differs"): hash the records in a sorted order.
@@ -15897,11 +16769,7 @@ picture had.
 
 - **Player `MoveOrder`s.** Either take `MoveOrder` off the player streams for games with their own
   commands, or have nav drop a malformed order instead of stopping the tick.
-- **Craters and the renderer.** In a battle the ground feed brings patches nearly every tick, and
-  each update the render thread applies runs `device_wait_idle` before its upload
-  (`scene::ground::apply_edits`). Measure what a 10,000-fox battle costs there. If it is too much,
-  have the update wait on the fences of the frame slots that read the heightmap instead, or
-  gather updates on the ground thread.
+- **Craters and the renderer.** Measure frame pacing with the staged ground edits in a 10,000-fox battle.
 - **Nav in a battle.** At 4 workers the fight's tick is 30 to 33 ms; at 8 (2026-12-04) nav is
   13 ms of the fight's 26.7 ms tick plus stream, its largest part. Local avoidance is the
   largest nav phase (about 5.5 ms, `Grid::nearest`). Each chaser gets its own move order to its

@@ -148,28 +148,33 @@ that is what keys the commands and events; the parallel speedup never changes th
 A real schedule, from `games/skirmish`:
 
 ```
-schedule!(host(map_starts), start, produce, host(catalog_spawn), host(ground),
-          host(nav), host(ground_units), host(ground_fixed), host(spatial), scan,
+schedule!(host(map_starts), host(map_props), start, place_props, produce, host(catalog_spawn), host(ground),
+          host(nav_obstacles), host(nav), crush, host(ground_units), host(ground_fixed), host(cover), host(spatial), settle, scan,
           incoming, sort_seen, guide, host(shots), mount, engage, orders, face, acquire, scripts,
-          animate, bones, impacts, fire, beam_aims, beams, shoot_down, on_hit, craters,
-          blasts, census, judge, expire, fit_volumes, host(sensors), view_rows, view_bones, view_shots, view_beams,
+          animate, bones, impacts, fire, beam_aims, beams, shoot_down, on_hit, on_hit_props, craters,
+          blasts, census, judge, expire, fit_volumes, host(sensors), view_rows, view_props, view_wrecks, view_bones, view_shots, view_beams,
           view_fx, view_fx_lasting, view_singles)
 ```
 
 `ae-headless` prints the 20 layers it packs into:
 
 ```
-map_starts ground bones expire | start | produce | catalog_spawn | nav mount census
-  | ground_units engage | ground_fixed | spatial scan | incoming face | sort_seen | guide orders
+map_starts map_props bones expire | start place_props | produce | catalog_spawn
+  | ground nav_obstacles mount census | nav engage | crush ground_units cover | ground_fixed | spatial scan | incoming face | sort_seen | guide orders
   | shots acquire judge | scripts impacts | animate | fire fit_volumes | beam_aims | beams
-  | shoot_down on_hit craters | blasts | sensors
+  | shoot_down on_hit craters | on_hit_props blasts | sensors
 ```
 
 `start` reads the `MapStart` events `map_starts` emits, so it waits a layer; `bones` (it reads only `BoneAnim`, and despawns the released
-custom bones whose fade has ended) shares the first, as do `expire` (it reads only `Expires`, and despawns the lasting
-effects whose time is up), and `host(ground)`, which reads only the terrain edit and crater events
-(it commits them to the world's ground store and carries the store's digest as its part); `nav`
-runs after it by an explicit `after` edge, since it queues the patch `ground` hands it.
+custom bones whose fade has ended) shares the first, as does `expire` (it reads only `Expires`, and despawns the lasting
+effects whose time is up). `host(ground)` reads the terrain edit and crater events, so it
+runs in the first layer (it commits the edits to the world's ground store and carries the store's digest as its part;
+a map's hard ground is dug less); `nav` runs after it by an explicit `after` edge, since it queues the patch `ground` hands it.
+`place_props` spawns the map's props from the `MapProp` events of `map_props`. `nav_obstacles` reads the `Obstacle`
+rows, after the systems that spawn rows with a `Position`, and hands them to `nav` the same way; `crush` fells those `nav`
+says a unit went through. `host(cover)` gathers the `Cover` rows (the rocks) for `host(spatial)`, which runs after it by an
+edge like `ground`'s. `settle` runs after `host(spatial)` by an edge too, as it casts rays at the ground the tick's events made: the props
+there sink and lean with it.
 `ground_units` writes each unit's `Ground` (the height and normal under it) after `nav` moves the
 units (an `after` edge; it reads the positions nav writes), and `ground_fixed` the buildings'
 (rows without a `NavAgent`), after `ground_units` since both write `Ground`. `face` reads
@@ -195,7 +200,7 @@ shots in flight for what they will do to their targets and for those that can be
 A beam is a `Beam` row: after `fire`, `beam_aims` (over the units) sends each one that is on its muzzle and
 target point, and `beams` (over the beams) turns it, casts its ray and emits its `Explosion`s and craters.
 `shoot_down` (it reads the `Explosion`s and writes `Shot`) takes away those shot at. `on_hit` and
-`blasts` read the `Explosion` stream `impacts`, `fire` and `beams` emit, so they take the layer after it, and their input is still ordered by the merge key; `blasts` (row-less,
+`blasts` read the `Explosion` stream `impacts`, `fire` and `beams` emit, as `on_hit_props` does for the props, so they come after it, and their input is still ordered by the merge key; `blasts` (row-less,
 once a tick) shows each blast's effect and emits its crater, which `host(ground)` takes the next
 tick, as it takes `craters`'. `host(nav)` and `host(spatial)` sit in the list like any
 other system; only their body is Rust instead of WASM. `host(sensors)` asks to run
@@ -322,7 +327,7 @@ image description carries (203 on Wayland), and the client applies them to the
 `vkSetHdrMetadataEXT` call after every recreate. A change of format or colour space re-creates only
 the tail; the module redeclares for the new display spec.
 
-### The render contract (version 10)
+### The render contract (version 11)
 
 `ae_render_abi::module` documents the exports. `declare` reads `DeclareInput` (the target, the
 `DECLARE_*` flags, the display spec) and the settings, and returns the graph, the module table
@@ -497,6 +502,14 @@ thread takes the latest. The client makes the map's start terrain once and gives
 repairs paths for the edits of up to 2 s at once (`REPAIR_EVERY_MS`), moves buried units out, and emits
 `NavRepaired` when the repair lands.
 
+What stands in units' way is rows too: `host(nav_obstacles)` gives the service every `Position` with an
+`Obstacle` (a capsule on the ground and a strength), when one came, went or changed (`ae_nav::obstacles`). One whose strength
+is under the unit's class's `crush` gives way, and nav emits `Crushed` for it; any other is solid: collision pushes
+bodies out of it, avoidance takes the nearest five as constraints the other units' give way to, and routes keep out of the cells where the class does
+not fit (the passability grid, with the repair that also lands terrain edits). One that **lets out** (`lets_out`, Skirmish's factories) is solid as
+any other, but a unit added inside it gets a pass (`ae_nav::collision::Pass`): the push, avoidance and crushing leave that obstacle out for it and its
+routes start outside, until it is clear of it.
+
 After `nav`, the plugin's `ground_units` and `ground_fixed` give every body its `Ground`: the
 height and normal of what it stands on, sampled on the store's current version as the client
 module draws the terrain (`ae_ground::sample`: the stored heights of the cell's four corners, filtered
@@ -519,8 +532,9 @@ them on its repaired one.
                    └─ sweep(segment)       ─┘
 
  every Body with Ground + Volume ──▸ solids grid (Orientation turns each)
-                   └─ spatial:rays (ae_query) ─▸ first hit per ray: unit, ground
+                   └─ spatial:rays (ae_query) ─▸ first hit per ray: unit, cover, ground
                                                  (ae_ground::ray::march) or water
+ every Cover (host(cover)) ──▸ a solids grid of its own, made anew when one comes or goes
 ```
 
 Items are in query order, so hits are a function of world state only. A system that wants this
@@ -816,7 +830,7 @@ Three rules keep this from tangling:
 | HDR levels, the swapchain's colour space and its metadata | `crates/ae_render/src/swapchain.rs`, `display.rs`, `bins/ae-client/src/main.rs` |
 | a particle effect's look, or the gamut an authored colour is in | `client/skirmish/src/effects.rs`, `client/skirmish/src/colorspace.rs` |
 | graph validation | `crates/ae_framegraph/src/{descriptor,bake,barriers}.rs` |
-| the render module contract (version 10) | `crates/ae_render_abi/src/{module,table,commands}.rs`, `sdk/ae-render-sdk/src/scene.rs`, `crates/ae_render/src/{module.rs,scene/}`; the plan as `.dot`: `ae-tool render-graph` |
+| the render module contract (version 11) | `crates/ae_render_abi/src/{module,table,commands}.rs`, `sdk/ae-render-sdk/src/scene.rs`, `crates/ae_render/src/{module.rs,scene/}`; the plan as `.dot`: `ae-tool render-graph` |
 | content packaging | `crates/ae_vfs/src/lib.rs`, `ae_catalog/src/lib.rs` |
 | the release archives | `.github/workflows/release.yml`, `tools/release/` (`release.py`, the start scripts, the READMEs inside) |
 | sound: the device, decoding, the mixer, 3D, a module's sounds | `crates/ae_audio/src/{device,decode,load,mix,space,binaural,field,limit,timing,lib}.rs`, `assets/hrtf/` (the HRIR set, `ae-tool hrir`), `crates/ae_render_abi/src/module.rs` (`audio`), `crates/ae_render/src/module.rs` (`link_audio`), `sdk/ae-render-sdk/src/audio.rs`, `bins/ae-client/src/audio.rs`, `client/skirmish/src/sound_table.rs` (the table), `client/skirmish/src/sound.rs` (the culling, the movement hum and the din; `docs/sound-for-designers.md`), `games/skirmish/content/audio/` (`sounds.json`; the sounds, made by `games/skirmish/sounds/make.py`) |

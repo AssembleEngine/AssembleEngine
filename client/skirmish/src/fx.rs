@@ -9,7 +9,8 @@
 //!   (`FX_RADAR`: the player has its point on radar, not in sight) is
 //!   only heard: it starts no layer. When its lasting effect comes into
 //!   sight the full record replaces it and starts drawn, part way, without
-//!   a second sound;
+//!   a second sound. An effect a script holds (`FX_HELD`) runs until its
+//!   record leaves the channel;
 //! * the client's: the X key's and `--exercise`'s shells
 //!   (`FrameData::shells`, [`Fx::shells`]): an `explosion` on land, a
 //!   `water_hit` on the water, and the settings' explosions;
@@ -23,7 +24,7 @@
 //! done. What a frame starts ([`Started`]) goes to the particles, the
 //! decals and the waves.
 
-use crate::beams::Ribbon;
+use crate::beams::{MOST_FIRES, Ribbon};
 use crate::effects::{Catalogue, FILE, Layer, LayerKind, Line, Shows, surface};
 use crate::feed::{
     ATTR_CLASS, ATTR_PREV_ROT_X, ATTR_PREV_X, ATTR_PREV_Y, ATTR_RADIUS, ATTR_ROT_X, ATTR_VIEW, ATTR_WATER, ATTR_X,
@@ -33,7 +34,8 @@ use crate::flares::{Shot, Site};
 use crate::particles::Burst;
 use crate::rays;
 use ae_skirmish_components::{
-    FX_ATTACHED, FX_CHANNEL, FX_LINE, FX_MISSED, FX_RADAR, FX_WATER, FxRecord, fx_read, fx_write,
+    FX_ATTACHED, FX_BONE_SHIFT, FX_CHANNEL, FX_HELD, FX_JOINT, FX_LINE, FX_MISSED, FX_RADAR, FX_WATER, FxRecord,
+    fx_read, fx_write,
 };
 use glam::{Quat, Vec2, Vec3};
 
@@ -63,6 +65,8 @@ pub struct Started {
     pub bursts: Vec<Burst>,
     /// Scorch marks: where (x, z), the size, the seed.
     pub scars: Vec<([f32; 2], f32, u32)>,
+    /// What fell wet on the ground: where (x, z), how large, the seed.
+    pub stains: Vec<([f32; 2], crate::effects::Stain, u32)>,
     /// Blasts in the waves: where (x, z), the crater radius, the seed, and
     /// how long ago it went off (seconds).
     pub blasts: Vec<([f32; 2], f32, u32, f32)>,
@@ -70,6 +74,7 @@ pub struct Started {
     pub lines: Vec<Ribbon>,
     /// What the lasers set off at their ends.
     pub shots: Vec<Shot>,
+    pub fires: Vec<Fire>,
     /// Where the sim says a beam burns the ground.
     pub burns: Vec<Vec2>,
 }
@@ -78,12 +83,37 @@ impl Started {
     pub fn clear(&mut self) {
         self.bursts.clear();
         self.scars.clear();
+        self.stains.clear();
         self.blasts.clear();
         self.lines.clear();
         self.shots.clear();
         self.burns.clear();
+        self.fires.clear();
     }
 }
+
+/// Flames on a joint of a unit, as they are this frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fire {
+    pub look: crate::effects::Fire,
+    /// The unit's row in the feed, the bone, and where from it (metres).
+    pub row: u32,
+    pub bone: u32,
+    pub offset: [f32; 3],
+    /// About where that is: x, the height over the unit's ground, z.
+    pub near: [f32; 3],
+    pub scale: f32,
+    pub seed: u32,
+    /// Its own of [`MOST_FIRES`] for as long as it burns.
+    pub slot: u32,
+    /// Seconds it has burnt, and how much of it is there.
+    pub age: f32,
+    pub on: f32,
+}
+
+/// A fire takes so long to catch, and to go out once it is let go of, seconds.
+const CATCHES: f32 = 0.5;
+const GOES_OUT: f32 = 0.7;
 
 /// `n` of the game's first plasma bolts that hang in the air about `focus` and
 /// stream there, each its own way (the `bolts.show` setting).
@@ -169,6 +199,8 @@ pub struct Placed {
     pub met: bool,
     /// How much farther it would have gone, metres.
     pub on: f32,
+    /// The bone it stays on, and where from it ([`FX_JOINT`]).
+    pub joint: Option<(u32, [f32; 3])>,
 }
 
 impl Placed {
@@ -204,6 +236,7 @@ impl Placed {
             end: (r.flags & FX_LINE != 0).then_some(r.local),
             met: r.flags & (FX_LINE | FX_MISSED) == FX_LINE,
             on: Vec3::from(r.dir).length(),
+            joint: (r.flags & FX_JOINT != 0).then_some((r.flags >> FX_BONE_SHIFT, r.dir)),
         }
     }
 
@@ -222,6 +255,7 @@ impl Placed {
             end: None,
             met: false,
             on: 0.0,
+            joint: None,
         }
     }
 }
@@ -230,6 +264,12 @@ impl Placed {
 #[derive(Clone, Debug)]
 struct Running {
     effect: u32,
+    /// Its entity when a script holds it ([`FX_HELD`]; else 0).
+    held: u64,
+    /// When its script let go of it: only its fire is left, and goes out.
+    out: Option<f32>,
+    /// Its fire's ([`Fire::slot`]).
+    slot: Option<u32>,
     at: Placed,
     /// The module clock when it started (its time 0).
     t0: f32,
@@ -254,10 +294,33 @@ struct Running {
     lost: Option<f32>,
 }
 
+/// Which of the [`MOST_FIRES`] places for a fire the running effects have, a
+/// bit each.
+#[derive(Debug, Default)]
+struct Slots([u64; MOST_FIRES / 64]);
+
+impl Slots {
+    /// The first free one, taken; `None`: all are.
+    fn take(&mut self) -> Option<u32> {
+        let word = self.0.iter().position(|w| *w != u64::MAX)?;
+        let bit = self.0[word].trailing_ones();
+        self.0[word] |= 1 << bit;
+        Some(word as u32 * 64 + bit)
+    }
+
+    fn free(&mut self, slot: Option<u32>) {
+        if let Some(slot) = slot {
+            self.0[slot as usize / 64] &= !(1 << (slot % 64));
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Fx {
     cat: &'static Catalogue,
     running: Vec<Running>,
+    /// The fires' of `running`.
+    slots: Slots,
     /// The observer the running effects are for.
     observer: Option<u32>,
     /// The lasting effects (their entities) whose scars and blasts were
@@ -268,6 +331,8 @@ pub struct Fx {
     /// into sight, is drawn and not heard again. Emptied by a switch (the
     /// world's voices stop; what the new observer has is heard again).
     sounded: std::collections::BTreeSet<u64>,
+    /// The module clock of the last frame.
+    now: f32,
     /// The tick of the last water motion.
     motion: Option<u64>,
     bubble: Option<u32>,
@@ -325,9 +390,11 @@ impl Fx {
         Self {
             cat,
             running: Vec::new(),
+            slots: Slots::default(),
             observer: None,
             marked: Default::default(),
             sounded: Default::default(),
+            now: 0.0,
             motion: None,
             bubble: cat.kind("bubble"),
             bow_spray: cat.kind("bow_spray"),
@@ -375,13 +442,27 @@ impl Fx {
     }
 
     /// The lasting effects the channel's `records` no longer hold leave
-    /// `marked` and `sounded`. After the turn: the sim may be waiting for
+    /// `marked` and `sounded`, and the held ones stop: they make no more
+    /// particles, and those they made live on. After the turn: the sim may be waiting for
     /// it.
     pub fn forget(&mut self, records: &[FxRecord]) {
-        if self.marked.is_empty() && self.sounded.is_empty() {
+        if self.marked.is_empty() && self.sounded.is_empty() && self.running.iter().all(|r| r.held == 0) {
             return;
         }
         let held: std::collections::BTreeSet<u64> = records.iter().map(|r| r.id).collect();
+        let (cat, now) = (self.cat, self.now);
+        self.running.retain_mut(|r| {
+            if r.held == 0 || held.contains(&r.held) {
+                return true;
+            }
+            (r.held, r.out) = (0, Some(now));
+            let layers = &cat.effects[r.effect as usize].layers;
+            let stays = layers.iter().any(|l| matches!(l.kind, LayerKind::Fire(_)));
+            if !stays {
+                self.slots.free(r.slot);
+            }
+            stays
+        });
         self.marked.retain(|id| held.contains(id));
         self.sounded.retain(|id| held.contains(id));
     }
@@ -404,6 +485,7 @@ impl Fx {
         let switched = self.observer.is_some_and(|o| o != observer);
         if self.observer != Some(observer) {
             self.running.clear();
+            self.slots = Slots::default();
             self.sounded.clear();
             self.observer = Some(observer);
         }
@@ -429,6 +511,7 @@ impl Fx {
             self.start(r.effect, at, now - elapsed);
             if let Some(run) = self.running.last_mut() {
                 run.marked = marked;
+                run.held = if r.flags & FX_HELD != 0 { r.id } else { 0 };
             }
         }
         switched
@@ -440,8 +523,14 @@ impl Fx {
         let Some(e) = self.cat.effects.get(effect as usize) else {
             return;
         };
+        // (No fire where there is no slot left.)
+        let burns = e.layers.iter().any(|l| matches!(l.kind, LayerKind::Fire(_)));
+        let slot = if burns { self.slots.take() } else { None };
         self.running.push(Running {
             effect,
+            held: 0,
+            out: None,
+            slot,
             at,
             t0,
             fired: vec![false; e.layers.len()],
@@ -485,6 +574,7 @@ impl Fx {
     /// `alpha`); drop the finished ones.
     pub fn advance(&mut self, now: f32, feed: Option<&Feed>, alpha: f32, out: &mut Started) {
         let cat = self.cat;
+        self.now = now;
         self.running.retain_mut(|r| {
             let e = &cat.effects[r.effect as usize];
             let t = now - r.t0;
@@ -528,6 +618,18 @@ impl Fx {
                     continue;
                 }
                 let mut since = t - l.delay;
+                if let LayerKind::Fire(look) = l.kind {
+                    let left = r.out.map_or(1.0, |out| 1.0 - (now - out) / GOES_OUT);
+                    if left > 0.0 {
+                        done = false;
+                        let fire = burning(&r.at, look, l, since, left.min(1.0), feed, alpha);
+                        out.fires.extend(fire.zip(r.slot).map(|(f, slot)| Fire { slot, ..f }));
+                    }
+                    continue;
+                }
+                if r.out.is_some() {
+                    continue;
+                }
                 if let LayerKind::Line(line) = l.kind {
                     let Some(to) = r.at.end else { continue };
                     if since >= 0.0 {
@@ -628,9 +730,20 @@ impl Fx {
                     (place.pos, place.sent, place.ground) = (to, to, false);
                 }
                 if l.rate > 0.0 {
-                    let due = (l.rate * since.clamp(0.0, l.duration)) as u32;
+                    let through = l.rate * since.clamp(0.0, l.duration);
+                    let mut due = through as u32;
+                    if l.uneven {
+                        // Each comes some time within its turn.
+                        let h = (r.at.seed ^ l.seed ^ due.wrapping_mul(0x9e37_79b9)).wrapping_mul(0x85eb_ca6b);
+                        due += u32::from(through.fract() >= (h >> 16) as f32 / 65536.0);
+                    }
                     // A late start skips what it would have emitted.
-                    let from = *r.emitted[k].get_or_insert(due);
+                    let mut from = *r.emitted[k].get_or_insert(due);
+                    if l.duration.is_infinite() {
+                        // Nor does one left alone (no frames were drawn)
+                        // make up for more than half a second.
+                        from = from.max(due.saturating_sub((0.5 * l.rate).ceil() as u32));
+                    }
                     if due > from {
                         fire(cat, l, &place, due - from, 0.0, feed, alpha, out);
                         r.emitted[k] = Some(due);
@@ -645,6 +758,9 @@ impl Fx {
                     let n = count(l, r.at.scale);
                     fire(cat, l, &place, n, since, feed, alpha, out);
                 }
+            }
+            if done {
+                self.slots.free(r.slot);
             }
             !done
         });
@@ -761,6 +877,33 @@ fn place(at: &Placed, feed: Option<&Feed>, alpha: f32) -> ([f32; 3], Option<[f32
     (at.sent, None)
 }
 
+/// The flames of layer `l` of an effect on a unit's joint, if that is seen.
+fn burning(
+    at: &Placed,
+    look: crate::effects::Fire,
+    l: &Layer,
+    age: f32,
+    left: f32,
+    feed: Option<&Feed>,
+    alpha: f32,
+) -> Option<Fire> {
+    let (bone, offset) = at.joint?;
+    contact_at(feed, at.from, alpha)?;
+    let row = feed?.entities.binary_search(&at.from).ok()? as u32;
+    Some(Fire {
+        look,
+        row,
+        bone,
+        offset,
+        near: place(at, feed, alpha).0,
+        scale: at.scale * l.scale,
+        seed: at.seed ^ l.seed,
+        slot: 0,
+        age,
+        on: (age / CATCHES).clamp(0.0, 1.0) * left,
+    })
+}
+
 /// Layer `l` of an effect at `at`, `age` seconds after it was due: `n`
 /// particles (a burst or an emitter's share), a scar or a blast. A burst
 /// whose particles would all be dead is skipped.
@@ -779,11 +922,21 @@ fn fire(cat: &Catalogue, l: &Layer, at: &Placed, n: u32, age: f32, feed: Option<
     }
     match l.kind {
         // `advance` draws it, every frame of its life.
-        LayerKind::Line(_) => {}
+        LayerKind::Line(_) | LayerKind::Fire(_) => {}
         // (On a unit it says so only for some: `Rays::stand` finds them.)
         LayerKind::Burns if at.local.is_some() => {}
         LayerKind::Burns => out.burns.push(Vec2::new(x, z)),
         LayerKind::Scar(size) => out.scars.push(([x, z], size * at.scale, seed)),
+        LayerKind::Stain(s) => {
+            // Not all fall on one spot, nor spread as far.
+            let h = (seed ^ x.to_bits() ^ z.to_bits().rotate_left(16)).wrapping_mul(0x9e37_79b9);
+            let h = (h ^ h >> 15).wrapping_mul(0x85eb_ca6b);
+            let [a, b, c] = [0, 10, 20].map(|k| (h >> k & 0x3ff) as f32 / 1023.0);
+            let radius = s.radius * at.scale * l.scale * (0.6 + 0.6 * a);
+            let off = Vec2::new(b - 0.5, c - 0.5) * 1.2 * s.radius;
+            out.stains
+                .push(([x + off.x, z + off.y], crate::effects::Stain { radius, ..s }, h));
+        }
         LayerKind::Blast(radius) => out.blasts.push(([x, z], radius * at.scale, seed, age)),
         LayerKind::Particles(kind) => {
             let Some(def) = cat.kinds.get(kind as usize) else {
@@ -1363,6 +1516,125 @@ pub mod tests {
         buffer.clear();
         assert_eq!(take(&mut fx, &mut buffer, 71), 0);
         assert!(fx.sounded.is_empty() && fx.marked.is_empty());
+    }
+
+    /// An effect a script holds makes particles until its record leaves the
+    /// channel, however long, and one that is not held runs on without its.
+    #[test]
+    fn a_held_effect_stops_with_its_record() {
+        let mut fx = Fx::with(cat());
+        let smoke = FxRecord {
+            id: 9,
+            expires: u64::MAX,
+            ..record(10, "damage_smoke", FX_HELD, 0.0)
+        };
+        let boom = FxRecord {
+            id: 7,
+            expires: 70,
+            ..record(10, "explosion", 0, 0.0)
+        };
+        fx.from_records(&[smoke, boom], 11, 0.0, 0, 11.0 / 30.0, None);
+        let made = |fx: &mut Fx, from: u64, to: u64| {
+            let mut out = Started::default();
+            for tick in from..to {
+                fx.advance(tick as f32 / 30.0, None, 0.0, &mut out);
+            }
+            let kind = cat().kind("damage_soot").unwrap();
+            out.bursts
+                .iter()
+                .filter(|b| b.effect == kind)
+                .map(|b| b.count)
+                .sum::<u32>()
+        };
+        // Twenty-four a second, for as long as it is held.
+        assert!((237..=243).contains(&made(&mut fx, 11, 311)));
+        // (After a pause it makes up for half a second of it.)
+        assert!((248..=256).contains(&made(&mut fx, 3011, 3311)));
+        fx.forget(&[smoke]);
+        assert!(fx.running.iter().any(|r| r.held == 9));
+        fx.start(boom.effect, Placed::of(&boom, None), 3311.0 / 30.0);
+        fx.forget(&[]);
+        assert!(fx.running.iter().all(|r| r.held == 0) && !fx.running.is_empty());
+        assert_eq!(made(&mut fx, 3311, 3400), 0);
+    }
+
+    /// The lowest free place each time, none twice, none past the last.
+    #[test]
+    fn a_fire_takes_the_first_free_slot() {
+        let mut slots = Slots::default();
+        let all: Vec<_> = (0..MOST_FIRES).map(|_| slots.take()).collect();
+        assert!(all.iter().enumerate().all(|(k, s)| *s == Some(k as u32)));
+        assert_eq!(slots.take(), None);
+        slots.free(None);
+        slots.free(Some(700));
+        slots.free(Some(65));
+        assert_eq!([slots.take(), slots.take(), slots.take()], [Some(65), Some(700), None]);
+    }
+
+    /// A fire burns on the joint its record names while its unit is seen,
+    /// catches slowly, and goes out in a moment once its script lets go of it,
+    /// with no more smoke.
+    #[test]
+    fn a_fire_burns_on_its_joint_and_goes_out_when_let_go_of() {
+        let mut fx = Fx::with(cat());
+        let mut feed = Feed::default();
+        feed.columns.iter_mut().for_each(|c| c.push(0));
+        feed.columns[ATTR_X][0] = 30f32.to_bits();
+        feed.columns[ATTR_PREV_X][0] = 30f32.to_bits();
+        feed.entities.push(7);
+        feed.shown.push(crate::feed::Shown::Own);
+        feed.dying.push(false);
+        let r = FxRecord {
+            id: 9,
+            expires: u64::MAX,
+            from: 7,
+            local: [0.0, 3.0, 0.0],
+            dir: [0.1, 0.2, 0.3],
+            ..record(
+                0,
+                "damage_fire",
+                FX_HELD | FX_ATTACHED | FX_JOINT | 5 << FX_BONE_SHIFT,
+                0.0,
+            )
+        };
+        fx.from_records(&[r], 1, 0.0, 0, 0.0, None);
+        let at = |fx: &mut Fx, now: f32, feed: Option<&Feed>| {
+            let mut out = Started::default();
+            fx.advance(now, feed, 1.0, &mut out);
+            out
+        };
+        assert!(at(&mut fx, 0.1, Some(&feed)).fires[0].on < 0.5);
+        let burns = at(&mut fx, 2.0, Some(&feed)).fires;
+        assert_eq!(burns.len(), 1);
+        let f = burns[0];
+        assert_eq!((f.row, f.bone, f.offset, f.on), (0, 5, [0.1, 0.2, 0.3], 1.0));
+        assert_eq!(f.near, [30.0, 3.0, 0.0]);
+        // Not seen: nothing.
+        assert!(at(&mut fx, 2.1, None).fires.is_empty());
+        fx.forget(&[]);
+        let out = at(&mut fx, 2.4, Some(&feed));
+        assert!(out.bursts.is_empty() && out.fires[0].on > 0.0 && out.fires[0].on < 0.7);
+        assert!(at(&mut fx, 3.0, Some(&feed)).fires.is_empty() && fx.running.is_empty());
+        // And its slot is free again.
+        assert_eq!(fx.slots.take(), Some(0));
+    }
+
+    /// A wound leaves stains where its unit goes, however few a second.
+    #[test]
+    fn a_wound_drips_and_stains_the_ground() {
+        let c = cat();
+        let mut fx = Fx::with(c);
+        fx.from_records(&[record(7, "wound_open", FX_HELD, 0.0)], 1, 0.0, 0, 0.0, None);
+        let (mut stains, mut drips) = (0, 0);
+        let mut out = Started::default();
+        for frame in 0..600 {
+            out.clear();
+            fx.advance(frame as f32 / 60.0, None, 1.0, &mut out);
+            stains += out.stains.len();
+            drips += out.bursts.iter().map(|b| b.count).sum::<u32>();
+        }
+        assert!((6..=9).contains(&stains), "{stains} in 10 s");
+        assert!((23..=26).contains(&drips), "{drips} in 10 s");
     }
 
     #[test]

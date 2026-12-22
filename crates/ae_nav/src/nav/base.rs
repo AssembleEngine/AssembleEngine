@@ -25,6 +25,40 @@ pub struct MovementProfile {
     /// Water depths the unit may enter (default: anything not an obstacle).
     #[serde(default)]
     pub medium: Medium,
+    /// It goes through an obstacle whose strength is lower than this, and
+    /// around any other (`crate::obstacles`).
+    #[serde(default)]
+    pub crush: u32,
+}
+
+impl MovementProfile {
+    /// Whether a unit may stand in cell `c` and be routed from it: the square
+    /// of its clearance around `c` is on the map, open to its medium and no
+    /// steeper than it climbs. As [`ProfileGrid`] has the cell, obstacles apart.
+    pub fn fits(&self, terrain: &Terrain, c: CellPos) -> bool {
+        let (g, r) = (&terrain.geom, self.clearance_cells.max(0));
+        let inside = c.x >= r && c.y >= r && c.x < g.cells_x - r && c.y < g.cells_y - r;
+        inside
+            && (c.y - r..=c.y + r).all(|y| {
+                let mut cells = RowCursor::new(&terrain.ground, y);
+                (c.x - r..=c.x + r).all(|x| self.open(terrain, &mut cells, x))
+            })
+    }
+
+    /// [`ProfileGrid::base_ok`].
+    #[inline]
+    fn open(&self, terrain: &Terrain, cells: &mut RowCursor<'_>, x: i32) -> bool {
+        let cell = cells.at(x);
+        let m = &self.medium;
+        // A dry map's cells have depth 0: nothing to read.
+        let depth = match terrain.has_water() {
+            true => (terrain.water_level() as i32 - cell.bed() as i32).max(0) as i16,
+            false => 0,
+        };
+        let steep = cell.steep();
+        let steep = if m.on_surface() { steep.surface } else { steep.bed };
+        !cell.blocked() && m.allows(depth) && steep as i32 <= self.max_slope as i32 * CM_PER_DM
+    }
 }
 
 /// Largest random radius factor applied to a profile's nominal radius at
@@ -58,6 +92,7 @@ pub fn profiles_for(cell_size: f32, radius_scale: f32) -> Vec<MovementProfile> {
             unit_radius: light_radius,
             base_speed: cell_size * 14.0,
             medium: Medium::ANY,
+            crush: 0,
         },
         MovementProfile {
             id: 1,
@@ -67,6 +102,7 @@ pub fn profiles_for(cell_size: f32, radius_scale: f32) -> Vec<MovementProfile> {
             unit_radius: heavy_radius,
             base_speed: cell_size * 10.0,
             medium: Medium::ANY,
+            crush: 0,
         },
     ]
 }
@@ -96,6 +132,7 @@ pub fn water_profiles(cell_size: f32) -> Vec<MovementProfile> {
         unit_radius: ship_radius,
         base_speed: cell_size * 9.0,
         medium: Medium::ship(SHIP_DRAFT),
+        crush: 0,
     });
     out.push(MovementProfile {
         id: 3,
@@ -105,6 +142,7 @@ pub fn water_profiles(cell_size: f32) -> Vec<MovementProfile> {
         unit_radius: hover_radius,
         base_speed: cell_size * 13.0,
         medium: Medium::HOVER,
+        crush: 0,
     });
     out.push(MovementProfile {
         id: 4,
@@ -114,6 +152,7 @@ pub fn water_profiles(cell_size: f32) -> Vec<MovementProfile> {
         unit_radius: amphibious_radius,
         base_speed: cell_size * 9.0,
         medium: Medium::AMPHIBIOUS,
+        crush: 0,
     });
     out
 }
@@ -160,7 +199,9 @@ impl ProfileGrid {
     /// Recompute passability for every cell in the inclusive rect. A cell is
     /// passable only when the whole (2r+1)^2 square around it is open,
     /// slope-passable and inside the map: deliberately conservative for
-    /// circular bodies.
+    /// circular bodies. The obstacles then close cells of their own
+    /// ([`crate::obstacles::Obstacles::close_cells`]), after the squares: they count the
+    /// unit's width themselves.
     pub fn recompute_rect(&mut self, terrain: &Terrain, x0: i32, y0: i32, x1: i32, y1: i32) {
         let g = &terrain.geom;
         let r = self.profile.clearance_cells.max(0);
@@ -217,6 +258,13 @@ impl ProfileGrid {
                 self.passable_count = self.passable_count - before + self.passable[i] as usize;
             }
         }
+        if let Some(o) = &terrain.obstacles {
+            let (radius, crush) = (self.profile.unit_radius, self.profile.crush);
+            let (passable, count) = (&mut self.passable, &mut self.passable_count);
+            o.close_cells(g.cell_size, radius, crush, (x0, y0, x1, y1), |x, y| {
+                *count -= std::mem::take(&mut passable[(y * g.cells_x + x) as usize]) as usize;
+            });
+        }
     }
 
     /// Whether cell `x` of `cells`' row is open to the profile's medium and
@@ -224,16 +272,7 @@ impl ProfileGrid {
     /// measure it on the water surface; ground movers on the ground.
     #[inline]
     fn base_ok(&self, terrain: &Terrain, cells: &mut RowCursor<'_>, x: i32) -> bool {
-        let cell = cells.at(x);
-        let m = &self.profile.medium;
-        // A dry map's cells have depth 0: nothing to read.
-        let depth = match terrain.has_water() {
-            true => (terrain.water_level() as i32 - cell.bed() as i32).max(0) as i16,
-            false => 0,
-        };
-        let steep = cell.steep();
-        let steep = if m.on_surface() { steep.surface } else { steep.bed };
-        !cell.blocked() && m.allows(depth) && steep as i32 <= self.profile.max_slope as i32 * CM_PER_DM
+        self.profile.open(terrain, cells, x)
     }
 
     #[inline]
@@ -606,6 +645,7 @@ pub(crate) mod tests {
             unit_radius: 0.4,
             base_speed: 10.0,
             medium: crate::terrain::Medium::ANY,
+            crush: 0,
         }
     }
 
@@ -758,6 +798,17 @@ pub(crate) mod tests {
             let t = rough(8, level);
             for p in profiles() {
                 let full = ProfileGrid::build(&t, &p);
+                for y in -1..=t.geom.cells_y {
+                    for x in -1..=t.geom.cells_x {
+                        let c = CellPos::new(x, y);
+                        assert_eq!(
+                            p.fits(&t, c),
+                            full.is_passable(&t, c),
+                            "{level:?} {:?} {x},{y}",
+                            p.medium
+                        );
+                    }
+                }
                 // Rects across the page seams, at the map's edges and inside
                 // one page, recomputed over a grid that starts all closed.
                 for (x0, y0, x1, y1) in [

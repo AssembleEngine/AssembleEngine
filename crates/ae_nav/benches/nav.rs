@@ -47,6 +47,7 @@ fn benches(c: &mut Criterion) {
                 avoids: true,
                 moving: k % 5 != 0,
                 horizon: 0.0,
+                pass: None,
             }
         })
         .collect();

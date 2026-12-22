@@ -34,12 +34,13 @@
 // the ground; 0 without one): a floating hull's wave tilt is scaled by
 // 1 - it (the sim tilts the unit on the ground by it).
 #define ATTR_UPRIGHT 17u
+#define ATTRIBUTE_COUNT 18u
 #define VIEW_SEEN 1u
 // On radar only: no model, a dot (radar_dots.vert).
 #define VIEW_BLIP 2u
 #define NO_POSE 0xffffffffu
 #define POSE_ALWAYS 0x80000000u
-#define MAX_CLASSES 32u
+#define MAX_CLASSES 128u
 
 // Buffers: the handle table holds the frame block, the instances, the
 // visible list, the indirect, the lights (AE_LIGHT_BASE 4), then the
@@ -62,12 +63,15 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame
     vec4 unitShadowLod;       // the receivers' level of detail (shadow_pages.glsl's shadowLodAt)
     uvec4 anim;               // x: the tick drawn from (the stream's - 1); y: the fraction past it (float bits); z: animation table writes
     vec4 photometry;          // x: exposure, y: unused, z: sun lux, w: sky lux
-    uvec4 lists;              // x: the placement records' first word in each visible list (placedUnit); y: the selection's buffer (bindless index); z: its words (0: none selected)
+    uvec4 lists;              // x: the placement records' first word in each visible list (placedUnit); y: the selection's buffer (bindless index); z: its words (0: none selected); w: the units' capacity with the still rows (isStill)
     uvec4 pose;               // x: the custom records' first cell; y: seconds a sim frame (float bits); z: the palette's first pose scratch entry; w: the pose's most workgroups
     vec4 lod;                 // x: the most pixels a level of detail's error may cover (0: the full level everywhere); y: 1 = tint units by their level; z: the triangle budget a pixel of the unit's box (0: none)
     vec4 clouds;         // the clouds (clouds.glsl): cover, shadow, the base's height
     uvec4 cloudMap;      // their noise's and sampler's indices, the wind's offset (float bits)
     uvec4 sky;           // the sky's map, its sampler, its diffuse light, 1 = reflected (sky_map.glsl)
+    vec4 vision;         // the vision grid (vision.glsl), w 0: everything is seen
+    uvec4 decor;         // x: the decor's first row (isDecor); y, z: the classes that cast no shadow, a bit each (castsNone); w: the fog of war's look (vision.glsl)
+    uvec4 wrecks;        // the wrecks of units (src/props.rs, Wrecks): x their first row, y their rows, z the palette's first entry of their ranges, w the joints a range (0: no wreck's pieces are fitted; units_wrecks_fit.comp)
 // The mirror frame (src/water/reflect.rs) and the camera's inverse
 // view-projection: written whenever the scene has water (the cull reads
 // them only while it fills the reflection's lists).
@@ -129,7 +133,7 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer Levels { uint
 #else
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Levels { uint levelWords[]; } ae_Levels[];
 #endif
-uint levelAt(uint i) { return u.lists.x + 8u * u.counts.y + i; }
+uint levelAt(uint i) { return u.lists.x + 8u * u.lists.w + i; }
 
 #define heightTex AE_S2D(0, 1)
 // Shadow heights (src/terrain/sun.rs), world units; used when counts.z & 1.
@@ -175,8 +179,35 @@ bool selectedRow(uint i) {
     return (i >> 5) < u.lists.z && (ae_Selected[u.lists.y].bits[i >> 5] & (1u << (i & 31u))) != 0u;
 }
 
+// The rows from the capacity on stand still: the map's props, the wrecks of
+// units, then the map's decor (isDecor; src/props.rs). Each has two vec4 after the units' columns: x, z, the body radius, the metres it is sunk into the
+// ground; then its turn about the vertical (the sine and cosine of half the
+// angle), how far it leans to the ground's normal (0 to 1; below 0 it falls
+// over, loadStill) and its class.
+// Nothing else of a unit holds for them: no pose, no level of water, no
+// smallest size on the screen, and every observer sees them.
+bool isStill(uint i) { return i >= u.counts.y; }
+bool isDecor(uint i) { return i >= u.decor.x; }
+// A class so low that the shadow map loses it (src/props.rs, FLAT).
+// Those are among the first 64: only wrecks come after.
+bool castsNone(uint cls) { return cls < 64u && (u.decor[1u + (cls >> 5u)] >> (cls & 31u) & 1u) != 0u; }
+float groundAt(vec2 p) {
+    vec2 uv = (p / u.map.x + 0.5) * u.map.yz;
+    return textureLod(heightTex, uv, 0.0).r * u.height.x + u.height.y;
+}
+vec4 propAt(uint i, uint part) {
+    uint at = ATTRIBUTE_COUNT * u.counts.y + 8u * (i - u.counts.y) + 4u * part;
+    return uintBitsToFloat(uvec4(inst.words[at], inst.words[at + 1u], inst.words[at + 2u], inst.words[at + 3u]));
+}
+
+// A row's class and depth under the water's surface.
+uint rowClass(uint i) {
+    return min(isStill(i) ? uint(propAt(i, 1u).w) : attru(ATTR_CLASS, i), MAX_CLASSES - 1u);
+}
+float rowWater(uint i) { return isStill(i) ? 0.0 : attrf(ATTR_WATER, i); }
+
 // Own and Seen rows have current positions that auxiliary passes may use.
-bool eligible(uint i) { return attru(ATTR_VIEW, i) <= VIEW_SEEN; }
+bool eligible(uint i) { return isStill(i) || attru(ATTR_VIEW, i) <= VIEW_SEEN; }
 
 #ifdef RIDE_WAVES
 #define WAVE_SAMPLE 14
@@ -240,7 +271,7 @@ float unitMirrorY;
 // tilted by 1 - its uprightness onto the full tier's waves, and lifted
 // onto them.
 void rideWaves(inout Unit unit, uint i, vec2 p, float ground, float radius) {
-    if (eligible(i) && u.height.w > 0.5 && ground < u.height.z && attrf(ATTR_WATER, i) <= 0.0
+    if (!isStill(i) && eligible(i) && u.height.w > 0.5 && ground < u.height.z && attrf(ATTR_WATER, i) <= 0.0
         && (uint(u.classes[unit.cls].w) & 1u) != 0u) {
         vec4 wave = waterWave(p);
         float weight = patchWeight(patchUV(p));
@@ -265,18 +296,62 @@ void rideWaves(inout Unit unit, uint i, vec2 p, float ground, float radius) {
 #endif
 
 // The drawn radius: the body radius, enlarged to the minimum pixel size as
-// seen from the view.
-void sizeUnit(inout Unit unit, float radius) {
+// seen from the view (a still row's is not).
+void sizeUnit(inout Unit unit, uint i, float radius) {
+    if (isStill(i)) {
+        unit.size = radius;
+        return;
+    }
     float pixels = 2.0 * radius * u.camPos.w / max(distance(unit.pos, UNIT_VIEW_POS), 1e-3);
     unit.size = radius * max(1.0, u.sun.w / max(pixels, 1e-6));
 }
 
-float groundAt(vec2 p) {
-    vec2 uv = (p / u.map.x + 0.5) * u.map.yz;
-    return textureLod(heightTex, uv, 0.0).r * u.height.x + u.height.y;
+// How much of its size decor i is drawn at: all while it is a few pixels
+// wide, less as it gets smaller, nothing under about one, so that it goes
+// where it is hardly seen. Each has a limit of its own, half or twice its
+// neighbour's: a field of them thins out over a long way instead of ending
+// at a line. By eighths, as a new size draws its shadow anew.
+float decorShown(uint i, vec3 pos, float radius) {
+    float pixels = radius * u.camPos.w / max(distance(pos, u.camPos.xyz), 1e-3);
+    float own = exp2(fract(float(i) * 0.618034) - 0.5);
+    return ceil(clamp(pixels / own - 0.6, 0.0, 1.0) * 8.0) / 8.0;
+}
+
+// Prop or decor i on the ground as it is now: a crater under it lowers it.
+Unit loadStill(uint i) {
+    Unit unit;
+    vec4 a = propAt(i, 0u), b = propAt(i, 1u);
+    vec2 p = a.xy;
+    if (isDecor(i)) {
+        a.zw *= decorShown(i, vec3(p.x, groundAt(p), p.y), a.z);
+    }
+    unit.cls = rowClass(i);
+    // One that falls over (Props::felled): by the angle -b.z toward the heading a.w.
+    bool falls = b.z < 0.0;
+    unit.pos = vec3(p.x, groundAt(p) - (falls ? 0.03 * a.z : a.w), p.y);
+    unit.size = a.z;
+    // The ground's slope over the prop, at least a cell across.
+    float reach = max(a.z, 0.5 * u.map.x);
+    vec2 slope = vec2(groundAt(p + vec2(reach, 0.0)) - groundAt(p - vec2(reach, 0.0)),
+                      groundAt(p + vec2(0.0, reach)) - groundAt(p - vec2(0.0, reach))) / (2.0 * reach);
+    vec3 normal = falls ? vec3(cos(a.w) * sin(-b.z), cos(b.z), sin(a.w) * sin(-b.z))
+                        : normalize(vec3(-slope.x * b.z, 1.0, -slope.y * b.z));
+    // The turn about +y (b.x, b.y), then the shortest arc from +y to the
+    // normal.
+    vec4 turn = vec4(0.0, b.x, 0.0, b.y);
+    vec4 tilt = normalize(vec4(normal.z, 0.0, -normal.x, 1.0 + normal.y));
+    unit.rot = vec4(tilt.w * turn.xyz + turn.w * tilt.xyz + cross(tilt.xyz, turn.xyz),
+                    tilt.w * turn.w - dot(tilt.xyz, turn.xyz));
+#if defined(CULL) && !defined(MIRROR)
+    unitMirrorY = unit.pos.y;
+#endif
+    return unit;
 }
 
 Unit loadUnit(uint i) {
+    if (isStill(i)) {
+        return loadStill(i);
+    }
     Unit unit;
     vec2 p = mix(vec2(attrf(ATTR_PREV_X, i), attrf(ATTR_PREV_Y, i)), vec2(attrf(ATTR_X, i), attrf(ATTR_Y, i)), u.map.w);
     float h = groundAt(p);
@@ -303,7 +378,7 @@ Unit loadUnit(uint i) {
 #ifdef RIDE_WAVES
     rideWaves(unit, i, p, ground, radius);
 #endif
-    sizeUnit(unit, radius);
+    sizeUnit(unit, i, radius);
     return unit;
 }
 
@@ -312,7 +387,7 @@ Unit loadUnit(uint i) {
 // loadUnit(i) (or mirrorUnit), before any wave riding.
 void placeUnit(uint list, uint i, Unit unit) {
     uint at = placedAt(i);
-    ae_Placed[list].placed[at] = vec4(unit.pos, attrf(ATTR_RADIUS, i));
+    ae_Placed[list].placed[at] = vec4(unit.pos, isStill(i) ? unit.size : attrf(ATTR_RADIUS, i));
     ae_Placed[list].placed[at + 1u] = unit.rot;
 }
 #else
@@ -325,11 +400,11 @@ Unit placedUnit(uint i) {
     Unit unit;
     unit.pos = a.xyz;
     unit.rot = ae_Placed[UNIT_VISIBLE_INDEX].placed[at + 1u];
-    unit.cls = min(attru(ATTR_CLASS, i), MAX_CLASSES - 1u);
+    unit.cls = rowClass(i);
 #ifdef RIDE_WAVES
     rideWaves(unit, i, unit.pos.xz, groundAt(unit.pos.xz), a.w);
 #endif
-    sizeUnit(unit, a.w);
+    sizeUnit(unit, i, a.w);
     return unit;
 }
 #endif
@@ -340,6 +415,9 @@ Unit placedUnit(uint i) {
 // camera.
 Unit mirrorUnit(Unit unit, uint i) {
     unit.pos.y = unitMirrorY;
+    if (isStill(i)) {
+        return unit;
+    }
     float radius = attrf(ATTR_RADIUS, i);
     float pixels = 2.0 * radius * u.camPos.w / max(distance(unit.pos, u.mirrorCamera.xyz), 1e-3);
     unit.size = radius * max(1.0, u.sun.w / max(pixels, 1e-6));
