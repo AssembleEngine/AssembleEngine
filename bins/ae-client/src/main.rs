@@ -2566,6 +2566,7 @@ fn run(o: Options) -> Result<ExitCode> {
             ));
             edits = Some(inputs.ground.edits.clone());
             sim_thread = Some(sim::SimThread::start(
+                true,
                 s,
                 link,
                 ground,
@@ -2802,6 +2803,12 @@ fn run(o: Options) -> Result<ExitCode> {
         }
         if o.exercise {
             exercise(&mut window, started, &mut step);
+        }
+        // The sim ticks once the window shows its first frame.
+        if let Some(sim) = &sim_thread
+            && thread.presented_frames() > 0
+        {
+            sim.go();
         }
         let now = Instant::now();
         let elapsed = now.duration_since(sample.0).as_secs_f64();

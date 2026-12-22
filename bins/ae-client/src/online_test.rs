@@ -257,6 +257,7 @@ fn open(units: u32, players: PlayersFeed, online: Option<Online>) -> Window {
         None => SimSpeed::default(),
     };
     let thread = SimThread::start(
+        false,
         o,
         link.clone(),
         Arc::default(),

@@ -40,7 +40,7 @@ use ae_ui_sdk::{Connection, Player};
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -934,18 +934,46 @@ pub struct UiView {
 
 pub type UiViewFeed = Arc<Mutex<Option<UiView>>>;
 
+/// Holds the sim's first tick until it opens: the window's first frame
+/// (or the sim's stop).
+#[derive(Default)]
+struct Gate {
+    open: Mutex<bool>,
+    opened: Condvar,
+}
+
+impl Gate {
+    fn open(&self) {
+        *self.open.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        self.opened.notify_all();
+    }
+
+    fn wait(&self) {
+        let open = self.open.lock().unwrap_or_else(|p| p.into_inner());
+        drop(
+            self.opened
+                .wait_while(open, |open| !*open)
+                .unwrap_or_else(|p| p.into_inner()),
+        );
+    }
+}
+
 /// The sim thread.
 pub struct SimThread {
     stop: Arc<AtomicBool>,
+    gate: Arc<Gate>,
     stats: Arc<Mutex<SimStats>>,
     handle: Option<JoinHandle<Result<()>>>,
 }
 
 impl SimThread {
     /// Build the world and tick it at the nav rate times `speed`, streaming
-    /// into `link` and publishing nav's ground versions to `ground`.
+    /// into `link` and publishing nav's ground versions to `ground`. When
+    /// `held`, the first match's first tick (an online game's connection)
+    /// waits for [`SimThread::go`]: the window's first frame.
     #[allow(clippy::too_many_arguments)]
     pub fn start(
+        held: bool,
         o: SimOptions,
         link: Arc<RenderLink>,
         ground: Arc<GroundOut>,
@@ -956,8 +984,12 @@ impl SimThread {
         online: Option<Online>,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
+        let gate = Arc::new(Gate::default());
+        if !held {
+            gate.open();
+        }
         let stats = Arc::new(Mutex::new(SimStats::default()));
-        let (stop2, stats2) = (stop.clone(), stats.clone());
+        let (stop2, gate2, stats2) = (stop.clone(), gate.clone(), stats.clone());
         let handle = std::thread::Builder::new()
             .name("sim".into())
             .spawn(move || {
@@ -972,6 +1004,7 @@ impl SimThread {
                     ui_view.as_ref(),
                     online,
                     &stop2,
+                    &gate2,
                     &stats2,
                 );
                 if let Err(error) = &result {
@@ -986,9 +1019,15 @@ impl SimThread {
             .expect("spawn the sim thread");
         Self {
             stop,
+            gate,
             stats,
             handle: Some(handle),
         }
+    }
+
+    /// Let the sim tick (once its world is built).
+    pub fn go(&self) {
+        self.gate.open();
     }
 
     pub fn stats(&self) -> SimStats {
@@ -997,6 +1036,7 @@ impl SimThread {
 
     pub fn stop(mut self) -> Result<SimStats> {
         self.stop.store(true, Ordering::Relaxed);
+        self.gate.open();
         if let Some(handle) = self.handle.take() {
             handle
                 .join()
@@ -1109,6 +1149,7 @@ fn run(
     ui_view: Option<&UiViewFeed>,
     online: Option<Online>,
     stop: &AtomicBool,
+    gate: &Gate,
     stats: &Mutex<SimStats>,
 ) -> Result<()> {
     let header = online.as_ref().map(|n| o.header(&n.packages)).transpose()?;
@@ -1132,6 +1173,12 @@ fn run(
             o.workers,
             started.elapsed().as_secs_f32()
         );
+        if !again {
+            gate.wait();
+            if stop.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+        }
         if again {
             // What was clicked since is about the last match's units.
             ui.lock().unwrap_or_else(|p| p.into_inner()).clear();
