@@ -367,6 +367,14 @@ water (`Feed::overlay_rows`, `submerged_rows`): without one they draw what the p
 and the overlay, which holds only blips and ghosts, records nothing (`battle-mech`, full
 tier, after the riding gate: `units` 3.97 → 3.74–3.77 ms). The reflection's lists are filled only while the water is drawn.
 
+Terrain and wave mesh updates share `cbt_reduce.comp`. Each workgroup sums up to
+256 bitfield words into a subtree in shared memory, writing every level back for
+leaf decoding. Later dispatches combine the subtree roots. The first dispatch also
+saves the bits that produced the counts, so the next split or merge can decode a
+stable snapshot as it changes the live bits. A fresh tree starts with both copies
+equal. The root sets the next indirect dispatch size within the pass. The terrain
+merge emits its draw before reduction and keeps that draw's original leaf count.
+
 On devices with fragment stores, `mirror needed` draws the surface mesh with the same
 vertex shader and read-only depth test as the water. Any passing fragment sets a flag.
 With no passing fragments, the terrain mirror's indirect cull dispatch and draw are empty.
@@ -510,11 +518,16 @@ module both need rebuilding to enable capture.
   than it is, so that a beam ends inside its flare and the sparks fly before it from any view.
 - The packet walk picks the 16 nearest fragments of each pixel's list and merges them with
   puffs in ascending view depth. Those past them are added up in eight bins by depth, and a
-  bin is blended at its mean depth: its mean colour by what it covers together. Fragments are
-  picked by depth. Colour, glow and opacity order those at one depth, and the list is walked
-  again only where the 16th and 17th share a depth. So a list is walked three times at most.
-  The choice does not go by the order fragments arrive in, so a frame drawn twice is the same
-  but for rounding.
+  bin is blended at its mean depth using the combined coverage. Colour, glow and
+  opacity break depth ties. The order of arrival affects only rounding.
+  With 2×2 reconstruction, each 16×16 tile's captured fragment count selects the
+  shader. The GPU builds three tile lists in the packet mask buffer, one per
+  indirect dispatch. Each list can hold the whole screen. Tiles with no captured
+  fragments reconstruct smoke or write zeros when the smoke mask is also empty.
+  Up to four fragments per pixel
+  on average, insertion sort touches only occupied slots. Denser tiles update all
+  16 slots in parallel and revisit the list for ties across the cutoff. Both
+  sorters trace every pixel and use the same ordering and overflow bins.
   Foreground opacity attenuates both light and glow.
   In checkerboard mode a skipped pixel is traced where it or a neighbour has a captured fragment.
 - `particles bins` also writes a word for each 16x16 tile: whether a puff may touch it. The packet walk does not look for

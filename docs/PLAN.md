@@ -16146,6 +16146,34 @@ with p95 intervals of 27.08 then 13.74 ms. The title now samples a live frame
 count. Reading the quarter-second stats snapshots twice a second could give
 44 fps for 42 actual presents in half a second.
 
+## Skirmish mesh and particle work (2026-12-22)
+
+RTX 3060 Ti, release, rocky with hurt/final, 120 units per side, observer all,
+camera `5158,4040,77,0.5,0.6`, 3072×1208 SDR, MSAA 4. The baseline includes
+the preceding frame-time changes. Three alternating pairs per comparison.
+Offscreen captures ran to tick 232 with two frames per tick.
+
+- Shared-memory subtree reductions cut terrain and wave reduction dispatches
+  from 35 to 10 here. The reduction saves the snapshot and sizes the next
+  dispatch, removing six buffer copies and four more dispatches.
+- Each 16×16 tile's fragment count selects smoke reconstruction, insertion sort
+  or the dense sorter. The GPU compacts the three lists before dispatch.
+  Packet invocations fell from 4.67M to 1.96M. Both sorters retain 16 exact
+  fragments and eight overflow bins. Insertion sort alone regressed the
+  200-beam convergence test at 720p from 1.976 to 3.277 ms for the packet pass.
+- Combined, with pass-level timestamps over the last two seconds, the median
+  GPU total fell from 11.858 to 10.344 ms including 0.571 ms readback in both.
+  Median frame sums fell from 12.197 to 10.637 ms. Packets took 2.153 then
+  0.795 ms, beams 1.198 then 1.077 ms, terrain and wave LOD together 0.368
+  then 0.251 ms. Terrain shading took 2.307 then 2.350 ms.
+- With profiling off in the maximized FIFO window, application presents in
+  the two seconds around tick 232 rose from 83.94 to 90.49 per second. The
+  95th percentile between presents fell from 13.78 to 12.85 ms.
+- The final 1280×720 `lasers` comparison with 200 converging beams and
+  100 measured frames per run took 6.479 then 6.315 ms without readback.
+  The packet pass took 2.016 then 1.924 ms. The rocky lake and converging
+  beam capture comparisons were byte-identical.
+
 ## TODO (open, not a priority now)
 
 - **The golden bot match can stalemate** (§ Wrecks cook off): on one trajectory the attackers came strung out and died at a belt
