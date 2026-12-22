@@ -56,6 +56,12 @@ Decided with the user (2026-11-30):
 | heavy CPU work on map data: corner heights from the ground's cells, the height range, terrain edits as texture regions (`terrain/cells.rs`, `terrain/heightmap.rs`, `terrain/edit.rs`) | post: exposure, bloom, tonemap to `display` |
 | the render world's link: the sim thread streams into the module's memory (`units::RenderLink`) | sky, the camera's shading inputs, debug views |
 
+The render thread stages terrain edits in the current frame slot after its fence signals.
+The executor records the copies in the primary command buffer before any scene pass.
+Image barriers order them after earlier sampling and before the new frame's reads. Multiple
+ticks can change the same region, so each tick's copies stay in order. The terrain edit
+time in the client log measures CPU preparation.
+
 Tonemapping is the game's; the engine's tail starts at `display`.
 
 ## 1. The render contract (new version 5, replaces 4)
@@ -343,6 +349,10 @@ variants and water overlay, the underwater frame block from `water/underwater.rs
 shore bake; units and particles riding them). The seabed layers and the caustic web are
 CPU-made textures: engine inputs (`engine.water.seabed`, `engine.water.caustics`).
 
+The visibility pass clears the list counters. Terrain (including sky) and models
+write every pixel of the scene and glow images between them. With MSAA, the
+classifier specializes its distinct-surface loop for the prepass sample count.
+
 Refraction and volume (done, `70f803c`): `water.rs` (underwater view, refract/full/rich surfaces,
 volume pass), `params.rs` (`WaterParams` from `water.*` settings, `UnderwaterFrame`), the
 terrain's `terrain_refract_owner` draw over the map's own materials, the units' `SUB` variants and
@@ -356,6 +366,12 @@ The units' `SUB` variants are also used only while some row is a blip, a ghost o
 water (`Feed::overlay_rows`, `submerged_rows`): without one they draw what the plain ones do,
 and the overlay, which holds only blips and ghosts, records nothing (`battle-mech`, full
 tier, after the riding gate: `units` 3.97 → 3.74–3.77 ms). The reflection's lists are filled only while the water is drawn.
+
+On devices with fragment stores, `mirror needed` draws the surface mesh with the same
+vertex shader and read-only depth test as the water. Any passing fragment sets a flag.
+With no passing fragments, the terrain mirror's indirect cull dispatch and draw are empty.
+Even one passing fragment keeps the whole reflection because the surface can sample away
+from its own pixel. The units keep their own mirror cull.
 Casters ride the waves with the full tier (`units_shadow_wave*`), as master's `wave_casters` did,
 when some unit class floats.
 

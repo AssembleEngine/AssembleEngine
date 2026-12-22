@@ -1716,8 +1716,8 @@ Terrain edits on screen (`TerrainChanged` reaching the render heightfield):
   around them as at load, `Heightmap::from_cells`, normalised with the load-time scale, so an edit
   may leave [0, 1]; the textures are float). Unit test: after edits the copy equals a map built from
   scratch from the edited cells. `TerrainApp::terrain_edits` takes updates; the render thread
-  applies them at the start of the next frame: device wait-idle (every frame in flight samples the
-  textures), then `upload::update_images` (`SHADER_READ_ONLY` → `TRANSFER_DST` → back, so texels
+  now stages them in a frame slot and records the copies before its passes
+  (`SHADER_READ_ONLY` → `TRANSFER_DST` → back, so texels
   outside the regions are kept; each region at a 16-byte staging offset). Heights, pyramid, errors
   and materials change in the same frame.
 - `ae-client --quake TICK` sets the crossing game's quake tick; a thread runs the editor (the
@@ -16114,6 +16114,38 @@ either ordinary or not to be moved at all; both are gone.
 
 Later: reclaiming, restoring.
 
+## Skirmish battle frame time (2026-12-22)
+
+RTX 3060 Ti, release, rocky and hurt/final, 120 units per side, observer all,
+camera `5158,4040,77,0.5,0.6`, 3072×1208 SDR, MSAA 4. Medians of three alternating
+pairs per change. Offscreen `--ticks 0 --capture-seconds 7.733333 --gpu-profile`
+ends at tick 232. The per-draw timestamps add overhead. GPU totals sum the pass
+medians over the last two wall-clock seconds.
+
+- The maximized FIFO window stages the ground patches per frame slot. The same
+  queue orders the copies before the graph. In two seconds around tick 232, the
+  95th percentile between presents fell from 27.10 to 14.69 ms. Across all three
+  runs, 109 intervals exceeded 20 ms before and six after. Application presents
+  rose from 76.18 to 77.51 per second. This comparison had profiling off.
+- The water surface needs no reflection where none of its fragments pass depth.
+  Testing its mesh cost 0.014 ms and terrain reflection fell from 0.666 to
+  0.016 ms. GPU total fell from 13.208 to 12.513 ms. Looking straight at water
+  (`3424,1568,38,0.1,1.2`, no units, two seconds), the test added 0.101 ms
+  and GPU total went from 5.466 to 5.580 ms. Spreading the flag writes over
+  4096 words avoids contending on a single atomic (2.040 ms in this view).
+- Sample zero of every pixel has a shader invocation, including sky. Clearing only
+  the counters took 0.002 ms against 0.114 ms clearing scene and glow too.
+  GPU total went from 12.562 to 12.474 ms.
+- Specializing the visibility classifier for the prepass sample count reduced
+  scatter from 0.344 to 0.196 ms and GPU total from 12.372 to 12.227 ms.
+
+Together against `1782a2b8`, GPU total fell from 13.244 to 12.376 ms in the
+battle and from 5.543 to 5.333 ms in the lake view. The main terrain pass
+stayed at 2.33 ms. The maximized window presented 76.25 then 83.97 frames/s,
+with p95 intervals of 27.08 then 13.74 ms. The title now samples a live frame
+count. Reading the quarter-second stats snapshots twice a second could give
+44 fps for 42 actual presents in half a second.
+
 ## TODO (open, not a priority now)
 
 - **The golden bot match can stalemate** (§ Wrecks cook off): on one trajectory the attackers came strung out and died at a belt
@@ -16676,11 +16708,7 @@ Later: reclaiming, restoring.
 
 - **Player `MoveOrder`s.** Either take `MoveOrder` off the player streams for games with their own
   commands, or have nav drop a malformed order instead of stopping the tick.
-- **Craters and the renderer.** In a battle the ground feed brings patches nearly every tick, and
-  each update the render thread applies runs `device_wait_idle` before its upload
-  (`scene::ground::apply_edits`). Measure what a 10,000-fox battle costs there. If it is too much,
-  have the update wait on the fences of the frame slots that read the heightmap instead, or
-  gather updates on the ground thread.
+- **Craters and the renderer.** Measure frame pacing with the staged ground edits in a 10,000-fox battle.
 - **Nav in a battle.** At 4 workers the fight's tick is 30 to 33 ms; at 8 (2026-12-04) nav is
   13 ms of the fight's 26.7 ms tick plus stream, its largest part. Local avoidance is the
   largest nav phase (about 5.5 ms, `Grid::nearest`). Each chaser gets its own move order to its
