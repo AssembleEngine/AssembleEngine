@@ -9,7 +9,9 @@
 // blend (0 replace, 1 modulate, 2 a laser's burn, 3 a stain: its layer is its
 // colour, its glow its seed), conservative clearance), one word
 // per bucket of the spatial hash of world cells (first index << 8 | count),
-// the indices.
+// the index arena. Every group of 32 indices is followed by 16 masks,
+// one per square of a 4x4 grid, with bit i set if decal i may reach that subcell.
+// Lists of at most 16 are stored without masks (decals.rs write_block).
 
 // Specialization constant 1: false compiles the decals out (the terrain
 // pipeline used while there are none).
@@ -322,6 +324,9 @@ Decals applyDecals(vec3 albedo, float roughness, float metallic, float specular,
     uint indexAt = bucketsAt + mask + 1u;
     uint entry = decalWords[bucketsAt + ((uint(c.x) * 73856093u ^ uint(c.y) * 19349663u) & mask)];
     uint first = entry >> 8u, count = entry & 255u;
+    uint list = indexAt + first + first / 2u;
+    uvec2 sub = uvec2(ivec2(floor(P.xz * (4.0 / cellSize)))) & 3u;
+    uint subcell = sub.x + 4u * sub.y;
     float time = u.effects.x;
     float layers = float(textureSize(decalAtlas, 0).z);
     vec3 groundX, groundZ;
@@ -338,8 +343,16 @@ Decals applyDecals(vec3 albedo, float roughness, float metallic, float specular,
     if (mode == RELIEF_CONE && policy == 1u && noV > uintBitsToFloat(u.decalRelief.y)) {
         // Experimental: the newest visible source at the original UV
         // supplies one common world displacement for every decal here.
-        for (uint i = count; i > 0u; --i) {
-            uint at = 4u + DECAL_WORDS * decalWords[indexAt + first + i - 1u];
+        uint candidates = 0u;
+        for (uint groups = (count + 31u) / 32u; groups != 0u || candidates != 0u;) {
+            if (candidates == 0u) {
+                --groups;
+                candidates = count <= 16u ? (1u << count) - 1u : decalWords[list + groups * 48u + 32u + subcell];
+                if (candidates == 0u) continue;
+            }
+            uint bit = uint(findMSB(candidates));
+            candidates ^= 1u << bit;
+            uint at = 4u + DECAL_WORDS * decalWords[list + groups * 48u + bit];
             vec4 a = decalFloats(at), b = decalFloats(at + 4u);
             vec2 dxz = P.xz - a.xy;
             if (dot(dxz, dxz) >= dot(a.zw, a.zw) || b.z >= layers || b.w <= 0.0) continue;
@@ -361,8 +374,17 @@ Decals applyDecals(vec3 albedo, float roughness, float metallic, float specular,
             break;
         }
     }
-    for (uint i = 0u; i < count; i++) {
-        uint at = 4u + DECAL_WORDS * decalWords[indexAt + first + i];
+    // Scan the set bits oldest first. Keep the exact circle test below.
+    uint candidates = 0u;
+    for (uint base = 0u; base < count || candidates != 0u;) {
+        if (candidates == 0u) {
+            candidates = count <= 16u ? (1u << count) - 1u : decalWords[list + 32u + subcell];
+            base += 32u;
+            list += 48u;
+            if (candidates == 0u) continue;
+        }
+        uint at = 4u + DECAL_WORDS * decalWords[list - 48u + findLSB(candidates)];
+        candidates &= candidates - 1u;
         vec4 a = decalFloats(at);       // centre x, z, half x, half z
         vec4 b = decalFloats(at + 4u);  // cos, sin, layer, opacity
         // Decal frame, scaled to -1..1 over the half-sizes (x, z). Outside

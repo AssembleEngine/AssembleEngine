@@ -10,6 +10,14 @@
 //! copies in; a new store is written whole. The terrain draws with the decal pipeline (of the relief mode)
 //! while a decal may be on screen or a debug view is on.
 //!
+//! In 32-bit words, `decals.list` holds four header words, 17 words per
+//! slot, one packed offset/count per hash bucket, then the index arena.
+//! Offsets count indices. Every 32 indices reserve 16 more words, one
+//! bit mask per square of a 4×4 subdivision of the cell. Bit i includes
+//! index i in that square's candidates. Lists of 16 or fewer read just
+//! the indices. The exact circle and unfolded footprint tests still
+//! decide coverage, including when unrelated cells hash together.
+//!
 //! Master's decals came from the engine's gatherer (scorch marks under
 //! explosions); the module places its own: a scar under each of its
 //! explosions (`particles.explode`), as master's `--explode` did.
@@ -143,10 +151,47 @@ pub fn buckets(capacity: u32) -> u32 {
     (capacity * 4).next_power_of_two().max(64)
 }
 
+// Every 32 indices have room for sixteen 32-bit masks, one per 8 m
+// square of a cell. Keep offsets and block sizes in indices so the
+// bucket entry still addresses the full arena. Blocks of up to 16
+// indices skip the masks, larger blocks always have a whole last group.
+const GROUP: usize = 32;
+const SUBCELLS: usize = 16;
+
+fn arena_words(indices: usize) -> usize {
+    indices + indices / 2
+}
+
+// Conservative projection of the bounding circle onto a repeating 4x4
+// grid. Wrap at cell edges: this works for every bucket the decal touches,
+// even if several cells hash to the same bucket. The 1 mm covers the
+// distance test's rounding at the maximum radius (32 m). The separate
+// next_down/next_up expand each rounded endpoint by one local ulp, more
+// than the half-ulp error of p ± radius even at the 65,536 m map edge.
+// Division by the 8 m subcell width is an exact power-of-two scaling.
+fn subcells([x, z, r]: [f32; 3]) -> u16 {
+    let axis = |p: f32| {
+        let radius = r + 0.001;
+        let lo = ((p - radius).next_down() / (GRID_CELL / 4.0)).floor() as i32;
+        let hi = ((p + radius).next_up() / (GRID_CELL / 4.0)).floor() as i32;
+        if hi.saturating_sub(lo) >= 3 {
+            return 15;
+        }
+        (lo..=hi).fold(0u16, |mask, i| mask | (1 << (i & 3)))
+    };
+    let cols = axis(x);
+    let rows = axis(z);
+    (0..4)
+        .filter(|i| rows & (1 << i) != 0)
+        .fold(0, |mask, i| mask | (cols << (4 * i)))
+}
+
 /// Words of the list for `capacity` decals: header, decals, buckets, the
 /// index arena.
 pub fn buffer_words(capacity: u32) -> usize {
-    HEADER_WORDS + capacity as usize * (DECAL_WORDS + ARENA_FACTOR * CELLS_PER_DECAL) + buckets(capacity) as usize
+    HEADER_WORDS
+        + capacity as usize * (DECAL_WORDS + arena_words(ARENA_FACTOR * CELLS_PER_DECAL))
+        + buckets(capacity) as usize
 }
 
 /// The bucket of world cell `(x, z)` (the shader hashes the same way).
@@ -160,6 +205,7 @@ struct Placed {
     buckets: [u32; CELLS_PER_DECAL],
     n_buckets: u8,
     bounds: [f32; 3],
+    subcells: u16,
     end: f32,
     /// Its place in the order of insertion (also its id's generation).
     seq: u64,
@@ -193,6 +239,8 @@ pub struct DecalId {
 struct Bucket {
     slots: Vec<u32>,
     block: Option<(u32, u8)>,
+    /// Unchanged prefix of the displayed list, if queued for upload.
+    keep: Option<usize>,
 }
 
 /// Index arena block sizes: 1, 2, 4 … 256 (a bucket shows at most 255).
@@ -231,6 +279,7 @@ pub struct DecalSet {
     ends: BinaryHeap<Reverse<(u32, u64, u32)>>,
     live: usize,
     buckets: Vec<Bucket>,
+    changed_buckets: Vec<usize>,
     arena: (usize, usize),
     bump: u32,
     free_blocks: [Vec<u32>; CLASSES],
@@ -260,6 +309,7 @@ impl DecalSet {
             ends: BinaryHeap::new(),
             live: 0,
             buckets: vec![Bucket::default(); n_buckets],
+            changed_buckets: Vec::new(),
             arena: (
                 HEADER_WORDS + cap * DECAL_WORDS + n_buckets,
                 ARENA_FACTOR * cap * CELLS_PER_DECAL,
@@ -403,6 +453,7 @@ impl DecalSet {
             buckets: list,
             n_buckets: n as u8,
             bounds: [d.pos[0], d.pos[1], r],
+            subcells: subcells([d.pos[0], d.pos[1], r]),
             end,
             seq: self.seq,
         };
@@ -432,7 +483,9 @@ impl DecalSet {
         for &b in &list[..n] {
             let bucket = &mut self.buckets[b as usize];
             bucket.slots.push(slot);
-            self.show_bucket(b as usize, true);
+            let n = bucket.slots.len();
+            // Once the newest 255 slide, every displayed index can change.
+            self.queue_bucket(b as usize, if n <= MAX_PER_CELL { n - 1 } else { 0 });
         }
         Some(DecalId { slot, seq: placed.seq })
     }
@@ -479,7 +532,7 @@ impl DecalSet {
     /// Take the decal in `slot` out of its buckets and free the slot; with
     /// the overlap check, its neighbours' clearances are found again.
     fn take(&mut self, slot: u32) {
-        let placed = self.slots[slot as usize].take().expect("a live slot");
+        let placed = self.slots[slot as usize].expect("a live slot");
         self.live -= 1;
         self.free.push(slot);
         for &b in &placed.buckets[..placed.n_buckets as usize] {
@@ -490,8 +543,9 @@ impl DecalSet {
                 .position(|&s| s == slot)
                 .expect("listed in its bucket");
             bucket.slots.remove(at);
-            self.show_bucket(b as usize, false);
+            self.queue_bucket(b as usize, 0);
         }
+        self.slots[slot as usize] = None;
         if self.check_overlap && placed.has_relief() {
             // Only a neighbour whose clearance was the gap to this decal can
             // grow; the others keep theirs exactly.
@@ -566,10 +620,20 @@ impl DecalSet {
         self.dirty.push((at, 1));
     }
 
-    /// Write bucket `b`'s word and block for its newest decals. `appended`:
-    /// its only change is one decal at its end, so while it shows all of
-    /// them and its block has room, one index and the count go up.
-    fn show_bucket(&mut self, b: usize, appended: bool) {
+    /// Keep the CPU lists current for overlap queries, but build each
+    /// changed GPU list just once, after all placements and expirations.
+    fn queue_bucket(&mut self, b: usize, keep: usize) {
+        match &mut self.buckets[b].keep {
+            Some(prefix) => *prefix = (*prefix).min(keep),
+            pending => {
+                *pending = Some(keep);
+                self.changed_buckets.push(b);
+            }
+        }
+    }
+
+    fn show_bucket(&mut self, b: usize) {
+        let keep = self.buckets[b].keep.take().expect("queued bucket");
         let n = self.buckets[b].slots.len();
         let shown = n.min(MAX_PER_CELL);
         let entry_at = self.arena.0 - self.buckets.len() + b;
@@ -587,14 +651,8 @@ impl DecalSet {
             _ => None,
         };
         let offset = match block {
-            Some(offset) if appended && n <= MAX_PER_CELL => {
-                let at = self.arena.0 + offset as usize + n - 1;
-                self.words[at] = self.buckets[b].slots[n - 1];
-                self.dirty.push((at, 1));
-                offset
-            }
             Some(offset) => {
-                self.write_block(b, offset);
+                self.write_block(b, offset, keep);
                 offset
             }
             None => {
@@ -606,7 +664,7 @@ impl DecalSet {
                     return;
                 };
                 self.buckets[b].block = Some((offset, class));
-                self.write_block(b, offset);
+                self.write_block(b, offset, 0);
                 offset
             }
         };
@@ -614,12 +672,32 @@ impl DecalSet {
         self.dirty.push((entry_at, 1));
     }
 
-    fn write_block(&mut self, b: usize, offset: u32) {
+    fn write_block(&mut self, b: usize, offset: u32, keep: usize) {
         let slots = &self.buckets[b].slots;
-        let shown = &slots[slots.len() - slots.len().min(MAX_PER_CELL)..];
-        let at = self.arena.0 + offset as usize;
-        self.words[at..at + shown.len()].copy_from_slice(shown);
-        self.dirty.push((at, shown.len()));
+        let shown = &slots[slots.len().saturating_sub(MAX_PER_CELL)..];
+        let base = self.arena.0 + arena_words(offset as usize);
+        for start in (keep / GROUP * GROUP..shown.len()).step_by(GROUP) {
+            let group = &shown[start..shown.len().min(start + GROUP)];
+            let at = base + arena_words(start);
+            let from = keep.saturating_sub(start);
+            self.words[at + from..at + group.len()].copy_from_slice(&group[from..]);
+            self.dirty.push((at + from, group.len() - from));
+            if shown.len() <= SUBCELLS {
+                continue;
+            }
+            // Rebuild the masks even for an append. A retained large
+            // block can cross from 16 to 17 again with stale masks.
+            let masks = &mut self.words[at + GROUP..at + GROUP + SUBCELLS];
+            masks.fill(0);
+            for (bit, &slot) in group.iter().enumerate() {
+                let mut cells = self.slots[slot as usize].expect("a live slot").subcells;
+                while cells != 0 {
+                    masks[cells.trailing_zeros() as usize] |= 1 << bit;
+                    cells &= cells - 1;
+                }
+            }
+            self.dirty.push((at + GROUP, SUBCELLS));
+        }
     }
 
     fn alloc(&mut self, class: u8) -> Option<u32> {
@@ -637,6 +715,10 @@ impl DecalSet {
     /// growing bucket and the arena's end was reached).
     fn pack(&mut self) {
         self.packs += 1;
+        // The repack includes even the buckets still waiting their turn.
+        for b in self.changed_buckets.drain(..) {
+            self.buckets[b].keep = None;
+        }
         self.bump = 0;
         self.free_blocks = Default::default();
         let first_entry = self.arena.0 - self.buckets.len();
@@ -650,10 +732,11 @@ impl DecalSet {
             let class = class_of(shown);
             let offset = self.alloc(class).expect("a packed arena holds every bucket");
             self.buckets[b].block = Some((offset, class));
-            self.write_block(b, offset);
+            self.write_block(b, offset, 0);
             self.words[first_entry + b] = offset << 8 | shown as u32;
         }
-        self.dirty.push((first_entry, self.buckets.len() + self.bump as usize));
+        self.dirty
+            .push((first_entry, self.buckets.len() + arena_words(self.bump as usize)));
     }
 
     /// Whether any decal's box is inside every plane of a view.
@@ -673,9 +756,12 @@ impl DecalSet {
     /// words) runs, near ones merged; all of them after a new store
     /// ([`Self::rewrite`]).
     pub fn take_changes(&mut self) -> Vec<(usize, usize)> {
+        while let Some(b) = self.changed_buckets.pop() {
+            self.show_bucket(b);
+        }
         let mut dirty = std::mem::take(&mut self.dirty);
         if std::mem::take(&mut self.all) {
-            return vec![(0, self.arena.0 + self.bump as usize)];
+            return vec![(0, self.arena.0 + arena_words(self.bump as usize))];
         }
         dirty.sort_unstable();
         let mut runs: Vec<(usize, usize)> = Vec::new();
@@ -694,6 +780,7 @@ impl DecalSet {
         self.all = true;
     }
 
+    /// The GPU list, current after `take_changes`.
     pub fn words(&self) -> &[u32] {
         &self.words
     }
@@ -1081,9 +1168,30 @@ mod tests {
             .map(|b| {
                 let entry = words[buckets_at + b];
                 let (first, count) = ((entry >> 8) as usize, (entry & 255) as usize);
+                let list = index_at + arena_words(first);
+                if count > SUBCELLS {
+                    // Check the masks in the patched copy, including unused
+                    // bits in the last group after removals or evictions.
+                    for start in (0..count).step_by(GROUP) {
+                        let group = list + arena_words(start);
+                        let mut masks = [0u32; SUBCELLS];
+                        for bit in 0..GROUP.min(count - start) {
+                            let at = HEADER_WORDS + DECAL_WORDS * words[group + bit] as usize;
+                            let f = |i: usize| f32::from_bits(words[at + i]);
+                            let cells = subcells([f(0), f(1), f(2).hypot(f(3))]);
+                            for (cell, mask) in masks.iter_mut().enumerate() {
+                                if cells & (1 << cell) != 0 {
+                                    *mask |= 1 << bit;
+                                }
+                            }
+                        }
+                        assert_eq!(words[group + GROUP..group + GROUP + SUBCELLS], masks);
+                    }
+                }
                 (0..count)
                     .map(|i| {
-                        let at = HEADER_WORDS + DECAL_WORDS * words[index_at + first + i] as usize;
+                        let group = list + arena_words(i / GROUP * GROUP);
+                        let at = HEADER_WORDS + DECAL_WORDS * words[group + i % GROUP] as usize;
                         words[at..at + DECAL_WORDS].to_vec()
                     })
                     .collect()
@@ -1167,6 +1275,75 @@ mod tests {
             crowd = crowd.max(set.buckets.iter().map(|b| b.slots.len()).max().unwrap_or(0));
         }
         (set, crowd)
+    }
+
+    #[test]
+    fn subcells_wrap_and_cover_the_bounding_circle() {
+        assert_eq!(subcells([4.0, 12.0, 1.0]), 1 << 4);
+        assert_eq!(subcells([0.0, 0.0, 1.0]), 0x9009);
+        assert_eq!(subcells([-4.0, -4.0, 1.0]), 1 << 15);
+        assert_eq!(subcells([4.0, 4.0, MAX_RADIUS]), u16::MAX);
+        // The map limit is 8192 cells of 8 m. Exercise adjacent floats
+        // on both sides of the last interior subcell boundary too.
+        let edge = 65_536.0_f32;
+        let last = edge - 8.0;
+        for x in [
+            -32.0,
+            -8.25,
+            0.0,
+            7.9999,
+            31.5,
+            8192.0,
+            last.next_down(),
+            last,
+            last.next_up(),
+            edge.next_down(),
+            edge,
+        ] {
+            for r in [0.001, 1.0, 4.0, 8.0, 12.0, MAX_RADIUS] {
+                let mask = subcells([x, -x, r]);
+                for i in 0..360 {
+                    let (s, c) = (i as f32).to_radians().sin_cos();
+                    let cell = |v: f32| (v / 8.0).floor() as i32 & 3;
+                    let bit = cell(x + c * r) + 4 * cell(-x + s * r);
+                    assert_ne!(mask & (1 << bit), 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn appends_reuse_the_prefix_and_refresh_stale_masks() {
+        let mut set = DecalSet::new(64);
+        let add = |s: &mut DecalSet, x| s.insert(Decal::scorch([x, 4.0], 1.0, 0), 0.0).unwrap();
+        let mut gpu = vec![0; set.words().len()];
+        let mut flush = |s: &mut DecalSet| {
+            let runs = s.take_changes();
+            for &(at, n) in &runs {
+                gpu[at..at + n].copy_from_slice(&s.words()[at..at + n]);
+            }
+            assert_eq!(shown(&gpu), expected(s));
+            runs
+        };
+        for _ in 0..16 {
+            add(&mut set, 4.0);
+        }
+        let last = add(&mut set, 12.0);
+        flush(&mut set);
+        assert!(set.remove(last));
+        flush(&mut set);
+        add(&mut set, 20.0);
+        flush(&mut set);
+        for _ in 17..35 {
+            add(&mut set, 28.0);
+        }
+        flush(&mut set);
+        let at = set.arena.0 + arena_words(set.buckets[0].block.unwrap().0 as usize) + arena_words(GROUP);
+        add(&mut set, 4.0);
+        add(&mut set, 12.0);
+        let runs = flush(&mut set);
+        assert!(runs.contains(&(at + 3, 2)));
+        assert!(runs.contains(&(at + GROUP, SUBCELLS)));
     }
 
     #[test]
