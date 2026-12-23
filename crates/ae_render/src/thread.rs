@@ -601,6 +601,9 @@ fn render_main<A: RenderApp>(
             }
             mark("first frame: present", present_started);
             stats.present_ms = present_started.elapsed().as_secs_f32() * 1000.0;
+            if stats.frames == 0 {
+                gpu.keep_pipelines();
+            }
             stats.frames += 1;
             control.presented.store(stats.frames, Ordering::Relaxed);
             if profiling {

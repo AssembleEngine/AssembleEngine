@@ -2515,6 +2515,7 @@ fn run(o: Options) -> Result<ExitCode> {
             ..b.clone()
         });
     }
+    ae_render::device::keep_pipelines_on_disk();
     if o.capture.is_none() {
         ae_render::startup::begin();
     }

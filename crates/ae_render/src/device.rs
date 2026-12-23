@@ -14,8 +14,9 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use ash::vk;
 use gpu_allocator::vulkan::{Allocator, AllocatorCreateDesc};
 use std::ffi::{CStr, c_char, c_void};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Validation messages seen by the debug messenger.
 #[derive(Debug, Default)]
@@ -682,20 +683,83 @@ impl GpuDevice {
 /// another GPU or driver.
 static PIPELINES: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
-/// A pipeline cache that starts from [`PIPELINES`].
+/// The file [`PIPELINES`] is kept in between runs, once
+/// [`keep_pipelines_on_disk`] set it.
+static PIPELINES_FILE: OnceLock<PathBuf> = OnceLock::new();
+
+/// Keep the pipeline cache in `assemble-engine/pipelines.bin` of the user's
+/// cache directory (`$XDG_CACHE_HOME`, else `~/.cache`; `%LOCALAPPDATA%` on
+/// Windows) between runs: the next device starts from it. The client calls
+/// it; tests do not, so they neither read nor write the file. Without it
+/// every start creates its pipelines anew: 125 for Skirmish's scene, 10 s
+/// on an RTX 3060 Ti whose driver cache missed every time (2026-12-23;
+/// 0.2 s from the file).
+pub fn keep_pipelines_on_disk() {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from));
+    if let Some(base) = base {
+        let _ = PIPELINES_FILE.set(base.join("assemble-engine").join("pipelines.bin"));
+    }
+}
+
+/// A pipeline cache that starts from [`PIPELINES`], or from the file when
+/// this is the process's first device.
 fn pipeline_cache(device: &ash::Device) -> Result<vk::PipelineCache> {
-    let kept = PIPELINES.lock().unwrap_or_else(|p| p.into_inner());
+    let mut kept = PIPELINES.lock().unwrap_or_else(|p| p.into_inner());
+    if kept.is_empty()
+        && let Some(path) = PIPELINES_FILE.get()
+    {
+        // A missing or unreadable file only means pipelines made anew.
+        *kept = std::fs::read(path).unwrap_or_default();
+    }
     let info = vk::PipelineCacheCreateInfo::default().initial_data(&kept);
     unsafe { device.create_pipeline_cache(&info, None) }.context("vkCreatePipelineCache")
+}
+
+impl GpuDevice {
+    /// Keep the pipeline cache for this process's next device and, after
+    /// [`keep_pipelines_on_disk`], in its file when it gained pipelines.
+    /// The render thread calls it after its first frame (the scene's
+    /// pipelines are made by then); the device calls it when dropped.
+    pub fn keep_pipelines(&self) {
+        let Ok(data) = (unsafe { self.device.get_pipeline_cache_data(self.pipeline_cache) }) else {
+            return;
+        };
+        let mut kept = PIPELINES.lock().unwrap_or_else(|p| p.into_inner());
+        if *kept == data {
+            return;
+        }
+        if let Some(path) = PIPELINES_FILE.get()
+            && let Err(e) = write_atomically(path, &data)
+        {
+            eprintln!("warning: pipeline cache not saved to {}: {e:#}", path.display());
+        }
+        *kept = data;
+    }
+}
+
+/// Write `data` to `path` through a temporary file and a rename, so a reader
+/// (another client starting) never sees half a file.
+fn write_atomically(path: &Path, data: &[u8]) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    std::fs::write(&tmp, data)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })?;
+    Ok(())
 }
 
 impl Drop for GpuDevice {
     fn drop(&mut self) {
         self.wait_idle();
+        self.keep_pipelines();
         unsafe {
-            if let Ok(data) = self.device.get_pipeline_cache_data(self.pipeline_cache) {
-                *PIPELINES.lock().unwrap_or_else(|p| p.into_inner()) = data;
-            }
             self.device.destroy_pipeline_cache(self.pipeline_cache, None);
         }
         // The allocator must free its memory blocks before the device goes.
