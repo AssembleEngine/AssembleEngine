@@ -15,7 +15,7 @@
 
 use crate::feed::Shown as RowState;
 use crate::outcome::Outcome;
-use crate::{View, ViewRow, vision};
+use crate::{View, ViewRow, icons, vision};
 use ae_ui_sdk::{Command, Connection, Declaration, Event, Model, MouseButton, Player, Seat, Type, json, key, mods};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -278,7 +278,7 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                     if !state.selected.is_empty() {
                         crate::sound::hud("order");
                     }
-                    if let Some(id) = view.as_deref().and_then(|view| enemy_at(view, x, y)) {
+                    if let Some(id) = view.as_deref().and_then(|view| enemy_at(view, &state.selected, x, y)) {
                         commands.push(Command::Target { id, x, y });
                     }
                 }
@@ -393,6 +393,13 @@ fn pick(state: &State, view: Option<&View>) -> Vec<u64> {
     };
     let own: Vec<&ViewRow> = view.rows.iter().filter(|r| r.shown == RowState::Own).collect();
     let camera = ae_ui_sdk::guest::camera().map(|(m, size)| crate::pick::Camera::new(m, size));
+    // An icon is over the units: a click on it takes its whole group.
+    if state.dragging().is_none() {
+        let group = icon_at([x, y], true);
+        if !group.is_empty() {
+            return group;
+        }
+    }
     if state.dragging().is_none()
         && let Some(c) = &camera
     {
@@ -430,10 +437,52 @@ fn pick(state: &State, view: Option<&View>) -> Vec<u64> {
     }
 }
 
-/// The live enemy at pixel (`x`, `y`), seen, on radar or remembered: the one whose
+/// The units of the icon at pixel `at` (`icons::units_at`): one's own, or
+/// the others'.
+fn icon_at(at: [f32; 2], own: bool) -> Vec<u64> {
+    let Some((m, size)) = ae_ui_sdk::guest::camera() else {
+        return Vec::new();
+    };
+    let camera = crate::pick::Camera::new(m, size);
+    icons::units_at(at, own, size[1], |spots, water| {
+        let points: Vec<[f32; 2]> = spots.iter().map(|s| s.at).collect();
+        let on_ground = ae_ui_sdk::guest::project(&points);
+        spots
+            .iter()
+            .zip(on_ground)
+            .map(|(s, ground)| {
+                let over = |y: f32| camera.project(glam::Vec3::new(s.at[0], y, s.at[1])).map(|p| p.0);
+                let level = water.unwrap_or(0.0);
+                let (low, high) = (over(level)?, over(level + s.radius)?);
+                let mut at = glam::Vec2::from(ground?);
+                // Over water it floats: the higher is the further up.
+                if water.is_some() && low.y < at.y {
+                    at = low;
+                }
+                Some((at + high - low).to_array())
+            })
+            .collect()
+    })
+}
+
+/// The live enemy at pixel (`x`, `y`), of an icon's the nearest to the
+/// `selected` units; else seen, on radar or remembered: the one whose
 /// volume the pixel's ray meets first, else, of those drawn without one
 /// (radar's), the nearest ground point within [`PICK_RADIUS`].
-fn enemy_at(view: &View, x: f32, y: f32) -> Option<u64> {
+fn enemy_at(view: &View, selected: &BTreeSet<u64>, x: f32, y: f32) -> Option<u64> {
+    let group: BTreeSet<u64> = icon_at([x, y], false).into_iter().collect();
+    if !group.is_empty() {
+        let mine = view.rows.iter().filter(|r| selected.contains(&r.entity));
+        let (n, sum) = mine.fold((0.0f32, glam::Vec2::ZERO), |(n, sum), r| {
+            (n + 1.0, sum + glam::Vec2::from(r.pos))
+        });
+        let middle = sum / n.max(1.0);
+        let far = |r: &ViewRow| glam::Vec2::from(r.pos).distance_squared(middle);
+        let of = view.rows.iter().filter(|r| group.contains(&r.entity) && !r.dead);
+        if let Some(r) = of.min_by(|a, b| far(a).total_cmp(&far(b))) {
+            return Some(r.entity);
+        }
+    }
     let enemies = || view.rows.iter().filter(|r| r.shown != RowState::Own && !r.dead);
     let (ids, placed): (Vec<u64>, Vec<crate::pick::Placed>) =
         enemies().filter_map(|r| r.placed.map(|p| (r.entity, p))).unzip();

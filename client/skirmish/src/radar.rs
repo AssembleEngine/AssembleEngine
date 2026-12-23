@@ -18,8 +18,8 @@ use ae_render_sdk::abi::table::vk as tvk;
 use ae_render_sdk::scene::*;
 use ae_render_sdk::{spirv, vk};
 
-/// A contact's colour (BT.709), of the sun's white.
-const COLOR: [f32; 3] = [1.0, 0.07, 0.05];
+/// A contact's colour (BT.709), of the sun's white: no side's.
+const COLOR: [f32; 3] = [0.55, 0.57, 0.60];
 
 #[repr(C)]
 #[derive(Clone, Copy)]

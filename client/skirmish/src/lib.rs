@@ -19,6 +19,7 @@
 
 mod beams;
 mod clouds;
+mod clusters;
 mod colorspace;
 mod decals;
 mod effects;
@@ -27,6 +28,7 @@ mod flares;
 mod frame;
 mod fx;
 mod hills;
+mod icons;
 mod leb;
 mod lighting;
 mod lights;
@@ -200,6 +202,8 @@ struct Scene {
     vision: Option<vision::Vision>,
     /// The units only radar shows.
     radar: Option<radar::RadarDots>,
+    /// The zoomed-out icons (with units, unless `icons=0`).
+    icons: Option<icons::Icons>,
     lights: lights::Lights,
     terrain: terrain::Terrain,
     waves: Option<waves::Waves>,
@@ -618,6 +622,20 @@ impl SceneModule for Scene {
             fog: vision.as_ref().map(|v| v.field),
         };
         let post = post::Post::declare(g, &c, post_inputs, exposure, display, |s: &mut Scene| &mut s.post);
+        // Over the tonemapped image: their colours are the display's.
+        let icon_settings = icons::Settings::new(env);
+        let icons = (units.is_some() && icon_settings.on).then(|| {
+            icons::Icons::declare(
+                g,
+                icon_settings,
+                targets,
+                heights,
+                display,
+                units::feed_shape(env).capacity,
+                (w, h),
+                |s: &mut Scene| s.icons.as_ref().expect("icons"),
+            )
+        });
         let feed = units.as_ref().map(|_| feed::Feed::new(units::feed_shape(env)));
         rays::start(env, fx::catalogue());
         let mut scene = Scene {
@@ -636,6 +654,7 @@ impl SceneModule for Scene {
             pyramid,
             vision,
             radar,
+            icons,
             lights,
             terrain,
             waves,
@@ -684,6 +703,9 @@ impl SceneModule for Scene {
             }
             scene.lights.carry(old.lights);
             if let (Some(new), Some(old)) = (scene.particles.as_mut(), old.particles) {
+                new.carry(old);
+            }
+            if let (Some(new), Some(old)) = (scene.icons.as_mut(), old.icons) {
                 new.carry(old);
             }
             if let (Some(new), Some(old)) = (scene.decals.as_mut(), old.decals) {
@@ -928,6 +950,9 @@ impl SceneModule for Scene {
         if let (Some(r), Some(feed)) = (self.radar.as_mut(), self.feed.as_ref()) {
             let field = self.vision.as_ref().is_some_and(vision::Vision::live);
             r.update(c, f, feed, field, ix, up);
+        }
+        if let (Some(i), Some(feed)) = (self.icons.as_mut(), self.feed.as_ref()) {
+            i.update(c, f, feed, ticked, ix, up);
         }
         if let Some(wt) = self.water.as_mut() {
             wt.ride = ride;

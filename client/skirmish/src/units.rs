@@ -101,6 +101,8 @@ pub struct ModelShape {
 pub struct Shape {
     pub capacity: u32,
     pub min_pixels: f32,
+    /// The zoomed-out icons' (the units' drop: [`crate::icons::drop_pixels`]).
+    pub icons: crate::icons::Settings,
     /// The most pixels a level of detail's error may cover on the screen
     /// (`units.lod_pixels`; 0: every unit at its full level; a prop's half as
     /// many).
@@ -168,6 +170,7 @@ impl Shape {
         Self {
             capacity: env.setting_or("units.capacity", 1),
             min_pixels: env.setting_or("units.min_pixels", 0.0),
+            icons: crate::icons::Settings::new(env),
             lod_pixels: env.setting_or("units.lod_pixels", 2.0f32).max(0.0),
             lod_budget: env.setting_or("units.lod_budget", 0.0f32).max(0.0),
             mirror_tiles: env.setting_or("units.mirror_tiles", 1u8) != 0,
@@ -234,6 +237,9 @@ struct FrameUbo {
     /// The wrecks of units' rows (the first, how many) and their palette
     /// ranges (the first entry, the joints a range; 0: none is fitted).
     wrecks: [u32; 4],
+    /// Per class, the pixels wide under which only its icon is drawn
+    /// ([`crate::icons::drop_pixels`]).
+    icon_drop: [[f32; 4]; MAX_CLASSES / 4],
 }
 
 /// The engine's model and stream inputs.
@@ -1247,6 +1253,11 @@ impl Units {
                     self.wreck_fit.first,
                     self.wreck_fit.joints,
                 ]
+            },
+            icon_drop: {
+                let px: [f32; MAX_CLASSES] =
+                    crate::icons::drop_pixels(&self.shape.icons, feed.shape.looks, f.height as f32);
+                std::array::from_fn(|k| [px[4 * k], px[4 * k + 1], px[4 * k + 2], px[4 * k + 3]])
             },
         };
         up.write(self.frame, 0, bytes_of(&ubo));

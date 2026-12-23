@@ -71,6 +71,9 @@ void main() {
         current.state = uvec4(0u);
     }
 
+    // Only its icon shows: no shadow (a caster gone redraws its pages).
+    if (current.state.x != 0u && !isStill(row) && dropped(current.positionSize.xyz, attrf(ATTR_RADIUS, row), current.state.x - 1u)) current.state = uvec4(0u);
+
     bool changed = true;
     if (row < oldRows) {
         ShadowCaster previous = shadowCache.casters[row];
