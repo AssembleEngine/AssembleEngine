@@ -15882,6 +15882,21 @@ or sank. The user chose to lay each piece on the ground in the client over makin
 - Open: the band explosions test could follow the ground under the wreck; pieces past `max_pieces` and the rubble ride the body's bone; a
   wreck of one bone no longer leans with the ground while the fit is on (the `Break` clip is played since: § Wrecks cook off).
 
+### Rockets and wrecks scar the ground (2026-12-23, `a8bb92c6`)
+
+The user found a battle left no scars, where master used to leave them. Before § Wrecks cook off the scars were the deaths':
+`unit_death` went off as `explosion`, scar 1.0. Since, `unit_blast`'s scar was 0.5 at the death's scale (the unit's radius / 6, at
+least 0.6): about 1 to 1.5 m, under the body. Guns' `impact` never scarred, and `rocket_hit` (since the weapons, 2026-12-13) and
+`wreck_burst` had no scar layer.
+
+- `unit_blast`'s scar is 1.0 again; its other layers stay at 0.4 of the explosion's.
+- `rocket_hit` scars the ground at 0.2 (about 2.8 m at a rocket's 4 m blast, its scale) and `wreck_burst` at 0.25 (of the wreck's
+  radius; the buildings' four blasts too); neither on the water.
+- An effect on a unit (`FX_ATTACHED`) leaves no scar, as it leaves no burns: a splash weapon's hit puts a record on each unit it hurt
+  and one at its point, and only that one scars. No effect on a unit had a scar layer before.
+- Checked: the module's 140 host tests (`rocket_hits_and_wreck_bursts_scar_the_land`) and `--units 300` in a window at sim
+  speed 8 at the causeway (camera 4076,4081): scars where rockets met it and under the wrecks. The sizes were judged there only.
+
 ### Wrecks cook off (2026-12-21)
 
 The `Break` clip was made and never played (`make.sh` gave no `break_seconds`). Played as the wreck came, it was lost in the death's blast;
@@ -15910,7 +15925,8 @@ burning and the smoke be plain to see.
   (`SINKS_MS`, was 0.4) and in 6 s at its end (`WRECK_SINKS_MS`, was 2); leela's, stan's and george's show `wreck_burst` when destroyed.
   Being run over shows only the smoke puff that hides the swap (no blast, no effect), as the user asked.
 - **The death blast** (`unit_death`) was `explosion` at the unit's radius (4 to 5): twice a death, about 96 fire particles, 160 sparks and 80
-  smoke puffs each. It is `unit_blast` now: the same layers at 0.4 of the size and fixed counts, the scar half as wide, the same sound.
+  smoke puffs each. It is `unit_blast` now: the same layers at 0.4 of the size and fixed counts, the scar half as wide (full width again
+  since § Rockets and wrecks scar the ground), the same sound.
 - The sim's behaviour changed on purpose: the golden bot match (winner 1 at tick 33,199, was 31,071) is re-pinned, and
   `a_unit_walked_over_as_it_died_leaves_its_wreck_crushed` replaces the test that a body walked over leaves none. At a destroyed wreck's
   sink of 1.5 s the bot match did not end by its cap of 45,000 ticks: both sides kept building, and the attackers came strung out and
