@@ -1,28 +1,22 @@
 #version 460
-// Prototype (terrain.rate): the terrain pixels the classify pass dropped
-// (visibility_classify.comp's checker), rebuilt from their four shaded
-// neighbours after the terrain's shading. An invocation a quad, a workgroup
-// 8x8 quads (16x16 pixels); a flagged quad's odd pixels (1, 0) and (0, 1)
-// were not shaded. The workgroup loads its quads' flags and its pixels'
-// colours and glows, with a border of one quad and one pixel, into shared
-// memory once (only the even pixels: every neighbour of an odd pixel is
-// even); a workgroup with no flagged quad stops after the flags. Each
-// axis's pair is weighted by how little it differs (as particles_packets.comp's
-// rebuild). A neighbour counts if its quad is flagged (single-surface
+// The checkerboard's rebuild (`terrain.rate`, visibility.rs): the terrain
+// pixels the classify pass dropped (visibility_classify.comp's checker),
+// rebuilt from their four shaded neighbours after the terrain's shading.
+// An invocation a quad, a workgroup 8x8 quads; a flagged quad's odd pixels
+// (1, 0) and (0, 1) were not shaded, and their neighbours are all even
+// pixels, which were. Each axis's pair is weighted by how little it differs
+// (as particles_packets.comp's rebuild): an edge along an axis keeps its
+// sharpness. A neighbour counts if its quad is flagged (single-surface
 // terrain throughout), else if it is terrain within 3% of the pixel's depth.
-// Debug (words.w 2): the dropped pixels red where they would be re-shaded,
-// green elsewhere; nothing else is written. Mode 3 paints every terrain
-// pixel magenta (the terrain's count) and rebuilds nothing.
-// Re-shade: a dropped pixel whose contrast passes the threshold is also
-// appended to the queue (images[0].y; dispatch x, 1, 1 then the count, then
-// pixel list entries: images[0].x 1 with MSAA), which the terrain shades
-// after this pass (terrain.frag's AE_SAMPLER(7)); one atomic a subgroup. The
-// contrast is relative: the largest |a - b| / max(a, b) of a channel, over
-// the two pairs and the two axes' estimates; the threshold is images[0].z
-// (float bits, 0: never).
+// Re-shade: a pixel whose contrast passes CONTRAST is not rebuilt but
+// appended to the queue, which the terrain shades after this pass
+// (terrain.frag's SHADE_QUEUE); one atomic a subgroup. The contrast is
+// relative, the largest |a - b| / max(a, b) of a channel, over the two
+// pairs and the two axes' estimates.
+// The queue: dispatch arguments (x, 1, 1), the count, then pixel list
+// entries (x | y << 16; MSAA: x | y << 14, sample 0).
 // Push: words.x the scene, words.y the glow (storage images), words.z the
-// flags, words.w the mode (0: off this frame, the N key; nothing is
-// dropped, nothing done); words2.xy the size, words2.z the visibility
+// flags, words.w the queue; words2.xy the size, words2.z the visibility
 // (storage image, sample 0), words2.w the depth (sampled).
 #extension GL_EXT_samplerless_texture_functions : require
 #extension GL_KHR_shader_subgroup_basic : require
@@ -33,52 +27,25 @@
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
+// The pixel list's entry layout, and the re-shade threshold (0: never).
+layout(constant_id = 0) const bool MSAA_ENTRIES = false;
+layout(constant_id = 1) const float CONTRAST = 0.4;
+
 layout(rgba16f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform image2D ae_FillScene[];
 layout(r11f_g11f_b10f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform image2D ae_FillGlow[];
 layout(rg32ui, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform readonly uimage2D ae_FillVisibility[];
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer FillFlags { uint flags[]; } ae_FillFlags[];
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer FillQueue { uint queue[]; } ae_FillQueue[];
-#define reshadeQueue ae_FillQueue[ae.images[0].y].queue
 #define sceneImage ae_FillScene[ae.words.x]
 #define glowImage ae_FillGlow[ae.words.y]
 #define flags ae_FillFlags[ae.words.z].flags
+#define reshadeQueue ae_FillQueue[ae.words.w].queue
 #define visibilityImage ae_FillVisibility[ae.words2.z]
 #define depthTex ae_images[ae.words2.w]
 
 const float DEPTH_STEP = 0.03;
-#ifdef DIRECT
-layout(constant_id = 0) const bool COLOR_ONLY = false;
-layout(constant_id = 1) const bool PREDICT = false;
-layout(constant_id = 2) const uint PATTERN = 0u;
-layout(constant_id = 3) const bool MINIMAL = false;
-layout(constant_id = 4) const bool TRACK_GLOW = false;
-bool glowing = true;
-layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) writeonly buffer NextRate { uint mask[]; } nextRate[];
 
-// Queue synthetic selections instead of high contrast to isolate locality.
-// The contiguous case takes a repeating horizontal band in each 128 rows.
-bool synthetic(ivec2 p) {
-    float fraction = uintBitsToFloat(ae.images[1].x);
-    if (PATTERN == 2u) return float(p.y & 127) < 128.0 * fraction;
-    uint h = uint(p.x) + uint(p.y) * 65537u;
-    h = (h ^ (h >> 16u)) * 0x7feb352du;
-    h = (h ^ (h >> 15u)) * 0x846ca68bu;
-    return float(h ^ (h >> 16u)) * (1.0 / 4294967296.0) < fraction;
-}
-#else
-// The tile: 16x16 pixels and a border of one; 8x8 quads and a border of one.
-const int TILE = 18;
-const int QUADS = 10;
-
-shared vec3 tileColor[TILE * TILE];
-shared vec3 tileGlow[TILE * TILE];
-shared uint tileFlags[QUADS * QUADS];
-shared uint anyFlagged;
-
-#endif
 ivec2 size;
-ivec2 tileOrigin; // the tile's first pixel (one before the workgroup's)
-ivec2 quadOrigin; // and its first quad
 float centreDepth;
 bool centreRead;
 
@@ -91,15 +58,9 @@ bool usable(ivec2 q, ivec2 centre) {
     if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) {
         return false;
     }
-#ifdef DIRECT
-    if (q.x < 32 && (q.y & ~1) >= size.y - 32) return false;
-    if (flags[(q.y / 2) * ((size.x + 1) / 2) + q.x / 2] != 0u) return true;
-#else
-    ivec2 t = q / 2 - quadOrigin;
-    if (tileFlags[t.y * QUADS + t.x] != 0u) {
+    if (flags[(q.y / 2) * ((size.x + 1) / 2) + q.x / 2] != 0u) {
         return true;
     }
-#endif
     if (visKind(imageLoad(visibilityImage, q).xy) != VIS_KIND_TERRAIN) {
         return false;
     }
@@ -111,52 +72,30 @@ bool usable(ivec2 q, ivec2 centre) {
     return abs(d - centreDepth) <= DEPTH_STEP * max(d, centreDepth);
 }
 
-#ifdef DIRECT
-#define tileAt(q) (q)
-#define Address ivec2
-#define readColor(i) imageLoad(sceneImage, i).rgb
-#define readGlow(i) ((COLOR_ONLY || !glowing) ? vec3(0.0) : imageLoad(glowImage, i).rgb)
-#else
-#define Address int
-#define readColor(i) tileColor[i]
-#define readGlow(i) tileGlow[i]
-int tileAt(ivec2 q) {
-    ivec2 t = q - tileOrigin;
-    return t.y * TILE + t.x;
-}
-
-#endif
-
 // One axis's estimate and weight; `contrast` grows by its pair's difference.
 void axisOf(ivec2 p, ivec2 axis, inout float contrast, out vec3 color, out vec3 glow, out float weight) {
     ivec2 lo = p - axis, hi = p + axis;
-#ifdef DIRECT
-    // MINIMAL has already checked the two external quads.
-    bool hasLo = MINIMAL || usable(lo, p), hasHi = MINIMAL || usable(hi, p);
-#else
     bool hasLo = usable(lo, p), hasHi = usable(hi, p);
-#endif
     color = vec3(0.0);
     glow = vec3(0.0);
     weight = 0.0;
     if (!hasLo && !hasHi) {
         return;
     }
-    Address ia = tileAt(hasLo ? lo : hi);
-    vec3 a = readColor(ia);
-    vec3 ga = readGlow(ia);
+    ivec2 ia = hasLo ? lo : hi;
+    vec3 a = imageLoad(sceneImage, ia).rgb;
+    vec3 ga = imageLoad(glowImage, ia).rgb;
     if (!(hasLo && hasHi)) {
         color = a * 0.25;
         glow = ga * 0.25;
         weight = 0.25;
         return;
     }
-    Address ib = tileAt(hi);
-    vec3 b = readColor(ib);
-    vec3 gb = readGlow(ib);
+    vec3 b = imageLoad(sceneImage, hi).rgb;
+    vec3 gb = imageLoad(glowImage, hi).rgb;
     float d = difference(a, b);
     contrast = max(contrast, d);
-    // The flatter pair leads: an edge along an axis keeps its sharpness.
+    // The flatter pair leads.
     weight = 1.0 / (0.01 + d);
     color = (a + b) * 0.5 * weight;
     glow = (ga + gb) * 0.5 * weight;
@@ -164,100 +103,13 @@ void axisOf(ivec2 p, ivec2 axis, inout float contrast, out vec3 color, out vec3 
 
 void main() {
     size = ivec2(ae.words2.xy);
-    uint mode = ae.words.w;
-    if (mode == 0u) {
-        return;
-    }
     ivec2 quad = ivec2(gl_GlobalInvocationID.xy);
     ivec2 origin = quad * 2;
-    bool inside = all(lessThan(origin, size));
-    if (mode == 3u) {
-        for (int j = 0; j < 4 && inside; j++) {
-            ivec2 p = origin + ivec2(j & 1, j >> 1);
-            if (all(lessThan(p, size)) && visKind(imageLoad(visibilityImage, p).xy) == VIS_KIND_TERRAIN) {
-                imageStore(sceneImage, p, vec4(0.6, 0.0, 0.6, 1.0));
-                imageStore(glowImage, p, vec4(0.0));
-            }
-        }
-        return;
-    }
-#ifdef DIRECT
-    if (!inside) return;
-    uint index = uint(quad.y * ((size.x + 1) / 2) + quad.x);
-    uint state = flags[index];
-    uint nextMask = 0u;
-    bool dropped = (state & 1u) != 0u;
-    int stride = (size.x + 1) / 2;
-#else
-    uint lane = gl_LocalInvocationIndex;
-    quadOrigin = ivec2(gl_WorkGroupID.xy) * 8 - 1;
-    tileOrigin = quadOrigin * 2 + 1;
-    uint quadsX = (uint(size.x) + 1u) / 2u;
-    ivec2 quads = ivec2(quadsX, (uint(size.y) + 1u) / 2u);
-    if (lane == 0u) {
-        anyFlagged = 0u;
-    }
-    barrier();
-    for (uint i = lane; i < uint(QUADS * QUADS); i += 64u) {
-        ivec2 q = quadOrigin + ivec2(int(i) % QUADS, int(i) / QUADS);
-        uint f = all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, quads)) ? flags[uint(q.y) * quadsX + uint(q.x)] : 0u;
-        tileFlags[i] = f;
-        ivec2 own = q - quadOrigin - 1;
-        if (f != 0u && all(greaterThanEqual(own, ivec2(0))) && all(lessThan(own, ivec2(8)))) {
-            anyFlagged = 1u;
-        }
-    }
-    // The marker's quads run whether or not anything was dropped there.
-    if (inside && origin.x < 32 && origin.y >= size.y - 32) {
-        anyFlagged = 1u;
-    }
-    barrier();
-    if (anyFlagged == 0u) {
-        return;
-    }
-    // The even pixels only: an odd pixel's neighbours are all even.
-    for (uint i = lane; i < uint(TILE * TILE); i += 64u) {
-        ivec2 p = tileOrigin + ivec2(int(i) % TILE, int(i) / TILE);
-        if (((p.x + p.y) & 1) == 0 && all(greaterThanEqual(p, ivec2(0))) && all(lessThan(p, size))) {
-            tileColor[i] = imageLoad(sceneImage, p).rgb;
-            tileGlow[i] = imageLoad(glowImage, p).rgb;
-        }
-    }
-    barrier();
-
-    ivec2 local = quad - quadOrigin;
-    bool dropped = inside && tileFlags[local.y * QUADS + local.x] != 0u;
-#endif
-    bool marker = inside && origin.x < 32 && origin.y >= size.y - 32;
-    bool debug = mode == 2u;
-    float threshold = uintBitsToFloat(ae.images[0].z);
     uint entries[2];
     uint count = 0u;
-    if (dropped && !marker) {
+    if (all(lessThan(origin, size)) && flags[quad.y * ((size.x + 1) / 2) + quad.x] != 0u) {
         for (int j = 1; j <= 2; j++) {
             ivec2 p = origin + ivec2(j & 1, j >> 1);
-#ifdef DIRECT
-            // Bits 1 and 2 are already shaded. Predictions still need
-            // their contrast refreshed so the mask can also shrink.
-            bool retained = (state & (1u << j)) != 0u;
-            if (!PREDICT && retained) continue;
-            // The two neighbours in our own quad are always valid.
-            // Send uncertain boundaries to exact shading instead of
-            // sampling depth or visibility in this specialization.
-            if (MINIMAL) {
-                int dir = j == 1 ? 1 : -1;
-                bool safe = p.x > 0 && p.y > 0 && p.x + 1 < size.x && p.y + 1 < size.y
-                            && !(p.x <= 32 && p.y >= size.y - 33);
-                uint side = safe ? flags[int(index) + dir] : 0u;
-                uint other = safe ? flags[int(index) - dir * stride] : 0u;
-                if (TRACK_GLOW) glowing = ((state | side | other) & 8u) != 0u;
-                if ((side & other & 1u) == 0u) {
-                    if (PREDICT) nextMask |= 1u << j;
-                    if (!retained) entries[count++] = uint(p.x) | (uint(p.y) << (ae.images[0].x != 0u ? 14u : 16u));
-                    continue;
-                }
-            }
-#endif
             centreRead = false;
             float contrast = 0.0;
             vec3 cx, cy, gx, gy;
@@ -267,34 +119,18 @@ void main() {
             if (wx > 0.0 && wy > 0.0) {
                 contrast = max(contrast, difference(cx / wx, cy / wy));
             }
-            float w = wx + wy;
-            vec3 color = (cx + cy) / w;
-            vec3 glow = (gx + gy) / w;
-            bool reshade = threshold > 0.0 && contrast > threshold;
-#ifdef DIRECT
-            if (PATTERN != 0u) reshade = synthetic(p);
-            if (PREDICT && reshade) nextMask |= 1u << j;
-            if (retained) continue;
-#endif
-            if (debug) {
-                color = reshade ? vec3(0.6, 0.0, 0.0) : vec3(0.0, 0.6, 0.0);
-                glow = vec3(0.0);
-            } else if (reshade) {
-                entries[count++] = ae.images[0].x != 0u ? uint(p.x) | (uint(p.y) << 14u) : uint(p.x) | (uint(p.y) << 16u);
-#ifdef DIRECT
-                // The indirect dispatch owns both outputs.
+            if (CONTRAST > 0.0 && contrast > CONTRAST) {
+                // The re-shade writes both outputs.
+                entries[count++] = MSAA_ENTRIES ? uint(p.x) | (uint(p.y) << 14u) : uint(p.x) | (uint(p.y) << 16u);
                 continue;
-#endif
             }
-            imageStore(sceneImage, p, vec4(color, 1.0));
-            imageStore(glowImage, p, vec4(glow, 0.0));
+            float w = wx + wy;
+            imageStore(sceneImage, p, vec4((cx + cy) / w, 1.0));
+            imageStore(glowImage, p, vec4((gx + gy) / w, 0.0));
         }
     }
-#ifdef DIRECT
-    if (PREDICT) nextRate[ae.images[0].w].mask[index] = nextMask;
-#endif
     // The appends, one atomic a subgroup; the dispatch's groups of 64
-    // (visibility_shade.glsl) follow the count.
+    // (visibility_shade.glsl's) follow the count.
     uint total = subgroupAdd(count);
     if (total != 0u) {
         uint before = subgroupExclusiveAdd(count);
@@ -306,13 +142,6 @@ void main() {
         base = subgroupBroadcastFirst(base);
         for (uint k = 0u; k < count; k++) {
             reshadeQueue[4u + base + before + k] = entries[k];
-        }
-    }
-    if (marker) {
-        // On: a yellow square in the bottom-left corner.
-        for (int j = 0; j < 4; j++) {
-            ivec2 p = origin + ivec2(j & 1, j >> 1);
-            if (all(lessThan(p, size))) imageStore(sceneImage, p, vec4(2.0, 2.0, 0.0, 1.0));
         }
     }
 }

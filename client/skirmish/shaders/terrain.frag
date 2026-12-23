@@ -901,51 +901,30 @@ void main() {
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer ScarQueue { uint scarQueue[]; } ae_ScarQueue[];
 #define scarQueue ae_ScarQueue[AE_BUF(16)].scarQueue
 const uint SCAR_QUEUE_CAPACITY = 262144u;
-// Prototype (terrain.rate): the checkerboard's pixels whose neighbours
-// disagree (visibility_terrain_fill.comp), shaded after the fill. Push
-// sampler slot 7 (free in the terrain's push) is 1 for this dispatch; the
-// queue is AE_BUF(17), laid out as the scar queue, without a cap.
-layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer ReshadeQueue { uint reshadeWords[]; } ae_ReshadeQueue[];
-#define reshadeQueue ae_ReshadeQueue[AE_BUF(17)].reshadeWords
-layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer RateFlags { uint rateWords[]; } rateFlags[];
-#define rateWords rateFlags[AE_BUF(18)].rateWords
-layout(constant_id = 4) const bool TRACK_GLOW = false;
-#ifdef FUSED_RATE
-#include "terrain_rate_fused.glsl"
-#endif
+// The checkerboard's re-shade queue (visibility_terrain_fill.comp), laid
+// out as the scar queue without a cap: words.w its index, 0 to shade the
+// pixel list. With decals the queue runs on the scars' stage-2 pipeline.
+#define SHADE_QUEUE ae.words.w
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer ShadeQueue { uint queued[]; } ae_ShadeQueue[];
+#define shadeQueue ae_ShadeQueue[SHADE_QUEUE].queued
 void main() {
-    bool listed = true;
-    if (AE_SAMPLER(7) == 1u) {
+    if (SHADE_QUEUE != 0u) {
         uint i = gl_GlobalInvocationID.x;
-        if (i >= reshadeQueue[3]) {
+        if (i >= shadeQueue[3]) {
             return;
         }
-        shadeAt(reshadeQueue[4u + i]);
+        shadeAt(shadeQueue[4u + i]);
     } else if (SCAR_STAGE == 2u) {
         uint i = gl_GlobalInvocationID.x;
         if (i >= min(scarQueue[3], SCAR_QUEUE_CAPACITY)) {
             return;
         }
         shadeAt(scarQueue[4u + i]);
-    } else {
-        listed = shadeBegin(VIS_KIND_TERRAIN);
+    } else if (!shadeBegin(VIS_KIND_TERRAIN)) {
+        return;
     }
-    if (listed) {
-        resolveMain();
-        shadeEnd(outColor, outGlow);
-    }
-#ifdef FUSED_RATE
-    // Even tail lanes must take the barrier. Replays never enter here.
-    if (AE_SAMPLER(7) == 0u && SCAR_STAGE != 2u) fuseRate(listed);
-#endif
-    if (!listed) return;
-    // Only scar stage 2 can emit terrain glow. Bit 3 tells the minimal
-    // fill to fetch glow for footprints touching this quad. Sky and
-    // multi-surface pixels never belong to the minimal footprint.
-    if (TRACK_GLOW && AE_SAMPLER(7) == 2u && any(notEqual(outGlow.rgb, vec3(0.0)))) {
-        ivec2 q = shadePixel / 2;
-        atomicOr(rateWords[q.y * ((int(resolveSize.x) + 1) / 2) + q.x], 8u);
-    }
+    resolveMain();
+    shadeEnd(outColor, outGlow);
     if (SCAR_STAGE == 1u && scarQueued) {
         uint at = atomicAdd(scarQueue[3], 1u);
         if (at < SCAR_QUEUE_CAPACITY) {

@@ -386,9 +386,6 @@ pub mod debug {
     pub const LOD_FROZEN: u32 = 1 << 26;
     /// The camera keeps out of the waves' band (it may dive).
     pub const UNDERWATER_CAMERA: u32 = 1 << 27;
-    /// The N key's flag (`View::module_flags` bit 0); its meaning is the
-    /// module's.
-    pub const MODULE_0: u32 = 1 << 28;
 }
 
 pub const FRAME_DATA_BYTES: usize = 656;

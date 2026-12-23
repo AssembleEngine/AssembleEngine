@@ -13,8 +13,11 @@
 // (visibility_msaa_resolve.comp; counted at spans[0], the sky's place).
 // Push: words.x the visibility buffer (storage image; MSAA: sampled),
 // words.y the pixels, words.z the spans, words.w the edges (MSAA);
-// words2.xy the target's size, words2.z how many entries the list has.
+// words2.xy the target's size, words2.z how many entries the list has,
+// words2.w the checkerboard's quad flags (with `checker`).
+#ifdef MSAA
 #extension GL_EXT_samplerless_texture_functions : require
+#endif
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #include "bindless.glsl"
@@ -36,10 +39,11 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer ClassifySpans
 #define pixels ae_ClassifyPixels[ae.words.y].pixels
 #define spans ae_ClassifySpans[ae.words.z].spans
 
-// Prototype (terrain.rate): a 2x2 quad whose four pixels are terrain with
-// one surface each drops its two odd pixels ((x + y) odd) from the list and
-// sets its word in the flags (words2.w); visibility_terrain_fill.comp
-// rebuilds them from their shaded neighbours.
+// The checkerboard (`terrain.rate`, visibility.rs): a 2x2 quad whose four
+// pixels are terrain with one surface each (no MSAA edge) drops its two odd
+// pixels ((x + y) odd) from the list and sets its word in the flags (1, else
+// 0); visibility_terrain_fill.comp rebuilds them from their shaded
+// neighbours after the terrain's shading.
 layout(constant_id = 1) const uint checker = 0u;
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) writeonly buffer ClassifyFlags { uint flags[]; } ae_ClassifyFlags[];
 
@@ -66,27 +70,6 @@ uint entryBit(uvec2 v, uint s) {
     uint k = visKind(v);
     // Sky shares the terrain dispatch and its inverse camera matrix.
     return 1u << (s + (k == VIS_KIND_MODEL ? 8u : 0u));
-}
-
-// Prior contrast decisions only. Reproject a quad centre using sample
-// zero depth during motion. A bad guess can only cause extra work: the
-// fill always tests the current contrast, even for a retained pixel.
-layout(constant_id = 2) const bool PREDICT = false;
-layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer PreviousRate { uint mask[]; } previousRate[];
-uint predicted(uvec2 origin, uvec2 size) {
-    uint mode = AE_SAMPLER(2);
-    if (mode == 0u) return 0u;
-    uvec2 q = origin / 2u;
-    if (mode == 2u) {
-        mat4 transform = mat4(uintBitsToFloat(ae.images[0]), uintBitsToFloat(ae.images[1]),
-                              uintBitsToFloat(ae.images[2]), uintBitsToFloat(ae.images[3]));
-        float z = texelFetch(ae_images[AE_SAMPLER(1)], ivec2(origin), 0).r;
-        vec4 clip = transform * vec4((vec2(origin) + 1.0) / vec2(size) * 2.0 - 1.0, z, 1.0);
-        if (clip.w <= 0.0 || any(greaterThanEqual(abs(clip.xy), vec2(clip.w)))) return 0u;
-        q = uvec2((clip.xy / clip.w + 1.0) * 0.25 * vec2(size));
-        q = min(q, (size - 1u) / 2u);
-    }
-    return previousRate[AE_SAMPLER(0)].mask[q.y * ((size.x + 1u) / 2u) + q.x];
 }
 
 void main() {
@@ -135,18 +118,13 @@ void main() {
     for (uint j = 0u; j < 4u; j++) {
         interior = interior && all(lessThan(at[j], size));
     }
-    // AE_SAMPLER(3): on this frame (the N key flips it).
     if (checker != 0u && all(lessThan(at[0], size))) {
-        // Also clear the fusion flags when the live toggle is off.
-        interior = interior && AE_SAMPLER(3) != 0u;
-        uint keep = 0u;
         if (interior) {
-            if (PREDICT) keep = predicted(at[0], size);
-            if ((keep & 2u) == 0u) entries[1] = 0u;
-            if ((keep & 4u) == 0u) entries[2] = 0u;
+            entries[1] = 0u;
+            entries[2] = 0u;
         }
         uint quadsX = (size.x + 1u) / 2u;
-        ae_ClassifyFlags[ae.words2.w].flags[(at[0].y / 2u) * quadsX + at[0].x / 2u] = interior ? (1u | keep) : 0u;
+        ae_ClassifyFlags[ae.words2.w].flags[(at[0].y / 2u) * quadsX + at[0].x / 2u] = interior ? 1u : 0u;
     }
     for (uint j = 0u; j < 4u; j++) {
         uint e = entries[j];
