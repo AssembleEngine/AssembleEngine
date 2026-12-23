@@ -3239,7 +3239,7 @@ Decals (`cargo test -p ae_render --test gpu decals -- --ignored --nocapture`, `c
 - **Skirmish terrain shading in two stages (2026-12-22, `a23fb618`).** With decals the terrain's
   compute shading runs twice (specialization constant 3, `SCAR_STAGE`). Stage 1 shades every
   sample and, at the first decal that covers it, appends the sample to a queue (`terrain.scars`,
-  262,144 entries; samples past that lose their scars) instead of shading the decal. Stage 2 is an
+  262,144 entries, one a pixel since 2026-12-23; samples past that lose their scars) instead of shading the decal. Stage 2 is an
   indirect dispatch over the queue that shades the sample again with decals. Stage 1 needs 80
   registers a thread, down from 96 for the one-stage shader, so more warps fit; stage 2 needs 96
   (128 with RCSM relief). The same commit skips the palette fallback under a tileset, and fades
@@ -3306,7 +3306,20 @@ Decals (`cargo test -p ae_render --test gpu decals -- --ignored --nocapture`, `c
   - **GPU memory.** It adds 17.6 MiB at 3840×1600: the flags take 4 bytes a quad (transient),
     the queue 8 bytes a quad (state).
   - **Decals.** A dropped pixel is never a scar candidate. A re-shaded one runs the scars' stage 2
-    directly, past the scar queue's cap (TODO, the scar queue).
+    directly, without a place in the scar queue.
+- **The scar queue sized by the target (2026-12-23, `4c7ecca8`).** `terrain.scars` held a fixed
+  262,144 samples; it now holds one a pixel (23.4 MiB at 3840×1600, 7.9 MiB at 1920×1080), and
+  `terrain.frag` takes the capacity from the buffer's length. Only MSAA edges' further samples can
+  outnumber the pixels, and only when nearly every pixel is a candidate; past the capacity a sample
+  keeps the first stage's colour, as before.
+  - **Before.** Under `--explode 16 --no-particles` at 3840×1600, MSAA 4, rocky, camera
+    `5158,4040,60,0.5,0.6`, the second stage shaded a median of 840k candidates a frame at full
+    rate and 433k with the checkerboard (`--gpu-profile`, with the cap raised). The fixed queue
+    dropped the rest. Where the cut fell changed from run to run: two identical runs differed at
+    177 pixels by more than 8/255 at full rate and 1,637 with the checkerboard. With the
+    checkerboard, re-shaded pixels past the cut kept their scars, which left a speckle.
+  - **After.** Two identical runs match exactly with the checkerboard and within 5/255 at 5 pixels
+    at full rate. The full-rate image gains the dropped scars at 189,610 pixels.
 - **Projection: unfolded over the ground** (replaced the first version's three projections, below).
   A point's offset from the centre is walked along the straight plan line from the centre to it
   (`unfold` in `terrain_decals.glsl`, 2026-12-17; the method it replaced is below):
@@ -16253,18 +16266,6 @@ Offscreen captures ran to tick 232 with two frames per tick.
   beam capture comparisons were byte-identical.
 
 ## TODO (open, not a priority now)
-
-- **The terrain's scar queue overflows under many explosions.** `terrain.scars` holds 262,144
-  samples. It overflows under `--explode 16 --no-particles` at 3840×1600, MSAA 4, rocky, camera
-  `5158,4040,60,0.5,0.6`, with and without the checkerboard. Past the cut, scars are missing, and
-  where the cut falls changes from run to run.
-  - Between two identical runs, 177 pixels differed by more than 8/255 at full rate and 1,637 with
-    the checkerboard. With the checkerboard, re-shaded pixels past the cut still get their scars,
-    because they skip the queue, which leaves a speckle.
-  - With the capacity raised to 4,194,304 (16 MiB), the checkerboard's two runs were identical and
-    full rate's differed at 4 pixels. Full rate's image changed at 189,610 pixels against the
-    capped run, mostly scars the cap had dropped.
-  - Fix: size the queue by the target's samples, or bound its use.
 
 - **The golden bot match can stalemate** (§ Wrecks cook off): on one trajectory the attackers came strung out and died at a belt
   of wrecks before the defenders' base until the cap, both factories whole.

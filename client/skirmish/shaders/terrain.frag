@@ -896,11 +896,11 @@ void main() {
 #undef main
 // The pixels with a scar candidate (SCAR_STAGE): the queue variant's
 // dispatch arguments (x, 1, 1), the count, then their pixel list entries.
-// SCAR_QUEUE_CAPACITY is terrain.rs's; past it a pixel keeps stage 1's
-// colour, without its scars.
+// Its capacity follows the buffer's length (terrain.rs: one entry a pixel);
+// past it a pixel keeps stage 1's colour, without its scars.
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer ScarQueue { uint scarQueue[]; } ae_ScarQueue[];
 #define scarQueue ae_ScarQueue[AE_BUF(16)].scarQueue
-const uint SCAR_QUEUE_CAPACITY = 262144u;
+#define SCAR_QUEUE_CAPACITY (uint(scarQueue.length()) - 4u)
 // The checkerboard's re-shade queue (visibility_terrain_fill.comp), laid
 // out as the scar queue without a cap: words.w its index, 0 to shade the
 // pixel list. With decals the queue runs on the scars' stage-2 pipeline.
