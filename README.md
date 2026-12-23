@@ -204,6 +204,10 @@ What Skirmish's module draws today:
   ([docs/lighting.md](docs/lighting.md#sky-sun-and-clouds)).
 - **Units**: glTF models converted offline, skinned on the GPU, culled on the GPU, with generated
   levels of detail. They cast shadows through a cascaded shadow map.
+- **Icons**: as a unit gets as small on the screen as its icon, the icon (a shape per role, in the
+  side's colour) fades in and then stands for it; the unit is no longer drawn. Units of one side and
+  role whose icons would overlap share one, and a click on it selects the group. `--set icons=0`
+  turns them off; the other settings are `icons.*` (`client/skirmish/src/icons.rs`).
 - **Water**: tiers from off to `full`. `full` has planar reflection, refraction with a lit seabed and
   submerged hulls, a displaced surface, Kelvin wakes behind ships, impact rings, spray, bubbles and an
   underwater view. On a coastal map the benchmark scenes cost 0.91–1.27 ms per frame at 1280×720 on an
@@ -464,6 +468,11 @@ cargo run --release -p ae-client -- --battle2 --crater-scale 10          # kille
 cargo run --release -p ae-client -- --battle --unit-lod-pixels 0         # every unit at its full model (default 2: a coarser level where its error covers at most 2 px; L tints the levels)
 cargo run --release -p ae-client -- --battle --unit-lod-budget 1         # also a coarser level while the finer one has more than 1 triangle a pixel of the unit's box (default 0: none)
 cargo run --release -p ae-client -- --battle --unit-min-pixels 0         # units at their own size at any distance (default 1: a unit smaller on screen is drawn 1 px across)
+cargo run --release -p ae-client -- --battle --set icons.size=22 --set icons.counts=1   # larger icons, each group's count under it (default 16 px at 1080 high)
+cargo run --release -p ae-client -- --battle --set icons.fade_start=2 --set icons.fade_end=0.8   # icons fade in from a unit twice as wide as its icon; the unit gives way at 0.8 (defaults 1.5, 1)
+cargo run --release -p ae-client -- --battle --set icons.spacing=2 --set icons.delay=0.3   # groups twice as far apart, changed 0.3 s after a zoom (icons.group=0: an icon a unit; icons.steps=1: at each step)
+cargo run --release -p ae-client -- --battle --set icons=0               # no icons: every unit drawn at every distance
+cargo run --release -p ae-client -- --battle --ticks 0 --capture-seconds 8 --capture-zoom 3000,zoom --capture zoom.ppm   # every frame of a zoom out to 3 km and back, into zoom/
 cargo run --release -p ae-client -- --battle --units 300 --ticks 2300 --camera 3140,2084,120,0.6,0.35 --capture-seconds 2 --capture mechs.ppm   # the mechs running, aiming their arms and firing, close up
 AE_CHANNEL_STATS=10 cargo run --release -p ae-client -- --battle --seconds 120   # also each channel's turns every 10 s: waits, holds, buffer bytes (PLAN.md § Events and effects redesign)
 AE_PAR_STATS=1650-2050 cargo run --release -p ae-client -- --battle --seconds 100   # parallel sections per call site and each thread group's CPU and CPU wait over ticks 1,650-2,050 (PLAN.md § Parallel sections and thread pools measured)

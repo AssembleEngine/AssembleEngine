@@ -3320,6 +3320,40 @@ Decals (`cargo test -p ae_render --test gpu decals -- --ignored --nocapture`, `c
     checkerboard, re-shaded pixels past the cut kept their scars, which left a speckle.
   - **After.** Two identical runs match exactly with the checkerboard and within 5/255 at 5 pixels
     at full rate. The full-rate image gains the dropped scars at 189,610 pixels.
+- **Zoomed-out unit icons (2026-12-23, `1fa57c52`, `2881461b`; research in `docs/zoom-icons.md`).**
+  As a unit gets small on the screen, an icon fades in over it and then stands for it
+  (`client/skirmish/src/icons.rs`, `clusters.rs`, `shaders/icons.*`). On unless `icons=0`.
+  - **Look.** A shape per role in the side's colour with a dark rim: a disc (light), a triangle
+    (gunner), a hull (amphibious), a diamond (heavy), a notched square (building), sized 1 to 1.5
+    times `icons.size` (16 px on a screen 1080 high). A white rim runs along the part of a group
+    that is selected; `icons.counts=1` writes the count under it. They are drawn after the
+    tonemap, so the colours are the display's own, and fainter behind a hill. The roles come from
+    each look's place in `SKIRMISH_LOOKS` (`ROLES`).
+  - **Switch.** A unit's icon fades in from where the unit is `icons.fade_start` (1.5) times as
+    wide on the screen as its icon to `icons.fade_end` (1), evenly in the camera's distance
+    (`icons.hard=1`: at once). From there nothing of the unit is drawn in any view: the cull drops
+    its model and its reflection, `shadow_mark.comp` drops it as a caster (its pages are redrawn),
+    and `units_lights.comp` empties its lights' slots. Each class's threshold in pixels is in the
+    units' frame block (`iconDrop`), and every view measures from the camera, at the point the
+    icon stands on. Props and decor are never dropped. Radar contacts keep their dots, now grey,
+    of no side.
+  - **Groups.** Units of one side and role whose icons would overlap share one (`icons.group`,
+    `icons.spacing` in icon widths, 1 by default; buildings stand alone). A group's icon grows
+    with its count, twice the size at 256. Groups carry over from tick to tick: a unit leaves one
+    only 1.8 times as far off as it would join, so marching crowds keep theirs. A zoom out only
+    merges and a zoom in only splits, once the camera has been still `icons.delay` s (0.12;
+    `icons.steps=1`: at each step of a zoom). Distances are on the ground, so a pan or a turn
+    changes no group. A group's icon is drawn from where it was: it slides to its place, fades
+    into the group that took it, and fades in or out rather than cross the screen.
+  - **Clicks.** A left click on an icon selects its group of one's own units; a right click on an
+    enemy's orders an attack on its unit nearest the selection's middle.
+  - **List.** It holds twice `units.capacity` icons, the groups and those fading out. When there
+    are more, the fading ones go first, then the bottom of the draw order.
+  - `--capture-zoom FAR,DIR` writes every frame while the camera goes out to FAR metres and back
+    over `--capture-seconds`.
+  - Checked: the module's host tests (the groups held while units stand and march, nothing drawn
+    jumps in a fight as the camera zooms, the fade, the list, the click), the render graph's
+    goldens (the icons' pass added). Not measured: the icons' frame cost.
 - **Projection: unfolded over the ground** (replaced the first version's three projections, below).
   A point's offset from the centre is walked along the straight plan line from the centre to it
   (`unfold` in `terrain_decals.glsl`, 2026-12-17; the method it replaced is below):
@@ -16282,6 +16316,17 @@ Offscreen captures ran to tick 232 with two frames per tick.
   beam capture comparisons were byte-identical.
 
 ## TODO (open, not a priority now)
+
+- **Zoomed-out icons** (§ M7 progress, Zoomed-out unit icons):
+  - The roles are a table in the client by look; they belong in the content's definitions.
+  - A click away from a group's icon still hits the volumes of the models it stands for, though
+    they are not drawn.
+  - A unit that dies at icon distance vanishes at once: the dying have no icon, and their models
+    stay dropped.
+  - A radar contact has no icon of its type: that needs a rule in `view.rs` and a memory of what
+    each side has seen.
+  - When groups merge or split, the new icon fades in over 0.3 s while the models stay dropped.
+  - Their frame cost, and the GPU suites with them on, are not measured.
 
 - **The golden bot match can stalemate** (§ Wrecks cook off): on one trajectory the attackers came strung out and died at a belt
   of wrecks before the defenders' base until the cap, both factories whole.
