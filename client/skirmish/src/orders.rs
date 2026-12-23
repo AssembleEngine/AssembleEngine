@@ -12,14 +12,15 @@
 //!
 //! A queue's segment is faint at its start (the unit's end) and bright at
 //! its end (the command's point), with no rim; the line being drawn, the
-//! circles and the marks are even. A unit drawn only because Shift is
-//! held gets a thin, fainter line: with thousands of units their lines
-//! would cover the ground (and fill the screen's pixels many times over).
+//! circles and the marks are even. Units drawn only because Shift is held
+//! get thin, fainter lines, one for those standing together with commands
+//! close together ([`Bundles`]): with thousands of units their lines would
+//! cover the ground (and fill the screen's pixels many times over).
 //!
 //! Settings:
 //! * `orders.demo`: 1 draws every own unit's queue, as Shift does, a third
-//!   of them (by place) as selected, and a line drawn ahead of those
-//!   (captures).
+//!   of them (by place) as selected, and a line drawn ahead of those; 2
+//!   draws them with none selected (captures, benchmarks).
 
 use crate::command::{self, Drawing, Given};
 use crate::feed::{ATTR_PREV_X, ATTR_PREV_Y, ATTR_RADIUS, ATTR_X, ATTR_Y, Feed, Shown};
@@ -30,7 +31,9 @@ use ae_render_sdk::abi::table::vk as tvk;
 use ae_render_sdk::scene::*;
 use ae_render_sdk::{spirv, vk};
 use ae_skirmish_components::{Queue, command as sc, entry, formation};
-use std::collections::BTreeSet;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 
 /// The pieces a segment's ribbon may be cut into, and the ground a piece
 /// covers at the most (metres) where the pieces allow.
@@ -43,6 +46,9 @@ const THIN: f32 = 1.25;
 /// A segment's `b[1]` when it fades from its start to its end (a queue's
 /// leg; the others are even).
 const FADE: f32 = 1.0;
+/// Side of the squares (metres) by which the queues drawn only for Shift
+/// are bundled ([`Bundles`]).
+const SQUARE: f32 = 16.0;
 /// Most items (segments and markers) a frame.
 const CAPACITY: usize = 1 << 15;
 /// Seconds an order's mark shows.
@@ -106,13 +112,28 @@ struct Block {
 /// The pass's settings.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Settings {
-    pub demo: bool,
+    /// `orders.demo`.
+    pub demo: Demo,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Demo {
+    #[default]
+    Off,
+    /// Every own unit's queue, a third as selected, a line being drawn.
+    Selection,
+    /// Every own unit's queue, none selected: Shift alone.
+    Shift,
 }
 
 impl Settings {
     pub fn new(env: &Env) -> Self {
         Self {
-            demo: env.setting_or("orders.demo", 0u8) != 0,
+            demo: match env.setting_or("orders.demo", 0u8) {
+                0 => Demo::Off,
+                2 => Demo::Shift,
+                _ => Demo::Selection,
+            },
         }
     }
 }
@@ -129,21 +150,145 @@ fn kind_color(kind: u32) -> [f32; 3] {
     }
 }
 
-/// A unit's command queue as the scene draws it: where the unit is, then
-/// each command's kind, point and area radius; whether the unit is
-/// selected (else it is drawn for Shift).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Way {
-    pub at: [f32; 2],
-    pub steps: Vec<(u32, [f32; 2], f32)>,
-    pub selected: bool,
+/// A queue's command as the scene draws it: its kind, point and area radius.
+type Step = (u32, [f32; 2], f32);
+
+/// The selected units' command queues: where each unit is, and its steps.
+#[derive(Clone, Debug, Default)]
+pub struct Ways {
+    /// (the unit's place, the end of its steps in `steps`).
+    units: Vec<([f32; 2], usize)>,
+    steps: Vec<Step>,
 }
 
-/// What a frame draws, before colours: the ways, the drawing, the
-/// selection's places and radii, the marks with their ages.
+impl Ways {
+    pub fn push(&mut self, at: [f32; 2], steps: impl IntoIterator<Item = Step>) {
+        self.steps.extend(steps);
+        self.units.push((at, self.steps.len()));
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = ([f32; 2], &[Step])> {
+        let mut from = 0;
+        self.units.iter().map(move |&(at, end)| {
+            let steps = &self.steps[from..end];
+            from = end;
+            (at, steps)
+        })
+    }
+}
+
+/// A hash of small integer keys (a multiply and a fold a word): thousands
+/// are looked up a frame.
+#[derive(Default)]
+pub struct Mix(u64);
+
+impl Hasher for Mix {
+    fn finish(&self) -> u64 {
+        self.0 ^ self.0 >> 32
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|&b| self.write_u32(b as u32));
+    }
+
+    fn write_u32(&mut self, v: u32) {
+        self.0 = (self.0.rotate_left(5) ^ v as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+
+    fn write_i32(&mut self, v: i32) {
+        self.write_u32(v as u32);
+    }
+
+    fn write_usize(&mut self, v: usize) {
+        self.write_u32(v as u32);
+    }
+}
+
+type Mixed = BuildHasherDefault<Mix>;
+
+/// An end of a bundled leg: the middle of the units, or of the commands of
+/// one kind, in one square.
+#[derive(Clone, Copy, Debug)]
+struct Node {
+    sum: [f32; 2],
+    count: f32,
+    /// The commands' kind (0 for units), and the largest area among them.
+    kind: u32,
+    radius: f32,
+}
+
+impl Node {
+    fn middle(&self) -> [f32; 2] {
+        self.sum.map(|s| s / self.count)
+    }
+}
+
+/// The queues drawn only because Shift is held, bundled: units in one
+/// square of [`SQUARE`] metres with commands of a kind in one square share
+/// one leg there, from their middle to the commands' middle, and those
+/// commands one marker. A unit by itself has its own exact way; thousands
+/// have hundreds of legs in place of thousands.
+#[derive(Default)]
+pub struct Bundles {
+    nodes: Vec<Node>,
+    at: HashMap<(u32, i32, i32), usize, Mixed>,
+    /// (from, to, a patrol's way back) in nodes, each once, in order.
+    legs: Vec<(usize, usize, bool)>,
+    seen: HashSet<(usize, usize, bool), Mixed>,
+}
+
+impl Bundles {
+    fn node(&mut self, kind: u32, p: [f32; 2], radius: f32) -> usize {
+        let square = p.map(|v| (v / SQUARE).floor() as i32);
+        let k = match self.at.entry((kind, square[0], square[1])) {
+            Entry::Occupied(e) => *e.get(),
+            Entry::Vacant(e) => {
+                self.nodes.push(Node {
+                    sum: [0.0; 2],
+                    count: 0.0,
+                    kind,
+                    radius: 0.0,
+                });
+                *e.insert(self.nodes.len() - 1)
+            }
+        };
+        let n = &mut self.nodes[k];
+        n.sum = [n.sum[0] + p[0], n.sum[1] + p[1]];
+        n.count += 1.0;
+        n.radius = n.radius.max(radius);
+        k
+    }
+
+    fn leg(&mut self, from: usize, to: usize, back: bool) {
+        if from != to && self.seen.insert((from, to, back)) {
+            self.legs.push((from, to, back));
+        }
+    }
+
+    pub fn push(&mut self, at: [f32; 2], steps: impl IntoIterator<Item = Step>) {
+        let mut from = self.node(0, at, 0.0);
+        let mut patrol = None;
+        for (kind, p, radius) in steps {
+            let to = self.node(kind, p, radius);
+            self.leg(from, to, false);
+            if kind == sc::PATROL {
+                patrol = Some((patrol.map_or(to, |(first, _)| first), to));
+            }
+            from = to;
+        }
+        if let Some((first, last)) = patrol {
+            self.leg(last, first, true);
+        }
+    }
+}
+
+/// What a frame draws, before colours: the selected units' ways and the
+/// others' for Shift, the drawing, the selection's places and radii, the
+/// marks with their ages.
 #[derive(Default)]
 pub struct Frame<'a> {
-    pub ways: &'a [Way],
+    pub ways: Ways,
+    pub shift: Bundles,
     pub drawing: Option<&'a Drawing>,
     /// The selected units' places, and the largest radius among them.
     pub selected: &'a [[f32; 2]],
@@ -163,8 +308,8 @@ fn key(a: [f32; 2], b: [f32; 2]) -> [i32; 4] {
 pub fn items(frame: &Frame<'_>, color: &dyn Fn(u32, f32) -> [f32; 4]) -> (Vec<Item>, Vec<Item>) {
     let mut lines = Vec::new();
     let mut marks = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut points = BTreeSet::new();
+    let mut seen: HashSet<[i32; 4], Mixed> = HashSet::default();
+    let mut points: HashSet<[i32; 4], Mixed> = HashSet::default();
     let circle = |lines: &mut Vec<Item>, at: [f32; 2], r: f32, c: [f32; 4], width: f32| {
         let p = |k: usize| {
             let t = k as f32 / CIRCLE as f32 * std::f32::consts::TAU;
@@ -208,38 +353,47 @@ pub fn items(frame: &Frame<'_>, color: &dyn Fn(u32, f32) -> [f32; 4]) -> (Vec<It
     // The queues last, the selected units' first (a segment they share
     // with the others' is drawn wide): a frame over its capacity drops
     // what is drawn only for Shift first, the line being drawn never.
-    let selected = frame.ways.iter().filter(|w| w.selected);
-    for way in selected.chain(frame.ways.iter().filter(|w| !w.selected)) {
-        let (width, alpha) = if way.selected { (WIDE, 0.75) } else { (THIN, 0.4) };
-        let mut segment = |lines: &mut Vec<Item>, a: [f32; 2], b: [f32; 2], c: [f32; 4]| {
-            if a != b && seen.insert(key(a, b)) {
-                let mut leg = line(a, b, c, width);
-                leg.b[1] = FADE;
-                lines.push(leg);
+    let mut segment = |lines: &mut Vec<Item>, a: [f32; 2], b: [f32; 2], c: [f32; 4], width: f32| {
+        if a != b && seen.insert(key(a, b)) {
+            let mut leg = line(a, b, c, width);
+            leg.b[1] = FADE;
+            lines.push(leg);
+        }
+    };
+    let mut point = |lines: &mut Vec<Item>, kind: u32, p: [f32; 2], radius: f32, (size, alpha, width)| {
+        if points.insert(key(p, p)) {
+            marks.push(marker(p, size, DOT, color(kind, alpha)));
+            if kind == sc::AREA && radius > 0.0 {
+                circle(lines, p, radius, color(kind, 0.75 * alpha), width);
             }
-        };
-        let mut from = way.at;
-        let mut patrol: Option<[f32; 2]> = None;
-        let mut last_patrol = None;
-        for &(kind, p, radius) in &way.steps {
-            let c = color(kind, alpha);
-            segment(&mut lines, from, p, c);
-            if points.insert(key(p, p)) {
-                marks.push(marker(p, if way.selected { 4.5 } else { 2.5 }, DOT, c));
-                if kind == sc::AREA && radius > 0.0 {
-                    circle(&mut lines, p, radius, color(kind, 0.75 * alpha), width);
-                }
-            }
+        }
+    };
+    let look = (4.5, 0.75, WIDE);
+    for (at, steps) in frame.ways.iter() {
+        let mut from = at;
+        let mut patrol: Option<([f32; 2], [f32; 2])> = None;
+        for &(kind, p, radius) in steps {
+            segment(&mut lines, from, p, color(kind, look.1), WIDE);
+            point(&mut lines, kind, p, radius, look);
             if kind == sc::PATROL {
-                patrol.get_or_insert(p);
-                last_patrol = Some(p);
+                patrol = Some((patrol.map_or(p, |(first, _)| first), p));
             }
             from = p;
         }
         // A patrol goes round: back from its last point to its first.
-        if let (Some(first), Some(last)) = (patrol, last_patrol) {
-            segment(&mut lines, last, first, color(sc::PATROL, 0.6 * alpha));
+        if let Some((first, last)) = patrol {
+            segment(&mut lines, last, first, color(sc::PATROL, 0.6 * look.1), WIDE);
         }
+    }
+    let look = (2.5, 0.4, THIN);
+    let Bundles { nodes, legs, .. } = &frame.shift;
+    for &(from, to, back) in legs {
+        let to = &nodes[to];
+        let c = color(to.kind, if back { 0.6 * look.1 } else { look.1 });
+        segment(&mut lines, nodes[from].middle(), to.middle(), c, THIN);
+    }
+    for n in nodes.iter().filter(|n| n.kind != 0) {
+        point(&mut lines, n.kind, n.middle(), n.radius, look);
     }
     (lines, marks)
 }
@@ -258,7 +412,7 @@ type Draw = (u32, u32, u32);
 /// Sorts `lines` by their pieces: the draws of them, then of `marks`
 /// markers after them.
 fn draws(lines: &mut [Item], marks: usize) -> Vec<Draw> {
-    lines.sort_by_key(pieces);
+    lines.sort_by_cached_key(pieces);
     let mut out = Vec::new();
     let mut base = 0;
     for p in PIECES {
@@ -387,7 +541,8 @@ impl Orders {
         self.marks.drain(..over);
         let marks: Vec<(f32, Given)> = self.marks.iter().map(|(at, g)| (f.time - at, g.clone())).collect();
 
-        if !shift && !self.settings.demo && drawing.is_none() && marks.is_empty() && !crate::any_selected() {
+        if !shift && self.settings.demo == Demo::Off && drawing.is_none() && marks.is_empty() && !crate::any_selected()
+        {
             self.drawn.clear();
             return;
         }
@@ -397,23 +552,29 @@ impl Orders {
             let mid = |prev, now| v(prev) + (v(now) - v(prev)) * f.alpha;
             [mid(ATTR_PREV_X, ATTR_X), mid(ATTR_PREV_Y, ATTR_Y)]
         };
-        let place = |entity: u64| feed.entities.binary_search(&entity).ok().map(at);
+        // (The rows of a query come mostly in the feed's order: the one after
+        // the last found is tried first.)
+        let next = std::cell::Cell::new(0);
+        let place = |entity: u64| {
+            let k = match feed.entities.get(next.get()) {
+                Some(&e) if e == entity => next.get(),
+                _ => feed.entities.binary_search(&entity).ok()?,
+            };
+            next.set(k + 1);
+            Some(at(k))
+        };
         let demo = self.settings.demo;
         let mut selected = Vec::new();
         let mut radius = 0.0f32;
         for (i, &e) in feed.entities.iter().enumerate() {
-            let picked = match demo {
-                true => demo_picks(at(i)),
-                false => crate::is_selected(e),
-            };
-            if feed.shown[i] == Shown::Own && picked {
+            if feed.shown[i] == Shown::Own && picked(demo, e, at(i)) {
                 selected.push(at(i));
                 radius = radius.max(f32::from_bits(feed.columns[ATTR_RADIUS][i]));
             }
         }
-        let ways = ways(shift, demo, &place);
+        let (ways, bundles) = ways(shift || demo != Demo::Off, demo, &place);
         // A capture's: a line drawn 250 m east of the picked units.
-        let drawing = match demo && !selected.is_empty() {
+        let drawing = match demo == Demo::Selection && !selected.is_empty() {
             true => {
                 let n = selected.len() as f32;
                 let [x, y] = selected
@@ -428,7 +589,8 @@ impl Orders {
             false => drawing,
         };
         let frame = Frame {
-            ways: &ways,
+            ways,
+            shift: bundles,
             drawing: drawing.as_ref(),
             selected: &selected,
             radius,
@@ -481,60 +643,55 @@ impl Orders {
     }
 }
 
-/// The queues to draw: the selected units' (every own unit's with
-/// `shift`; with `demo`, every one's and a third selected by place), from
-/// where `place` has each unit; a unit `place` does not have is skipped.
-fn ways(shift: bool, demo: bool, place: &dyn Fn(u64) -> Option<[f32; 2]>) -> Vec<Way> {
+/// The queues to draw, from where `place` has each unit (one it does not
+/// have is skipped): the selected units', and with `shift` the other own
+/// units'.
+fn ways(shift: bool, demo: Demo, place: &dyn Fn(u64) -> Option<[f32; 2]>) -> (Ways, Bundles) {
     use ae_sdk::Component;
-    let mut out = Vec::new();
+    let (mut ways, mut bundles) = (Ways::default(), Bundles::default());
     for chunk in ae_render_sdk::world::Query::new(&[Queue::ID]).chunks() {
         // SAFETY: the column holds this component (the sim's layout).
         let queues = unsafe { chunk.column::<Queue>(0) };
         for (&e, q) in chunk.entities().iter().zip(queues) {
-            let Some(at) = place(e).filter(|_| q.len > 0) else {
+            if q.len == 0 {
+                continue;
+            }
+            let Some(at) = place(e) else {
                 continue;
             };
-            let selected = match demo {
-                true => demo_picks(at),
-                false => crate::is_selected(e),
-            };
-            if selected || shift || demo {
-                out.push(Way {
-                    selected,
-                    ..way(q, at, place)
-                });
+            if picked(demo, e, at) {
+                ways.push(at, steps(q, place));
+            } else if shift {
+                bundles.push(at, steps(q, place));
             }
         }
     }
-    out
+    (ways, bundles)
 }
 
-/// `orders.demo`'s selection: the own units in every third band of 150 m
-/// across x.
-fn demo_picks(at: [f32; 2]) -> bool {
-    ((at[0] / 150.0).floor() as i64).rem_euclid(3) == 0
-}
-
-/// Queue `q`'s way from `at`: a target `place` does not have is drawn at
-/// its command's point.
-pub fn way(q: &Queue, at: [f32; 2], place: &dyn Fn(u64) -> Option<[f32; 2]>) -> Way {
-    let n = (q.len as usize).min(q.kind.len());
-    let steps = (0..n)
-        .filter_map(|k| {
-            let kind = entry::kind(q.kind[k]);
-            let point = match kind {
-                sc::ATTACK | sc::GUARD => place(q.units[k].0).unwrap_or([q.x[k], q.y[k]]),
-                _ if sc::has_point(kind) => [q.x[k], q.y[k]],
-                _ => return None,
-            };
-            Some((kind, point, entry::radius(q.kind[k])))
-        })
-        .collect();
-    Way {
-        at,
-        steps,
-        selected: false,
+/// Whether own unit `e` at `at` is drawn as selected: with
+/// [`Demo::Selection`] those in every third band of 150 m across x.
+fn picked(demo: Demo, e: u64, at: [f32; 2]) -> bool {
+    match demo {
+        Demo::Off => crate::is_selected(e),
+        Demo::Selection => ((at[0] / 150.0).floor() as i64).rem_euclid(3) == 0,
+        Demo::Shift => false,
     }
+}
+
+/// Queue `q`'s steps: a target `place` does not have is drawn at its
+/// command's point.
+fn steps<'a>(q: &'a Queue, place: &'a dyn Fn(u64) -> Option<[f32; 2]>) -> impl Iterator<Item = Step> + 'a {
+    let n = (q.len as usize).min(q.kind.len());
+    (0..n).filter_map(move |k| {
+        let kind = entry::kind(q.kind[k]);
+        let point = match kind {
+            sc::ATTACK | sc::GUARD => place(q.units[k].0).unwrap_or([q.x[k], q.y[k]]),
+            _ if sc::has_point(kind) => [q.x[k], q.y[k]],
+            _ => return None,
+        };
+        Some((kind, point, entry::radius(q.kind[k])))
+    })
 }
 
 #[cfg(test)]
@@ -551,22 +708,10 @@ mod tests {
         // Two units, each to its own first point, then both to the same
         // two; the second is selected.
         let then = [(sc::MOVE, [50.0, 0.0], 0.0), (sc::FIGHT, [50.0, 50.0], 0.0)];
-        let ways: Vec<Way> = [[0.0, 0.0], [0.0, 10.0]]
-            .iter()
-            .enumerate()
-            .map(|(k, &at)| Way {
-                at,
-                steps: [(sc::MOVE, [20.0, 10.0 * k as f32], 0.0)]
-                    .into_iter()
-                    .chain(then)
-                    .collect(),
-                selected: k == 1,
-            })
-            .collect();
-        let frame = Frame {
-            ways: &ways,
-            ..Frame::default()
-        };
+        let mut frame = Frame::default();
+        let first = |y: f32| [(sc::MOVE, [20.0, y], 0.0)].into_iter().chain(then);
+        frame.shift.push([0.0, 0.0], first(0.0));
+        frame.ways.push([0.0, 40.0], first(40.0));
         let (lines, marks) = items(&frame, &plain);
         // Each unit's own two segments, the shared one once.
         assert_eq!(lines.len(), 5);
@@ -583,25 +728,48 @@ mod tests {
 
     #[test]
     fn a_patrol_closes_its_round_and_an_area_shows_its_circle() {
-        let ways = [Way {
-            at: [0.0, 0.0],
-            steps: vec![
-                (sc::PATROL, [10.0, 0.0], 0.0),
-                (sc::PATROL, [10.0, 10.0], 0.0),
-                (sc::AREA, [30.0, 30.0], 12.0),
-            ],
-            selected: true,
-        }];
-        let frame = Frame {
-            ways: &ways,
-            ..Frame::default()
-        };
-        let (lines, _) = items(&frame, &plain);
-        assert_eq!(lines.len(), 3 + 1 + CIRCLE);
-        assert!(
-            lines.iter().any(|l| l.a == [10.0, 10.0, 10.0, 0.0]),
-            "back to the first"
+        let steps = [
+            (sc::PATROL, [10.0, 0.0], 0.0),
+            (sc::PATROL, [10.0, 20.0], 0.0),
+            (sc::AREA, [30.0, 40.0], 12.0),
+        ];
+        let (mut selected, mut shift) = (Frame::default(), Frame::default());
+        selected.ways.push([0.0, 0.0], steps);
+        shift.shift.push([0.0, 0.0], steps);
+        // A unit alone is drawn the same way for Shift, thinner.
+        for frame in [selected, shift] {
+            let (lines, _) = items(&frame, &plain);
+            assert_eq!(lines.len(), 3 + 1 + CIRCLE);
+            assert!(
+                lines.iter().any(|l| l.a == [10.0, 20.0, 10.0, 0.0]),
+                "back to the first"
+            );
+        }
+    }
+
+    #[test]
+    fn units_together_share_a_way_for_shift() {
+        // 400 units in a block of 40 m, each to its own place in a line of
+        // 400 m, and one unit far from them.
+        let mut frame = Frame::default();
+        for k in 0..400 {
+            let at = [(k % 20) as f32 * 2.0, (k / 20) as f32 * 2.0];
+            frame.shift.push(at, [(sc::MOVE, [k as f32, 500.0], 0.0)]);
+        }
+        frame.shift.push(
+            [-300.0, 7.0],
+            [(sc::MOVE, [-250.0, 9.0], 0.0), (sc::FIGHT, [-200.0, 9.0], 0.0)],
         );
+        let (lines, marks) = items(&frame, &plain);
+        assert!(lines.len() < 120, "{} legs", lines.len());
+        assert_eq!(marks.len(), 25 + 2, "a marker a square of the line");
+        assert!(
+            lines.iter().any(|l| l.a == [-300.0, 7.0, -250.0, 9.0]),
+            "one alone has its exact way"
+        );
+        // Every leg ends on a marker.
+        let ends: Vec<[f32; 2]> = marks.iter().map(|m| [m.a[0], m.a[1]]).collect();
+        assert!(lines.iter().all(|l| ends.contains(&[l.a[2], l.a[3]])));
     }
 
     #[test]
@@ -667,13 +835,11 @@ mod tests {
     #[test]
     fn a_full_frame_keeps_the_line_being_drawn() {
         // More queues than the frame holds, a line being drawn by three.
-        let ways: Vec<Way> = (0..300)
-            .map(|k| Way {
-                at: [k as f32, 0.0],
-                steps: vec![(sc::FIGHT, [k as f32, 100.0], 0.0)],
-                selected: false,
-            })
-            .collect();
+        let mut shift = Bundles::default();
+        for k in 0..300 {
+            let x = k as f32 * SQUARE;
+            shift.push([x, 0.0], [(sc::FIGHT, [x, 100.0], 0.0)]);
+        }
         let selected = [[0.0, -20.0], [5.0, -20.0], [10.0, -20.0]];
         let drawing = Drawing {
             kind: sc::MOVE,
@@ -681,7 +847,7 @@ mod tests {
             ..Drawing::default()
         };
         let frame = Frame {
-            ways: &ways,
+            shift,
             drawing: Some(&drawing),
             selected: &selected,
             radius: 1.0,
@@ -712,9 +878,8 @@ mod tests {
         (q.x[1], q.y[1]) = (1.0, 1.0);
         (q.x[2], q.y[2]) = (7.0, 8.0);
         let place = |e: u64| (e == 9).then_some([70.0, 80.0]);
-        let w = way(&q, [0.0, 0.0], &place);
         assert_eq!(
-            w.steps,
+            steps(&q, &place).collect::<Vec<_>>(),
             [
                 (sc::MOVE, [5.0, 6.0], 0.0),
                 (sc::ATTACK, [70.0, 80.0], 0.0),
