@@ -170,6 +170,19 @@ impl<'a> ModuleUi<'a> {
             w.set_camera(camera);
         }
     }
+
+    /// The grounder the module's `ground` answers with between updates.
+    pub fn set_grounder(&mut self, grounder: Option<ae_ui::module::Grounder>) {
+        if let Some(w) = self.wasm.as_mut() {
+            w.set_grounder(grounder);
+        }
+    }
+
+    /// The command records the module sent since the last call, in order
+    /// (stream, bytes), for the sim.
+    pub fn take_sent(&mut self) -> Vec<(u64, Vec<u8>)> {
+        self.wasm.as_mut().map_or_else(Vec::new, |w| w.take_sent())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

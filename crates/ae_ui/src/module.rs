@@ -1,12 +1,14 @@
 //! The UI half of a game's client module on the host: the `ae_ui` imports
-//! (the inbox, `project`: ground points to the screen, and `camera`: the
-//! frame's world-to-clip matrix and drawable size), and the calls
+//! (the inbox, `project`: ground points to the screen, `ground`: pixels to
+//! the ground under them, `camera`: the frame's world-to-clip matrix and
+//! drawable size, and `send`: the player's command records for the sim),
+//! and the calls
 //! to its `ae_ui_init` and `ae_ui_update` exports. It reads the units from
 //! the render world, as its scene half does. The module is trusted game code and is one
 //! instance with its scene half (`ae_render::module`), which owns the store,
 //! its limits and the hang guard; this module only links and calls.
 
-use ae_ui_sdk::{Command, Declaration, Event, MAX_MESSAGE_BYTES, VERSION};
+use ae_ui_sdk::{Command, Declaration, Event, MAX_MESSAGE_BYTES, MAX_SEND_BYTES, VERSION};
 use anyhow::{Context, Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 use std::sync::Arc;
@@ -19,6 +21,11 @@ const MAX_COMMANDS: usize = 4096;
 /// screen through this frame's camera, in drawable pixels; `None` behind
 /// the camera. The client makes one per frame.
 pub type Projector = Arc<dyn Fn(f32, f32) -> Option<[f32; 2]> + Send + Sync>;
+
+/// The ground point (world `[x, height, y]`) under drawable pixel `(x, y)`
+/// through this frame's camera; `None` where its ray meets no ground on the
+/// map. The client makes one per frame.
+pub type Grounder = Arc<dyn Fn(f32, f32) -> Option<[f32; 3]> + Send + Sync>;
 
 /// This frame's camera as `camera` gives it: world (x, height, y) to clip
 /// space, column-major (clip x and y over w map to the drawable's pixels
@@ -34,8 +41,13 @@ pub struct ViewCamera {
 #[derive(Default)]
 pub struct UiHost {
     projector: Option<Projector>,
+    grounder: Option<Grounder>,
     camera: Option<ViewCamera>,
     inbox: Arc<[u8]>,
+    /// What `send` took since the last [`UiHost::take_sent`]: (stream,
+    /// records), in order.
+    sent: Vec<(u64, Vec<u8>)>,
+    sent_bytes: usize,
 }
 
 impl UiHost {
@@ -45,9 +57,22 @@ impl UiHost {
         self.projector = projector;
     }
 
+    /// The grounder `ground` answers with until replaced.
+    pub fn set_grounder(&mut self, grounder: Option<Grounder>) {
+        self.grounder = grounder;
+    }
+
     /// The camera `camera` answers with until replaced.
     pub fn set_camera(&mut self, camera: Option<ViewCamera>) {
         self.camera = camera;
+    }
+
+    /// The command records the module sent since the last call, in order
+    /// (stream, bytes): unchecked, the client checks them against the sim's
+    /// schema.
+    pub fn take_sent(&mut self) -> Vec<(u64, Vec<u8>)> {
+        self.sent_bytes = 0;
+        std::mem::take(&mut self.sent)
     }
 }
 
@@ -110,6 +135,47 @@ pub fn link<T: HasUi>(linker: &mut Linker<T>) -> Result<()> {
                 output.extend_from_slice(&at[1].to_le_bytes());
             }
             if write_memory(&mut host, out, &output) { n } else { 0 }
+        },
+    )?;
+    linker.func_wrap(
+        "ae_ui",
+        "ground",
+        |mut host: Caller<'_, T>, pixels: u32, n: u32, out: u32| -> u32 {
+            let Some(grounder) = host.data().ui().grounder.clone() else {
+                return 0;
+            };
+            if n as usize > MAX_PROJECT_POINTS {
+                return 0;
+            }
+            let Some(input) = read_memory(&mut host, pixels, n as usize * 8) else {
+                return 0;
+            };
+            let mut output = Vec::with_capacity(n as usize * 12);
+            for p in input.as_chunks::<8>().0 {
+                let x = f32::from_le_bytes(p[..4].try_into().unwrap());
+                let y = f32::from_le_bytes(p[4..].try_into().unwrap());
+                for v in grounder(x, y).unwrap_or([f32::NAN; 3]) {
+                    output.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            if write_memory(&mut host, out, &output) { n } else { 0 }
+        },
+    )?;
+    linker.func_wrap(
+        "ae_ui",
+        "send",
+        |mut host: Caller<'_, T>, stream: u64, bytes: u32, len: u32| -> u32 {
+            let len = len as usize;
+            if host.data().ui().sent_bytes + len > MAX_SEND_BYTES {
+                return 0;
+            }
+            let Some(records) = read_memory(&mut host, bytes, len) else {
+                return 0;
+            };
+            let ui = host.data_mut().ui_mut();
+            ui.sent_bytes += len;
+            ui.sent.push((stream, records));
+            1
         },
     )?;
     linker.func_wrap("ae_ui", "camera", |mut host: Caller<'_, T>, out: u32| -> u32 {

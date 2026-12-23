@@ -296,6 +296,18 @@ fn attach(link: &RenderLink) {
     link.attach(Arc::new(world.expect("a render world")).writer().expect("its writer"));
 }
 
+/// What Skirmish's client module sends for an attack-move of `army` to
+/// (1000, 1000), made in observer epoch `epoch`.
+fn attack_move(army: &[u64], epoch: u64) -> UiInput {
+    let stream = ae_abi::name_id("UnitCommand");
+    let order = |&e: &u64| ae_bot::unit_command(0, stream, e, ae_bot::ATTACK, false, 1000.0, 1000.0).bytes;
+    UiInput::Send {
+        stream,
+        bytes: army.iter().flat_map(order).collect(),
+        epoch,
+    }
+}
+
 #[test]
 fn the_window_plays_in_step_with_a_headless_client() {
     let _one = crate::ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
@@ -316,14 +328,7 @@ fn the_window_plays_in_step_with_a_headless_client() {
     });
     let view = now().expect("the sim runs");
     assert_eq!(view.ally, 1, "the invite says whose view it is");
-    let order = |epoch| UiInput::Move {
-        x: 1000.0,
-        y: 1000.0,
-        attack: true,
-        append: false,
-        epoch,
-        ids: army.clone(),
-    };
+    let order = |epoch| attack_move(&army, epoch);
     // One from before the side was known does nothing.
     w.ui.lock()
         .unwrap()
@@ -407,14 +412,7 @@ fn the_window_plays_in_step_with_a_headless_client() {
     let cells: u32 = seen.los.iter().map(|w| w.count_ones()).sum();
     let grid = w.vision.grid;
     assert_eq!(cells, grid.width * grid.height, "all of the map");
-    w.ui.lock().unwrap().push(UiInput::Move {
-        x: 1000.0,
-        y: 1000.0,
-        attack: true,
-        append: false,
-        epoch: view.epoch,
-        ids: army.clone(),
-    });
+    w.ui.lock().unwrap().push(attack_move(&army, view.epoch));
     assert!(w.is(0, Connection::Connected) && w.is(1, Connection::Left));
     other.kill().unwrap();
     other.wait().unwrap();

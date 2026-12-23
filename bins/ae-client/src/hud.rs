@@ -8,7 +8,7 @@ use crate::input::{self, Claims, Router, Unclaimed};
 use crate::sim::UiView;
 use ae_render::scene::ModuleUi;
 use ae_render::window::{Click, WindowEvents};
-use ae_ui::module::Projector;
+use ae_ui::module::{Grounder, Projector};
 use ae_ui::{Button, Command, Context, Event, Frame, MAX_FILE_BYTES, MouseButton};
 use ae_ui_sdk::{Action, Player};
 use anyhow::{Context as _, Result, ensure};
@@ -179,11 +179,11 @@ pub struct Hud {
     claims: Claims,
     camera: Option<Camera>,
     /// The module's selection, by sim entity, and the observer epoch it was
-    /// made in: the client's alone (orders carry it; the sim never sees
-    /// it).
+    /// made in: the client's alone (the sim never sees it).
     selection: (u64, Arc<[u64]>),
-    /// The entities this step's clicks were on, with the clicks' pixels.
-    targets: Vec<(u64, [f32; 2])>,
+    /// The command records the module sent for the sim, each with the
+    /// observer epoch it was made in: (epoch, stream, records).
+    sent: Vec<(u64, u64, Vec<u8>)>,
     /// The module said that the player leaves.
     leaves: bool,
     /// The module said that the player wants a rematch.
@@ -201,6 +201,8 @@ pub struct Hud {
 pub struct Camera {
     pub matrix: glam::Mat4,
     pub ground: Arc<dyn Fn(f32, f32) -> f32 + Send + Sync>,
+    /// The map's size, world units.
+    pub extent: glam::Vec2,
 }
 
 struct Watch {
@@ -236,7 +238,7 @@ impl Hud {
             claims: Claims::default(),
             camera: None,
             selection: (0, Arc::from([])),
-            targets: Vec::new(),
+            sent: Vec::new(),
             leaves: false,
             rematch: false,
             #[cfg(test)]
@@ -246,16 +248,15 @@ impl Hud {
     }
 
     /// The module's selection and the observer epoch it was made in.
+    #[cfg(test)]
     pub fn selection(&self) -> (u64, Arc<[u64]>) {
         self.selection.clone()
     }
 
-    /// The entity the module found under this step's click at (`x`, `y`),
-    /// fractions of the window as in the input.
-    pub fn target(&self, x: f32, y: f32) -> Option<u64> {
-        let at = [x * self.extent[0] as f32, y * self.extent[1] as f32];
-        let near = |p: &[f32; 2]| (p[0] - at[0]).abs() < 0.5 && (p[1] - at[1]).abs() < 0.5;
-        self.targets.iter().find(|t| near(&t.1)).map(|t| t.0)
+    /// The command records the module sent since the last call, in order:
+    /// (observer epoch, stream, records).
+    pub fn take_sent(&mut self) -> Vec<(u64, u64, Vec<u8>)> {
+        std::mem::take(&mut self.sent)
     }
 
     /// Whether the player left since the last call.
@@ -430,7 +431,6 @@ impl Hud {
     /// Route this batch's input through the UI first; `events` keeps the
     /// world's share.
     pub fn input(&mut self, module: &mut ModuleUi<'_>, router: &mut Router, events: &mut WindowEvents) {
-        self.targets.clear();
         if self.extent.contains(&0) {
             router.route(events, &mut ());
             return;
@@ -467,11 +467,23 @@ impl Hud {
         }))
     }
 
+    /// The ground point under a drawable pixel through this frame's camera
+    /// (the module's `ground`).
+    fn grounder(&self) -> Option<Grounder> {
+        let camera = self.camera.clone()?;
+        let [width, height] = self.extent.map(|side| side.max(1) as f32);
+        Some(Arc::new(move |x: f32, y: f32| {
+            let ground = |p: glam::Vec2| (camera.ground)(p.x, p.y);
+            crate::march(camera.matrix, x / width, y / height, camera.extent, ground).map(|p| p.to_array())
+        }))
+    }
+
     /// Deliver pending and markup events to the module and apply its
     /// commands; the projector stays for the scene half's `frame`.
     fn pump(&mut self, module: &mut ModuleUi<'_>) {
         let projector = self.projector();
         module.set_projector(projector.clone());
+        module.set_grounder(self.grounder());
         module.set_camera(self.camera.as_ref().map(|c| ae_ui::module::ViewCamera {
             matrix: c.matrix.to_cols_array(),
             size: self.extent.map(|side| side as f32),
@@ -494,10 +506,15 @@ impl Hud {
                 Ok(commands) => commands,
                 Err(error) => {
                     report("Game UI stopped (until the module reloads)", &error);
+                    module.take_sent();
                     self.stop();
                     return;
                 }
             };
+            // Orders are made against the view the module read.
+            let epoch = self.view.as_ref().map_or(self.selection.0, |view| view.epoch);
+            let sent = module.take_sent().into_iter();
+            self.sent.extend(sent.map(|(stream, records)| (epoch, stream, records)));
             for command in commands {
                 let command = match command {
                     Command::Claim { buttons, wheel } => {
@@ -511,10 +528,6 @@ impl Hud {
                         self.selection = (epoch, ids.into());
                         #[cfg(test)]
                         self.choices.push(self.selection.clone());
-                        continue;
-                    }
-                    Command::Target { id, x, y } => {
-                        self.targets.push((id, [x, y]));
                         continue;
                     }
                     Command::Leave => {
@@ -537,11 +550,7 @@ impl Hud {
                         Command::Show { document } => (Action::Show, document),
                         Command::Hide { document } => (Action::Hide, document),
                         Command::Set { model, field, .. } => (Action::Set, format!("{model}.{field}")),
-                        Command::Claim { .. }
-                        | Command::Select { .. }
-                        | Command::Target { .. }
-                        | Command::Leave
-                        | Command::Rematch => {
+                        Command::Claim { .. } | Command::Select { .. } | Command::Leave | Command::Rematch => {
                             unreachable!("applied above")
                         }
                     };
@@ -908,9 +917,10 @@ mod tests {
             dy: 1.0,
             mods: 0,
         };
+        // The middle button drags the world (the right is the module's).
         let drag = |from: (f32, f32), to: (f32, f32)| {
             vec![
-                press(Click::RIGHT, true, from),
+                press(Click::MIDDLE, true, from),
                 Input::Motion {
                     x: to.0,
                     y: to.1,
@@ -918,7 +928,7 @@ mod tests {
                     dy: 0.0,
                     mods: 0,
                 },
-                press(Click::RIGHT, false, to),
+                press(Click::MIDDLE, false, to),
             ]
         };
         let mut router = Router::default();
@@ -1269,11 +1279,13 @@ mod tests {
         let source = Source::from_source_game("skirmish").context("Skirmish has no source UI")?;
         let mut hud = Rig::new(&source, false)?;
         // A camera that puts world (x, y) at the same drawable pixel at
-        // 800×450.
+        // 800×450, looking straight down (heights are its depth, so the
+        // module's `ground` finds the point under a pixel).
         let camera = Camera {
+            extent: glam::Vec2::splat(4096.0),
             matrix: glam::Mat4::from_cols(
                 glam::Vec4::new(1.0 / 400.0, 0.0, 0.0, 0.0),
-                glam::Vec4::ZERO,
+                glam::Vec4::new(0.0, 0.0, 1.0 / 1000.0, 0.0),
                 glam::Vec4::new(0.0, 1.0 / 225.0, 0.0, 0.0),
                 glam::Vec4::new(-1.0, -1.0, 0.0, 1.0),
             ),
@@ -1350,16 +1362,34 @@ mod tests {
         click(&mut hud, &mut router, (300.0, 420.0), 0);
         assert_eq!(chosen(&mut hud), [(0, vec![11]), (0, vec![7, 11]), (0, vec![])]);
 
-        // The right button is still the world's: its click orders a move.
-        let events = send(
-            &mut hud,
-            &mut router,
-            vec![
-                press(Click::RIGHT, true, at(300.0, 380.0)),
-                press(Click::RIGHT, false, at(300.0, 380.0)),
-            ],
-        );
-        assert_eq!(events.clicks[0].map(|click| click.button), Some(Click::RIGHT));
+        // The right button is the module's too: with nothing selected its
+        // click orders nothing; with 7 selected the module sends 7's move,
+        // made in this epoch. The world gets no click.
+        let right = |hud: &mut Rig, router: &mut Router| {
+            let at = at(300.0, 380.0);
+            send(
+                hud,
+                router,
+                vec![press(Click::RIGHT, true, at), press(Click::RIGHT, false, at)],
+            )
+        };
+        let events = right(&mut hud, &mut router);
+        assert!(events.clicks[0].is_none() && hud.take_sent().is_empty());
+        click(&mut hud, &mut router, (500.0, 300.0), 0);
+        right(&mut hud, &mut router);
+        let sent = hud.take_sent();
+        assert_eq!(chosen(&mut hud), [(0, vec![7])]);
+        match &sent[..] {
+            [(0, stream, bytes)] => {
+                assert_eq!(*stream, ae_abi::name_id("UnitCommand"));
+                assert_eq!(
+                    (bytes.len(), &bytes[..8]),
+                    (40, &7u64.to_le_bytes()[..]),
+                    "unit 7's command"
+                );
+            }
+            other => panic!("one command record: {other:?}"),
+        }
 
         // An observer change mid-press: the module drops its selection
         // and the press, whose release picks nothing; it still claims the
@@ -1624,9 +1654,10 @@ mod tests {
         let (mut hud, heard) = hearing(&source)?;
         // World (x, y) at the same drawable pixel at 800×450.
         let camera = Camera {
+            extent: glam::Vec2::splat(4096.0),
             matrix: glam::Mat4::from_cols(
                 glam::Vec4::new(1.0 / 400.0, 0.0, 0.0, 0.0),
-                glam::Vec4::ZERO,
+                glam::Vec4::new(0.0, 0.0, 1.0 / 1000.0, 0.0),
                 glam::Vec4::new(0.0, 1.0 / 225.0, 0.0, 0.0),
                 glam::Vec4::new(-1.0, -1.0, 0.0, 1.0),
             ),

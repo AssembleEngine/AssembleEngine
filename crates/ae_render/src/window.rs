@@ -159,9 +159,10 @@ pub mod keys {
     pub const F9: u32 = 1 << 23;
 }
 
-/// Movement keys currently held (WASD or arrows pan, Q/E orbit, R/F tilt,
-/// Page Up/Page Down raise and lower the orbit point, Home returns it to the
-/// ground, shift faster).
+/// Movement keys currently held: the arrows pan, with Ctrl Left/Right orbit
+/// and Up/Down tilt; Page Up/Page Down raise and lower the orbit point, Home
+/// returns it to the ground, Shift is faster. Letters are left to the game
+/// (its client module gets every key event).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HeldKeys {
     pub forward: bool,
@@ -311,15 +312,18 @@ impl SdlWindow {
         }
         let state = unsafe { std::slice::from_raw_parts(state, count.max(0) as usize) };
         let down = |code: sdl::SDL_Scancode| state.get(code.0 as usize).copied().unwrap_or(false);
+        let ctrl = down(sdl::SDL_SCANCODE_LCTRL) || down(sdl::SDL_SCANCODE_RCTRL);
+        let (up, below) = (down(sdl::SDL_SCANCODE_UP), down(sdl::SDL_SCANCODE_DOWN));
+        let (left, right) = (down(sdl::SDL_SCANCODE_LEFT), down(sdl::SDL_SCANCODE_RIGHT));
         HeldKeys {
-            forward: down(sdl::SDL_SCANCODE_W) || down(sdl::SDL_SCANCODE_UP),
-            back: down(sdl::SDL_SCANCODE_S) || down(sdl::SDL_SCANCODE_DOWN),
-            left: down(sdl::SDL_SCANCODE_A) || down(sdl::SDL_SCANCODE_LEFT),
-            right: down(sdl::SDL_SCANCODE_D) || down(sdl::SDL_SCANCODE_RIGHT),
-            orbit_left: down(sdl::SDL_SCANCODE_Q),
-            orbit_right: down(sdl::SDL_SCANCODE_E),
-            tilt_up: down(sdl::SDL_SCANCODE_R),
-            tilt_down: down(sdl::SDL_SCANCODE_F),
+            forward: up && !ctrl,
+            back: below && !ctrl,
+            left: left && !ctrl,
+            right: right && !ctrl,
+            orbit_left: left && ctrl,
+            orbit_right: right && ctrl,
+            tilt_up: up && ctrl,
+            tilt_down: below && ctrl,
             raise: down(sdl::SDL_SCANCODE_PAGEUP),
             lower: down(sdl::SDL_SCANCODE_PAGEDOWN),
             ground: down(sdl::SDL_SCANCODE_HOME),
@@ -363,7 +367,7 @@ impl SdlWindow {
                 } else if kind == sdl::SDL_EVENT_KEY_DOWN || kind == sdl::SDL_EVENT_KEY_UP {
                     events.inputs.push(Input::Key {
                         key: ui_key(event.key.key),
-                        toggle: toggle(event.key.key),
+                        toggle: toggle(event.key.key, modifiers(event.key.r#mod)),
                         down: event.key.down,
                         repeat: event.key.repeat,
                         mods: modifiers(event.key.r#mod),
@@ -452,8 +456,13 @@ fn modifiers(state: sdl::SDL_Keymod) -> u8 {
     bits
 }
 
-/// The [`keys`] bit of a toggle key, or 0.
-fn toggle(key: sdl::SDL_Keycode) -> u32 {
+/// The [`keys`] bit of a toggle key, or 0. A letter toggles only with Ctrl
+/// (`held`, [`mods`]): plain letters are the game's.
+fn toggle(key: sdl::SDL_Keycode, held: u8) -> u32 {
+    let letter = (sdl::SDLK_A.0..=sdl::SDLK_Z.0).contains(&key.0);
+    if letter && held & mods::CTRL == 0 {
+        return 0;
+    }
     match key {
         sdl::SDLK_T => keys::T,
         sdl::SDLK_L => keys::L,
@@ -603,8 +612,11 @@ mod tests {
         ] {
             assert_eq!(ui_key(key), id, "keycode {:#x}", key.0);
         }
-        assert_eq!(toggle(sdl::SDLK_T), keys::T);
-        assert_eq!(toggle(sdl::SDLK_W), 0);
+        assert_eq!(toggle(sdl::SDLK_T, mods::CTRL), keys::T);
+        assert_eq!(toggle(sdl::SDLK_T, 0), 0);
+        assert_eq!(toggle(sdl::SDLK_W, mods::CTRL), 0);
+        assert_eq!(toggle(sdl::SDLK_F8, 0), keys::F8);
+        assert_eq!(toggle(sdl::SDLK_PAUSE, 0), keys::PAUSE);
         let state = sdl::SDL_Keymod(sdl::SDL_KMOD_LCTRL.0 | sdl::SDL_KMOD_RSHIFT.0 | sdl::SDL_KMOD_CAPS.0);
         assert_eq!(modifiers(state), mods::CTRL | mods::SHIFT | mods::CAPS_LOCK);
     }

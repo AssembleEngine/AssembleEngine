@@ -141,11 +141,11 @@ re-issuing after a fight.
 
 ## The queue
 
-`Queue` grows from 4 to 16 entries (the cap is open: Red Alert has 10, Warcraft III 35, Recoil none).
-An entry is a kind word (bits 0..8 kind, 8..24 an `AREA`'s radius in metres, 24..32 flags), a point
-and a unit: 20 bytes, 320 for the queue plus the header (now with the head segment's start,
-`from_x`, `from_y`): about 380 bytes a unit against about 120 now. 20,000 units hold 7.6 MB, and a
-player's 10,000 own units are copied to the render world each streamed tick (3.8 MB).
+`Queue` grows from 4 to 32 entries (the user's choice; Red Alert has 10, Warcraft III 35, Recoil
+none). An entry is a kind word (bits 0..8 kind, 8..24 an `AREA`'s radius in metres, 24..32 flags), a
+point and a unit: 20 bytes, 640 for the queue plus the header (now with the head segment's start,
+`from_x`, `from_y`): about 700 bytes a unit against about 120 now. 20,000 units hold 14 MB, and a
+player's 10,000 own units are copied to the render world each streamed tick (7 MB).
 
 - **Replace** clears and pushes; **append** pushes (dropped when full); **front** inserts before the
   head and leaves the head's state so it resumes; **toggle** removes the first entry of the same kind
@@ -174,8 +174,8 @@ player's 10,000 own units are copied to the render world each streamed tick (3.8
     change are dropped as now; the sim refuses units that are not the sender's.
   - `guest::ground(pixels)`: screen points to the ground point under each (the ray march
     `ground_at` does now, on the HUD's camera and height function), or none.
-  - `Command::Claim` takes keys too: a claimed key's presses reach the module and not the world
-    (toggles and held camera keys both).
+  - No key claims: the engine's own letter keys take Ctrl and its camera keys are the arrows, so
+    a plain letter does nothing in the world, and the module already gets every key event.
 - The client stops building orders: `UiInput::Move`/`Attack`, `Command::Target` and
   `Hud::target` go; `UiInput::Send { stream, bytes, epoch }` takes their place, into the
   `TickBundle` and `session.order` as now.
@@ -198,8 +198,9 @@ player's 10,000 own units are copied to the render world each streamed tick (3.8
 
 ## Slices
 
-1. **The module owns orders, nothing else changes**: the engine plumbing (send, ground, key claims,
-   the right button), the module sending today's `UnitCommand`s. The digests stay as they are.
+1. **The module owns orders, nothing else changes in the sim**: the engine plumbing (send, ground,
+   the right button), the camera on the arrows and the screen's edge, the engine's letters on Ctrl,
+   the module sending today's `UnitCommand`s. The game is untouched, so its digests are too.
 2. **The wire and `issue`**: `Order`/`OrderUnits`/`OrderPath`, `Assigned`, `ae_bot` on the new
    records, the 16-entry queue, the options. Digests re-pinned once.
 3. **The kinds**: fight on its segment, corner cutting, patrol, guard, area.
@@ -212,10 +213,16 @@ Every layout that changes is also read by byte offset or field name in: `ae_bot`
 `bins/ae-headless` (client, replay), `crates/ae_services/tests/input.rs` and `skirmish.rs`. The bot
 golden, the snapshot test and the input test's pins change at slice 2.
 
-## Open questions
+## Decided (2026-12-23)
 
-- Right-drag changes from orbiting the camera to drawing a line (middle-drag still orbits).
-- Hotkeys: every letter but J is a camera or debug key.
-- The queue's cap (16 proposed) and its memory.
-- Measuring nav's cost for a line move's distinct goals (a benchmark; needs the machine).
+- The module takes the right button: right-drag draws a line; middle-drag still orbits.
+- Hotkeys are the BAR letters: A attack, F fight, M move, P patrol, G guard, S stop, H hold position,
+  Space insert at the front. Plain letters are the game's: the camera pans with the arrows and the
+  screen's edge, and the engine's letter keys (tilt, debug toggles) take Ctrl.
+- The queue holds 32 entries.
+- Nav's cost for a line move's distinct goals is measured before the branch merges, in a window the
+  user gives.
+
+## Open
+
 - The look of the lines and markers: A/B captures to rate.

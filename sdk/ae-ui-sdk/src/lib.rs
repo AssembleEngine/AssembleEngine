@@ -3,8 +3,10 @@
 //! models, receives events from the markup and the input, and returns
 //! commands that open documents and change model values. It reads the
 //! units from the render world its client module reads
-//! (`ae-render-sdk`'s `world`), and asks the engine where ground points
-//! stand on the screen ([`guest::project`]).
+//! (`ae-render-sdk`'s `world`), asks the engine where ground points
+//! stand on the screen ([`guest::project`]) and which ground point is under
+//! a pixel ([`guest::ground`]), and gives the player's orders: it sends the
+//! game's command records to the sim itself ([`guest::send`]).
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -16,11 +18,16 @@ pub use serde_json::{Value, json};
 /// version 6 replaced the view with `project` (the module reads the render
 /// world) and made `select`'s ids sim entity ids (`u64`); version 7 added
 /// the `players` event; version 8 the `leave` and `rematch` commands and
-/// a player's `rematch`. A module of another version is refused.
-pub const VERSION: u32 = 8;
+/// a player's `rematch`; version 9 removed the `target` command (the
+/// module sends its orders itself, `guest::send`) and added `ground`. A
+/// module of another version is refused.
+pub const VERSION: u32 = 9;
 pub const MAX_MODULE_BYTES: usize = 16 * 1024 * 1024;
 /// The largest event batch or command list, in encoded bytes.
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+/// The most bytes of sim command records ([`guest::send`]) one update may
+/// send: room for an order naming every unit of a large army.
+pub const MAX_SEND_BYTES: usize = 4 * 1024 * 1024;
 
 /// What the module declares once, before any document is open.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -98,20 +105,10 @@ pub enum Command {
         buttons: Vec<MouseButton>,
         wheel: bool,
     },
-    /// The player's selection, by sim entity id: what the client's orders
-    /// move. Ids that are not the observer's own units are dropped.
-    /// Replaces the selection.
+    /// The player's selection, by sim entity id, for the client to show (the
+    /// module's orders name their units themselves). Replaces the selection.
     Select {
         ids: Vec<u64>,
-    },
-    /// The click of an unclaimed button at `x`, `y` (the released
-    /// [`Event::Button`]'s) was on sim entity `id`: an order it gives is for
-    /// that, not for the ground there. Only the answer to the batch with the
-    /// click counts.
-    Target {
-        id: u64,
-        x: f32,
-        y: f32,
     },
     /// The player leaves the game: the client closes, and a network game
     /// goes on without them.
@@ -376,6 +373,10 @@ pub mod guest {
         fn project_points(points: u32, n: u32, out: u32) -> u32;
         #[link_name = "camera"]
         fn camera_words(out: u32) -> u32;
+        #[link_name = "ground"]
+        fn ground_points(pixels: u32, n: u32, out: u32) -> u32;
+        #[link_name = "send"]
+        fn send_records(stream: u64, bytes: u32, len: u32) -> u32;
         fn inbox_size() -> u32;
         fn inbox_read(ptr: u32, capacity: u32) -> u32;
     }
@@ -392,6 +393,31 @@ pub mod guest {
             return Vec::new();
         }
         out.into_iter().map(|p| (!p[0].is_nan()).then_some(p)).collect()
+    }
+
+    /// The ground point under each pixel (drawable pixels, as input
+    /// positions): world `[x, height, y]` where this frame's camera ray
+    /// through it first meets the ground, `None` where it meets none on the
+    /// map. Empty when the client has no camera.
+    pub fn ground(pixels: &[[f32; 2]]) -> Vec<Option<[f32; 3]>> {
+        let mut out = vec![[0f32; 3]; pixels.len()];
+        let n = unsafe { ground_points(pixels.as_ptr() as u32, pixels.len() as u32, out.as_mut_ptr() as u32) };
+        if n as usize != pixels.len() {
+            return Vec::new();
+        }
+        out.into_iter().map(|p| (!p[0].is_nan()).then_some(p)).collect()
+    }
+
+    /// Send the player's commands to the sim: `bytes` holds whole records
+    /// of the game's command stream `stream` (its component id), in order.
+    /// They go into the tick bundle as the player's (the sim stamps the
+    /// sender field), after what was sent before. The client drops records
+    /// of a stream that is not a command stream or not a whole number of
+    /// them, and those sent before an observer change. False when the
+    /// bytes could not be taken (over [`MAX_SEND_BYTES`](super::MAX_SEND_BYTES)
+    /// in one update).
+    pub fn send(stream: u64, bytes: &[u8]) -> bool {
+        unsafe { send_records(stream, bytes.as_ptr() as u32, bytes.len() as u32) != 0 }
     }
 
     /// This frame's camera: world (x, height, y) to clip space,

@@ -7,8 +7,9 @@
 //! allyteam's line of sight, radar and explored cells go to the terrain's
 //! fog of war from the same tick's `Visibility` (`host(sensors)`).
 //!
-//! The player's orders name sim entities (the module's selection): an
-//! order moves only the observer's own units.
+//! The player's orders are the client module's: it sends the game's command
+//! records ([`UiInput::Send`]), which go into the tick bundle as the
+//! observer's; the game decides what they may move.
 //!
 //! In a network game ([`Online`]) the ticks are the relay's bundles and
 //! nothing else: the player's orders go to the relay and come back in one,
@@ -160,29 +161,12 @@ pub enum UiInput {
     NextObserver,
     /// The player wants another match ([`Next::Rematch`]).
     Rematch,
-    /// Order units `ids` (sim entities, picked while observer epoch
-    /// `epoch` was shown, [`UiView::epoch`]) to `(x, y)`: in the skirmish
-    /// game an attack-move with `attack`, added to each unit's queue with
-    /// `append` (other games: a plain nav move). The selection itself is
-    /// the client module's and never reaches the sim; an order from before
-    /// an observer change, and ids that are not the observer's own units,
-    /// are dropped.
-    Move {
-        x: f32,
-        y: f32,
-        attack: bool,
-        append: bool,
-        epoch: u64,
-        ids: Arc<[u64]>,
-    },
-    /// Order units `ids` to attack `target` (sim entities), under
-    /// [`UiInput::Move`]'s rules (the skirmish game's only).
-    Attack {
-        target: u64,
-        append: bool,
-        epoch: u64,
-        ids: Arc<[u64]>,
-    },
+    /// Command records the client module sent for the sim (`guest::send`):
+    /// whole records of the game's command stream `stream`, made while
+    /// observer epoch `epoch` was shown ([`UiView::epoch`]). Those from
+    /// before an observer change, of a stream that is not a command stream
+    /// or not a whole number of records, are dropped.
+    Send { stream: u64, bytes: Vec<u8>, epoch: u64 },
 }
 
 /// What the window hands the sim thread.
@@ -565,10 +549,8 @@ pub struct Sim {
     epoch: u64,
     /// Where the observer's vision goes.
     vision: Option<Arc<VisionFeed>>,
-    /// Skirmish: the bots of the allyteams no player plays, and the game's
-    /// unit command stream.
+    /// Skirmish: the bots of the allyteams no player plays.
     bots: Vec<ae_bot::SkirmishBot>,
-    unit_command: Option<u64>,
     /// The last stream's rows and requests.
     pub streamed: StreamStats,
 }
@@ -613,21 +595,12 @@ impl Sim {
             }
             None => SPECTATOR,
         };
-        let (bots, unit_command) = if o.skirmish() {
-            let bots = ae_bot::SkirmishBot::pair(&rt)?
+        let bots = match o.skirmish() {
+            true => ae_bot::SkirmishBot::pair(&rt)?
                 .into_iter()
                 .filter(|b| o.own_bot || o.observer != Some(b.ally))
-                .collect();
-            (
-                bots,
-                rt.schema
-                    .components
-                    .iter()
-                    .find(|c| c.name == "UnitCommand")
-                    .map(|c| c.id),
-            )
-        } else {
-            (Vec::new(), None)
+                .collect(),
+            false => Vec::new(),
         };
         Ok(Self {
             world,
@@ -638,7 +611,6 @@ impl Sim {
             epoch: 0,
             vision: None,
             bots,
-            unit_command,
             streamed: StreamStats::default(),
         })
     }
@@ -730,6 +702,7 @@ impl Sim {
     }
 
     /// The entities of `ids` that are the observer's own units.
+    #[cfg(test)]
     pub(crate) fn own(&self, ids: &[u64]) -> Result<Vec<u64>> {
         if self.observer == SPECTATOR || ids.is_empty() {
             return Ok(Vec::new());
@@ -793,38 +766,35 @@ impl Sim {
         self.rt.digest(&self.world)
     }
 
-    /// The player's actions as commands: a unit command for each of their own
-    /// units that is ordered (none in a game without them).
+    /// The player's actions as commands: the records the client module sent,
+    /// one command each, as the observer's (a spectator gives none).
     pub fn orders(&self, inputs: &[UiInput], commands: &mut Vec<Command>) -> Result<()> {
-        let ally = self.observer;
-        let Some(stream) = self.unit_command else {
+        if self.observer == SPECTATOR {
             return Ok(());
-        };
+        }
         for input in inputs {
-            match input {
-                UiInput::Attack {
-                    target,
-                    append,
-                    epoch,
-                    ids,
-                } if *epoch == self.epoch => {
-                    let order = |e| ae_bot::attack_command(ally, stream, e, *target, *append);
-                    commands.extend(self.own(ids)?.into_iter().map(order));
-                }
-                UiInput::Move {
-                    x,
-                    y,
-                    attack,
-                    append,
-                    epoch,
-                    ids,
-                } if *epoch == self.epoch => {
-                    let kind = if *attack { ae_bot::ATTACK } else { ae_bot::MOVE };
-                    let order = |e| ae_bot::unit_command(ally, stream, e, kind, *append, *x, *y);
-                    commands.extend(self.own(ids)?.into_iter().map(order));
-                }
-                _ => {}
+            let UiInput::Send { stream, bytes, epoch } = input else {
+                continue;
+            };
+            if *epoch != self.epoch {
+                continue;
             }
+            let size = match self.rt.schema.component(*stream) {
+                Some(c) if self.rt.is_command_stream(*stream) && c.size > 0 => c.size as usize,
+                _ => {
+                    eprintln!("orders: stream {stream:#x} is not a command stream; dropped");
+                    continue;
+                }
+            };
+            if bytes.len() % size != 0 {
+                eprintln!("orders: {} bytes are not whole records of {size}; dropped", bytes.len());
+                continue;
+            }
+            commands.extend(bytes.chunks_exact(size).map(|record| Command {
+                player: self.observer,
+                stream: *stream,
+                bytes: record.to_vec(),
+            }));
         }
         Ok(())
     }

@@ -88,22 +88,24 @@
 //! rest pose. A model shows the class colour (and the enemy tint) only on
 //! its `ae.class_colour` materials.
 //!
-//! Controls: WASD / arrows pan, wheel zooms (a glide: `Zoom`; at the closest
-//! distance, looking down, it lowers a raised orbit point to the ground), right- or
-//! middle-drag orbits and tilts, Q/E orbit, R/F tilt, Page Up/Page Down raise and lower the
+//! Controls: the arrows or the cursor at the window's edge pan, wheel zooms (a glide: `Zoom`; at the
+//! closest distance, looking down, it lowers a raised orbit point to the ground), middle-drag orbits
+//! and tilts, Ctrl+Left/Right orbit, Ctrl+Up/Down tilt, Page Up/Page Down raise and lower the
 //! orbit point (Home: back to the ground), the eye rises for a hill before a
 //! zoom (`Rise`), a pan or an orbit (`Climb`) reaches it, and the orbit point
 //! glides to the ground's height (`Pivot`), shift faster; `+`/`-` sim speed (doubles
 //! with no upper limit; the sim becomes compute-bound; `--sim-speed X|max` sets
 //! where it starts), Pause pauses and
 //! resumes the sim and every animation clock (water, decals, particles),
-//! `[`/`]` more or less terrain detail, T wireframe, L colour by LOD depth,
-//! G fog, C freeze the LOD, P print the camera (as `--camera`, at the
-//! distance the zoom settles at), V v-sync (on by default;
-//! `--mailbox` starts it off; `--maximized` opens the window maximized), N toggle render module flag bit 0, M tileset,
-//! B blend weights, O water surface, H shadows, Z bloom, X explosion,
-//! U HDR/SDR, F8 GPU profiling, Esc quits. Skirmish's HUD has I (intelligence),
-//! K (the fog of war's look). How its beams and the ends of its
+//! `[`/`]` more or less terrain detail, F8 GPU profiling, Esc quits. The engine's letter keys take
+//! Ctrl (plain letters, the left and right buttons are the game's): Ctrl+T wireframe, Ctrl+L
+//! colour by LOD depth, Ctrl+G fog, Ctrl+C freeze the LOD, Ctrl+P print the camera (as `--camera`,
+//! at the distance the zoom settles at), Ctrl+V v-sync (on by default; `--mailbox` starts it off;
+//! `--maximized` opens the window maximized), Ctrl+N toggle render module flag bit 0, Ctrl+M
+//! tileset, Ctrl+B blend weights, Ctrl+O water surface, Ctrl+H shadows, Ctrl+Z bloom, Ctrl+X
+//! explosion, Ctrl+U HDR/SDR, Ctrl+Y the next observer. Skirmish's client module has I
+//! (intelligence), K (the fog of war's look) and its commands (`docs/COMMANDS.md`). How its beams
+//! and the ends of its
 //! lasers are drawn: `--set beams.KEY=VALUE` and `--set bursts.KEY=VALUE`.
 //!
 //! F8 (`--gpu-profile` starts with it on; off by default, and off creates
@@ -1687,6 +1689,24 @@ fn exercise(window: &mut SdlWindow, started: Instant, step: &mut usize) {
     *step += 1;
 }
 
+/// How close to the window's edge the cursor pans the camera, pixels.
+const EDGE_PAN: f32 = 3.0;
+
+/// `held` with the pan of a cursor at the window's edge (`cursor` as the
+/// window's fractions, `None` off the window; `(w, h)` the drawable size)
+/// added: the camera moves toward the edge it is on.
+fn edge_pan(mut held: HeldKeys, cursor: Option<(f32, f32)>, (w, h): (u32, u32)) -> HeldKeys {
+    let Some((x, y)) = cursor else {
+        return held;
+    };
+    let (mx, my) = (EDGE_PAN / w.max(1) as f32, EDGE_PAN / h.max(1) as f32);
+    held.left |= x <= mx;
+    held.right |= x >= 1.0 - mx;
+    held.forward |= y <= my;
+    held.back |= y >= 1.0 - my;
+    held
+}
+
 /// Camera and switches from this frame's input.
 /// The camera and the view's toggles from the world's share of a frame's
 /// input (`held`: the movement keys held, none while typing; `(pw, ph)`:
@@ -3046,10 +3066,12 @@ fn run(o: Options) -> Result<ExitCode> {
 fn hud_camera(view: &TerrainView, source: &Arc<TerrainSource>, (w, h): (u32, u32)) -> hud::Camera {
     let camera = view.resolved_camera(source);
     let eye = view.eye(source);
+    let (ew, eh) = source.info.extent();
     let source = source.clone();
     hud::Camera {
         matrix: camera.proj(w as f32 / h.max(1) as f32) * camera.view(eye),
         ground: Arc::new(move |x, y| source.height_at(Vec2::new(x, y))),
+        extent: Vec2::new(ew, eh),
     }
 }
 
@@ -3059,7 +3081,17 @@ fn hud_camera(view: &TerrainView, source: &Arc<TerrainSource>, (w, h): (u32, u32
 fn ground_at(view: &TerrainView, source: &TerrainSource, (w, h): (u32, u32), x: f32, y: f32) -> Option<Vec2> {
     let camera = view.resolved_camera(source);
     let eye = view.eye(source);
-    let inverse = (camera.proj(w as f32 / h.max(1) as f32) * camera.view(eye)).inverse();
+    let matrix = camera.proj(w as f32 / h.max(1) as f32) * camera.view(eye);
+    let (ew, eh) = source.info.extent();
+    march(matrix, x, y, Vec2::new(ew, eh), |p| source.height_at(p)).map(|hit| Vec2::new(hit.x, hit.z))
+}
+
+/// Where the ray of `matrix` (world to clip, reverse-Z) through `x`, `y`
+/// (fractions of the drawable) first meets the ground `height` gives, on a
+/// map `extent` wide: marched, the crossing bisected; world (x, height, y).
+/// `None` if it misses the map.
+fn march(matrix: glam::Mat4, x: f32, y: f32, extent: Vec2, height: impl Fn(Vec2) -> f32) -> Option<glam::Vec3> {
+    let inverse = matrix.inverse();
     let at = |z: f32| {
         let p = inverse * glam::Vec4::new(x * 2.0 - 1.0, y * 2.0 - 1.0, z, 1.0);
         p.truncate() / p.w
@@ -3067,10 +3099,9 @@ fn ground_at(view: &TerrainView, source: &TerrainSource, (w, h): (u32, u32), x: 
     // Reverse-Z: depth 1 is the near plane.
     let (near, mid) = (at(1.0), at(0.5));
     let dir = (mid - near).normalize();
-    let (ew, eh) = source.info.extent();
-    let above = |p: glam::Vec3| p.y > source.height_at(Vec2::new(p.x, p.z));
+    let above = |p: glam::Vec3| p.y > height(Vec2::new(p.x, p.z));
     let (mut t, mut prev) = (0.0f32, 0.0f32);
-    while t < 4.0 * ew.max(eh) {
+    while t < 4.0 * extent.x.max(extent.y) {
         let p = near + dir * t;
         if !above(p) {
             let (mut lo, mut hi) = (prev, t);
@@ -3079,7 +3110,8 @@ fn ground_at(view: &TerrainView, source: &TerrainSource, (w, h): (u32, u32), x: 
                 if above(near + dir * m) { lo = m } else { hi = m }
             }
             let hit = near + dir * hi;
-            return (hit.x >= 0.0 && hit.z >= 0.0 && hit.x <= ew && hit.z <= eh).then_some(Vec2::new(hit.x, hit.z));
+            let on = hit.x >= 0.0 && hit.z >= 0.0 && hit.x <= extent.x && hit.z <= extent.y;
+            return on.then_some(glam::Vec3::new(hit.x, height(Vec2::new(hit.x, hit.z)), hit.z));
         }
         prev = t;
         t += (t * 0.01).max(2.0);

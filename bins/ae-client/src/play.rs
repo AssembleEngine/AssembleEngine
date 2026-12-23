@@ -5,8 +5,9 @@
 //! [`Request`]s ask of the window.
 //!
 //! A step takes the queued input, lets the HUD (the client module's UI half)
-//! take its share first, and acts on the rest: right clicks order the
-//! selection, the camera moves, the toggles flip. Then the UI's documents
+//! take its share first, and acts on the rest: the camera moves, the
+//! toggles flip. The orders are the module's: it sends the game's command
+//! records itself, and the step hands them to the sim. Then the UI's documents
 //! are drawn for the tail when they changed.
 
 use crate::hud::{Camera, Hud, Source};
@@ -14,7 +15,7 @@ use crate::input::Router;
 use crate::sim::{self, PlayersFeed, SimSpeed, UiInput, UiQueue, UiViewFeed};
 use ae_render::scene::{ClientStep, ModuleUi};
 use ae_render::terrain::view::{TerrainSource, TerrainView};
-use ae_render::window::{Click, HeldKeys, WindowEvents, keys};
+use ae_render::window::{HeldKeys, WindowEvents, keys};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -147,6 +148,18 @@ impl ClientStep for Play {
             }
             None => self.router.route(&mut events, &mut ()),
         }
+        // The orders the client module sent (it owns the buttons that give
+        // them), for the sim with the observer epoch they were made in.
+        if let Some(hud) = &mut self.hud {
+            let sent = hud.take_sent();
+            if !sent.is_empty() {
+                let mut ui = self.world.ui.lock().unwrap_or_else(|p| p.into_inner());
+                ui.extend(
+                    sent.into_iter()
+                        .map(|(epoch, stream, bytes)| UiInput::Send { stream, bytes, epoch }),
+                );
+            }
+        }
         if events.typing != self.typing {
             self.typing = events.typing;
             self.request(Request::TextInput(self.typing));
@@ -182,33 +195,10 @@ impl ClientStep for Play {
         self.last = Instant::now();
         {
             let mut view = self.world.terrain.lock().unwrap_or_else(|p| p.into_inner());
-            // Right clicks order the module's selection to the ground point
-            // (ctrl: attack-move, shift: queued), or at the enemy the module
-            // found there (not with ctrl); the left button is the
-            // module's.
-            let (epoch, ids) = self.hud.as_ref().map_or((0, Arc::from([])), Hud::selection);
-            for click in events.clicks.iter().flatten().filter(|c| c.button == Click::RIGHT) {
-                let mut orders = self.world.ui.lock().unwrap_or_else(|p| p.into_inner());
-                let on = self.hud.as_ref().and_then(|hud| hud.target(click.x, click.y));
-                if let Some(target) = on.filter(|_| !click.ctrl) {
-                    orders.push(UiInput::Attack {
-                        target,
-                        append: click.shift,
-                        epoch,
-                        ids: ids.clone(),
-                    });
-                } else if let Some(at) = crate::ground_at(&view, &self.world.source, size, click.x, click.y) {
-                    orders.push(UiInput::Move {
-                        x: at.x,
-                        y: at.y,
-                        attack: click.ctrl,
-                        append: click.shift,
-                        epoch,
-                        ids: ids.clone(),
-                    });
-                }
-            }
-            let held = if events.typing { HeldKeys::default() } else { self.held };
+            let held = match events.typing {
+                true => HeldKeys::default(),
+                false => crate::edge_pan(self.held, self.cursor, size),
+            };
             crate::steer(
                 held,
                 size,
@@ -307,7 +297,7 @@ mod tests {
     use super::*;
     use crate::sim::UiView;
     use ae_render::module::SceneWasm;
-    use ae_render::window::{Input, ui_keys};
+    use ae_render::window::{Click, Input, ui_keys};
     use std::collections::BTreeSet;
     use std::sync::mpsc::channel;
 
@@ -414,9 +404,8 @@ mod tests {
     }
 
     /// Without a HUD: the window's keys come back as requests (P's after
-    /// the camera line), a right click
-    /// orders (no units: nothing is selected) at the ground point, Y asks
-    /// for the next observer and pause pauses.
+    /// the camera line), a click orders nothing (orders are the client
+    /// module's), Y asks for the next observer and pause pauses.
     #[test]
     fn the_step_turns_the_world_input_into_requests_and_orders() -> anyhow::Result<()> {
         let mut rig = Rig::new(None)?;
@@ -441,12 +430,8 @@ mod tests {
             ]
         );
         rig.step(click(Click::RIGHT, (0.5, 0.5)).into());
-        match &rig.orders()[..] {
-            [UiInput::Move { epoch: 0, ids, .. }] => assert!(ids.is_empty()),
-            orders => panic!("one move order: {orders:?}"),
-        }
         rig.step(click(Click::LEFT, (0.5, 0.5)).into());
-        assert!(rig.orders().is_empty(), "a left click orders nothing");
+        assert!(rig.orders().is_empty(), "no module: no orders");
         rig.step(key(0, keys::Y).into());
         assert!(matches!(rig.orders()[..], [UiInput::NextObserver]));
         rig.step(key(0, keys::PAUSE).into());
@@ -481,9 +466,34 @@ mod tests {
         Ok(())
     }
 
+    /// Skirmish's `UnitCommand`s in `orders` (the records the module sent):
+    /// (epoch, unit, kind, append, target).
+    fn unit_commands(orders: &[UiInput]) -> Vec<(u64, u64, u32, u32, u64)> {
+        let stream = ae_abi::name_id("UnitCommand");
+        let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        let long = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+        orders
+            .iter()
+            .flat_map(|o| match o {
+                UiInput::Send {
+                    stream: s,
+                    bytes,
+                    epoch,
+                } if *s == stream => bytes
+                    .as_chunks::<40>()
+                    .0
+                    .iter()
+                    .map(|c| (*epoch, long(c, 0), word(c, 8), word(c, 12), long(c, 24)))
+                    .collect::<Vec<_>>(),
+                other => panic!("not a unit command: {other:?}"),
+            })
+            .collect()
+    }
+
     /// Through Skirmish's HUD: a left click on a unit selects it in the
-    /// module, and a right click orders it, with the epoch of the view it
-    /// was picked in. The sim never sees the selection itself.
+    /// module, and a right click orders it: the module sends its unit
+    /// commands, with the epoch of the view it was picked in. The sim never
+    /// sees the selection itself.
     #[test]
     #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
     fn a_hud_selection_rides_on_the_order() -> anyhow::Result<()> {
@@ -546,29 +556,21 @@ mod tests {
         rig.step(Vec::new());
         rig.step(click(Click::LEFT, (0.5, 0.5)).into());
         assert!(rig.orders().is_empty(), "a selection is no order");
+        // `games/skirmish`'s `command` kinds.
+        let (go, attack_move, attack) = (1, 2, 5);
         rig.step(click(Click::RIGHT, (0.3, 0.6)).into());
-        match &rig.orders()[..] {
-            [UiInput::Move { epoch: 3, ids, .. }] => assert_eq!(ids[..], [41]),
-            orders => panic!("one move order of unit 41: {orders:?}"),
-        }
+        assert_eq!(unit_commands(&rig.orders()), [(3, 41, go, 0, 0)], "a move of unit 41");
         // On the enemy: an attack on it; with ctrl an attack-move there; a
         // click beside it in the same batch is for the ground.
         rig.step([click(Click::RIGHT, (0.4, 0.4)), click(Click::RIGHT, (0.3, 0.6))].concat());
-        match &rig.orders()[..] {
-            [
-                UiInput::Attack {
-                    target: 42,
-                    append: false,
-                    epoch: 3,
-                    ids,
-                },
-                UiInput::Move { attack: false, .. },
-            ] => assert_eq!(ids[..], [41]),
-            orders => panic!("an attack on unit 42 and a move: {orders:?}"),
-        }
+        assert_eq!(
+            unit_commands(&rig.orders()),
+            [(3, 41, attack, 0, 42), (3, 41, go, 0, 0)],
+            "an attack on unit 42 and a move"
+        );
         // Where one lies dying the ground is meant.
         rig.step(click(Click::RIGHT, (0.7, 0.5)).into());
-        assert!(matches!(rig.orders()[..], [UiInput::Move { attack: false, .. }]));
+        assert_eq!(unit_commands(&rig.orders()), [(3, 41, go, 0, 0)]);
         let held = click(Click::RIGHT, (0.4, 0.4)).map(|input| match input {
             Input::Button { button, down, x, y, .. } => Input::Button {
                 button,
@@ -580,7 +582,7 @@ mod tests {
             other => other,
         });
         rig.step(held.into());
-        assert!(matches!(rig.orders()[..], [UiInput::Move { attack: true, .. }]));
+        assert_eq!(unit_commands(&rig.orders()), [(3, 41, attack_move, 0, 0)]);
         Ok(())
     }
 }

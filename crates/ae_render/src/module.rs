@@ -981,6 +981,16 @@ impl SceneWasm {
         self.store.data_mut().ui.set_camera(camera);
     }
 
+    /// The grounder `ground` answers with between UI updates.
+    pub fn set_grounder(&mut self, grounder: Option<ae_ui::module::Grounder>) {
+        self.store.data_mut().ui.set_grounder(grounder);
+    }
+
+    /// The command records the module sent (`send`) since the last call.
+    pub fn take_sent(&mut self) -> Vec<(u64, Vec<u8>)> {
+        self.store.data_mut().ui.take_sent()
+    }
+
     fn bytes(&mut self, ptr: u32, len: u32) -> Result<Vec<u8>> {
         guest::read_guest(&self.memory, ptr, len as usize).with_context(|| {
             format!(

@@ -4,7 +4,9 @@
 //! handles markup events and picks units with the left button (a click
 //! picks the own unit whose volume its ray meets first, else the nearest
 //! within [`PICK_RADIUS`]; a drag those whose volume's centre is in its
-//! box; Shift adds; `crate::pick`).
+//! box; Shift adds; `crate::pick`), and gives the player's orders with the
+//! right button (`crate::command`: on an enemy an attack on it, on the
+//! ground a move there, with Ctrl a fight; Shift queues).
 //!
 //! The units are the scene half's: the rows it read from the render world
 //! last ([`crate::view`]), each a sim entity and what the observer sees of
@@ -236,9 +238,9 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                     commands.push(Command::open(HUD));
                     commands.push(Command::open(INTEL));
                     commands.push(Command::open(FOG));
-                    // The left button picks units; the world keeps the right
-                    // button (orders, camera) and the wheel.
-                    commands.push(Command::claim(&[MouseButton::Left], false));
+                    // The left button picks units, the right gives orders; the
+                    // world keeps the middle button (camera) and the wheel.
+                    commands.push(Command::claim(&[MouseButton::Left, MouseButton::Right], false));
                 }
                 Event::Button {
                     button: MouseButton::Left,
@@ -264,22 +266,35 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                         commands.push(Command::select(state.selected.iter().copied()));
                     }
                 }
-                // A right click on the world orders the selection there, or
-                // onto the enemy there (the client's,
-                // `bins/ae-client/src/play.rs`).
+                // A right click orders the selection onto the enemy there,
+                // or to the ground point there.
                 Event::Button {
                     button: MouseButton::Right,
                     down: false,
                     x,
                     y,
+                    mods: held,
                     click: true,
-                    ..
                 } => {
-                    if !state.selected.is_empty() {
-                        crate::sound::hud("order");
+                    if state.selected.is_empty() {
+                        continue;
                     }
-                    if let Some(id) = view.as_deref().and_then(|view| enemy_at(view, &state.selected, x, y)) {
-                        commands.push(Command::Target { id, x, y });
+                    let enemy = view.as_deref().and_then(|view| enemy_at(view, &state.selected, x, y));
+                    let fight = held & mods::CTRL != 0;
+                    let click = match enemy.filter(|_| !fight) {
+                        Some(id) => Some(crate::command::Click::Enemy(id)),
+                        None => ae_ui_sdk::guest::ground(&[[x, y]])
+                            .first()
+                            .copied()
+                            .flatten()
+                            .map(|[gx, _, gy]| crate::command::Click::Ground { x: gx, y: gy, fight }),
+                    };
+                    if let Some(click) = click {
+                        let units: Vec<u64> = state.selected.iter().copied().collect();
+                        let orders = crate::command::unit_commands(&units, click, held & mods::SHIFT != 0);
+                        if crate::command::send(&orders) {
+                            crate::sound::hud("order");
+                        }
                     }
                 }
                 Event::Pointer { x, y, .. } => {

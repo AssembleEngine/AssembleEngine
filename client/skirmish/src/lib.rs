@@ -21,6 +21,7 @@ mod beams;
 mod clouds;
 mod clusters;
 mod colorspace;
+mod command;
 mod decals;
 mod effects;
 mod feed;
