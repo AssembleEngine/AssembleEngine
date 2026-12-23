@@ -353,6 +353,18 @@ The visibility pass clears the list counters. Terrain (including sky) and models
 write every pixel of the scene and glow images between them. With MSAA, the
 classifier specializes its distinct-surface loop for the prepass sample count.
 
+The terrain's checkerboard (`terrain.rate`, on by default; `terrain.rate=0` shades every terrain
+pixel): the classify pass drops the two odd pixels ((x + y) odd) of each 2×2 quad whose four
+pixels are terrain with one surface each (with MSAA, no edge), and flags the quad
+(`terrain.rate.flags`). After the units' shading, `terrain rate fill`
+(`visibility_terrain_fill.comp`) rebuilds each dropped pixel from its four shaded neighbours,
+each axis's pair weighted by how little it differs. A pixel whose neighbours differ by more than
+`terrain.rate.contrast` (relative, the largest `|a − b| / max(a, b)` of a channel; default 0.4,
+0 never re-shades) is queued instead (`terrain.rate.queue`), and `terrain reshade` shades the
+queue with the terrain's pipeline (with decals, the scars' stage 2). The terrain shader takes the
+queue in push word 3 (0: the pixel list). The rebuild is spatial only (there is no TAA): thin dark
+streaks turn dotted and fine speckle softens.
+
 Refraction and volume (done, `70f803c`): `water.rs` (underwater view, refract/full/rich surfaces,
 volume pass), `params.rs` (`WaterParams` from `water.*` settings, `UnderwaterFrame`), the
 terrain's `terrain_refract_owner` draw over the map's own materials, the units' `SUB` variants and

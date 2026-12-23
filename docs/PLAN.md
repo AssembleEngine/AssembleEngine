@@ -3262,6 +3262,51 @@ Decals (`cargo test -p ae_render --test gpu decals -- --ignored --nocapture`, `c
     those saved nothing measurable (2.43 and 2.61 ms against 2.56 and 2.59).
   - In the prototype, with `hurt/final` content (4.42M invocations), the steps were 3.335 ms,
     3.247 with the palette skipped, 2.961 with the second stage, 2.71 with the fade.
+- **Skirmish terrain checkerboard (2026-12-23, `27f96109`).** The terrain is shaded at about half
+  rate (`terrain.rate`, on by default; `terrain.rate=0` shades every pixel; `docs/GAME_RENDERING.md`
+  has the passes). The classify pass drops the two odd pixels of each 2×2 quad of single-surface
+  terrain. A fill pass rebuilds them from their four neighbours, the flatter axis leading. The
+  pixels whose neighbours differ by more than `terrain.rate.contrast` (relative, default 0.4) are
+  shaded after the fill instead, through a queue.
+  - **Measurement setup.** Measured on 2026-12-23 on an idle RTX 3060 Ti at 1965 MHz:
+    - Build: the experiment build (`701826eb` on branch `terrain-rate`, `terrain.rate.fill=1`). Its
+      image matches this commit's within 6/255, at 5 of 6.1M pixels.
+    - Scene: release, rocky with its own content, 120 units, observer all, 3840×1600 SDR, MSAA 4,
+      240 offscreen frames, contrast 0.4.
+    - Statistics: two runs a setting, in alternating order. Medians are over frames 129–238 that
+      ran within 1.3× the setting's fastest at that frame.
+  - **Timings.** The sum of `visibility scatter`, `terrain`, `terrain rate fill` and
+    `terrain reshade`, against full rate:
+    - Camera `5158,4040,60,0.5,0.6`: 2.865 → 2.188 ms (terrain 2.518 → 1.394, fill 0.287,
+      re-shade 0.219).
+    - At 400 m: 4.001 → 3.175 ms (fill 0.445, re-shade 0.255).
+    - Panning at 60 m (`AE_CAPTURE_MOTION=pan`, frames 161–238): 2.765 → 2.134 ms.
+    - The whole GPU frame: −0.66, −0.73 and −0.62 ms respectively.
+  - **This commit, timed later the same day** (same conditions, two runs a setting):
+    - The checkerboard's own passes cost what the experiment's did: fill 0.287 and 0.444 ms,
+      re-shade 0.217 and 0.257 ms.
+    - Against full rate the sum went 2.732 → 2.140 ms at 60 m and 3.696 → 3.035 at 400 m; the
+      whole frame was 0.62 and 0.86 ms faster.
+    - Full rate measured lower than in the first batch: its two runs differed by 0.12–0.13 ms,
+      and 22 of 220 frames at 400 m were disturbed.
+  - **Quality.** About half the terrain is dropped: 50.5 % of its pixels at 60 m, 46.8 % at 400 m.
+    - Without re-shade the rebuilt pixels are off by 4.7/255 on average, and the frame is
+      0.79–0.92 ms faster.
+    - At 0.4, 208,592 of the 6.1M output pixels differ from full rate by more than 8/255.
+    - A re-shaded pixel costs about 1.7× one of the main pass, so lower thresholds cost more:
+      0.25 saved only 0.17–0.25 ms, and 0.15 was 0.17–0.38 ms slower than full rate (measured
+      with the tiled fill).
+  - **Tried and dropped** (`701826eb`, its `docs/TERRAIN_RATE.md`; same conditions):
+    - a tiled fill through shared memory: 0.15 ms slower;
+    - four-tap reconstruction, with and without glow tracking: a cheaper fill but more
+      re-shading, no faster;
+    - reusing the last frame's re-shade decisions: even when still, 0.05 ms slower panning;
+    - the rebuild fused into the shading: 0.18 ms slower;
+    - the two scar stages replayed on the queue: no gain.
+  - **GPU memory.** It adds 17.6 MiB at 3840×1600: the flags take 4 bytes a quad (transient),
+    the queue 8 bytes a quad (state).
+  - **Decals.** A dropped pixel is never a scar candidate. A re-shaded one runs the scars' stage 2
+    directly, past the scar queue's cap (TODO, the scar queue).
 - **Projection: unfolded over the ground** (replaced the first version's three projections, below).
   A point's offset from the centre is walked along the straight plan line from the centre to it
   (`unfold` in `terrain_decals.glsl`, 2026-12-17; the method it replaced is below):
@@ -16208,6 +16253,18 @@ Offscreen captures ran to tick 232 with two frames per tick.
   beam capture comparisons were byte-identical.
 
 ## TODO (open, not a priority now)
+
+- **The terrain's scar queue overflows under many explosions.** `terrain.scars` holds 262,144
+  samples. It overflows under `--explode 16 --no-particles` at 3840×1600, MSAA 4, rocky, camera
+  `5158,4040,60,0.5,0.6`, with and without the checkerboard. Past the cut, scars are missing, and
+  where the cut falls changes from run to run.
+  - Between two identical runs, 177 pixels differed by more than 8/255 at full rate and 1,637 with
+    the checkerboard. With the checkerboard, re-shaded pixels past the cut still get their scars,
+    because they skip the queue, which leaves a speckle.
+  - With the capacity raised to 4,194,304 (16 MiB), the checkerboard's two runs were identical and
+    full rate's differed at 4 pixels. Full rate's image changed at 189,610 pixels against the
+    capped run, mostly scars the cap had dropped.
+  - Fix: size the queue by the target's samples, or bound its use.
 
 - **The golden bot match can stalemate** (§ Wrecks cook off): on one trajectory the attackers came strung out and died at a belt
   of wrecks before the defenders' base until the cap, both factories whole.

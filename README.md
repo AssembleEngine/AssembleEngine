@@ -629,7 +629,11 @@ encoding, present mode, unit count, frames and queries a frame; with v-sync on, 
 lowers the GPU's clocks and inflates the times (V turns it off). The timestamps around each draw
 may make the GPU finish it before the next starts, so these times may run higher than the
 bench's (not measured).
-`--capture FILE --gpu-profile` prints the same table for the captured frames.
+`--capture FILE --gpu-profile` prints the same table for the captured frames. With
+`AE_GPU_FRAMES=CSV` it also writes each captured frame's pass times (a row a frame, a column a
+pass), and `AE_CAPTURE_MOTION=pan|fast|zoom` moves the camera from the 160th frame on: east by
+0.9 or 2.5 times its distance every 60 frames, or in to a third of its distance over 40 frames and
+back out.
 
 `--capture` always writes the SDR readback (the offscreen path), so a capture shows neither the HDR
 encoding nor the display's levels.
