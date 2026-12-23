@@ -3329,14 +3329,22 @@ Decals (`cargo test -p ae_render --test gpu decals -- --ignored --nocapture`, `c
     that is selected; `icons.counts=1` writes the count under it. They are drawn after the
     tonemap, so the colours are the display's own, and fainter behind a hill. The roles come from
     each look's place in `SKIRMISH_LOOKS` (`ROLES`).
-  - **Switch.** A unit's icon fades in from where the unit is `icons.fade_start` (1.5) times as
-    wide on the screen as its icon to `icons.fade_end` (1), evenly in the camera's distance
+  - **Switch.** A unit's icon fades in from where the unit is `icons.fade_start` (0.5) times as
+    wide on the screen as its icon to `icons.fade_end` (0.3), evenly in the camera's distance
     (`icons.hard=1`: at once). From there nothing of the unit is drawn in any view: the cull drops
     its model and its reflection, `shadow_mark.comp` drops it as a caster (its pages are redrawn),
     and `units_lights.comp` empties its lights' slots. Each class's threshold in pixels is in the
     units' frame block (`iconDrop`), and every view measures from the camera, at the point the
     icon stands on. Props and decor are never dropped. Radar contacts keep their dots, now grey,
     of no side.
+  - **The defaults, lowered (2026-12-23).** At 1.5 and 1, icons stood solid over foxes 12 px
+    across (5 m bodies, a window 1,208 px high, icons 18 px), plainly seen as models. At 0.5 and
+    0.3 a fox's icon starts at about 9 px and its model goes at about 5 px. A body is the unit's
+    footprint: its model stands taller than it is wide.
+  - **A layout fix (2026-12-23).** The merge put `iconDrop` before `wrecks` in the shaders'
+    `Frame` and after it in `FrameUbo`: every model read its drop threshold four classes off (the
+    first four from the wrecks' numbers, so almost none was dropped), and the wrecks' rows and
+    ranges came from the icon table. Both now end `wrecks`, `iconDrop`.
   - **Groups.** Units of one side and role whose icons would overlap share one (`icons.group`,
     `icons.spacing` in icon widths, 1 by default; buildings stand alone). A group's icon grows
     with its count, twice the size at 256. Groups carry over from tick to tick: a unit leaves one
