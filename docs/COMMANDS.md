@@ -98,9 +98,13 @@ goal). Measured on
 2026-12-23 (`ae_services --test skirmish line_move_nav_cost`, release, 8 workers, three runs of each, alternated): with both
 sides' 10,000 units ordered at once, along an 800 m line each nav takes 24.4–25.4 ms a tick (median
 over the 450 ticks after the order) against 4.1–4.2 ms for the same units sent to one point, and
-the whole tick 34.7–35.1 ms against 13.9–14.2 ms, past the 33 ms a 30 Hz tick has. Nav's time stays at that level through the 450 ticks (p90
-28–30 ms), not only after the order. The order's own tick takes 107–109 ms against 18–19 ms (the
-whole tick; which system takes it is not measured).
+the whole tick 34.7–35.1 ms against 13.9–14.2 ms, past the 33 ms a 30 Hz tick has. Nav's time stays at that level through the 450 ticks (medians
+of ticks 1–50, 201–250 and 401–450: 25.2–25.6, 24.0–24.5, 22.9–23.4 ms), not only after the order.
+The order's own tick takes 107–109 ms against 18–19 ms, almost all of it in the game's systems
+(100–103 ms against 12 ms; nav 1.8–2.6 ms either way). Every order record arrived (2,504 and 2,502,
+none dropped). With 1,000 of one side's units ordered (two runs each): nav 2.6 ms a tick against
+2.1 ms to one point, the order's tick 39–48 ms against 16–18 ms (the game's systems 33–41 ms
+against 10–11 ms).
 
 ## The queue
 
@@ -192,7 +196,9 @@ Nothing in the engine names a game command.
 ## Open
 
 - A line move of 10,000 a side puts the tick past 30 Hz (§ Formation); why nav's per-tick cost
-  stays high is not established, nor the cost for a smaller selection.
+  stays high with 20,000 goals is not established. At 1,000 units it adds 0.5 ms a tick.
+- A line order's tick spends 25–30 ms more in the game's systems for 1,000 units and about 90 ms
+  more for 20,000 (§ Formation): which part of placing and assigning is not measured.
 - With `orders.demo=1` (Shift's lines and a third of the units selected, an upper figure for Shift)
   over 10,000 own units with queues the frame costs 2.6 ms more render CPU and 0.93 ms more GPU
   (§ The client module).

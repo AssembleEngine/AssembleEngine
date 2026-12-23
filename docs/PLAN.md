@@ -16405,13 +16405,17 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
   point instead of attack-moving. The other pinned digests (`input`, `props`, nav's) are unchanged.
 - **Measured** (2026-12-23, `docs/COMMANDS.md` § Formation and the client module's Drawing): an 800 m line move
   of both sides' 10,000 units takes nav 24.4–25.4 ms a tick against 4.1–4.2 ms to one point, the
-  tick 34.7–35.1 ms against 13.9–14.2 ms, and the order's tick 107–109 ms against 18–19 ms.
+  tick 34.7–35.1 ms against 13.9–14.2 ms, and the order's tick 107–109 ms against 18–19 ms (the game's
+  systems 100–103 ms of it). For 1,000 units nav takes 2.6 against 2.1 ms and the order's tick
+  39–48 against 16–18 ms.
   `orders.demo=1` (Shift's lines and a third selected) over 10,000 own units with queues
   (`battle-mech`) costs 0.93 ms of GPU and 2.6 ms of render CPU a frame.
 
 ## TODO (open, not a priority now)
 
 - **Unit commands** (§ Unit commands):
+  - A line order's tick spends 25–30 ms more in the game's systems for 1,000 units (placing and
+    assigning, the part not measured).
   - A line move of 10,000 a side puts the tick past 30 Hz (the cause in nav not established), and
     `orders.demo=1` over 10,000 own units with queues costs 2.6 ms CPU and 0.93 ms GPU a frame.
   - Attack ground (`acquire`, the scripts' aim and `fire` need a point target), wait, speed
