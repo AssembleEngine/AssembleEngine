@@ -202,7 +202,7 @@ struct Scene {
     vision: Option<vision::Vision>,
     /// The units only radar shows.
     radar: Option<radar::RadarDots>,
-    /// The zoomed-out icons (`icons=1`).
+    /// The zoomed-out icons (with units, unless `icons=0`).
     icons: Option<icons::Icons>,
     lights: lights::Lights,
     terrain: terrain::Terrain,
@@ -623,10 +623,11 @@ impl SceneModule for Scene {
         };
         let post = post::Post::declare(g, &c, post_inputs, exposure, display, |s: &mut Scene| &mut s.post);
         // Over the tonemapped image: their colours are the display's.
-        let icons = icons::Settings::new(env).filter(|_| units.is_some()).map(|settings| {
+        let icon_settings = icons::Settings::new(env);
+        let icons = (units.is_some() && icon_settings.on).then(|| {
             icons::Icons::declare(
                 g,
-                settings,
+                icon_settings,
                 targets,
                 heights,
                 display,

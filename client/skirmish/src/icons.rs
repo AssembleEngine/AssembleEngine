@@ -1,29 +1,28 @@
-//! The zoomed-out icons (a prototype, off by default: `icons=1`): a shape
-//! per role in the side's colour over the units, once they are about as
+//! The zoomed-out icons: a shape per role in the side's colour over the units, once they are about as
 //! small on the screen as it. Units whose icons would overlap share one
 //! (`clusters.rs`). Drawn over the tonemapped image, so the colours are the
 //! display's own; behind a hill they are fainter, as the radar dots are
 //! (`radar.rs`, which is all that shows a radar contact).
 //!
 //! Settings (`--set KEY=VALUE`):
+//! * `icons`: 0 turns them off: every unit is drawn at every distance (1).
 //! * `icons.size`: a light unit's icon, pixels on a screen 1080 high (16).
 //! * `icons.group`: 1 (default) groups, 0 an icon a unit.
 //! * `icons.spacing`: units group within this many icon widths (1: where their
 //!   icons would overlap).
-//! * `icons.numbers`: 1 writes a group's count under it.
+//! * `icons.counts`: 1 writes a group's count under it.
 //! * `icons.fade_start`, `icons.fade_end`: a unit's icon fades in from where
 //!   the unit is `fade_start` times as wide on the screen as its icon (1.5)
 //!   to where it is `fade_end` times (1); from there only the icon is drawn,
 //!   nothing of the unit (no model, shadow, reflection or lights). The fade
 //!   is even in the camera's distance.
 //! * `icons.hard`: 1 switches at once, at `fade_end`, in place of the fade.
+//! * `icons.delay`: seconds the camera's distance is still before a zoom has
+//!   ended and the groups change (0.12).
 //! * `icons.steps`: 1 changes the groups at every step of a zoom, not once it
 //!   has ended.
 //! * `icons.white`: 1 fills a selected icon white in place of the rim.
 //! * `icons.demo`: 1 shows a third of one's own units as selected (captures).
-//!
-//! With `icons=1` a panel (`ui/icons.rml`, the key J) switches the groups,
-//! the size and the counts in the match, to compare them.
 
 use crate::clusters::{self, Axes, Clusters, Move, Role, Unit, Zoom};
 use crate::feed::{ATTR_CLASS, ATTR_PREV_X, ATTR_PREV_Y, ATTR_RADIUS, ATTR_X, ATTR_Y, Feed, Shown};
@@ -35,7 +34,7 @@ use ae_render_sdk::abi::module::{DISPLAY_FORMAT, FrameData};
 use ae_render_sdk::abi::table::vk as tvk;
 use ae_render_sdk::scene::*;
 use ae_render_sdk::{spirv, vk};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 
 /// The sides' colours (sRGB): blue and orange-red, then more that stay
 /// apart from them for the colour-blind.
@@ -65,12 +64,16 @@ const ROLES: [Role; 10] = [
 
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
+    /// `icons=0`: no icons, no unit dropped for one.
+    pub on: bool,
     pub size: f32,
     /// 0: no groups.
     pub spacing: f32,
-    pub numbers: bool,
+    pub counts: bool,
     pub hard: bool,
     pub steps: bool,
+    /// Seconds the camera's distance is still before a zoom has ended.
+    pub delay: f32,
     /// The unit's width on the screen, of its icon's, where the fade
     /// starts and where it ends.
     pub fade: [f32; 2],
@@ -79,92 +82,35 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// `None`: no icons.
-    pub fn new(env: &Env) -> Option<Self> {
+    pub fn new(env: &Env) -> Self {
         let on = |key: &str, default: u8| env.setting_or(key, default) != 0;
-        on("icons", 0).then(|| Self {
+        Self {
+            on: on("icons", 1),
             size: env.setting_or("icons.size", 16.0f32).clamp(4.0, 64.0),
             spacing: match on("icons.group", 1) {
                 true => env.setting_or("icons.spacing", 1.0f32).clamp(1.0, 8.0),
                 false => 0.0,
             },
-            numbers: on("icons.numbers", 0),
+            counts: on("icons.counts", 0),
             hard: on("icons.hard", 0),
             steps: on("icons.steps", 0),
+            delay: env.setting_or("icons.delay", Zoom::REST).clamp(0.0, 5.0),
             fade: {
                 let end = env.setting_or("icons.fade_end", 1.0f32).clamp(0.25, 4.0);
                 [env.setting_or("icons.fade_start", 1.5f32).clamp(end, 8.0), end]
             },
             white: on("icons.white", 0),
             demo: on("icons.demo", 0),
-        })
-    }
-}
-
-/// What the panel switches, from the settings at first.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Choice {
-    pub on: bool,
-    /// 0: no groups.
-    pub spacing: f32,
-    pub size: f32,
-    pub numbers: bool,
-    /// Groups change at every step of a zoom, not once it has ended.
-    pub steps: bool,
-    /// [`Settings::fade`].
-    pub fade: [f32; 2],
-}
-
-impl Choice {
-    /// The panel's name for the groups; "" for a spacing it has no button for.
-    pub fn look(&self) -> &'static str {
-        if !self.on {
-            return "off";
-        }
-        LOOKS.iter().find(|(_, s)| *s == self.spacing).map_or("", |l| l.0)
-    }
-
-    pub fn with_look(self, look: &str) -> Self {
-        match LOOKS.iter().find(|(name, _)| *name == look) {
-            Some(&(_, spacing)) => Self {
-                on: true,
-                spacing,
-                ..self
-            },
-            None => Self { on: false, ..self },
         }
     }
-
-    /// Off, then each of the looks, and round.
-    pub fn next(self) -> Self {
-        let now = LOOKS.iter().position(|(name, _)| *name == self.look());
-        let next = if self.on { now.map_or(0, |k| k + 1) } else { 0 };
-        self.with_look(LOOKS.get(next).map_or("off", |l| l.0))
-    }
-}
-
-/// The panel's looks and the icon widths units group within.
-const LOOKS: [(&str, f32); 4] = [("single", 0.0), ("a", 1.0), ("b", 2.0), ("c", 3.0)];
-
-thread_local! {
-    static CHOICE: Cell<Option<Choice>> = const { Cell::new(None) };
-}
-
-/// The player's choice; `None` without icons (`icons=0`).
-pub fn choice() -> Option<Choice> {
-    CHOICE.get()
-}
-
-pub fn choose(choice: Choice) {
-    CHOICE.set(Some(choice));
 }
 
 /// How much of a unit's icon shows (0 to 1, as `icons.vert` has it): its
 /// `role`'s icon `pixels` wide for a unit `wide` pixels wide.
-fn shown(c: &Choice, hard: bool, pixels: f32, wide: f32) -> f32 {
+fn shown(fade: [f32; 2], hard: bool, pixels: f32, wide: f32) -> f32 {
     // Doublings of the camera's distance past where the unit is as wide.
     let smaller = (pixels / wide.max(1e-6)).log2();
-    let [start, end] = c.fade.map(f32::log2);
+    let [start, end] = fade.map(f32::log2);
     if hard || start - end < 1e-4 {
         f32::from(smaller >= -end)
     } else {
@@ -174,17 +120,17 @@ fn shown(c: &Choice, hard: bool, pixels: f32, wide: f32) -> f32 {
 
 /// Per unit class (`ATTR_CLASS`), the pixels wide under which only its
 /// icon is drawn, for a screen `height` pixels high (`units_common.glsl`'s
-/// `iconDrop`); 0 for none: without icons, or for a class with no icon
-/// (the blip's, the props').
-pub fn drop_pixels<const N: usize>(looks: u32, height: f32) -> [f32; N] {
+/// `iconDrop`); 0 for a class with no icon (the blip's, the props'), and
+/// for all without icons.
+pub fn drop_pixels<const N: usize>(s: &Settings, looks: u32, height: f32) -> [f32; N] {
     let mut out = [0.0; N];
-    let Some(c) = choice().filter(|c| c.on) else {
+    if !s.on {
         return out;
-    };
+    }
     let looks = looks.max(1) as usize;
     for (class, px) in out.iter_mut().enumerate().take(2 * looks) {
         let role = ROLES.get(class % looks).copied().unwrap_or(Role::Light);
-        *px = c.size * height / 1080.0 * role.scale() * c.fade[1];
+        *px = s.size * height / 1080.0 * role.scale() * s.fade[1];
     }
     out
 }
@@ -311,8 +257,6 @@ pub struct Icons {
     /// The camera's distance the groups are for.
     level: Option<f32>,
     observer: u32,
-    /// The choice the groups were made with.
-    made: Option<Choice>,
     drawn: Vec<Icon>,
 }
 
@@ -328,17 +272,6 @@ impl Icons {
         size: (u32, u32),
         get: impl Fn(&mut M) -> &Icons + Copy + 'static,
     ) -> Self {
-        // A redeclaration (a resize) keeps the player's.
-        if choice().is_none() {
-            choose(Choice {
-                on: true,
-                spacing: settings.spacing,
-                size: settings.size,
-                numbers: settings.numbers,
-                steps: settings.steps,
-                fade: settings.fade,
-            });
-        }
         let pipeline = g.pipeline(&Pipeline::Graphics {
             name: "unit icons",
             vertex: spirv!("icons.vert"),
@@ -409,10 +342,9 @@ impl Icons {
             groups: Clusters::default(),
             units: Vec::new(),
             own: Vec::new(),
-            zoom: Zoom::default(),
+            zoom: Zoom::new(settings.delay),
             level: None,
             observer: 0,
-            made: None,
             drawn: Vec::new(),
         }
     }
@@ -425,7 +357,6 @@ impl Icons {
         self.zoom = old.zoom;
         self.level = old.level;
         self.observer = old.observer;
-        self.made = old.made;
     }
 
     /// The feed's rows that have an icon: not radar's, not the dying.
@@ -453,27 +384,6 @@ impl Icons {
 
     /// This frame's icons. `ticked`: the feed's rows are new.
     pub fn update(&mut self, c: &Config, f: &FrameData, feed: &Feed, ticked: bool, ix: &Indices<'_>, up: &mut Uploads) {
-        if let Some(new) = choice() {
-            // Other groups, or the same of another size, start anew, so none
-            // depends on what was shown before it.
-            let groups = |c: Choice| (c.on, c.spacing, c.size);
-            if self.made.is_some_and(|old| groups(old) != groups(new)) {
-                self.groups.clear();
-                self.level = None;
-            }
-            self.made = Some(new);
-            self.settings.spacing = new.spacing;
-            self.settings.size = new.size;
-            self.settings.numbers = new.numbers;
-            if !new.on {
-                if ticked {
-                    self.read(feed);
-                }
-                self.drawn.clear();
-                HITS.with_borrow_mut(|h| h.spots.clear());
-                return;
-            }
-        }
         let (w, h) = self.size;
         let tall = mat(&f.view_proj).row(1).truncate().length().max(1e-6);
         // Metres a pixel covers a metre away.
@@ -487,8 +397,7 @@ impl Icons {
         if ticked {
             self.read(feed);
         }
-        let steps = choice().is_some_and(|c| c.steps);
-        let to = self.zoom.update(f.focus[3], f.dt, steps);
+        let to = self.zoom.update(f.focus[3], f.dt, self.settings.steps);
         if ticked || self.level != Some(to) {
             let v = &f.view;
             let axes = Axes {
@@ -563,7 +472,7 @@ impl Icons {
         }
         let s = &self.settings;
         let flag = |on: bool, bit: u32| if on { bit } else { 0 };
-        let flags = flag(s.numbers, 1) | flag(s.hard, 2) | flag(s.white, 4);
+        let flags = flag(s.counts, 1) | flag(s.hard, 2) | flag(s.white, 4);
         let linear = |v: f32| {
             if v <= 0.04045 {
                 v / 12.92
@@ -588,7 +497,7 @@ impl Icons {
                 0.0,
             ],
             look: {
-                let [start, end] = choice().map_or(self.settings.fade, |c| c.fade).map(f32::log2);
+                let [start, end] = self.settings.fade.map(f32::log2);
                 [flags as f32, start, end, 0.0]
             },
             sides: SIDES.map(|side| {
@@ -611,15 +520,7 @@ impl Icons {
         let away = [g.pos[0] - f.eye[0], f.focus[1] - f.eye[1], g.pos[1] - f.eye[2]];
         let away = away.iter().map(|v| v * v).sum::<f32>().sqrt();
         let wide = (2.0 * g.radius).max(1e-3) / (metres * away);
-        let c = choice().unwrap_or(Choice {
-            on: true,
-            spacing: self.settings.spacing,
-            size: self.settings.size,
-            numbers: self.settings.numbers,
-            steps: self.settings.steps,
-            fade: self.settings.fade,
-        });
-        let shown = shown(&c, self.settings.hard, pixels * g.role.scale(), wide);
+        let shown = shown(self.settings.fade, self.settings.hard, pixels * g.role.scale(), wide);
         if shown * g.alpha < 0.5 {
             return 0.0;
         }
@@ -650,49 +551,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_key_goes_round_the_looks() {
-        let start = Choice {
-            on: true,
-            spacing: 2.0,
-            size: 16.0,
-            numbers: true,
-            steps: false,
-            fade: [1.5, 1.0],
-        };
-        let mut c = start;
-        let seen: Vec<_> = (0..6)
-            .map(|_| {
-                c = c.next();
-                c.look()
-            })
-            .collect();
-        assert_eq!(seen, ["c", "off", "single", "a", "b", "c"]);
-        assert_eq!(c.with_look("b"), start, "the rest is kept");
-        // A spacing with no button of its own goes to the first.
-        assert_eq!(Choice { spacing: 1.5, ..start }.next().look(), "single");
-    }
-
-    #[test]
     fn the_fade_runs_from_start_to_end() {
-        let c = Choice {
-            on: true,
-            spacing: 1.0,
-            size: 16.0,
-            numbers: false,
-            steps: false,
-            fade: [2.0, 1.0],
-        };
-        assert_eq!(shown(&c, false, 16.0, 40.0), 0.0, "past the start");
-        assert_eq!(shown(&c, false, 16.0, 32.0), 0.0);
+        let c = [2.0, 1.0];
+        assert_eq!(shown(c, false, 16.0, 40.0), 0.0, "past the start");
+        assert_eq!(shown(c, false, 16.0, 32.0), 0.0);
         assert!(
-            (shown(&c, false, 16.0, 16.0 * 2f32.sqrt()) - 0.5).abs() < 1e-5,
+            (shown(c, false, 16.0, 16.0 * 2f32.sqrt()) - 0.5).abs() < 1e-5,
             "even in distance"
         );
-        assert_eq!(shown(&c, false, 16.0, 16.0), 1.0, "solid where the model goes");
-        assert_eq!(shown(&c, true, 16.0, 17.0), 0.0);
-        assert_eq!(shown(&c, true, 16.0, 16.0), 1.0, "hard: at the end");
-        let flat = Choice { fade: [1.0, 1.0], ..c };
-        assert_eq!(shown(&flat, false, 16.0, 16.5), 0.0, "no fade: a switch");
+        assert_eq!(shown(c, false, 16.0, 16.0), 1.0, "solid where the model goes");
+        assert_eq!(shown(c, true, 16.0, 17.0), 0.0);
+        assert_eq!(shown(c, true, 16.0, 16.0), 1.0, "hard: at the end");
+        assert_eq!(shown([1.0, 1.0], false, 16.0, 16.5), 0.0, "no fade: a switch");
     }
 
     #[test]

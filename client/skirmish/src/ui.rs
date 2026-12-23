@@ -26,8 +26,6 @@ const INTEL: &str = "ui/intel.rml";
 const SELECT: &str = "ui/select.rml";
 /// The fog of war's looks to compare.
 const FOG: &str = "ui/fog.rml";
-/// The zoomed-out icons' looks to compare; open with `icons=1`.
-const ICONS: &str = "ui/icons.rml";
 /// How everyone in a network game does; open during one.
 const PLAYERS: &str = "ui/players.rml";
 /// How the match ended; open once it has.
@@ -86,8 +84,6 @@ struct State {
     /// Where the left button went down, and where the pointer is now.
     press: Option<([f32; 2], [f32; 2])>,
     selected: BTreeSet<u64>,
-    /// The icons' panel is open.
-    icons_open: bool,
     /// The players panel is open.
     players_open: bool,
     /// The match's end is open.
@@ -140,10 +136,6 @@ fn init() -> Declaration {
         ("paged", Type::Bool),
         ("selected", Type::Int),
         ("fog_look", Type::String),
-        ("icon_look", Type::String),
-        ("icon_size", Type::Int),
-        ("icon_counts", Type::Bool),
-        ("icon_steps", Type::Bool),
         ("dragging", Type::Bool),
         ("box_left", Type::Int),
         ("box_top", Type::Int),
@@ -176,10 +168,6 @@ fn init() -> Declaration {
                 "cycle_filter",
                 "page",
                 "set_fog_look",
-                "set_icon_look",
-                "set_icon_size",
-                "toggle_icon_counts",
-                "set_icon_steps",
                 "beams",
                 "beam_layer",
                 "burst_part",
@@ -352,17 +340,6 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                 } if Some(pressed) == key::letter('k') && held & (mods::CTRL | mods::ALT | mods::META) == 0 => {
                     vision::choose(vision::choice().next());
                 }
-                // J goes through the icons' looks.
-                Event::Key {
-                    key: pressed,
-                    down: true,
-                    repeat: false,
-                    mods: held,
-                } if Some(pressed) == key::letter('j') && held & (mods::CTRL | mods::ALT | mods::META) == 0 => {
-                    if let Some(choice) = icons::choice() {
-                        icons::choose(choice.next());
-                    }
-                }
                 // A HUD button was pressed: every markup event is one.
                 Event::Ui { name, args, .. } => {
                     crate::sound::hud("click");
@@ -389,29 +366,6 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                                 vision::choose(look);
                             }
                         }
-                        "set_icon_look" => {
-                            if let (Some(c), Some(look)) = (icons::choice(), args.first().and_then(|v| v.as_str())) {
-                                icons::choose(c.with_look(look));
-                            }
-                        }
-                        "set_icon_size" => {
-                            if let (Some(c), Some(size)) = (icons::choice(), args.first().and_then(|v| v.as_i64())) {
-                                icons::choose(icons::Choice { size: size as f32, ..c });
-                            }
-                        }
-                        "set_icon_steps" => {
-                            if let (Some(c), Some(steps)) = (icons::choice(), args.first().and_then(|v| v.as_i64())) {
-                                icons::choose(icons::Choice { steps: steps != 0, ..c });
-                            }
-                        }
-                        "toggle_icon_counts" => {
-                            if let Some(c) = icons::choice() {
-                                icons::choose(icons::Choice {
-                                    numbers: !c.numbers,
-                                    ..c
-                                });
-                            }
-                        }
                         "leave" => commands.push(Command::Leave),
                         "rematch" if !state.asked => {
                             state.asked = true;
@@ -422,17 +376,6 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                 }
                 _ => {}
             }
-        }
-        // The scene says whether there are icons, once it is declared.
-        if let Some(c) = icons::choice() {
-            if !state.icons_open {
-                state.icons_open = true;
-                commands.push(Command::open(ICONS));
-            }
-            commands.push(Command::set(MODEL, "icon_look", json!(c.look())));
-            commands.push(Command::set(MODEL, "icon_size", json!(c.size as i64)));
-            commands.push(Command::set(MODEL, "icon_counts", json!(c.numbers)));
-            commands.push(Command::set(MODEL, "icon_steps", json!(c.steps)));
         }
         commands.extend(values(state, view.as_deref()));
         commands.extend(end(state, view.as_deref()));

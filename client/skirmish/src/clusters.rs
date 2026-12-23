@@ -139,18 +139,37 @@ pub fn level(distance: f32, last: Option<i32>) -> i32 {
 }
 
 /// The camera distance the groups are made for.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Zoom {
     made: Option<f32>,
     level: Option<i32>,
     last: f32,
     /// How long the camera's distance has been still, seconds.
     still: f32,
+    /// How long it is still before a zoom has ended.
+    rest: f32,
+}
+
+impl Default for Zoom {
+    fn default() -> Self {
+        Self::new(Self::REST)
+    }
 }
 
 impl Zoom {
-    /// How long the distance is still before a zoom has ended.
-    const REST: f32 = 0.12;
+    /// By default, how long the distance is still before a zoom has ended.
+    pub const REST: f32 = 0.12;
+
+    /// A zoom ends once the distance is still `rest` seconds.
+    pub fn new(rest: f32) -> Self {
+        Self {
+            made: None,
+            level: None,
+            last: 0.0,
+            still: 0.0,
+            rest,
+        }
+    }
     /// Doublings from the groups' distance: under the first a zoom changes
     /// no group, past the second the groups change before it ends.
     const NEAR: f32 = 0.3;
@@ -172,7 +191,7 @@ impl Zoom {
         }
         self.level = None;
         let off = self.made.map_or(f32::MAX, |m| (distance / m).log2().abs());
-        if off > Self::FAR || off > Self::NEAR && self.still >= Self::REST {
+        if off > Self::FAR || off > Self::NEAR && self.still >= self.rest {
             self.made = Some(distance);
         }
         self.made.unwrap_or(distance)

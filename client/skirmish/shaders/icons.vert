@@ -64,7 +64,7 @@ void main() {
     }
     // The rims about it, and the count below.
     float reach = halfSize * 1.15 + 4.0;
-    float below = FLAG(NUMBERS) && icon.count > 1u ? 7.0 * max(1.0, round(u.screen.y / 1080.0 * 1.4)) + 2.0 : 0.0;
+    float below = FLAG(COUNTS) && icon.count > 1u ? 7.0 * max(1.0, round(u.screen.y / 1080.0 * 1.4)) + 2.0 : 0.0;
     vec2 corner = vec2(gl_VertexIndex & 1, gl_VertexIndex >> 1);
     vec2 pixel = mix(vec2(-max(reach, below > 0.0 ? 20.0 : 0.0), -reach), vec2(max(reach, below > 0.0 ? 20.0 : 0.0), reach + below), corner);
     outAt = pixel;

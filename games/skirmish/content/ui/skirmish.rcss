@@ -29,8 +29,6 @@ body {
 .top-right { top: 20px; right: 20px; }
 .bottom-left { bottom: 20px; left: 20px; }
 .top-middle { top: 20px; left: 50%; margin-left: -143px; }
-/* Below the fog of war's. */
-.under-middle { top: 122px; left: 50%; margin-left: -143px; }
 h1 {
     font-size: 21px;
     font-weight: bold;

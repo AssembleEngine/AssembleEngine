@@ -43,9 +43,10 @@ digraph frame_graph {
   p39 [label="39: bloom blur x\nGraphics (conditional)", fillcolor="#cfe2ff"];
   p40 [label="40: bloom blur y\nGraphics (conditional)", fillcolor="#cfe2ff"];
   p41 [label="41: tonemap\nGraphics (conditional)", fillcolor="#cfe2ff"];
-  p42 [label="42: encode\nGraphics", fillcolor="#cfe2ff"];
-  p43 [label="43: ui\nGraphics", fillcolor="#cfe2ff"];
-  p44 [label="44: present\nPresent", fillcolor="#e2e3e5"];
+  p42 [label="42: unit icons\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p43 [label="43: encode\nGraphics", fillcolor="#cfe2ff"];
+  p44 [label="44: ui\nGraphics", fillcolor="#cfe2ff"];
+  p45 [label="45: present\nPresent", fillcolor="#e2e3e5"];
   p0 -> p5 [label="hill shadows"];
   p0 -> p8 [label="hill shadows"];
   p0 -> p17 [label="hill shadows"];
@@ -154,6 +155,7 @@ digraph frame_graph {
   p17 -> p33 [label="depth"];
   p17 -> p34 [label="depth"];
   p17 -> p36 [label="depth"];
+  p17 -> p42 [label="depth"];
   p18 -> p19 [label="sun mask"];
   p18 -> p20 [label="sun mask"];
   p18 -> p24 [label="sun mask.tint"];
@@ -214,8 +216,9 @@ digraph frame_graph {
   p39 -> p40 [label="bloom.1"];
   p40 -> p41 [label="bloom.0"];
   p41 -> p42 [label="display"];
-  p42 -> p43 [label="backbuffer"];
+  p42 -> p43 [label="display"];
   p43 -> p44 [label="backbuffer"];
+  p44 -> p45 [label="backbuffer"];
   // physical 0 Transient: lights.list
   // resource lights.list: sampled -, storage image -, storage buffer 1
   // physical 1 Transient: visibility.spans

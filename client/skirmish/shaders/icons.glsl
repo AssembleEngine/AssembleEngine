@@ -15,7 +15,7 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Icons
     vec4 sides[6]; // each side's colour, of the display's white
 } ae_uniforms[];
 #define u AE_UNIFORMS
-const uint NUMBERS = 1u;
+const uint COUNTS = 1u;
 const uint HARD = 2u;
 const uint WHITE = 4u;
 #define FLAG(bit) ((uint(u.look.x) & (bit)) != 0u)
