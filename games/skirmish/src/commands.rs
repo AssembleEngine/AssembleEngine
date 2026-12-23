@@ -69,6 +69,12 @@ impl Groups {
         let h = mix(mix(self.tick) ^ ((x.to_bits() as u64) << 32 | y.to_bits() as u64));
         1u64 << 62 | h >> 2
     }
+
+    /// The units of `ally` each sent to a place of its own share one (their
+    /// point is a NaN and the allyteam, as neither a move's nor a stop's).
+    fn of_places(&mut self, ally: u32) -> u64 {
+        self.of(f32::NAN, f32::from_bits(1 + ally))
+    }
 }
 
 fn on_map(x: f32, y: f32) -> bool {
@@ -282,7 +288,7 @@ pub fn issue(run: &Run) {
         let place = formation::assign(&starts, &slots, formation::chord(&line));
         for (k, &e) in units.iter().enumerate() {
             let p = slots[place[k]];
-            out.push(one(e, then, p[0], p[1]));
+            out.push(one(e, then | options::LINE, p[0], p[1]));
         }
     }
     emit_all(&out);
@@ -476,7 +482,12 @@ pub fn orders(run: &Run) {
                 {
                     continue;
                 }
-                let word = entry::word(c.kind, c.radius);
+                let place = if c.options & options::LINE != 0 {
+                    entry::PLACE
+                } else {
+                    0
+                };
+                let word = entry::word(c.kind, c.radius) | place;
                 if c.options & options::TOGGLE != 0 && c.options & options::APPEND != 0 {
                     let same = (0..q.len as usize).find(|&k| {
                         entry::kind(q.kind[k]) == c.kind
@@ -814,7 +825,10 @@ pub fn orders(run: &Run) {
             }
             if q.state == state::IDLE {
                 (q.state, q.target, q.since, q.ox, q.oy) = (state::HEADING, Entity(0), tick, hx, hy);
-                order = Some(MoveOrder::move_to(e, hx, hy, groups.of(hx, hy)));
+                order = Some(match word & entry::PLACE {
+                    0 => MoveOrder::move_to(e, hx, hy, groups.of(hx, hy)),
+                    _ => MoveOrder::place(e, hx, hy, groups.of_places(ally)),
+                });
             }
         }
         if let Some(order) = order {

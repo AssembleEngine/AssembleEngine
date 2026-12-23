@@ -586,6 +586,10 @@ pub mod entry {
         ((w >> 8) & 0xFFFF) as f32
     }
 
+    /// The entry's point is the unit's own place in a group (along a drawn
+    /// line), not one the group gathers at.
+    pub const PLACE: u32 = 1 << 24;
+
     /// The word of `kind` with `radius` (whole metres, at most 65,535).
     pub fn word(kind: u32, radius: f32) -> u32 {
         let r = if radius > 0.0 { (radius as u32).min(0xFFFF) } else { 0 };
@@ -709,7 +713,8 @@ pub mod options {
     pub const TOGGLE: u32 = 4;
     /// The order's points ([`super::OrderPath`]) are a line drawn for it:
     /// one unit takes them as waypoints, more stand along it
-    /// ([`super::formation`]).
+    /// ([`super::formation`]). In a [`super::UnitOrder`]: its point is the
+    /// unit's own place there.
     pub const LINE: u32 = 8;
 }
 

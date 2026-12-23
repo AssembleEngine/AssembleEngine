@@ -109,6 +109,9 @@ pub const ROUTE_LOOKAHEAD_CELLS: i32 = 192;
 /// Arc length (cells) of curve covered by one shared cohort of a
 /// `CurveFormation` command.
 pub const FORMATION_SEGMENT_CELLS: i32 = 32;
+/// Side (cells) of the squares whose places share a cohort in a command of
+/// given places ([`NavService::queue_places`]).
+pub const PLACES_SQUARE_CELLS: i32 = 64;
 /// Ticks between waypoint refinements of one unit (staggered by unit id).
 pub const WAYPOINT_REFRESH_TICKS: u64 = 10;
 pub const CONTEXT_CACHE_MAX: usize = 256;
@@ -629,6 +632,8 @@ struct Cohort {
     crowd_aware: bool,
     /// Tick its stages last adopted a crowd map (`CROWD_REKEYS_PER_UPDATE`).
     crowd_keyed_tick: u64,
+    /// Its command gave each unit its own place ([`NavService::queue_places`]).
+    places: bool,
 }
 
 /// The stages without their context, `(cohort, stage)` by the key they want:
@@ -674,6 +679,8 @@ struct QueuedCommand {
     submitted_at: Option<Instant>,
     /// A curve formation's facing: the point its front faces.
     facing: Option<WorldPos>,
+    /// Each unit's own place, by unit id ([`NavService::queue_places`]).
+    places: Option<BTreeMap<u32, WorldPos>>,
 }
 
 /// Engine core. It is single-threaded; independent navigation jobs run on the
@@ -681,6 +688,10 @@ struct QueuedCommand {
 /// Formation cohorts: (profile, segment, target) groups with their shared
 /// target cell and members.
 type Cohorts = BTreeMap<(u8, u32, Option<(i32, i32)>), (CellPos, Vec<usize>)>;
+
+/// Given places by (profile, component, square of the map): each unit's index
+/// and cell ([`NavService::plan_places`]).
+type Squares = BTreeMap<(u8, u32, i32, i32), Vec<(usize, CellPos)>>;
 
 /// Cost overlays by id: inclusive cell rectangle and extra cost.
 type CostOverlays = BTreeMap<u64, ((i32, i32, i32, i32), u8)>;
@@ -1295,6 +1306,7 @@ impl NavService {
             payload,
             submitted_at: Some(Instant::now()),
             facing: None,
+            places: None,
         });
     }
     /// Queue a scripted/replayed command (no wall-clock latency sample).
@@ -1303,6 +1315,7 @@ impl NavService {
             payload,
             submitted_at: None,
             facing: None,
+            places: None,
         });
     }
     /// Queue a scripted curve formation (`CommandKind::CurveFormation`)
@@ -1315,6 +1328,20 @@ impl NavService {
             payload,
             submitted_at: None,
             facing: Some(toward),
+            places: None,
+        });
+    }
+    /// Queue a formation (`payload.kind` is `CurveFormation`, its guide
+    /// points are not used) whose every unit has its own place in `places`:
+    /// it stands there, or in the nearest cell it can. Units bound for the
+    /// same part of the map share their route ([`Self::plan_places`]).
+    pub fn queue_places(&mut self, payload: CommandPayload, places: BTreeMap<u32, WorldPos>) {
+        debug_assert!(matches!(payload.kind, CommandKind::CurveFormation { .. }));
+        self.queued_commands.push_back(QueuedCommand {
+            payload,
+            submitted_at: None,
+            facing: None,
+            places: Some(places),
         });
     }
     /// Queue `patch` for the next tick, its ground part already committed:
@@ -2089,11 +2116,193 @@ impl NavService {
                     active_units: members.len() as u32,
                     crowd_aware,
                     crowd_keyed_tick: self.tick,
+                    places: false,
                 },
             );
             rec.cohort_ids.push(cid);
         }
         out
+    }
+
+    /// Slots and cohorts of a command of given places ([`Self::queue_places`]).
+    /// A unit's slot is its place itself (places may be closer together than
+    /// cells) when it can stand there: its cell passable and in the unit's
+    /// component, clear of obstacles, and no other unit of the command told
+    /// the same. Else it is the middle of the nearest such cell within 16
+    /// that none of the others stand in, or within 48 one that others do
+    /// (a line half off the map: more units than cells near its end); those
+    /// that keep their own place take it first. Without one the unit is
+    /// unreachable.
+    ///
+    /// Navigation is shared as in [`Self::plan_formation`]: slots of one
+    /// profile and component in one square of `PLACES_SQUARE_CELLS` form a
+    /// cohort, whose target is the slot nearest their middle, with those the
+    /// target sees; the rest form the next one in the same way. A cohort a
+    /// unit would ask for a route context a unit, and only
+    /// `CONTEXT_BUILDS_PER_TICK` are built a tick: a thousand units took 42
+    /// ticks to be on their way. Like single units' commands, and unlike
+    /// large groups', the cohorts are not crowd-aware.
+    ///
+    /// `places`: each unit's, by unit id; `kept`: the slots of units of the
+    /// command that have arrived. Returns the new cohorts' ids.
+    fn plan_places(
+        &mut self,
+        command_id: u64,
+        places: &[(u32, WorldPos)],
+        kept: &[(WorldPos, CellPos)],
+        tolerance: i32,
+    ) -> Vec<u32> {
+        let h = Arc::clone(&self.hierarchy);
+        let terrain = &h.terrain;
+        let geom = &terrain.geom;
+        // (unit index, profile, component, its place)
+        let mut wanted: Vec<(usize, u8, u32, WorldPos)> = Vec::with_capacity(places.len());
+        for &(id, p) in places {
+            let i = self.unit_index(id).unwrap();
+            let u = &self.units[i];
+            let pid = u.profile_id;
+            match Self::nav_cell_of(&h, pid, u.nav_pos()).and_then(|c| h.component_at(pid, c)) {
+                Some(comp) => wanted.push((i, pid, comp, p)),
+                None => Self::mark_unreachable(&mut self.units[i]),
+            }
+        }
+        let ok = |pid: u8, comp: u32, c: CellPos| {
+            h.grid(pid).is_passable(terrain, c) && h.component_at(pid, c) == Some(comp)
+        };
+        let clear = |pid: u8, at: WorldPos| {
+            let p = &self.profiles[pid as usize];
+            self.obstacles
+                .as_ref()
+                .is_none_or(|o| o.clear(at, p.unit_radius, p.crush))
+        };
+        // The places taken, and the cells they are in.
+        let mut held: BTreeSet<(u32, u32)> = kept.iter().map(|k| (k.0.x.to_bits(), k.0.y.to_bits())).collect();
+        let mut taken: BTreeSet<(i32, i32)> = kept.iter().map(|k| (k.1.x, k.1.y)).collect();
+        let mut found: Vec<Option<(WorldPos, CellPos)>> = Vec::with_capacity(wanted.len());
+        for &(_, pid, comp, p) in &wanted {
+            let c = geom.world_to_cell(p);
+            let own =
+                geom.in_bounds(c) && ok(pid, comp, c) && clear(pid, p) && held.insert((p.x.to_bits(), p.y.to_bits()));
+            if own {
+                taken.insert((c.x, c.y));
+            }
+            found.push(own.then_some((p, c)));
+        }
+        for (slot, &(_, pid, comp, p)) in found.iter_mut().zip(&wanted) {
+            if slot.is_none() {
+                let open = |c: CellPos| ok(pid, comp, c) && clear(pid, geom.cell_center(c));
+                let free = |c: CellPos| !taken.contains(&(c.x, c.y)) && open(c);
+                let c = geom.world_to_cell(p);
+                let c = terrain
+                    .nearest_open_cell(c, 16, free)
+                    .or_else(|| terrain.nearest_open_cell(c, 48, open));
+                *slot = c.map(|c| (geom.cell_center(c), c));
+                taken.extend(c.map(|c| (c.x, c.y)));
+            }
+        }
+        let mut squares = Squares::new();
+        for (&(i, pid, comp, _), slot) in wanted.iter().zip(found) {
+            let u = &mut self.units[i];
+            let Some((position, c)) = slot else {
+                Self::mark_unreachable(u);
+                continue;
+            };
+            u.slot = Some(position);
+            u.slot_cell = Some(c);
+            let square = (pid, comp, c.x / PLACES_SQUARE_CELLS, c.y / PLACES_SQUARE_CELLS);
+            squares.entry(square).or_default().push((i, c));
+        }
+        let mut cohorts = Vec::new();
+        for ((pid, ..), mut members) in squares {
+            while !members.is_empty() {
+                let n = members.len() as i64;
+                let (x, y) = members
+                    .iter()
+                    .fold((0i64, 0i64), |(x, y), (_, c)| (x + c.x as i64, y + c.y as i64));
+                let off = |c: &CellPos| (c.x as i64 * n - x).pow(2) + (c.y as i64 * n - y).pow(2);
+                let target = members.iter().map(|m| m.1).min_by_key(|c| (off(c), c.y, c.x)).unwrap();
+                let (seen, rest): (Vec<_>, Vec<_>) = members
+                    .into_iter()
+                    .partition(|&(_, c)| c == target || line_clear(&h, pid, target, c));
+                members = rest;
+                let Some(stage) = self.make_stage(pid, target, tolerance) else {
+                    for (i, _) in seen {
+                        Self::mark_unreachable(&mut self.units[i]);
+                    }
+                    continue;
+                };
+                let cid = self.next_cohort_id;
+                self.next_cohort_id += 1;
+                for &(i, _) in &seen {
+                    self.units[i].cohort_id = Some(cid);
+                }
+                self.cohorts.insert(
+                    cid,
+                    Cohort {
+                        id: cid,
+                        command_id,
+                        profile_id: pid,
+                        stages: vec![stage],
+                        active_units: seen.len() as u32,
+                        crowd_aware: false,
+                        crowd_keyed_tick: self.tick,
+                        places: true,
+                    },
+                );
+                cohorts.push(cid);
+            }
+        }
+        cohorts
+    }
+
+    /// Terrain repair for a command of given places: planned again
+    /// ([`Self::plan_places`]) from the slots its units on their way have,
+    /// which they keep where they still can.
+    fn repair_places(&mut self, command_id: u64) {
+        let (mut places, mut kept) = (Vec::new(), Vec::new());
+        for u in self.units.iter_mut().filter(|u| u.command_id == Some(command_id)) {
+            let (Some(slot), Some(cell)) = (u.slot, u.slot_cell) else {
+                continue;
+            };
+            if u.arrived || u.unreachable {
+                kept.push((slot, cell));
+                continue;
+            }
+            places.push((u.id, slot));
+            (u.slot, u.slot_cell, u.cohort_id) = (None, None, None);
+            (u.stage_idx, u.arrival_phase, u.last_region) = (0, false, None);
+            (u.best_progress, u.best_slot_dist, u.stuck_ticks) = ((0, u64::MAX), u64::MAX, 0);
+            (u.waypoint, u.mode) = (None, UnitMode::WaitingForNav);
+        }
+        places.sort_unstable_by_key(|p| p.0);
+        let tolerance = self.corridor_cells(self.commands[&command_id].payload.corridor_tolerance_world);
+        let cohorts = self.plan_places(command_id, &places, &kept, tolerance);
+        let slots = self.slots_of(command_id);
+        if let Some(rec) = self.commands.get_mut(&command_id) {
+            rec.cohort_ids.extend(cohorts);
+            rec.slots = slots;
+        }
+    }
+
+    /// The slots of a command's units, by unit id.
+    fn slots_of(&self, command_id: u64) -> Vec<ArrivalSlot> {
+        let of = self.units.iter().filter(|u| u.command_id == Some(command_id));
+        let mut slots: Vec<ArrivalSlot> = of
+            .filter_map(|u| {
+                Some(ArrivalSlot {
+                    unit_id: u.id,
+                    cell: u.slot_cell?,
+                    position: u.slot?,
+                })
+            })
+            .collect();
+        slots.sort_by_key(|s| s.unit_id);
+        slots
+    }
+
+    /// A route's corridor tolerance in cells.
+    fn corridor_cells(&self, world: f32) -> i32 {
+        (ae_math::ceil(world / self.hierarchy.terrain.geom.cell_size) as i32).max(2)
     }
 
     /// Terrain repair for a `CurveFormation` command: only slots that became
@@ -2167,21 +2376,7 @@ impl NavService {
                 }
             }
         }
-        let mut all_slots: Vec<ArrivalSlot> = self
-            .units
-            .iter()
-            .filter_map(|u| {
-                if u.command_id != Some(command_id) {
-                    return None;
-                }
-                Some(ArrivalSlot {
-                    unit_id: u.id,
-                    cell: u.slot_cell?,
-                    position: u.slot?,
-                })
-            })
-            .collect();
-        all_slots.sort_by_key(|s| s.unit_id);
+        let all_slots = self.slots_of(command_id);
         if let Some(rec) = self.commands.get_mut(&command_id) {
             rec.slots = all_slots;
         }
@@ -2235,7 +2430,7 @@ impl NavService {
             CommandKind::FollowCurve { guide_points } => guide_points.iter().map(|p| geom.world_to_cell(*p)).collect(),
             CommandKind::MoveTo | CommandKind::CurveFormation { .. } | CommandKind::Stop => Vec::new(),
         };
-        let tolerance = (ae_math::ceil(payload.corridor_tolerance_world / geom.cell_size) as i32).max(2);
+        let tolerance = self.corridor_cells(payload.corridor_tolerance_world);
         let mut rec = CommandRecord {
             payload: payload.clone(),
             commit_tick: tick,
@@ -2262,6 +2457,15 @@ impl NavService {
         };
         self.command_received_at
             .insert(payload.id, q.submitted_at.unwrap_or(now));
+        if let Some(places) = &q.places {
+            let of = |id: u32| (id, *places.get(&id).unwrap_or(&requested));
+            let places: Vec<(u32, WorldPos)> = selected.iter().map(|&id| of(id)).collect();
+            rec.cohort_ids = self.plan_places(payload.id, &places, &[], tolerance);
+            rec.slots = self.slots_of(payload.id);
+            self.commands.insert(payload.id, rec);
+            self.command_order.push_back(payload.id);
+            return;
+        }
         // Units by profile; validate connectivity to the snapped goal.
         let mut by_profile: BTreeMap<u8, Vec<usize>> = BTreeMap::new();
         for uid in &selected {
@@ -2362,6 +2566,7 @@ impl NavService {
                         active_units: members.len() as u32,
                         crowd_aware,
                         crowd_keyed_tick: self.tick,
+                        places: false,
                     },
                 );
                 rec.cohort_ids.push(cid);
@@ -3240,6 +3445,13 @@ impl NavService {
         let Some(rec) = self.commands.get(&command_id) else {
             return;
         };
+        if rec
+            .cohort_ids
+            .iter()
+            .any(|c| self.cohorts.get(c).is_some_and(|c| c.places))
+        {
+            return self.repair_places(command_id);
+        }
         if matches!(rec.payload.kind, CommandKind::CurveFormation { .. }) {
             return self.repair_formation_slots(command_id);
         }
@@ -3309,21 +3521,7 @@ impl NavService {
         }
         // Keep the display record in sync with every unit, including units
         // that had already arrived before the edit.
-        let mut all_slots: Vec<ArrivalSlot> = self
-            .units
-            .iter()
-            .filter_map(|u| {
-                if u.command_id != Some(command_id) {
-                    return None;
-                }
-                Some(ArrivalSlot {
-                    unit_id: u.id,
-                    cell: u.slot_cell?,
-                    position: u.slot?,
-                })
-            })
-            .collect();
-        all_slots.sort_by_key(|s| s.unit_id);
+        let all_slots = self.slots_of(command_id);
         if let Some(rec) = self.commands.get_mut(&command_id) {
             rec.slots = all_slots;
         }

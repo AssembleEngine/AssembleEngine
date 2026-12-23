@@ -27,8 +27,8 @@
 //!
 //! * [`Goal`]: where the map or scenario wants the unit to go. The engine
 //!   never acts on it; game systems decide when to order the unit there.
-//! * [`MoveOrder`]: an event that orders one unit (move, stop, route or
-//!   formation). Orders with the same `group` emitted in one tick are one
+//! * [`MoveOrder`]: an event that orders one unit (move, stop, route,
+//!   formation or place). Orders with the same `group` emitted in one tick are one
 //!   group command (a shared flow field and formation slots); the group id is
 //!   the nav command id, so a game never reuses one. [`OrderPoint`] events
 //!   give a route's or formation's guide points.
@@ -141,8 +141,8 @@ pub struct Goal {
 pub struct MoveOrder {
     pub entity: Entity,
     /// Where the group goes (a route's end, the formation's anchor when it
-    /// has no guide points); the group's first order sets it. Ignored by
-    /// [`order::STOP`].
+    /// has no guide points); the group's first order sets it. The unit's own
+    /// with [`order::PLACE`]. Ignored by [`order::STOP`].
     pub x: f32,
     pub y: f32,
     pub group: u64,
@@ -201,6 +201,21 @@ impl MoveOrder {
             reserved: 0,
         }
     }
+
+    /// Stand at `(x, y)`, the unit's own place, or as near as it can. The
+    /// units of a group may have places all over the map: those bound for
+    /// the same part share their route. For units each with a place of
+    /// their own this costs nav far less than a group each.
+    pub fn place(entity: Entity, x: f32, y: f32, group: u64) -> Self {
+        Self {
+            entity,
+            x,
+            y,
+            group,
+            kind: order::PLACE,
+            reserved: 0,
+        }
+    }
 }
 
 /// [`MoveOrder::kind`] values.
@@ -209,6 +224,7 @@ pub mod order {
     pub const STOP: u32 = 1;
     pub const ROUTE: u32 = 2;
     pub const FORMATION: u32 = 3;
+    pub const PLACE: u32 = 4;
     /// Most guide points a group may have.
     pub const MAX_POINTS: u32 = 64;
     /// [`OrderPoint::index`] of a formation's facing: the point its front

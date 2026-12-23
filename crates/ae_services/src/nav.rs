@@ -933,7 +933,12 @@ impl HostSystem for Nav {
         let orders_section = timed("nav.plugin.orders", 0);
         let orders: Vec<MoveOrder> = ctx.events(MOVE_ORDER)?;
         let points: Vec<OrderPoint> = ctx.events(ORDER_POINT)?;
-        for (command, facing) in group_orders(&orders, &points, |e| nav.local_id(e))? {
+        for GroupCommand {
+            command,
+            facing,
+            places,
+        } in group_orders(&orders, &points, |e| nav.local_id(e))?
+        {
             ensure!(
                 self.used_groups.insert(command.id),
                 "move order group {} was used before: a group id is a nav command id and must be new",
@@ -942,9 +947,10 @@ impl HostSystem for Nav {
             if command.unit_ids.is_empty() {
                 continue;
             }
-            match facing {
-                Some(toward) => nav.queue_formation_facing(command, toward),
-                None => nav.queue_command_at(command),
+            match (places, facing) {
+                (Some(places), _) => nav.queue_places(command, places),
+                (None, Some(toward)) => nav.queue_formation_facing(command, toward),
+                (None, None) => nav.queue_command_at(command),
             }
         }
 
@@ -1294,13 +1300,25 @@ pub fn classes(schema: &Schema) -> Result<Option<Vec<MovementProfile>>> {
     Ok(Some(out))
 }
 
+/// One group's command ([`group_orders`]).
+#[derive(Clone, Debug)]
+pub struct GroupCommand {
+    pub command: CommandPayload,
+    /// A formation's facing.
+    pub facing: Option<WorldPos>,
+    /// The units' own places, of a group of `PLACE` orders.
+    pub places: Option<BTreeMap<u32, WorldPos>>,
+}
+
 /// Group commands from one run's orders and guide points: orders with the
 /// same `group` form one command whose id is the group, in order of each
 /// group's first order (events arrive in key order), with the kind and
 /// point of that first order and its units' ids ascending (orders for
 /// entities without a unit, gone or not navigable, are dropped). A group's
 /// guide points are its `OrderPoint`s by index; a formation's facing (the
-/// point its front faces) is its point of index `FACING`. Errors (game
+/// point its front faces) is its point of index `FACING`. A group of `PLACE`
+/// orders is a formation whose units each have the place of their first
+/// order. Errors (game
 /// bugs): a group 0, an unknown kind, two kinds in one group, points for a
 /// group without orders in the same run, for a move or stop, beyond
 /// `MAX_POINTS`, with a gap, two copies of one point that differ, or a
@@ -1309,12 +1327,13 @@ pub fn group_orders(
     orders: &[MoveOrder],
     points: &[OrderPoint],
     local_id: impl Fn(u64) -> Option<u32>,
-) -> Result<Vec<(CommandPayload, Option<WorldPos>)>> {
+) -> Result<Vec<GroupCommand>> {
     struct Group {
         id: u64,
         kind: u32,
         to: WorldPos,
         units: Vec<u32>,
+        places: BTreeMap<u32, WorldPos>,
         points: Vec<Option<WorldPos>>,
         facing: Option<WorldPos>,
     }
@@ -1323,7 +1342,7 @@ pub fn group_orders(
     for o in orders {
         ensure!(o.group != 0, "move order for {:#x} without a group", o.entity.0);
         ensure!(
-            o.kind <= order::FORMATION,
+            o.kind <= order::PLACE,
             "move order for {:#x}: unknown kind {}",
             o.entity.0,
             o.kind
@@ -1334,6 +1353,7 @@ pub fn group_orders(
                 kind: o.kind,
                 to: WorldPos::new(o.x, o.y),
                 units: Vec::new(),
+                places: BTreeMap::new(),
                 points: Vec::new(),
                 facing: None,
             });
@@ -1349,6 +1369,9 @@ pub fn group_orders(
         );
         if let Some(id) = local_id(o.entity.0) {
             group.units.push(id);
+            if o.kind == order::PLACE {
+                group.places.entry(id).or_insert(WorldPos::new(o.x, o.y));
+            }
         }
     }
     for p in points {
@@ -1418,16 +1441,17 @@ pub fn group_orders(
             };
             g.units.sort_unstable();
             g.units.dedup();
-            Ok((
-                CommandPayload {
+            Ok(GroupCommand {
+                command: CommandPayload {
                     id: g.id,
                     unit_ids: g.units,
                     kind,
                     requested_point: g.to,
                     corridor_tolerance_world: CORRIDOR_TOLERANCE,
                 },
-                g.facing,
-            ))
+                facing: g.facing,
+                places: (g.kind == order::PLACE).then_some(g.places),
+            })
         })
         .collect()
 }
@@ -1527,7 +1551,7 @@ mod tests {
     fn run(orders: &[MoveOrder], points: &[OrderPoint]) -> Result<Vec<CommandPayload>> {
         Ok(group_orders(orders, points, |e| (e <= 100).then_some(e as u32))?
             .into_iter()
-            .map(|(c, _)| c)
+            .map(|g| g.command)
             .collect())
     }
 
@@ -1564,8 +1588,20 @@ mod tests {
             point(9, order::FACING, 5.0),
         ];
         let out = group_orders(&orders, &facing, |e| Some(e as u32))?;
-        assert_eq!(out[0].1, Some(WorldPos::new(5.0, 0.0)));
-        assert!(matches!(&out[0].0.kind, CommandKind::CurveFormation { guide_points } if guide_points.len() == 1));
+        assert_eq!(out[0].facing, Some(WorldPos::new(5.0, 0.0)));
+        assert!(
+            matches!(&out[0].command.kind, CommandKind::CurveFormation { guide_points } if guide_points.len() == 1)
+        );
+        // Places: each unit's own, its first order's.
+        let orders = [
+            MoveOrder::place(Entity(2), 5.0, 6.0, 9),
+            MoveOrder::place(Entity(1), 3.0, 4.0, 9),
+            MoveOrder::place(Entity(2), 7.0, 8.0, 9),
+        ];
+        let out = group_orders(&orders, &[], |e| Some(e as u32))?;
+        assert_eq!((out.len(), &out[0].command.unit_ids[..]), (1, &[1, 2][..]));
+        let places = [(1, WorldPos::new(3.0, 4.0)), (2, WorldPos::new(5.0, 6.0))];
+        assert_eq!(out[0].places, Some(BTreeMap::from(places)));
         Ok(())
     }
 
@@ -1698,7 +1734,7 @@ mod tests {
                 "two different points",
             ),
             (&[MoveOrder::move_to(Entity(1), 0.0, 0.0, 0)], &[], "without a group"),
-            (&[MoveOrder { kind: 4, ..route }], &[], "unknown kind"),
+            (&[MoveOrder { kind: 5, ..route }], &[], "unknown kind"),
             (&[route, MoveOrder::stop(Entity(2), 7)], &[], "kinds"),
             (&[route], &[point(8, 0, 0.0)], "without orders"),
             (
