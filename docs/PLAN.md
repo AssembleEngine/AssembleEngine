@@ -813,9 +813,7 @@ Not built yet:
 - a selection outline from the renderer's per-frame unit placement, ground rings, and other
   overlays through validated draw lists (the selection is still the highlight class, and the
   drag box is the game's markup);
-- screen-to-ground and placement queries;
-- the module's command intents (right-click orders are still the client's);
-- claims on keys;
+- placement queries (screen to ground is built: `guest::ground`);
 - focus and scroll positions across a reload; font effects, gradients, filters and render-to-texture
 (`SaveLayerAsTexture`, `CompileShader`), which RmlUi's default interface leaves empty. The UI redraws on a change, a tick, hover, a press or typing, not every
 frame, so RmlUi transitions and animations do not run between them. A `data-class-*` or other
@@ -945,7 +943,8 @@ interface lets another game use movement arrows, attack targets or a different c
    selection policy and drag box in its module and markup. The outline and validated draw
    lists are not built.
 3. Add typed command intents over existing command streams. Convert Skirmish move and attack-move
-   first, with a local route preview. Verify stale and foreign references are rejected and an
+   first, with a local route preview. Built as the module's own records (`guest::send`, UI ABI 9)
+   and Skirmish's orders, drawn lines and their preview (§ Unit commands, `docs/COMMANDS.md`). Verify stale and foreign references are rejected and an
    equivalent command log yields the same replay digest.
 4. Add footprint and preview-mesh primitives, the bounded placement query, and filtered sim result
    events. Exercise a build from pointer motion through commit, including a conflict after preview.
@@ -16365,7 +16364,57 @@ pixel. GPU cost not measured.
 - TODO: pick a look and build it properly (geometry, not per-pixel tests; `docs/map-edges.md`
   § Building one for real), then measure it.
 
+## Unit commands (2026-12-23, branch `commands`)
+
+What a player can order, how it travels and how it is drawn; the design, the research and the
+decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
+
+- **The module gives the orders.** `ae-ui-sdk` 9: `guest::send(stream, bytes)` queues command
+  records with their observer epoch, `guest::ground(pixels)` gives the ground under screen points.
+  The client checks the stream is a command stream and the records fit it, and builds no orders
+  itself (`UiInput::Send`; `Command::Target` is gone). The module claims the left and right buttons;
+  the middle button orbits. The camera pans with the arrows and the screen's edge (3 px), Ctrl+arrows
+  orbit and tilt, and the engine's letter keys take Ctrl, so plain letters are the game's.
+- **The wire.** `Order` (80 B, the first 4 units inline), `OrderUnits` (8 more each) and
+  `OrderPath` (8 points each), paired by sender and `seq`. `issue` gathers them, keeps the sender's
+  units, and emits a `UnitOrder` per unit: the order, a single unit's line as waypoints 24 m apart,
+  or each unit's place along a group's line. `UnitCommand` is gone; `ae_bot` sends one `FIGHT`
+  order for its wave.
+- **The kinds.** Move, fight (keeps to the line from where the unit left its path to the point:
+  chases within the reach plus 40 m of it, then rejoins), attack, area attack, patrol, guard, stop,
+  stance. Queues of 32 (688-byte `Queue`, `view = "owner"`), append, insert at the front, toggle
+  off a queued point; chained points are cut within 6 m.
+- **Formation.** `ae_skirmish_components::formation`, shared by the sim and the module's preview:
+  places by arc length in rows behind the line; up to 48 units the exact least-distance assignment
+  (Hungarian), more in fan order with chunked Hungarian, windowed swaps and uncrossing to 1,024.
+  Host tests: the exact assignment against every permutation, no crossings for 120 and 600 units.
+- **Input and the card.** Right click: attack the enemy, guard the own unit, move to the ground
+  (Ctrl: fight); right-drag draws a line. A, F, M, P, G arm a command for the left button; S stop,
+  H hold position, Shift queues, Space puts the order first. `ui/commands.rml` holds the same and
+  the fire states.
+- **Drawing.** The `orders` pass on the display image after the icons: the selected units'
+  queues, every own unit's while Shift is held (thin and faint), the line being drawn with its
+  places, a ring where an order was given. Segments follow the ground in 2, 8 or 32 pieces by
+  length; a frame holds 32,768 items, the preview first. `orders.look` 0–5 are six line looks
+  for an A/B (`orders.demo=1` for captures); the GPU test
+  `the_module_draws_the_line_its_hud_draws` drives a right-drag through the HUD.
+- **What it changed**: the golden bot match is another battle, won by allyteam 1 at tick 34,791
+  (allyteam 0 at 17,712 before) with 972 killed (427), the same at one and four workers; its digest
+  gains a `(hierarchy)` part (16 custom bones, none before). The bots' waves now fight to their
+  point instead of attack-moving. The other pinned digests (`input`, `props`, nav's) are unchanged.
+- **Not measured yet.** Nav's cost for a line's per-unit goals, and the `orders` pass with Shift
+  held at 10,000 a side (a single 20,000-unit capture's frame showed it at 1.5–2.9 ms; one frame, not
+  a measurement).
+
 ## TODO (open, not a priority now)
+
+- **Unit commands** (§ Unit commands):
+  - Measure nav's cost for a line move's per-unit goals at 10,000 a side, and the `orders` pass
+    with Shift held (before the branch merges, in a window the user gives).
+  - Pick the lines' look from the A/B (`orders.look`) and drop the others.
+  - Attack ground (`acquire`, the scripts' aim and `fire` need a point target), wait, speed
+    matching (nav has no per-unit wanted speed), kiting (`Engage::KITE` is held as `HOLD_AT`).
+  - A segment with an end behind the camera loses its pieces there (`orders.vert`).
 
 - **Client startup** (§ Client startup):
   - Of the 2.4 s left, the scene inputs on the GPU take 1.03 s and the client module's wasmtime

@@ -1,228 +1,179 @@
-# Unit commands: design (proposed, 2026-12-23)
+# Unit commands
 
 Skirmish's command system: what a player can order, how an order travels from the client module to
-the sim, what each unit does with it, and how orders are drawn. This is a proposal on branch
-`commands`; nothing here is built yet. The research behind it is in `docs/research/`
-(`commands-recoil-bar-zk.md`, `commands-other-rts.md`, `commands-commercial-rts.md`). Claims there
-marked unverified are not used as precedent here.
+the sim, what each unit does with it, and how orders are drawn. The research behind it is in
+`docs/research/` (`commands-recoil-bar-zk.md`, `commands-other-rts.md`,
+`commands-commercial-rts.md`); claims there marked unverified are not used as precedent here.
 
-## What exists today
+## What it takes from other games
 
-- The sim (`games/skirmish`, `orders`) keeps a 4-entry `Queue` per unit: move, attack-move
-  (`ATTACK`), attack a unit (`ATTACK_UNIT`), stop, and stance (which leaves the queue as it is);
-  `append` 0 replaces, 1 appends. An attack-move looks around the *unit* for the nearest enemy
-  within its `Engage` reach every 8 ticks, chases or holds, and with none left heads on to its point.
-  A move's head pops only on nav's `ARRIVED`/`UNREACHABLE`, so a unit stops at every waypoint.
-- The wire is one 40-byte `UnitCommand` per unit. The engine client builds it itself
-  (`bins/ae-client/src/play.rs`: right click moves, ctrl attack-moves, shift queues; the module
-  names the enemy under the cursor with `Command::Target`) through `ae_bot::unit_command`, so the
-  engine knows Skirmish's layout. `docs/PLAN.md` lists "the module's command intents" as not built.
-- The module (`client/skirmish`) owns the selection and the left button. Right-drag and
-  middle-drag orbit the camera. Nearly every letter is a camera or debug key; only J is free.
-
-## What the games do (the parts this design takes)
-
-- **Fight** (Recoil `ExecuteFight`): an attack-move anchored to its path. The unit keeps the segment
-  it travels; it looks for enemies around the *closest point on that segment*, drops a chase once
-  the target is more than a leash from the line, and goes back to the line before going on. The
-  search and the leash grow with the unit's move state (hold position: only what is in range). A
-  group on a fight is not pulled off its route.
-- **Chained moves** (Recoil `CalculateCancelDistance`): a waypoint with another move behind it is
-  done once the unit is within about 4–6 metres of it (32–45 elmos), so units cut corners instead of
-  stopping. Shift-clicking a queued waypoint again removes it (17 elmos, same kind). Space inserts at
-  the front (Zero-K `cmd_commandinsert`).
-- **Line moves** (Zero-K/BAR `cmd_customformations2`, nav's own `plan_formation`): slots evenly by
-  arc length along the drawn path; units ordered by their projection so paths do not cross; ranks
-  when the line is too short for the group. Optimal assignment for small groups (Zero-K, under ~20
-  units), sorted projection for large ones. A single unit follows the drawn path as waypoints.
-  Queued lines are laid out from each unit's last queued point.
+- **Fight** (Recoil `ExecuteFight`): an attack-move that keeps to its way. The unit engages what it
+  meets, drops a chase that strays too far from the line it travels, and goes back to the line
+  before going on.
+- **Chained moves** (Recoil `CalculateCancelDistance`): a waypoint with another behind it is done
+  within a few metres, so units cut corners instead of stopping. Shift-clicking a queued point again
+  removes it. Space inserts at the front (Zero-K `cmd_commandinsert`).
+- **Line moves** (Zero-K/BAR `cmd_customformations2`): places evenly by arc length along the drawn
+  line, rows behind it when it is too short; the best assignment for small groups, an uncrossed one
+  for large groups. A single unit follows the line as waypoints.
 - **Orders on the wire** (0 A.D. `Commands.js`, Homeworld `CommandNetwork.h`): one order for the
-  selection with its unit ids inline, expanded per unit in the sim; the selection itself stays out
-  of the sim (as here). About 9 bytes a unit instead of 40.
-- **Patrol** (Recoil `ExecutePatrol`, Red Alert's looping nav queue): a fight to the point, after
-  which the point goes to the back of the queue; the first patrol also queues where the unit stood,
-  so it loops.
-- **Guard** (Recoil `ExecuteGuard`, Generals' guard modes): stay near an ally, engage what attacks
-  it, follow it when it moves.
-- **Area attack** (Recoil `SelectAttackNet`, Zero-K): attack the enemies in a circle. Recoil expands
-  it into units × targets commands; here each unit picks the nearest enemy in the circle in turn,
-  which bounds the queue.
-- **Drawing** (Recoil `CommandDrawer`, Zero-K `unit_showallcommands_2`, customformations2's preview,
-  BAR `gui_commands_fx`, Generals' waypoint buffer): queue lines from each selected unit through its
-  waypoints, coloured by kind (move green, fight blue, attack red, patrol cyan); all own units' while
-  Shift is held; the formation being drawn shows its path and a dot per slot; a new order flashes.
-  Lines are drawn over the terrain, not cut by hills.
+  selection with its unit ids, expanded per unit in the sim; the selection stays out of the sim.
+- **Patrol** (Recoil `ExecutePatrol`), **guard** (Recoil `ExecuteGuard`, Red Alert's leash), **area
+  attack** (Recoil `SelectAttackNet`).
+- **Drawing** (Recoil `CommandDrawer`, Zero-K `unit_showallcommands_2`, customformations2's
+  preview): queue lines by kind's colour, all own units' while Shift is held, a dot per place of the
+  line being drawn, a mark where an order was given.
 
-## Commands (the game's)
+## Commands
+
+`ae_skirmish_components::command`:
 
 | Kind | Target | What the unit does |
 |---|---|---|
-| `MOVE` | point | Goes there; enemies on the way are shot at by its weapons as now, never chased. |
-| `FIGHT` | point | Replaces `ATTACK` (attack-move): goes there along the segment from the previous entry's point (or where it stood), engaging as above. |
-| `ATTACK` | unit | Today's `ATTACK_UNIT`: goes after it until it is gone. |
-| `AREA` | circle | Attacks the nearest enemy in the circle, then the next; done when the circle is empty. |
+| `MOVE` | point | Goes there; its weapons fire at what comes in range on the way, nothing is chased. |
+| `FIGHT` | point | Goes there, engaging on its way (below). |
+| `ATTACK` | unit | Goes after it until it is gone. |
+| `AREA` | circle | Attacks the nearest enemy in the circle, then the next; done when none is left. |
 | `PATROL` | point | A fight to the point; then the point goes to the back of the queue. |
-| `GUARD` | ally | Stays within a few metres of it; engages its last attacker (`Attacked`), leashed to it. |
+| `GUARD` | own unit | Stays near it, follows it, attacks what attacked it; done when it is gone. |
 | `STOP` | — | Clears the queue and stops. |
-| `STANCE` | — | Fire state and flags; the queue stays (as now). |
+| `STANCE` | — | Fire state and hold position; the queue stays. |
 
-Not in this branch: attack ground (`target::POINT` exists in `Arms`, but `acquire`, the scripts' aim
-and `fire` need a point target), wait, speed matching (nav has no per-unit wanted speed), kiting
-(`Engage::KITE` is held as `HOLD_AT`), and target priority beyond the nearest it can shoot.
+Options (`options`, bits): `APPEND` (Shift), `FRONT` (Space: insert before the head, which resumes
+after), `TOGGLE` (a Shift-click: remove a queued entry of the same kind within `CANCEL`, 4 m,
+instead of adding), `LINE` (the order's points are a drawn line).
 
-Options (bits): `APPEND` (shift), `FRONT` (space: insert before the head, which resumes after),
-`TOGGLE` (a single shift-click: remove a queued entry of the same kind within `CANCEL` metres instead
-of adding), `LINE` (the order's points are a drawn line, not one point).
+Not built: attack ground (`acquire`, the scripts' aim and `fire` need a point target), wait, speed
+matching (nav has no per-unit wanted speed), kiting (`Engage::KITE` is held as `HOLD_AT`), target
+priority beyond the nearest the unit can shoot.
 
 ## The wire
 
-Three command streams, all with a sender field (the runtime stamps it and drops wrong-sized records):
+Three command streams (`#[component(event, command)]`, each with a `#[field(sender)]`: the runtime
+stamps the sender and drops records of the wrong size):
 
-```rust
-#[component(event, command)]
-pub struct Order {            // one per order
-    pub seq: u32,             // the sender's number for it; its parts carry it
-    pub kind: u32,
-    pub options: u32,         // the bits above; STANCE: fire and flags as today
-    pub units: u32,           // how many units its OrderUnits records name
-    pub points: u32,          // points in its OrderPath records (0: x, y)
-    pub x: f32, pub y: f32,
-    pub radius: f32,          // AREA
-    pub target: Entity,       // ATTACK, GUARD
-    #[field(sender)] pub player: u32,
-    pub reserved: u32,
-}
-#[component(event, command)]
-pub struct OrderUnits { pub seq: u32, #[field(sender)] pub player: u32, pub units: [Entity; 8] }
-#[component(event, command)]
-pub struct OrderPath { pub seq: u32, pub part: u32, pub x: [f32; 8], pub y: [f32; 8],
-                       #[field(sender)] pub player: u32, pub reserved: u32 }
-```
+- `Order` (80 bytes): `kind`, `options`, `x`, `y`, `target`, `radius`, the sender's `seq`, `count`
+  (units), `points` (of a line), the first `ORDER_UNITS` (4) unit ids inline.
+- `OrderUnits` (72 bytes): `seq` and 8 more unit ids.
+- `OrderPath` (80 bytes): `seq`, `part` and 8 of the line's points.
 
-A 10,000-unit order is about 90 KB (today 400 KB); a click on 20 units is 3 records. The bots
-(`ae_bot`) send the same records. Commands of a tick reach the sim in bundle order whatever their
-stream, so (player, seq) pairs the parts.
+A click on up to 4 units is one record; 20 units are 3. The client module sends the parts before the
+order; commands of a tick reach the sim in bundle order, so (sender, `seq`) pairs them. The bots
+(`ae_bot::order`) send the same records.
 
-`issue`, a new row-less game system before `orders`, gathers each order with its parts (an order
-missing parts, with too many points or with units of another allyteam is dropped, unit by unit) and
-expands it into per-unit events `Assigned { entity, kind, options, x, y, radius, target }` in order
-of `seq`: one per unit, or, for a `LINE`:
+`issue` (a row-less system before `orders`) gathers each order with its parts and drops what does
+not add up: a missing part, more than `MAX_POINTS` (64) points, more than `MAX_ORDER_UNITS` units, a
+point off the map; units that are not the sender's, or have no queue, are left out. It emits one
+`UnitOrder` per unit:
 
-- **one unit:** the path as waypoints at least `ROUTE_STEP` apart (decimated to fit the queue);
-- **more:** formation slots (below), each unit its own point.
+- the order as given;
+- a `LINE` for one unit: the line as waypoints at least `ROUTE_STEP` (24 m) apart, at most the queue's
+  length;
+- a `LINE` for more: each unit's place along the line (`formation`), from its position, or with
+  `APPEND` from its last queued point.
 
-`orders` then reads `Assigned` where it reads `UnitCommand` now. `UnitCommand` goes.
+A `GUARD` of a unit that is not the sender's is dropped.
 
-### Formation slots
+### Formation
 
-A shared module (`ae_skirmish_components::formation`, plain Rust over `ae_sdk::math`, so it builds
-in the sim under its float rules and in the client module) computes:
+`ae_skirmish_components::formation` is plain Rust over `ae_sdk::math`: it builds in the sim under its
+float rules and in the client module, which draws the same places as a preview.
 
-1. Spacing: 2.35 × the largest body radius (nav's `plan_formation` rule).
-2. Slots: N evenly by arc length along the path, ends included, when the path is at least
-   (N − 1) × spacing long; otherwise rows of `floor(length / spacing) + 1` slots, further rows
-   `spacing` behind the line, on the side away from where the group stands (the group's centroid).
-3. Assignment from each unit's start: its position, or with `APPEND` its last queued point (the sim
-   has it; the module reads `Queue` from the feed). Up to `OPTIMAL` (16) units: the assignment
-   with the least sum of squared distances, exactly (Hungarian, O(n³)). More: units sorted by
-   projection on the path's chord, slots by row then arc length, paired in order, then any two
-   pairs whose straight paths cross are swapped while one crosses (bounded passes).
+1. Spacing: 2.35 × the group's largest body radius, at least 2 m (nav's formation rule).
+2. Places: evenly by arc length along the line when it is long enough; otherwise rows that fit on
+   the line, the further rows a spacing behind it on the group's side, a short last row spread along
+   the line.
+3. Assignment, by straight-line distance from each unit's start:
+   - up to `OPTIMAL` (48) units: the least total distance, exactly (Hungarian);
+   - more: units in fan order about a focal point behind the line and places in line order, then
+     Hungarian within chunks of `CHUNK` (32), swaps within a window, and, up to `UNCROSS` (1,024)
+     units, any two pairs whose paths cross swapped until none do.
 
-Ties break by entity id, so the result is deterministic. The module runs the same function for the
-preview dots; its placement can differ from the sim's only where the start points it read were a
-tick old.
+The host tests (`client/skirmish/src/formation_tests.rs`) check the exact assignment against every
+permutation for small groups and that no two paths cross for 120 and 600 units on lines, arcs and
+zigzags.
 
-Each unit then moves to its own point, so it gets its own nav group (`Groups::of`). Nav's flow fields
-are cached per sector and keyed by gate seeds, so distinct goals should mostly cost their goal
-sectors; this has not been measured. If it is too costly, a line given without `APPEND` can be sent
-to nav as one `order::FORMATION` group with the path as guide points (nav lays its own slots, its
-cohorts share navigation per curve segment), keeping the computed slots for drawing and for
-re-issuing after a fight.
+Each unit goes to its own point, so each gets its own nav group. Nav caches flow fields by sector,
+so distinct goals should mostly cost their goal sectors; this is not measured yet (see Open).
 
 ## The queue
 
-`Queue` grows from 4 to 32 entries (the user's choice; Red Alert has 10, Warcraft III 35, Recoil
-none). An entry is a kind word (bits 0..8 kind, 8..24 an `AREA`'s radius in metres, 24..32 flags), a
-point and a unit: 20 bytes, 640 for the queue plus the header (now with the head segment's start,
-`from_x`, `from_y`): about 700 bytes a unit against about 120 now. 20,000 units hold 14 MB, and a
-player's 10,000 own units are copied to the render world each streamed tick (7 MB).
+`Queue` (688 bytes, `view = "owner"`) holds `QUEUE` (32) entries: a kind word (bits 0..8 the kind,
+8..24 an `AREA`'s radius in whole metres, `entry`), a point and a unit; then the head's state, the
+enemy being chased, the last nav order, where the head's way starts (`from_x`, `from_y`) and how short
+of its enemy an attacker last arrived.
 
 - **Replace** clears and pushes; **append** pushes (dropped when full); **front** inserts before the
-  head and leaves the head's state so it resumes; **toggle** removes the first entry of the same kind
-  within `CANCEL` (4 m) of the point, or the same target, instead.
-- A `MOVE`, `FIGHT` or `PATROL` head with another of those behind it is done within
-  `max(CUT, 2 × radius)` of its point (`CUT` 6 m); the last one waits for nav's arrival as now.
-- `FIGHT`: each check (every 8 ticks, staggered, as now) looks for the nearest enemy its first slot
-  picks within `Engage::b` of the closest point on the segment `from → point`. Within `Engage::a` of
-  the unit it holds; beyond, it chases while the target is within `FIGHT_LEASH` (a multiple of the
-  reach) of the segment; with hold position it never chases. With no target left it heads back to
-  the segment, to the closest point a step ahead, while it is more than `REJOIN` off it, then on.
-- `PATROL` on arrival pops the entry and pushes it at the back; a patrol given without `APPEND`
-  first pushes the unit's position as a patrol point.
-- `GUARD` holds `target` = the ally: within `GUARD_NEAR` it stands; beyond it moves to it; when the
-  ally's `Attacked.by` is recent and within `Engage::b` of the ally, it attacks that one while it
-  stays within `GUARD_LEASH` of the ally. Done when the ally is gone.
-- `AREA`: the nearest enemy (that its first slot picks) whose point is in the circle becomes the
-  queue's `target` and is attacked as `ATTACK` does; none: popped.
+  head (a full queue drops its last entry); **toggle** removes the first entry of the same kind within
+  `CANCEL` of the point, or with the same unit, instead of adding.
+- A `MOVE`, `FIGHT` or `PATROL` head with another point behind it is done within `CUT` (6 m) of its
+  point, or two of the unit's radii if more; the last waits for nav's arrival.
+- `FIGHT` looks for the nearest enemy around the unit (every 8 ticks, staggered). While heading on
+  its way, the start of the way is where the unit stands, so the line it keeps to follows nav's path
+  round obstacles. Within `Engage::a` it holds and fires; beyond, it chases while the enemy is within
+  `Engage::b + FIGHT_STRAY` (40 m) of the line from that start to the point (with hold position, never).
+  With no enemy left and more than `REJOIN` (24 m) off the line, it goes back to the line,
+  `REJOIN_AHEAD` (16 m) on from its nearest point, then on.
+- `PATROL` on arrival goes to the back of the queue. A patrol given without `APPEND` first queues the
+  unit's last point (or where it stands) as a patrol point, so the unit goes back and forth.
+- `GUARD` stays within `GUARD_NEAR` (16 m, or three of its radii) of its unit and follows it; what hit
+  the unit in the last `GUARD_RECENT` (2 s) and is within the guard's reach plus `FIGHT_STRAY` of it is
+  attacked.
+- `AREA` takes the nearest enemy in the circle that its first weapon can shoot, attacks it as
+  `ATTACK` does, then the next; with none, it is popped.
 
-## The engine side (generic)
+The game's `acquire` and `fire` read the queue through `commands::told`: the head's unit, or the enemy
+an area or a guard took.
 
-- `ae-ui-sdk` (its `VERSION` goes up):
-  - `guest::send(stream, bytes)`: command records for the sim; `stream` a component id. The client
-    queues them with the epoch they were made in and splits them by the component's size; the
-    runtime checks, stamps the sender and drops what does not fit. Orders from before an observer
-    change are dropped as now; the sim refuses units that are not the sender's.
-  - `guest::ground(pixels)`: screen points to the ground point under each (the ray march
-    `ground_at` does now, on the HUD's camera and height function), or none.
-  - No key claims: the engine's own letter keys take Ctrl and its camera keys are the arrows, so
-    a plain letter does nothing in the world, and the module already gets every key event.
-- The client stops building orders: `UiInput::Move`/`Attack`, `Command::Target` and
-  `Hud::target` go; `UiInput::Send { stream, bytes, epoch }` takes their place, into the
-  `TickBundle` and `session.order` as now.
-- Nothing in the engine names a game command.
+## The engine side
+
+Nothing in the engine names a game command.
+
+- `ae-ui-sdk` (`VERSION` 9): `guest::send(stream, bytes)` queues command records for the sim
+  (`stream` a component id) with the epoch they were made in; `guest::ground(pixels)` gives the ground
+  point under each screen point (the client's ray march on the HUD's camera), or none.
+- The client (`bins/ae-client/src/sim.rs`) checks that the stream is a command stream and the records
+  fit it, drops records from before an observer change, and splits them into `TickBundle` commands.
+- Keys: the camera pans with the arrows and the screen's edge (Ctrl+arrows orbit and tilt); the
+  engine's letter keys take Ctrl. Plain letters are the module's.
 
 ## The client module
 
-- **Buttons.** It claims left and right. Left: select (as now), or issue the armed command. Right
-  click: the smart order (an enemy under the cursor: `ATTACK`; an own unit: `GUARD`; the ground:
-  `MOVE`; ctrl: `FIGHT`). Right-drag: draws a line for the armed command or `MOVE`. Middle-drag
-  still orbits the camera. Shift appends (and keeps a command armed), space inserts at the front.
-- **Armed command.** A key or a button of a command card (`ui/commands.rml`, shown while own units
-  are selected: Move, Fight, Attack, Patrol, Guard, Stop, the fire states, hold position) arms a
-  command; the next left click or drag issues it (`ATTACK` dragged: `AREA` with the drag's circle).
-- **Drawing** (`client/skirmish/src/orders.rs`, its own pass over the tonemapped image, like the
-  icons, fainter behind hills): each selected unit's queue (all own units' with Shift held) as a
-  line from the unit through its entries, a marker at each, by kind's colour; a segment shared by
-  many units drawn once; the line being drawn and a dot per slot (the shared formation function); a
-  marker where an order was given, fading in 0.6 s. The feed reads `Queue` for own units.
+`client/skirmish/src/command.rs` (`Intent`), wired by `ui.rs`:
 
-## Slices
-
-1. **The module owns orders, nothing else changes in the sim**: the engine plumbing (send, ground,
-   the right button), the camera on the arrows and the screen's edge, the engine's letters on Ctrl,
-   the module sending today's `UnitCommand`s. The game is untouched, so its digests are too.
-2. **The wire and `issue`**: `Order`/`OrderUnits`/`OrderPath`, `Assigned`, `ae_bot` on the new
-   records, the 16-entry queue, the options. Digests re-pinned once.
-3. **The kinds**: fight on its segment, corner cutting, patrol, guard, area.
-4. **Line moves**: the formation module, `LINE`, its tests.
-5. **Drawing and the command card.**
-6. Docs (`PLAN.md` progress and TODO, `README.md`, `architecture.md`).
-
-Every layout that changes is also read by byte offset or field name in: `ae_bot` (`unit_command`,
-`attack_command`, `stance_command`, `queue_len`, `queue_state`), `bins/ae-client/src/sim.rs`,
-`bins/ae-headless` (client, replay), `crates/ae_services/tests/input.rs` and `skirmish.rs`. The bot
-golden, the snapshot test and the input test's pins change at slice 2.
+- **Buttons.** The module claims left and right; middle-drag orbits the camera. Left selects, or
+  gives the armed command. Right click gives the smart order: an enemy under the pointer `ATTACK`, an
+  own unit `GUARD`, the ground `MOVE` (with Ctrl `FIGHT`). Right-drag draws a line for the armed
+  command or `MOVE`; a drag with `ATTACK` armed draws an `AREA`'s circle. A right click disarms.
+- **Keys** (BAR's): A attack, F fight, M move, P patrol, G guard arm a command; S stops; H toggles
+  hold position. Shift queues (and keeps the command armed); Space held puts the order first.
+- **Command card** (`ui/commands.rml`, bottom middle, while units are selected): the commands, the
+  fire states and hold position. Stance orders keep each unit's other half: units that end up alike
+  share one order. The module keeps the stances it gave (the sim's `Stance` does not reach it).
+- **Drawing** (`orders.rs`, the `orders` pass on the display image after the icons, over
+  everything): each selected unit's queue (every own unit's while Shift is held) from the unit
+  through its points, targets where the feed has them, a marker at each point, an area's circle, a
+  patrol's way back to its first point; a segment shared by many units is drawn once. While a line
+  is being drawn: the line and a dot per place the group will stand in. Where an order was given: a
+  ring that fades in 0.6 s. Colours by kind: move green, fight violet, attack red, patrol blue, guard
+  cyan. The units drawn only for Shift get thin, faint lines. Segments follow the ground in 2, 8 or
+  32 pieces by length. A frame holds 32,768 items: the line being drawn and the marks first, then
+  the selected units' queues, then the rest.
+  - `orders.demo=1` draws every own unit's queue, a third of them (by place) as selected, and a line
+    drawn ahead of those (captures). `orders.look` 0–5 picks the lines' look for an A/B: a solid line
+    in a dark rim, flowing dashes, flowing chevrons, a line faint at the unit and bright at the point,
+    round dots, a core in a glow.
 
 ## Decided (2026-12-23)
 
 - The module takes the right button: right-drag draws a line; middle-drag still orbits.
-- Hotkeys are the BAR letters: A attack, F fight, M move, P patrol, G guard, S stop, H hold position,
-  Space insert at the front. Plain letters are the game's: the camera pans with the arrows and the
-  screen's edge, and the engine's letter keys (tilt, debug toggles) take Ctrl.
+- Hotkeys are the BAR letters; the camera pans with the arrows and the screen's edge; the engine's
+  letter keys take Ctrl.
 - The queue holds 32 entries.
 - Nav's cost for a line move's distinct goals is measured before the branch merges, in a window the
   user gives.
 
 ## Open
 
-- The look of the lines and markers: A/B captures to rate.
+- Nav's cost of a line move's per-unit goals at scale (not measured).
+- The look of the lines and markers (A/B captures).

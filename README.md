@@ -165,8 +165,9 @@ modified one can show its player what they should not see.
 
 `games/skirmish` is the one game, and it is defined by data: units, buildings and weapons are JSON
 files checked against the game's schema. Two teams have bases, factories, weapons, armour and command
-queues (move, attack-move, attack a unit, stop). Host-side bots play either side through the same commands a player
-sends. Allyteam 0 fields four mechs from Quaternius' Animated Mech Pack (CC0); allyteam 1 fields
+queues of 32 orders (move, fight, attack a unit, area attack, patrol, guard, stop, stance; lines drawn
+on the ground for groups; [`docs/COMMANDS.md`](docs/COMMANDS.md)). Host-side bots play either side through the same
+commands a player sends. Allyteam 0 fields four mechs from Quaternius' Animated Mech Pack (CC0); allyteam 1 fields
 four of Quaternius' monsters (CC0), each with the stats of the mech it stands in for. They aim
 their gun arm or head before they fire, shoot while running, and play a death animation. The mechs
 are built at an assembly station and the monsters at an altar (both models CC0, from OpenGameArt).
@@ -264,7 +265,7 @@ enters the sim; orders carry the unit ids. See [Writing a game's UI](#writing-a-
 | `crates/ae_version` | Which build of the engine this is: the version and the source's commit, stamped by its build script; compared by network joins, replays and saves | new |
 | `crates/ae_map` | Map packages (`.aemap`): `map.json` (size, seed, water, terrain-type table, starts) plus `height.png` (16-bit, a pixel per corner) and `types.png`, to and from nav terrain | new |
 | `crates/ae_catalog` | Defs as data: JSON catalogue files resolved against the game's schema to component bytes (`extends`, `abstract`, canonical writer) | new |
-| `games/skirmish` | The M6 workload: two allyteams with factories, weapons, armour and command queues (move, attack-move, attack a unit, stop), units and buildings defined by `content/defs/*.json`; the units are four kinds of scripted mech (Quaternius' CC0 Animated Mech Pack: sizes and movement classes) on allyteam 0 and four monsters with the same stats (Quaternius, CC0) on allyteam 1, that aim their gun arm or head before they fire, play their Shoot clip over their run, and die by their Death clip; a match can start with 10,000 of them a side (the client's default) | new |
+| `games/skirmish` | The M6 workload: two allyteams with factories, weapons, armour and command queues (move, fight, attack, area attack, patrol, guard, stop, drawn lines), units and buildings defined by `content/defs/*.json`; the units are four kinds of scripted mech (Quaternius' CC0 Animated Mech Pack: sizes and movement classes) on allyteam 0 and four monsters with the same stats (Quaternius, CC0) on allyteam 1, that aim their gun arm or head before they fire, play their Shoot clip over their run, and die by their Death clip; a match can start with 10,000 of them a side (the client's default) | new |
 | `crates/ae_bot` | Host-side bots that play an allyteam through tick commands, like a player (`SkirmishBot`; `ae-headless --script bot`, the client's opponent) | new |
 | `games/alloc` | Guest heap allocation probe for `tests/guest_alloc.rs` | new |
 | `bins/ae-headless` | Runs a game module at several worker counts; prints digests, timings, speedups | new |
@@ -452,7 +453,7 @@ cargo test -p ae_render --test golden                                    # the m
 ./target/release/ae-tool render-graph --out mesas.dot                    # the plan as .dot without a GPU (--map DIR: another map package; AE_RENDER_TRACE=1 in the client: with GPU times)
 ./target/release/ae-tool hrir D1_48K_24bit_256tap_FIR_SOFA.sofa 'assets/hrtf/SADIE_II_D1_48k_15+cube.bin'   # the HRIR set (input from SADIE II's Zenodo record; md5s in assets/hrtf/NOTICE)
 ./target/release/ae-tool model wreck robot_shred_to_pieces --deform 30 --shred 60 --preview wreck.ppm games/skirmish/content/models/stan.aemodel stan_wreck.aemodel   # a model's wreck: deform 30% of its surface, break off 60% of the rest (`model wreck list`: the workflows; docs/wrecks.md)
-cargo run --release -p ae-client                                         # Skirmish on the mesas (games/skirmish/maps/mesas), 10,000 foxes a side (WASD, wheel, right-drag)
+cargo run --release -p ae-client                                         # Skirmish on the mesas (games/skirmish/maps/mesas), 10,000 foxes a side (arrows, wheel, middle-drag)
 cargo run --release -p ae-client -- --package path/to/map                # Skirmish on another map package (a directory or an .aemap)
 ./target/release/ae-tool map-export coast 768 target/coast                # one of the sim tests' generated maps as a package (land, water or coast; they name no tileset: plain colours)
 cargo run --release -p ae-client -- --capture mesas.ppm                  # 300 sim ticks, then an offscreen frame + GPU ms per pass
@@ -497,7 +498,7 @@ cargo run -p ae-tool -- sounds                                           # each 
 cargo run --release -p ae_audio --example mix_cost   # the mixer's cost by voice count, with no device (a benchmark: an idle machine)
 cargo run --release -p ae-client -- --volume 0.5 --volume-ui 0.3         # master and bus volumes, 0 to 1 (also --volume-world, --volume-music)
 cargo run --release -p ae-client -- --working-space bt2020               # light the scene in BT.2020 (SDR maps it back to BT.709; --display-gamut bt709|p3|bt2020 for HDR output)
-cargo run --release -p ae-client -- --hdr auto                           # HDR10 when the surface offers it, else scRGB, else SDR (U toggles HDR/SDR)
+cargo run --release -p ae-client -- --hdr auto                           # HDR10 when the surface offers it, else scRGB, else SDR (Ctrl+U toggles HDR/SDR)
 cargo run --release -p ae-client -- --hdr hdr10 --paper-white 203 --peak 361   # force HDR10 with explicit levels (signal nits; KWin shows 203 at its 248)
 cargo run --release -p ae-client -- --render-scale 0.67 --sharpen 0.5   # render at 2/3 size per axis, NIS upscale, then CAS sharpening 0.5 (above 1, up to 2: supersample)
 cargo run --release -p ae-client -- --sharpen 0.4                         # native resolution, CAS sharpening
@@ -560,9 +561,13 @@ panel; **Show intelligence** shows it again. `I` does the same as the button. Th
 belongs to the module: a click selects the own unit whose volume (a box around its model, tilted
 with it) the click's ray meets first, else the nearest within 24 px; a drag selects own units
 whose volume's centre is in the box it draws, and Shift adds to the selection; the panel counts the selected units. The right button
-still orders the selection to the ground point, or at the enemy under the cursor (Ctrl
-attack-moves, Shift queues), and the right or
-middle drag still turns the camera. Launch with `--observer 1` to see the other team's view.
+is the module's too: a click orders the selection onto the enemy under the cursor, to guard the own
+unit there, or to the ground point (Ctrl: a fight), and a drag draws a line the selection stands
+along. A, F, M, P and G arm attack, fight, move, patrol and guard for the left button (a drag with
+attack armed takes the enemies in its circle), S stops, H holds position; Shift queues, Space puts
+the order first. The command card at the bottom does the same and sets the fire state. The
+selection's queues are drawn over the scene (every own unit's while Shift is held), with the places
+a drawn line will give and a ring where an order was given. The middle drag turns the camera. Launch with `--observer 1` to see the other team's view.
 
 Skirmish's documents are [`games/skirmish/content/ui/`](games/skirmish/content/ui/) and its UI
 half is [`client/skirmish/src/ui.rs`](client/skirmish/src/ui.rs). The client builds the module
@@ -617,23 +622,26 @@ recorded in [Text rendering comparison](docs/text-rendering-comparison.txt).
 
 ## Client controls
 
-WASD / arrows pan, the wheel zooms (the distance glides to each notch's, closing by a factor e every
-0.1 s, and notches add up; at the closest distance, looking down, further notches in lower a raised
-orbit point to the ground), right- or middle-drag orbits and tilts, Q/E orbit, R/F tilt, Page
-Up/Page Down raise and lower the orbit point (Home returns it to the ground), shift moves faster;
+The arrows and the screen's edge (the pointer within 3 px of it) pan, the wheel zooms (the distance
+glides to each notch's, closing by a factor e every 0.1 s, and notches add up; at the closest
+distance, looking down, further notches in lower a raised orbit point to the ground), middle-drag
+orbits and tilts, Ctrl+Left/Right orbit, Ctrl+Up/Down tilt, Page Up/Page Down raise and lower the
+orbit point (Home returns it to the ground), shift moves faster;
 the camera stays 4 m over the ground and rises for a hill before a zoom reaches it, tilting by at
 most 20 degrees per doubling of the distance, and before a held pan or orbit does; the orbit point
 glides to the height of the ground it pans over in about 0.8 s;
-`+`/`-` sim speed, Pause pauses the sim and the animation clocks, `[`/`]` terrain detail, T
-wireframe, L colour by LOD depth, G fog, C freeze the LOD, P print the camera (as `--camera`, at the
-distance the zoom glides to), V v-sync, N render module flag 0, M tileset, B blend weights, O water,
-H shadows, K the fog of war's look (today's, A, B, C, D, the default; `--set fog.look=b`),
-Z bloom, X explosion under the mouse, **U HDR/SDR**, **F8 GPU profiling**, Esc quits (or,
-while a UI text field has focus, leaves it).
+`+`/`-` sim speed, Pause pauses the sim and the animation clocks, `[`/`]` terrain detail. The
+engine's letter keys take Ctrl (plain letters are the game's orders): Ctrl+T wireframe, Ctrl+L
+colour by LOD depth, Ctrl+G fog, Ctrl+C freeze the LOD, Ctrl+P print the camera (as `--camera`, at
+the distance the zoom glides to), Ctrl+V v-sync, Ctrl+N render module flag 0, Ctrl+M tileset,
+Ctrl+B blend weights, Ctrl+O water, Ctrl+H shadows, Ctrl+Z bloom, Ctrl+X explosion under the mouse,
+**Ctrl+U HDR/SDR**; K the fog of war's look (the module's: today's, A, B, C, D, the default;
+`--set fog.look=b`), **F8 GPU profiling**, Esc quits (or, while a UI text field has focus, leaves
+it).
 
 F8 (or `--gpu-profile` at start; off by default, and off costs nothing: no query pools, no
 queries) times every pass and every draw and dispatch, each with a pipeline-statistics query. The
-title shows the GPU total and the three costliest passes. P prints the camera line and then the
+title shows the GPU total and the three costliest passes. Ctrl+P prints the camera line and then the
 last 2 s of frames (at most 240; it starts over at a rebake and at each F8) as a table: each pass
 (`pass/<name>`, as the bench names it), costliest first, with its median and max GPU time, its
 share of the total and its counters (input-assembly vertices and primitives, vertex, clipped,

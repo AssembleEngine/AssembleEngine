@@ -891,8 +891,9 @@ are one now.
   without the tint). The bits are made once per view tick and selection change and kept for the last
   two ticks: the sim publishes the view before the stream, so a frame can read a view a tick
   ahead of its stream; a frame whose stream is a tick ahead of the view draws no selection. The sim thread
-  keeps no selection: a right-click order carries the ids and their observer epoch
-  (`UiInput::Move`), and the sim moves only the observer's own units among them.
+  keeps no selection: the module's orders carry the ids (`guest::send`, `docs/COMMANDS.md`), the
+  client queues them with their observer epoch (`UiInput::Send`), and the sim orders only the
+  sender's own units among them.
 - **Observer changes** are an event (`Event::Observer { ally }`, UI ABI 5), not a module restart,
   which would wipe the scene's state. A rebuilt module is a new instance: its UI starts again from
   its declaration. A load whose UI declaration RmlUi refuses runs its scene with the UI stopped.

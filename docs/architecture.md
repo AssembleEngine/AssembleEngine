@@ -159,20 +159,23 @@ A real schedule, from `games/skirmish`:
 
 ```
 schedule!(host(map_starts), host(map_props), start, place_props, produce, host(catalog_spawn), host(ground),
-          host(nav_obstacles), host(nav), crush, host(ground_units), host(ground_fixed), host(cover), host(spatial), settle, scan,
-          incoming, sort_seen, guide, host(shots), mount, engage, orders, face, acquire, scripts,
-          animate, bones, impacts, fire, beam_aims, beams, shoot_down, on_hit, on_hit_props, craters,
-          blasts, census, judge, expire, fit_volumes, host(sensors), view_rows, view_props, view_wrecks, view_bones, view_shots, view_beams,
-          view_fx, view_fx_lasting, view_singles)
+          host(nav_obstacles), host(nav), crush, trodden, crushed_wrecks, host(ground_units), host(ground_fixed),
+          host(cover), host(spatial), settle, settle_wrecks, scan, incoming, sort_seen, guide, host(shots), mount,
+          engage, issue, orders, face, acquire, scripts, buildings, burning_props, thin_wrecks, wreck_scripts,
+          held, animate, bones, impacts, fire, beam_aims, beams, shoot_down, on_hit, on_hit_props, on_hit_wrecks,
+          craters, blasts, census, judge, expire, fit_volumes, host(sensors), view_rows, view_props, view_wrecks,
+          view_bones, view_shots, view_beams, view_fx, view_fx_lasting, view_singles)
 ```
 
-`ae-headless` prints the 20 layers it packs into:
+`ae-headless` prints the 26 layers it packs into:
 
 ```
-map_starts map_props bones expire | start place_props | produce | catalog_spawn
-  | ground nav_obstacles mount census | nav engage | crush ground_units cover | ground_fixed | spatial scan | incoming face | sort_seen | guide orders
-  | shots acquire judge | scripts impacts | animate | fire fit_volumes | beam_aims | beams
-  | shoot_down on_hit craters | on_hit_props blasts | sensors
+map_starts map_props ground bones expire | start place_props | produce | catalog_spawn
+  | nav_obstacles mount census | nav engage | crush trodden crushed_wrecks ground_units cover issue
+  | ground_fixed | spatial settle_wrecks scan | settle incoming face | sort_seen | guide orders
+  | shots acquire judge | scripts impacts | buildings | burning_props | thin_wrecks | wreck_scripts
+  | held animate | fire fit_volumes | beam_aims | beams | shoot_down on_hit craters
+  | on_hit_props blasts | on_hit_wrecks | sensors
 ```
 
 `start` reads the `MapStart` events `map_starts` emits, so it waits a layer; `bones` (it reads only `BoneAnim`, and despawns the released
@@ -191,7 +194,7 @@ units (an `after` edge; it reads the positions nav writes), and `ground_fixed` t
 `Ground` (it stands each unit on it), so it follows both. `host(spatial)` reads `Ground`,
 `Orientation` and `Volume` (each row's solid for the `spatial:rays` query), so it follows
 `ground_fixed` and comes before `face` and `fit_volumes`, which write the other two; it also runs
-after `host(ground)` by an `after` edge declared only where the module schedules `ground`. `orders` and `acquire` read what `scan`
+after `host(ground)` by an `after` edge declared only where the module schedules `ground`. `issue` (it reads the order streams and the rows' `Team`, `Position`, `Body` and `Queue`, and emits a `UnitOrder` per unit) lands as soon as nav has moved the units; `orders`, which reads those, follows it. `orders` and `acquire` read what `scan`
 and `sort_seen` make (`acquire` also asks `spatial:rays`, for a slot that gave up on a target or one that shoots at shots), and `acquire` writes `Weapons` and `Callins` as `face` does, so it comes
 after `face`. `fit_volumes` (each unfitted `Volume` fitted to its model) reads `Layers`, which
 `animate` writes, so it lands beside `fire`. `animate` folds the
@@ -769,11 +772,15 @@ Three rules keep this from tangling:
 **A move order, input to pixels**
 
 ```
- input / bot / net  ─▸ TickBundle{tick, [UnitCommand bytes]}
+ client module (HUD half)  ─▸ guest::send: Order, OrderUnits, OrderPath records
+   (or a bot, or the net)      (docs/COMMANDS.md); the client checks each stream
+                               and record size, then TickBundle{tick, [commands]}
    ae_sim::runtime::tick_with   validate against the schema → event stream
-                                with who sent it (`#[field(sender)]`): the game's
-                                system refuses what that player may not order
-   game system `orders`         takes UnitCommand, emits MoveOrder (guest, WASM)
+                                with who sent it (`#[field(sender)]`)
+   game system `issue`          pairs an order with its parts, keeps the sender's
+                                own units, lays a drawn line's places out, emits a
+                                UnitOrder per unit (guest, WASM)
+   game system `orders`         into each unit's Queue; its head into a MoveOrder
    layer merge                  key {system, range, seq}
    host(nav)                    ae_nav::NavService consumes MoveOrder as a group command
                                 cohorts → stage → flow field → steer → ORCA → physics
