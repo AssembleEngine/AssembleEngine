@@ -300,6 +300,10 @@ enters the sim; orders carry the unit ids. See [Writing a game's UI](#writing-a-
   recorded with (2026.4 here); another supported glslc builds, but its binary hashes are compared
   advisorily unless `AE_STRICT_SPIRV=1`. `ae-client` builds the skirmish game on first
   use, like `ae-headless` (the wasm target above); `--units 0` runs it without the sim.
+  It prints each startup phase as a `[startup]` line on stderr. It keeps its Vulkan pipelines in
+  `~/.cache/assemble-engine/pipelines/` (`$XDG_CACHE_HOME` if set; at most 64 MB, the least
+  recently used files go first): the first start compiles them (about 10 s for Skirmish on an
+  RTX 3060 Ti), later ones read them. Deleting the directory is always safe.
 - Optional: `wasmtime` CLI to run the nav golden test as WASM; the Tracy profiler GUI for `--features tracy`.
 
 ## Formatting, lints and the commit hook

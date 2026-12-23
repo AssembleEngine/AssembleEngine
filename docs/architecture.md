@@ -96,6 +96,16 @@ own, and the render threads and nav's jobs share the rest, if the pool leaves th
 with fewer left nothing is placed. `AE_PLACE` (`class`, `cores`, `off`) overrides this. Two
 processes get the same cores, so sims run side by side need `AE_PLACE=off`.
 
+**Startup.** The client's main thread builds the client module and the sim guest (each a
+`cargo build`, a no-op when nothing changed) before it starts the sim thread. The sim thread
+builds its world, then waits until the render thread has presented its first frame, so the battle
+does not run ahead unseen; a rematch does not wait. Every phase prints a `[startup]` line on
+stderr with its end and its length (`ae_render::startup`; not with `--capture`). Most of a cold
+start is the first frame's pipelines; the device makes each pipeline through a cache file of its
+own in `~/.cache/assemble-engine/pipelines/` (`GpuDevice::with_pipeline_cache`), and the files
+used least recently go past 64 MB (`evict_pipeline_files`, after the first frame). Tests use no
+files.
+
 Nothing in the render path can stall a tick: the renderer reads the last published capture and
 interpolates unit positions and rotations between the two ticks. Position uses linear
 interpolation. Whole-unit rotation and bone rotations between tick poses use shortest-arc

@@ -16316,7 +16316,39 @@ Offscreen captures ran to tick 232 with two frames per tick.
   The packet pass took 2.016 then 1.924 ms. The rocky lake and converging
   beam capture comparisons were byte-identical.
 
+## Client startup (2026-12-23)
+
+`ae-client --units 120 --observer all --camera 5158,4040,60,0.5,0.6 --msaa 1 --hdr off`, release,
+RTX 3060 Ti (driver 620.85.02), idle machine, one start per row.
+
+- Order (`f5591581`, `4466f2ea`): the main thread builds the client module and the sim guest
+  before the sim thread starts; the sim thread builds its world and then waits for the first
+  presented frame. Before, the sim ticked through the renderer's whole startup (tick 281 when a
+  10 s run ended) and the client module's `cargo build` ran after it had begun.
+- Phase lines (`422c97c9`, `ae_render::startup`): one `[startup]` line per phase on stderr, the
+  first frame split into declare (with its pipelines' count and time), bake, prepare, execute
+  and present. With warm cargo builds, everything before the render thread takes about 0.65 s,
+  the scene inputs on the GPU 1.03 s, the client module's wasmtime compile 0.30 s and the sim
+  world 0.45 s (beside them).
+- The first frame's declare took 10.26 s on two starts in a row, 9.9 s of it creating 125
+  pipelines: NVIDIA's own shader cache (`~/.cache/nvidia/GLCache`, 1.1 GB) missed on both.
+  Moved to an empty directory (`__GL_SHADER_DISK_CACHE_PATH`), it missed once (first frame at
+  15.06 s) and hit on the next start (2.47 s).
+- Pipeline cache on disk (`e8106f14`, then per pipeline in `d902538c`): with one 8.1 MB cache
+  file, the first frame came at 2.39 and 2.43 s (pipelines 0.19 s) against 12.29–12.42 s
+  without; with NVIDIA's cache off as well, 2.25 s. Per pipeline: 112 files, 8.1 MB in all; a
+  warm start rewrites none and created the 125 pipelines in 0.21 s (first frame 2.54 s, one
+  start, not compared against the single file). A run touches the files it uses; after the
+  first frame the oldest go until the total is 64 MB or under (checked with 70 MB of old files
+  added: 14 went, the 112 in use stayed).
+
 ## TODO (open, not a priority now)
+
+- **Client startup** (§ Client startup):
+  - Of the 2.4 s left, the scene inputs on the GPU take 1.03 s and the client module's wasmtime
+    compile 0.30 s; wasmtime's compile cache is not used.
+  - The per-pipeline files against the single file: not measured side by side.
+  - The `[startup]` lines print on every windowed start; there is no switch to silence them.
 
 - **Zoomed-out icons** (§ M7 progress, Zoomed-out unit icons):
   - The roles are a table in the client by look; they belong in the content's definitions.
