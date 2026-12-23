@@ -1,0 +1,147 @@
+#version 460
+// The checkerboard's rebuild (`terrain.rate`, visibility.rs): the terrain
+// pixels the classify pass dropped (visibility_classify.comp's checker),
+// rebuilt from their four shaded neighbours after the terrain's shading.
+// An invocation a quad, a workgroup 8x8 quads; a flagged quad's odd pixels
+// (1, 0) and (0, 1) were not shaded, and their neighbours are all even
+// pixels, which were. Each axis's pair is weighted by how little it differs
+// (as particles_packets.comp's rebuild): an edge along an axis keeps its
+// sharpness. A neighbour counts if its quad is flagged (single-surface
+// terrain throughout), else if it is terrain within 3% of the pixel's depth.
+// Re-shade: a pixel whose contrast passes CONTRAST is not rebuilt but
+// appended to the queue, which the terrain shades after this pass
+// (terrain.frag's SHADE_QUEUE); one atomic a subgroup. The contrast is
+// relative, the largest |a - b| / max(a, b) of a channel, over the two
+// pairs and the two axes' estimates.
+// The queue: dispatch arguments (x, 1, 1), the count, then pixel list
+// entries (x | y << 16; MSAA: x | y << 14, sample 0).
+// Push: words.x the scene, words.y the glow (storage images), words.z the
+// flags, words.w the queue; words2.xy the size, words2.z the visibility
+// (storage image, sample 0), words2.w the depth (sampled).
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#include "bindless.glsl"
+#include "visibility.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+// The pixel list's entry layout, and the re-shade threshold (0: never).
+layout(constant_id = 0) const bool MSAA_ENTRIES = false;
+layout(constant_id = 1) const float CONTRAST = 0.4;
+
+layout(rgba16f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform image2D ae_FillScene[];
+layout(r11f_g11f_b10f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform image2D ae_FillGlow[];
+layout(rg32ui, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform readonly uimage2D ae_FillVisibility[];
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer FillFlags { uint flags[]; } ae_FillFlags[];
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer FillQueue { uint queue[]; } ae_FillQueue[];
+#define sceneImage ae_FillScene[ae.words.x]
+#define glowImage ae_FillGlow[ae.words.y]
+#define flags ae_FillFlags[ae.words.z].flags
+#define reshadeQueue ae_FillQueue[ae.words.w].queue
+#define visibilityImage ae_FillVisibility[ae.words2.z]
+#define depthTex ae_images[ae.words2.w]
+
+const float DEPTH_STEP = 0.03;
+
+ivec2 size;
+float centreDepth;
+bool centreRead;
+
+float difference(vec3 a, vec3 b) {
+    vec3 d = abs(a - b) / max(max(a, b), vec3(1e-4));
+    return max(max(d.r, d.g), d.b);
+}
+
+bool usable(ivec2 q, ivec2 centre) {
+    if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) {
+        return false;
+    }
+    if (flags[(q.y / 2) * ((size.x + 1) / 2) + q.x / 2] != 0u) {
+        return true;
+    }
+    if (visKind(imageLoad(visibilityImage, q).xy) != VIS_KIND_TERRAIN) {
+        return false;
+    }
+    if (!centreRead) {
+        centreDepth = texelFetch(depthTex, centre, 0).r;
+        centreRead = true;
+    }
+    float d = texelFetch(depthTex, q, 0).r;
+    return abs(d - centreDepth) <= DEPTH_STEP * max(d, centreDepth);
+}
+
+// One axis's estimate and weight; `contrast` grows by its pair's difference.
+void axisOf(ivec2 p, ivec2 axis, inout float contrast, out vec3 color, out vec3 glow, out float weight) {
+    ivec2 lo = p - axis, hi = p + axis;
+    bool hasLo = usable(lo, p), hasHi = usable(hi, p);
+    color = vec3(0.0);
+    glow = vec3(0.0);
+    weight = 0.0;
+    if (!hasLo && !hasHi) {
+        return;
+    }
+    ivec2 ia = hasLo ? lo : hi;
+    vec3 a = imageLoad(sceneImage, ia).rgb;
+    vec3 ga = imageLoad(glowImage, ia).rgb;
+    if (!(hasLo && hasHi)) {
+        color = a * 0.25;
+        glow = ga * 0.25;
+        weight = 0.25;
+        return;
+    }
+    vec3 b = imageLoad(sceneImage, hi).rgb;
+    vec3 gb = imageLoad(glowImage, hi).rgb;
+    float d = difference(a, b);
+    contrast = max(contrast, d);
+    // The flatter pair leads.
+    weight = 1.0 / (0.01 + d);
+    color = (a + b) * 0.5 * weight;
+    glow = (ga + gb) * 0.5 * weight;
+}
+
+void main() {
+    size = ivec2(ae.words2.xy);
+    ivec2 quad = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 origin = quad * 2;
+    uint entries[2];
+    uint count = 0u;
+    if (all(lessThan(origin, size)) && flags[quad.y * ((size.x + 1) / 2) + quad.x] != 0u) {
+        for (int j = 1; j <= 2; j++) {
+            ivec2 p = origin + ivec2(j & 1, j >> 1);
+            centreRead = false;
+            float contrast = 0.0;
+            vec3 cx, cy, gx, gy;
+            float wx, wy;
+            axisOf(p, ivec2(1, 0), contrast, cx, gx, wx);
+            axisOf(p, ivec2(0, 1), contrast, cy, gy, wy);
+            if (wx > 0.0 && wy > 0.0) {
+                contrast = max(contrast, difference(cx / wx, cy / wy));
+            }
+            if (CONTRAST > 0.0 && contrast > CONTRAST) {
+                // The re-shade writes both outputs.
+                entries[count++] = MSAA_ENTRIES ? uint(p.x) | (uint(p.y) << 14u) : uint(p.x) | (uint(p.y) << 16u);
+                continue;
+            }
+            float w = wx + wy;
+            imageStore(sceneImage, p, vec4((cx + cy) / w, 1.0));
+            imageStore(glowImage, p, vec4((gx + gy) / w, 0.0));
+        }
+    }
+    // The appends, one atomic a subgroup; the dispatch's groups of 64
+    // (visibility_shade.glsl's) follow the count.
+    uint total = subgroupAdd(count);
+    if (total != 0u) {
+        uint before = subgroupExclusiveAdd(count);
+        uint base = 0u;
+        if (subgroupElect()) {
+            base = atomicAdd(reshadeQueue[3], total);
+            atomicMax(reshadeQueue[0], (base + total + 63u) / 64u);
+        }
+        base = subgroupBroadcastFirst(base);
+        for (uint k = 0u; k < count; k++) {
+            reshadeQueue[4u + base + before + k] = entries[k];
+        }
+    }
+}

@@ -13,7 +13,8 @@
 // (visibility_msaa_resolve.comp; counted at spans[0], the sky's place).
 // Push: words.x the visibility buffer (storage image; MSAA: sampled),
 // words.y the pixels, words.z the spans, words.w the edges (MSAA);
-// words2.xy the target's size, words2.z how many entries the list has.
+// words2.xy the target's size, words2.z how many entries the list has,
+// words2.w the checkerboard's quad flags (with `checker`).
 #ifdef MSAA
 #extension GL_EXT_samplerless_texture_functions : require
 #endif
@@ -37,6 +38,14 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer ClassifyPixel
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer ClassifySpans { uint spans[]; } ae_ClassifySpans[];
 #define pixels ae_ClassifyPixels[ae.words.y].pixels
 #define spans ae_ClassifySpans[ae.words.z].spans
+
+// The checkerboard (`terrain.rate`, visibility.rs): a 2x2 quad whose four
+// pixels are terrain with one surface each (no MSAA edge) drops its two odd
+// pixels ((x + y) odd) from the list and sets its word in the flags (1, else
+// 0); visibility_terrain_fill.comp rebuilds them from their shaded
+// neighbours after the terrain's shading.
+layout(constant_id = 1) const uint checker = 0u;
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) writeonly buffer ClassifyFlags { uint flags[]; } ae_ClassifyFlags[];
 
 #ifdef MSAA
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) writeonly buffer ClassifyEdges { uint edges[]; } ae_ClassifyEdges[];
@@ -72,6 +81,7 @@ void main() {
     uint entries[4];
     uvec2 at[4];
     uvec3 mine = uvec3(0u);
+    bool interior = true;
     for (uint j = 0u; j < 4u; j++) {
         uint m = 4u * lane + j;
         at[j] = block + uvec2(compact(m), compact(m >> 1u));
@@ -83,6 +93,7 @@ void main() {
         uvec2 seen[samples];
         seen[0] = texelFetch(visibilityImage, ivec2(at[j]), 0).xy;
         uint e = entryBit(seen[0], 0u);
+        bool ground = visKind(seen[0]) == VIS_KIND_TERRAIN;
         for (uint s = 1u; s < samples; s++) {
             uvec2 v = texelFetch(visibilityImage, ivec2(at[j]), int(s)).xy;
             seen[s] = v;
@@ -96,9 +107,27 @@ void main() {
             e |= EDGE | (first ? entryBit(v, s) : 0u);
         }
 #else
-        uint e = entryBit(imageLoad(visibilityImage, ivec2(at[j])).xy, 0u);
+        uvec2 v0 = imageLoad(visibilityImage, ivec2(at[j])).xy;
+        uint e = entryBit(v0, 0u);
+        bool ground = visKind(v0) == VIS_KIND_TERRAIN;
 #endif
         entries[j] = e;
+        interior = interior && ground && e == 1u;
+    }
+    // A quad partly off the target has an entry 0 there: not interior.
+    for (uint j = 0u; j < 4u; j++) {
+        interior = interior && all(lessThan(at[j], size));
+    }
+    if (checker != 0u && all(lessThan(at[0], size))) {
+        if (interior) {
+            entries[1] = 0u;
+            entries[2] = 0u;
+        }
+        uint quadsX = (size.x + 1u) / 2u;
+        ae_ClassifyFlags[ae.words2.w].flags[(at[0].y / 2u) * quadsX + at[0].x / 2u] = interior ? 1u : 0u;
+    }
+    for (uint j = 0u; j < 4u; j++) {
+        uint e = entries[j];
         mine += uvec3(bitCount(e & 0xffu), bitCount(e & 0xff00u), e >> 16u);
     }
     uvec3 rank = subgroupExclusiveAdd(mine);

@@ -1376,6 +1376,102 @@ fn terrain_culls_its_hidden_side() {
     assert_clean(&gpu);
 }
 
+/// The terrain's checkerboard (`terrain.rate`, the module's
+/// `visibility.rs`): the shading runs on about half the terrain pixels, the
+/// fill rebuilds the rest close to full rate, and with a threshold near 0
+/// the re-shade shades nearly every rebuilt pixel as full rate does.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn terrain_checkerboard_shades_half_and_rebuilds_the_rest() {
+    use ae_render::terrain::heightmap::generate;
+    use ae_render::thread::Headless;
+    let gpu = gpu();
+    let source = source(generate(513, 513, 7), 8.0, 400.0, None);
+    // An odd size: the last column's and row's quads are partly off it.
+    let (w, h) = (321, 201);
+    let render = |settings: &str| -> (Vec<u8>, u64, bool) {
+        let mut app = App::new(source.clone());
+        app.settings = format!("tone.grade=0\n{settings}");
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera.target = glam::Vec2::new(600.0, 2052.0);
+            view.camera.yaw = 1.57;
+            view.camera.pitch = 0.5;
+            // Close: at this size farther away the leaves get so small
+            // that with MSAA most pixels hold more than one (an edge,
+            // never dropped).
+            view.camera.distance = 80.0;
+        }
+        let config = ExecutorConfig {
+            profile: true,
+            ..config()
+        };
+        let mut run = Headless::new(&gpu, &mut app, target(w, h), config).unwrap();
+        run.frames(&mut app, 24).unwrap();
+        run.wait().unwrap();
+        let names = run.stats().pass_names;
+        let statistics = run.pass_statistics();
+        assert!(!statistics.is_empty(), "the device has pipelineStatisticsQuery");
+        let terrain = names
+            .iter()
+            .position(|n| n == "terrain")
+            .expect("the terrain's shading");
+        let fill = names.iter().any(|n| n == "terrain rate fill");
+        let pixels = app.readback().unwrap();
+        RenderApp::destroy(&mut app, &gpu);
+        (pixels, statistics[terrain].compute_invocations, fill)
+    };
+    let compare = |a: &[u8], b: &[u8]| {
+        let d: Vec<u8> = a
+            .chunks(4)
+            .zip(b.chunks(4))
+            .map(|(p, q)| (0..3).map(|c| p[c].abs_diff(q[c])).max().unwrap())
+            .collect();
+        let over = |t: u8| d.iter().filter(|&&x| x > t).count();
+        (
+            over(1),
+            over(8),
+            d.iter().map(|&x| u64::from(x)).sum::<u64>() as f64 / d.len() as f64,
+        )
+    };
+    let total = (w * h) as usize;
+    for msaa in [1, 4] {
+        let (full, full_shaded, full_fill) = render(&format!("msaa={msaa}\nterrain.rate=0\n"));
+        let (half, half_shaded, half_fill) = render(&format!("msaa={msaa}\n"));
+        let (exact, _, _) = render(&format!("msaa={msaa}\nterrain.rate.contrast=0.000001\n"));
+        capture(&format!("terrain_checkerboard_{msaa}_full"), &full, w, h);
+        capture(&format!("terrain_checkerboard_{msaa}_half"), &half, w, h);
+        capture(&format!("terrain_checkerboard_{msaa}_exact"), &exact, w, h);
+        let (h1, h8, mean) = compare(&full, &half);
+        let (e1, e8, _) = compare(&full, &exact);
+        eprintln!(
+            "msaa {msaa}: shaded {half_shaded} of {full_shaded}; rebuilt: {h1} pixels off by more than 1, \
+             {h8} by more than 8, mean {mean:.3}; re-shaded: {e1} by more than 1, {e8} by more than 8 of {total}"
+        );
+        assert!(
+            !full_fill && half_fill,
+            "msaa {msaa}: the fill runs with the checkerboard only"
+        );
+        // Half of the single-surface quads' pixels; MSAA's edges (pixels
+        // with more than one leaf) are all shaded, many at this size.
+        assert!(
+            (half_shaded as f64) < 0.7 * full_shaded as f64,
+            "msaa {msaa}: the checkerboard skips a good part ({half_shaded} of {full_shaded} shaded)"
+        );
+        assert!(h1 > 0, "msaa {msaa}: the rebuilt pixels are estimates");
+        assert!(
+            h8 < total / 50 && mean < 1.0,
+            "msaa {msaa}: the rebuild stays close to full rate ({h8} pixels off by more than 8, mean {mean})"
+        );
+        assert!(
+            e8 < total / 1000,
+            "msaa {msaa}: re-shaded pixels are full rate's ({e8} off by more than 8)"
+        );
+    }
+    assert_clean(&gpu);
+}
+
 /// The render world's components the module reads, as Skirmish's sim
 /// declares them (`Position`, `Orientation` and their previous ticks'.
 /// `Body`, `Team`, `Look`, `Ghost`, `Dive`).
@@ -3295,6 +3391,9 @@ fn photometric_sun_exposure_and_inverse_square() {
             bloom: 0.0,
             auto: false,
         });
+        // Every pixel shaded: the checks read single pixels' light, which
+        // the terrain's checkerboard would estimate from their neighbours.
+        app.settings += "terrain.rate=0\n";
         // Master compared the clusters with an unculled reference here
         // (`unculled` is false throughout): the module has none.
         let _ = unculled;

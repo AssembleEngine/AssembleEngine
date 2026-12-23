@@ -901,8 +901,20 @@ void main() {
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer ScarQueue { uint scarQueue[]; } ae_ScarQueue[];
 #define scarQueue ae_ScarQueue[AE_BUF(16)].scarQueue
 const uint SCAR_QUEUE_CAPACITY = 262144u;
+// The checkerboard's re-shade queue (visibility_terrain_fill.comp), laid
+// out as the scar queue without a cap: words.w its index, 0 to shade the
+// pixel list. With decals the queue runs on the scars' stage-2 pipeline.
+#define SHADE_QUEUE ae.words.w
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer ShadeQueue { uint queued[]; } ae_ShadeQueue[];
+#define shadeQueue ae_ShadeQueue[SHADE_QUEUE].queued
 void main() {
-    if (SCAR_STAGE == 2u) {
+    if (SHADE_QUEUE != 0u) {
+        uint i = gl_GlobalInvocationID.x;
+        if (i >= shadeQueue[3]) {
+            return;
+        }
+        shadeAt(shadeQueue[4u + i]);
+    } else if (SCAR_STAGE == 2u) {
         uint i = gl_GlobalInvocationID.x;
         if (i >= min(scarQueue[3], SCAR_QUEUE_CAPACITY)) {
             return;

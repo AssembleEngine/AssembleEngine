@@ -22,10 +22,27 @@
 //! listed (the pixels whose samples are not all one surface). Only the opaque surfaces are
 //! antialiased: the water, the overlay and the particles draw single-sampled
 //! over the copied depth.
+//!
+//! The terrain's checkerboard (`terrain.rate`, on by default; 0 shades every
+//! pixel): the classify pass drops the two odd pixels ((x + y) odd) of each
+//! 2x2 quad whose four pixels are terrain with one surface each, and flags
+//! the quad. After the terrain's shading, a fill pass
+//! (`visibility_terrain_fill.comp`) rebuilds them from their four shaded
+//! neighbours, each axis's pair weighted by how little it differs, and
+//! queues the ones whose neighbours differ by more than
+//! `terrain.rate.contrast` (relative, default 0.4) instead; the terrain
+//! shades the queue after the fill (`terrain.rs`'s re-shade). With no TAA
+//! the rebuild is spatial only: thin streaks and fine speckle soften.
 
+use ae_render_sdk::abi::commands::Barrier;
 use ae_render_sdk::abi::table::vk as tvk;
 use ae_render_sdk::scene::*;
 use ae_render_sdk::{spirv, vk};
+
+// The re-shade queue's reset, as the scar queue's.
+use crate::terrain::{
+    ACCESS_SHADER_READ, ACCESS_SHADER_WRITE, ACCESS_TRANSFER_WRITE, STAGE_COMPUTE, STAGE_INDIRECT, STAGE_TRANSFER,
+};
 
 /// The kinds (`visibility.glsl`'s `visKind`); 0, the sky, runs with terrain.
 pub const KIND_TERRAIN: u64 = 1;
@@ -35,6 +52,16 @@ const KINDS: u64 = 3;
 /// A kind's words in the spans (count, first, 0, 0) and in the
 /// dispatches (x, 1, 1, 0).
 const KIND_BYTES: u64 = 16;
+
+/// The terrain's checkerboard (the module's doc): the quads' flags and the
+/// re-shade queue (dispatch arguments (x, 1, 1), the count, then at most
+/// two pixel list entries a quad), and the re-shade threshold.
+#[derive(Clone, Copy)]
+struct Checker {
+    flags: BufferId,
+    queue: BufferId,
+    contrast: f32,
+}
 
 /// What a kind's shading reads and writes.
 #[derive(Clone, Copy)]
@@ -46,6 +73,7 @@ pub struct Shading {
     pub glow: ImageId,
     /// MSAA: the multisampled buffer, the other samples' results and the edges.
     ms: Option<(ImageId, BufferId, BufferId)>,
+    checker: Option<Checker>,
 }
 
 /// The depth prepass's multisampled targets (MSAA) and the pass that copies
@@ -137,7 +165,9 @@ impl Multisampled {
 
 impl Shading {
     /// The clear and the grouping, after the depth prepass; `ms`: the
-    /// multisampled buffer the prepass drew instead of `visibility`.
+    /// multisampled buffer the prepass drew instead of `visibility`;
+    /// `checker`: the terrain's checkerboard's re-shade threshold (None:
+    /// every terrain pixel shaded).
     pub fn declare<M: 'static>(
         g: &mut Graph<M>,
         visibility: ImageId,
@@ -145,8 +175,22 @@ impl Shading {
         scene: ImageId,
         glow: ImageId,
         (w, h): (u32, u32),
+        checker: Option<f32>,
     ) -> Self {
         let storage = vk::BUFFER_STORAGE;
+        let checker = checker.map(|contrast| {
+            let quads = u64::from(w.div_ceil(2)) * u64::from(h.div_ceil(2));
+            Checker {
+                flags: g.buffer("terrain.rate.flags", quads * 4, storage, Class::Transient),
+                queue: g.buffer(
+                    "terrain.rate.queue",
+                    4 * (4 + 2 * quads),
+                    storage | vk::BUFFER_INDIRECT | vk::BUFFER_TRANSFER_DST,
+                    Class::State,
+                ),
+                contrast,
+            }
+        });
         let area = u64::from(w) * u64::from(h);
         let samples = ms.map_or(1, |m| u64::from(m.samples));
         if ms.is_some() {
@@ -197,7 +241,11 @@ impl Shading {
         };
         // The same sample count created the visibility image. Specialize
         // the duplicate checks so their indices can stay in registers.
-        let spec = ms.map_or_else(Vec::new, |_| vec![samples as u32]);
+        // The checkerboard is constant 1.
+        let spec = match checker {
+            Some(_) => vec![samples as u32, 1],
+            None => ms.map_or_else(Vec::new, |_| vec![samples as u32]),
+        };
         let scatter = compute(g, "visibility scatter", code, spec);
         let lay_out = compute(g, "visibility spans", spirv!("visibility_spans.comp"), Vec::new());
         let cs = ShaderStage::Compute;
@@ -230,6 +278,10 @@ impl Shading {
                 .discard(edges, Role::StorageBufferWrite(cs)),
             None => scatter_pass,
         };
+        let scatter_pass = match checker {
+            Some(c) => scatter_pass.discard(c.flags, Role::StorageBufferWrite(cs)),
+            None => scatter_pass,
+        };
         g.add_pass(scatter_pass.executes(move |_: &mut M, r| {
             let (image, edges) = match ms {
                 Some((_, _, edges)) => (r.sampled(read), r.storage_buffer(edges)),
@@ -237,7 +289,7 @@ impl Shading {
             };
             let push = Push {
                 words: [image, r.storage_buffer(pixels), r.storage_buffer(spans), edges],
-                words2: [w, h, room, 0],
+                words2: [w, h, room, checker.map_or(0, |c| r.storage_buffer(c.flags))],
                 ..Push::default()
             };
             r.bind(scatter);
@@ -266,7 +318,73 @@ impl Shading {
             scene,
             glow,
             ms,
+            checker,
         }
+    }
+
+    /// The checkerboard's rebuild (`visibility_terrain_fill.comp`), after
+    /// the terrain's shading and before its re-shade: `depth` and
+    /// `visibility` the single-sampled pair.
+    pub fn declare_fill<M: 'static>(&self, g: &mut Graph<M>, depth: ImageId, visibility: ImageId, (w, h): (u32, u32)) {
+        let Some(Checker { flags, queue, contrast }) = self.checker else {
+            return;
+        };
+        let pipeline = g.pipeline(&Pipeline::Compute {
+            name: "terrain rate fill",
+            code: spirv!("visibility_terrain_fill.comp"),
+            flags: 0,
+            // The pixel list's entries' layout and the threshold.
+            spec: vec![u32::from(self.ms.is_some()), contrast.to_bits()],
+        });
+        let cs = ShaderStage::Compute;
+        let (scene, glow) = (self.scene, self.glow);
+        g.add_pass(
+            Pass::compute("terrain rate fill")
+                .sampled(depth, cs)
+                .access(visibility, Role::StorageImageRead(cs))
+                .read(flags, cs)
+                .access(queue, Role::StorageBufferReadWrite(cs))
+                .access(scene, Role::StorageImageReadWrite(cs))
+                .access(glow, Role::StorageImageReadWrite(cs))
+                .executes(move |_: &mut M, r| {
+                    // Empty the queue (no groups, a count of 0) after the
+                    // last frame's re-shade read it.
+                    r.barrier(Barrier {
+                        src_stages: STAGE_COMPUTE | STAGE_INDIRECT,
+                        src_access: 0,
+                        dst_stages: STAGE_TRANSFER,
+                        dst_access: ACCESS_TRANSFER_WRITE,
+                    });
+                    r.fill(queue, 0, 4, 0);
+                    r.fill(queue, 4, 8, 1);
+                    r.fill(queue, 12, 4, 0);
+                    r.barrier(Barrier {
+                        src_stages: STAGE_TRANSFER,
+                        src_access: ACCESS_TRANSFER_WRITE,
+                        dst_stages: STAGE_COMPUTE,
+                        dst_access: ACCESS_SHADER_READ | ACCESS_SHADER_WRITE,
+                    });
+                    let push = Push {
+                        words: [
+                            r.storage_image(scene),
+                            r.storage_image(glow),
+                            r.storage_buffer(flags),
+                            r.storage_buffer(queue),
+                        ],
+                        words2: [w, h, r.storage_image(visibility), r.sampled(depth)],
+                        ..Push::default()
+                    };
+                    r.bind(pipeline);
+                    r.push(&push);
+                    r.dispatch(w.div_ceil(2).div_ceil(8), h.div_ceil(2).div_ceil(8), 1);
+                }),
+        );
+    }
+
+    /// The checkerboard's re-shade queue, which the terrain shades after
+    /// the fill (None: no checkerboard).
+    pub fn reshade_queue(&self) -> Option<BufferId> {
+        self.checker.map(|c| c.queue)
     }
 
     /// MSAA: the edges' samples averaged into the scene and the glow, after every

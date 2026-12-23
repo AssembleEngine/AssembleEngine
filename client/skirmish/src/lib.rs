@@ -490,7 +490,13 @@ impl SceneModule for Scene {
         });
         // The visibility buffer's pixels grouped by kind; each kind's
         // shading is a compute dispatch over its run (`visibility.rs`).
-        let shading = visibility::Shading::declare(g, targets.visibility, ms, targets.scene, targets.glow, (w, h));
+        // The terrain's checkerboard (`terrain.rate`, 0 shades every pixel)
+        // and its re-shade threshold.
+        let checker =
+            (env.setting_or("terrain.rate", 1u32) != 0).then(|| env.setting_or("terrain.rate.contrast", 0.4f32));
+        let shading =
+            visibility::Shading::declare(g, targets.visibility, ms, targets.scene, targets.glow, (w, h), checker);
+        terrain.reshade = shading.reshade_queue();
         terrain.declare_clouds(g, depth, (w, h), |s: &mut Scene| &mut s.terrain);
         terrain.declare_draw(g, targets, lights.buffers, shading, sun, |s: &mut Scene| &mut s.terrain);
         // The water's reflection: the terrain and the units mirrored in its
@@ -516,6 +522,9 @@ impl SceneModule for Scene {
         if let Some(u) = &units {
             u.declare_draw(g, shading, sun, terrain.fog_images(), units_of);
         }
+        // The checkerboard's dropped pixels rebuilt, the rest re-shaded.
+        shading.declare_fill(g, depth, visibility, (w, h));
+        terrain.declare_reshade(g, targets, lights.buffers, shading, sun, |s: &mut Scene| &mut s.terrain);
         // MSAA: every kind shaded, the samples averaged in.
         shading.declare_resolve(g, (w, h));
         // With refraction the particles' sim runs before the view under the
