@@ -14079,7 +14079,10 @@ fn described_plan_matches_the_declared_one() {
 /// (M15): three full rebuilds and three full retargets of the scene app (the
 /// module's state, its pipelines and samplers, the engine's inputs and the
 /// tail) do not grow the registry's live counts, and still draw the same
-/// frame. Then the uniform array is filled to the device's capacity.
+/// frame. A rebuild starts the exposure over but carries the zoomed-out
+/// icons' groups (`Icons::carry`), so the frames compared are each 4 frames
+/// after a rebuild, with the icons faded in. Then the uniform array is
+/// filled to the device's capacity.
 #[test]
 #[ignore = "needs a Vulkan 1.3 GPU"]
 fn rebuilding_the_renderer_does_not_leak_handles() {
@@ -14126,6 +14129,13 @@ fn rebuild_cycle(gpu: &Arc<GpuDevice>) {
     };
     let mut headless = Headless::new(gpu, &mut app, target, config).unwrap();
     // A running scene first: the baseline counts the graph's own handles.
+    // The icons' groups fade in over 0.3 s (18 frames at a readback's
+    // 1/60 s) and a rebuild keeps them, while the exposure starts over: the
+    // first frame is one after a rebuild too, the icons in full.
+    headless.frames(&mut app, 30).unwrap();
+    headless.wait().unwrap();
+    RenderApp::create(&mut app, gpu, headless.bindless_mut(), target, 2).unwrap();
+    headless.forget_external_states();
     headless.frames(&mut app, 4).unwrap();
     headless.wait().unwrap();
     let baseline = headless.stats().bindless_live;
@@ -14314,7 +14324,8 @@ const SCENE_EXTENT: vk::Extent2D = vk::Extent2D {
 /// (`units.mirror_tiles=0`) and with no cull (`units.mirror_cull=0`, the
 /// reference); the units in the sea stay, the tiles never keep more units
 /// than the box alone, nor the box more than no cull, and the cull drops
-/// the inland block (behind its own ground from either distance).
+/// the inland block (behind its own ground from either distance). With
+/// `icons=0`: the icons would replace every unit at these distances.
 #[test]
 #[ignore = "needs a Vulkan 1.3 GPU"]
 fn mirror_tiles_keep_the_reflections_the_water_shows() {
@@ -14408,7 +14419,9 @@ fn mirror_tiles_keep_the_reflections_the_water_shows() {
                 models: vec![None],
             })
             .with_probe("units.indirect_reflect");
-        app.settings = settings.into();
+        // No zoomed-out icons: from 3 km a unit here is under their size,
+        // and a unit past it draws neither its model nor its reflection.
+        app.settings = format!("icons=0\n{settings}");
         {
             let view = app.view();
             let mut view = view.lock().unwrap();
