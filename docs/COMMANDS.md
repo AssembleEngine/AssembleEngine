@@ -86,30 +86,43 @@ float rules and in the client module, which draws the same places as a preview.
 3. Assignment, by straight-line distance from each unit's start:
    - up to `OPTIMAL` (48) units: the least total distance, exactly (Hungarian);
    - more: units in fan order about a focal point behind the line and places in line order, then
-     Hungarian within chunks of `CHUNK` (32), swaps within a window, and, up to `UNCROSS` (1,024)
-     units, any two pairs whose paths cross swapped until none do.
+     any two within `SWAP_WINDOW` (8) in that order swapped while that shortens their sum, and, up to
+     `UNCROSS` (1,024) units, any two whose paths cross swapped until none do. In integers (the sim's
+     guest checks every float operation for a NaN), and after the first pass only the pairs with a
+     path the last one changed.
 
 The host tests (`client/skirmish/src/formation_tests.rs`) check the exact assignment against every
-permutation for small groups and that no two paths cross for 120 and 600 units on lines, arcs and
-zigzags.
+permutation for small groups, that no two paths cross for 120 and 600 units, and that the paths of
+200 to 10,000 units are in all no longer than when the search was tuned (within a thousandth).
 
-Each unit goes to its own point, so each gets its own nav group (nav keys a route context by its
-goal). Measured on
-2026-12-23 (`ae_services --test skirmish line_move_nav_cost`, release, 8 workers, three runs of each, alternated): with both
-sides' 10,000 units ordered at once, along an 800 m line each nav takes 24.4–25.4 ms a tick (median
-over the 450 ticks after the order) against 4.1–4.2 ms for the same units sent to one point, and
-the whole tick 34.7–35.1 ms against 13.9–14.2 ms, past the 33 ms a 30 Hz tick has. Nav's time stays at that level through the 450 ticks (medians
-of ticks 1–50, 201–250 and 401–450: 25.2–25.6, 24.0–24.5, 22.9–23.4 ms), not only after the order.
-The order's own tick takes 107–109 ms against 18–19 ms, almost all of it in the game's systems
-(100–103 ms against 12 ms; nav 1.8–2.6 ms either way). Every order record arrived (2,504 and 2,502,
-none dropped). With 1,000 of one side's units ordered (two runs each): nav 2.6 ms a tick against
-2.1 ms to one point, the order's tick 39–48 ms against 16–18 ms (the game's systems 33–41 ms
-against 10–11 ms).
+`issue` marks each unit's point as its own place (`options::LINE` in its `UnitOrder`,
+`entry::PLACE` in its queue), and `orders` gives nav a `MoveOrder::place` for it, all of an
+allyteam's of one tick in one group. Nav (`NavService::plan_places`) has each unit stand exactly on
+its place, or in the nearest cell it can when that is blocked, and shares routes: the places in one
+square of 64 cells (in sight of the one in their middle) have one. A terrain repair plans them again
+from the places they hold.
+
+With a group a unit, as first built, each unit needed a route context of its own, and nav builds at
+most 24 a tick: units stood without a route for as long as that took. Counts of `line_move_nav_cost`
+with `AE_LINE_COUNTS=1` (`ae_services --test skirmish`, both sides' 10,000 units ordered along an
+800 m line each, and 1,000 of one side's), which do not depend on the machine:
+
+| | before | now |
+|---|---|---|
+| Units without a route 2, 10, 50 ticks after, of 20,000 | 14,849, 12,770, 8,821 | 9,986, 5, 34 |
+| The same of 1,000 | 270, 0, 0 | 0, 0, 0 |
+| Live nav commands (mean), of 20,000 | 17,738 | 2 |
+| `issue`'s instructions on the order's tick, 20,000 units | 1,665 M | 132 M |
+| The same for 1,000 | 516 M | 126 M |
+
+Times before (2026-12-23, release, 8 workers; not measured again since): nav 24.4–25.4 ms a tick for
+the 20,000 against 4.1–4.2 ms to one point, the order's tick 107–109 ms against 18–19 ms, and 39–48
+against 16–18 ms for 1,000.
 
 ## The queue
 
 `Queue` (688 bytes, `view = "owner"`) holds `QUEUE` (32) entries: a kind word (bits 0..8 the kind,
-8..24 an `AREA`'s radius in whole metres, `entry`), a point and a unit; then the head's state, the
+8..24 an `AREA`'s radius in whole metres, 24 a place of the unit's own on a line, `entry`), a point and a unit; then the head's state, the
 enemy being chased, the last nav order, where the head's way starts (`from_x`, `from_y`) and how short
 of its enemy an attacker last arrived.
 
@@ -169,12 +182,13 @@ Nothing in the engine names a game command.
   cyan. A queue's segment is faint at the unit's end and bright at the command's point, with no rim
   (chosen from eight looks in A/B captures on 2026-12-23); the line being drawn, circles and marks
   are even. The units drawn only for Shift get thin, fainter
-  lines. Segments follow the ground in 2, 8 or
-  32 pieces by length. A frame holds 32,768 items: the line being drawn and the marks first, then
+  lines, bundled: those standing in one square of 16 m with commands of a kind in one square share a
+  line, from their middle to the commands', and those commands a marker (a unit alone has its exact
+  way). Segments follow the ground in 2, 8 or 32 pieces by length. A frame holds 32,768 items: the line being drawn and the marks first, then
   the selected units' queues, then the rest.
   - `orders.demo=1` draws every own unit's queue, a third of them (by place) as selected, and a line
-    drawn ahead of those (captures).
-  - Measured on 2026-12-23 (`ae-client --bench battle-mech --bench-vision`, RTX 3060 Ti, two runs
+    drawn ahead of those; `orders.demo=2` draws them with none selected (captures, benchmarks).
+  - Measured on 2026-12-23 before the bundling, not again since (`ae-client --bench battle-mech --bench-vision`, RTX 3060 Ti, two runs
     of each, alternated): 10,000 own units with queues at tick 300, with `orders.demo=1` (Shift's
     lines for all and a third selected) the `orders` pass takes 0.93 ms (647k triangles, 23M
     fragments) and the render CPU's frame 3.04–3.08 ms against 0.43–0.44 ms without; `gpu_total`
@@ -190,15 +204,9 @@ Nothing in the engine names a game command.
 - The lines are faint at the unit and bright at the command's point. The other looks tried (a solid
   line in a dark rim, flowing dashes, flowing chevrons, round dots, a glow, and chevrons only on the
   line being drawn) were removed.
-- Nav's cost for a line move's distinct goals and the `orders` pass with Shift held were measured
-  before the merge (§ Formation, § The client module).
+- A line move's assignment, its routes in nav and the lines drawn for Shift are made cheap before the
+  branch merges.
 
 ## Open
 
-- A line move of 10,000 a side puts the tick past 30 Hz (§ Formation); why nav's per-tick cost
-  stays high with 20,000 goals is not established. At 1,000 units it adds 0.5 ms a tick.
-- A line order's tick spends 23–30 ms more in the game's systems for 1,000 units and about 90 ms
-  more for 20,000 (§ Formation): which part of placing and assigning is not measured.
-- With `orders.demo=1` (Shift's lines and a third of the units selected, an upper figure for Shift)
-  over 10,000 own units with queues the frame costs 2.6 ms more render CPU and 0.93 ms more GPU
-  (§ The client module).
+- The times of a line move and of Shift's lines after the changes above.

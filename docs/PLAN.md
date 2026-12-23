@@ -1288,7 +1288,7 @@ crossing --nav water --compare`):
 - Engine components (`ae_sdk::nav`, opt-in cargo feature `nav`, fixed ids in `ae_abi::engine`): `Body
   {x, y, vx, vy, radius}`, `NavAgent {max_speed, profile, mode}`, `Goal {x, y, group}` and the events
   `MoveOrder {entity, x, y, group, kind}` (`order::MOVE`, `STOP`, `ROUTE`, `FORMATION`; constructors
-  `MoveOrder::move_to`, `stop`, `route`, `formation`), `OrderPoint {group, index, x, y}` (a route's or
+  `MoveOrder::move_to`, `stop`, `route`, `formation`, `place`), `OrderPoint {group, index, x, y}` (a route's or
   formation's guide points, at most 64; a point may be sent more than once, by every unit of the group
   say, if the copies agree), `TerrainEdit {x0, y0, x1, y1, set, blocked, height, cost}` (a cell
   rectangle; `set` flags pick the fields) and `TerrainChanged {version, x0, y0, x1, y1}`. Opt-in because the derive writes a schema record for every type it
@@ -16403,21 +16403,18 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
   (allyteam 0 at 17,712 before) with 972 killed (427), the same at one and four workers; its digest
   gains a `(hierarchy)` part (16 custom bones, none before). The bots' waves now fight to their
   point instead of attack-moving. The other pinned digests (`input`, `props`, nav's) are unchanged.
-- **Measured** (2026-12-23, `docs/COMMANDS.md` § Formation and the client module's Drawing): an 800 m line move
-  of both sides' 10,000 units takes nav 24.4–25.4 ms a tick against 4.1–4.2 ms to one point, the
-  tick 34.7–35.1 ms against 13.9–14.2 ms, and the order's tick 107–109 ms against 18–19 ms (the game's
-  systems 100–103 ms of it). For 1,000 units nav takes 2.6 against 2.1 ms and the order's tick
-  39–48 against 16–18 ms.
-  `orders.demo=1` (Shift's lines and a third selected) over 10,000 own units with queues
-  (`battle-mech`) costs 0.93 ms of GPU and 2.6 ms of render CPU a frame.
+- **Line moves at scale** (2026-12-23, `docs/COMMANDS.md` § Formation has the counts and times). As
+  first built a line move of both sides' 10,000 units took nav 24.4–25.4 ms a tick (4.1–4.2 ms to one
+  point) and its order's tick 107–109 ms (18–19 ms), and most units stood without a route for
+  seconds: each had a nav group, so a route context, of its own, and nav builds 24 a tick. Now
+  `MoveOrder::place` gives a group's units each their place and one route a 64-cell square, the
+  assignment takes a twelfth of the instructions (a quarter for 1,000 units), and the lines drawn
+  only for Shift are bundled by 16 m squares. The times are not measured again yet.
 
 ## TODO (open, not a priority now)
 
 - **Unit commands** (§ Unit commands):
-  - A line order's tick spends 23–30 ms more in the game's systems for 1,000 units (placing and
-    assigning, the part not measured).
-  - A line move of 10,000 a side puts the tick past 30 Hz (the cause in nav not established), and
-    `orders.demo=1` over 10,000 own units with queues costs 2.6 ms CPU and 0.93 ms GPU a frame.
+  - Time a line move and Shift's lines again (before the branch merges, in a window the user gives).
   - Attack ground (`acquire`, the scripts' aim and `fire` need a point target), wait, speed
     matching (nav has no per-unit wanted speed), kiting (`Engage::KITE` is held as `HOLD_AT`).
   - A segment with an end behind the camera loses its pieces there (`orders.vert`).
