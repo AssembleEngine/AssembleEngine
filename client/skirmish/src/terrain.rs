@@ -307,10 +307,15 @@ impl Samplers {
     }
 }
 
-/// The scar queue's capacity in pixel list entries (`terrain.frag`'s
-/// SCAR_QUEUE_CAPACITY), after four words: the dispatch's arguments and
-/// the count. Past it a pixel keeps the first stage's colour, unscarred.
-const SCAR_QUEUE_CAPACITY: u64 = 262_144;
+/// The scar queue's capacity in pixel list entries, after four words: the
+/// dispatch's arguments and the count. One a pixel of the target: the
+/// candidates are terrain samples, so only MSAA edges' further samples can
+/// take more, and then only when nearly every pixel is a candidate. Past it
+/// (`terrain.frag` reads it from the buffer's length) a pixel keeps the
+/// first stage's colour, unscarred.
+fn scar_queue_capacity(c: &Config) -> u64 {
+    u64::from(c.width) * u64::from(c.height)
+}
 
 /// A shading with decals in two stages (`terrain.frag`'s SCAR_STAGE): every
 /// pixel without the scar path, queueing those with a scar candidate; then
@@ -537,7 +542,7 @@ impl Terrain {
         let scars = c.decals.then(|| {
             g.buffer(
                 "terrain.scars",
-                4 * (4 + SCAR_QUEUE_CAPACITY),
+                4 * (4 + scar_queue_capacity(c)),
                 vk::BUFFER_STORAGE | vk::BUFFER_INDIRECT | vk::BUFFER_TRANSFER_DST,
                 Class::State,
             )
