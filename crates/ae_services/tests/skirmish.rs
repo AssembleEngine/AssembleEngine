@@ -5961,6 +5961,8 @@ fn line_move_nav_cost() -> Result<()> {
         "line" => true,
         v => anyhow::bail!("AE_LINE_COST={v}: point or line"),
     };
+    // `AE_LINE_UNITS=N`: only allyteam 0's first N units are ordered.
+    let only: Option<usize> = std::env::var("AE_LINE_UNITS").ok().map(|n| n.parse()).transpose()?;
     let _turn = turn();
     let game = Game::new()?;
     let cfg = RuntimeConfig {
@@ -5976,6 +5978,7 @@ fn line_move_nav_cost() -> Result<()> {
     const ORDER: u64 = 30;
     const AFTER: u64 = 450;
     let (mut nav_ms, mut tick_ms, mut order_ms) = (Vec::new(), Vec::new(), 0.0);
+    let mut order_stats = None;
     for tick in 0..ORDER + 1 + AFTER {
         let mut bundle = TickBundle::new(tick);
         if tick == ORDER {
@@ -5986,12 +5989,13 @@ fn line_move_nav_cost() -> Result<()> {
                 .map(|(e, b)| (e, decode(&b)))
                 .collect();
             let queues: BTreeSet<u64> = rt.rows(&world, "Queue")?.into_iter().map(|r| r.0).collect();
-            for side in 0..2u32 {
+            for side in 0..if only.is_some() { 1 } else { 2u32 } {
                 let mut units: Vec<u64> = (teams.iter())
                     .filter(|(e, a)| *a == side && queues.contains(e))
                     .map(|t| t.0)
                     .collect();
                 units.sort_unstable();
+                units.truncate(only.unwrap_or(usize::MAX));
                 let (from, to) = (bases[side as usize], bases[1 - side as usize]);
                 let (dx, dy) = (to.0 - from.0, to.1 - from.1);
                 let len = ae_math::sqrt(dx * dx + dy * dy);
@@ -6017,6 +6021,7 @@ fn line_move_nav_cost() -> Result<()> {
         let ms = t0.elapsed().as_secs_f64() * 1e3;
         if tick == ORDER {
             order_ms = ms;
+            order_stats = Some((s.clone(), s.host_system_ns[nav]));
         } else if tick > ORDER {
             tick_ms.push(ms);
             nav_ms.push(s.host_system_ns[nav] as f64 / 1e6);
@@ -6035,6 +6040,29 @@ fn line_move_nav_cost() -> Result<()> {
         )
     };
     println!("{variant}: order tick {order_ms:.3} ms");
+    let (s, nav_ns) = order_stats.unwrap();
+    let ms = |ns: u64| ns as f64 / 1e6;
+    println!(
+        "{variant}: order tick parts: systems {:.3} host {:.3} (nav {:.3}) apply {:.3} prepare {:.3} ms; commands in {} dropped {}",
+        ms(s.systems_ns),
+        ms(s.host_ns),
+        ms(nav_ns),
+        ms(s.apply_ns),
+        ms(s.prepare_ns),
+        s.commands_in,
+        s.commands_dropped
+    );
+    let median = |v: &[f64]| {
+        let mut v = v.to_vec();
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    println!(
+        "{variant}: nav median ticks 1-50 {:.3}, 201-250 {:.3}, 401-450 {:.3} ms",
+        median(&nav_ms[..50]),
+        median(&nav_ms[200..250]),
+        median(&nav_ms[400..450])
+    );
     println!("{variant}: nav per tick over {AFTER}: {}", summary(&mut nav_ms));
     println!("{variant}: tick over {AFTER}: {}", summary(&mut tick_ms));
     Ok(())
