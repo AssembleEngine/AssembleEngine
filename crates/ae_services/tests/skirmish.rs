@@ -5942,3 +5942,100 @@ fn snapshot_large_bot_battle() -> Result<()> {
     }
     Ok(())
 }
+
+/// Nav's cost of a line move's per-unit goals, against the same units sent
+/// to one point: 10,000 a side, each side's every unit ordered at tick 30,
+/// with `AE_LINE_COST=point` to a point 300 m ahead of its base, with
+/// `AE_LINE_COST=line` along an 800 m line across its way there (each unit
+/// its own goal). Prints the order tick's time and nav's time per tick over
+/// the 450 ticks after it. A measurement: run one variant per process,
+/// with the user's consent.
+#[test]
+#[ignore = "20,000 units, a measurement: run in release with AE_LINE_COST=point|line"]
+fn line_move_nav_cost() -> Result<()> {
+    let Some(variant) = std::env::var("AE_LINE_COST").ok() else {
+        return Ok(());
+    };
+    let line = match variant.as_str() {
+        "point" => false,
+        "line" => true,
+        v => anyhow::bail!("AE_LINE_COST={v}: point or line"),
+    };
+    let _turn = turn();
+    let game = Game::new()?;
+    let cfg = RuntimeConfig {
+        max_workers: 8,
+        range_rows: 512,
+        ..match_config()
+    };
+    let mut rt = game.runtime(cfg, None)?;
+    let mut world = rt.world(EXTENT << 24 | 10_000 << 40)?;
+    let nav = (0..rt.system_count())
+        .find(|&i| rt.is_host_system(i) && rt.system_name(i) == "nav")
+        .unwrap();
+    const ORDER: u64 = 30;
+    const AFTER: u64 = 450;
+    let (mut nav_ms, mut tick_ms, mut order_ms) = (Vec::new(), Vec::new(), 0.0);
+    for tick in 0..ORDER + 1 + AFTER {
+        let mut bundle = TickBundle::new(tick);
+        if tick == ORDER {
+            let bases = ae_bot::bases(&rt, &world)?.unwrap();
+            let teams: Vec<(u64, u32)> = rt
+                .rows(&world, "Team")?
+                .into_iter()
+                .map(|(e, b)| (e, decode(&b)))
+                .collect();
+            let queues: BTreeSet<u64> = rt.rows(&world, "Queue")?.into_iter().map(|r| r.0).collect();
+            for side in 0..2u32 {
+                let mut units: Vec<u64> = (teams.iter())
+                    .filter(|(e, a)| *a == side && queues.contains(e))
+                    .map(|t| t.0)
+                    .collect();
+                units.sort_unstable();
+                let (from, to) = (bases[side as usize], bases[1 - side as usize]);
+                let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+                let len = ae_math::sqrt(dx * dx + dy * dy);
+                let (ux, uy) = (dx / len, dy / len);
+                let c = (from.0 + ux * 300.0, from.1 + uy * 300.0);
+                let ends = [
+                    (c.0 - uy * 400.0, c.1 + ux * 400.0),
+                    (c.0 + uy * 400.0, c.1 - ux * 400.0),
+                ];
+                println!("{variant}: allyteam {side}: {} units", units.len());
+                let options = if line { ae_bot::options::LINE } else { 0 };
+                let points: Vec<[f32; 2]> = match line {
+                    true => ends.iter().map(|p| [p.0, p.1]).collect(),
+                    false => Vec::new(),
+                };
+                bundle
+                    .commands
+                    .extend(ae_bot::order(side, 0, spec(ae_bot::MOVE, options, c), &units, &points));
+            }
+        }
+        let t0 = std::time::Instant::now();
+        let s = rt.tick_with(&mut world, 8, &bundle)?;
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        if tick == ORDER {
+            order_ms = ms;
+        } else if tick > ORDER {
+            tick_ms.push(ms);
+            nav_ms.push(s.host_system_ns[nav] as f64 / 1e6);
+        }
+    }
+    let summary = |v: &mut Vec<f64>| {
+        let sum: f64 = v.iter().sum();
+        v.sort_by(f64::total_cmp);
+        let at = |q: f64| v[((v.len() - 1) as f64 * q) as usize];
+        format!(
+            "median {:.3} p90 {:.3} max {:.3} sum {:.1} ms",
+            at(0.5),
+            at(0.9),
+            at(1.0),
+            sum
+        )
+    };
+    println!("{variant}: order tick {order_ms:.3} ms");
+    println!("{variant}: nav per tick over {AFTER}: {}", summary(&mut nav_ms));
+    println!("{variant}: tick over {AFTER}: {}", summary(&mut tick_ms));
+    Ok(())
+}
