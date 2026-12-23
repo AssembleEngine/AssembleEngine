@@ -160,9 +160,10 @@ Nothing in the engine names a game command.
   32 pieces by length. A frame holds 32,768 items: the line being drawn and the marks first, then
   the selected units' queues, then the rest.
   - `orders.demo=1` draws every own unit's queue, a third of them (by place) as selected, and a line
-    drawn ahead of those (captures). `orders.look` 0–5 picks the lines' look for an A/B: a solid line
+    drawn ahead of those (captures). `orders.look` 0–7 picks the lines' look for an A/B: a solid line
     in a dark rim, flowing dashes, flowing chevrons, a line faint at the unit and bright at the point,
-    round dots, a core in a glow.
+    round dots, a core in a glow; 6 and 7 draw the queues as the solid line (6) or the glow (7) and
+    the line being drawn as the chevrons.
 
 ## Decided (2026-12-23)
 
