@@ -926,6 +926,9 @@ fn fire(cat: &Catalogue, l: &Layer, at: &Placed, n: u32, age: f32, feed: Option<
         // (On a unit it says so only for some: `Rays::stand` finds them.)
         LayerKind::Burns if at.local.is_some() => {}
         LayerKind::Burns => out.burns.push(Vec2::new(x, z)),
+        // A hit on a unit (one record a unit a splash hurt) leaves none: the
+        // explosion's own record, at its point, scars the ground.
+        LayerKind::Scar(_) if at.local.is_some() => {}
         LayerKind::Scar(size) => out.scars.push(([x, z], size * at.scale, seed)),
         LayerKind::Stain(s) => {
             // Not all fall on one spot, nor spread as far.
@@ -1667,6 +1670,27 @@ pub mod tests {
         let b = out.bursts.last().unwrap();
         assert_eq!((b.pos[1], b.ground), (5.0 - 4.0 + 2.0, false));
         assert!(out.blasts.is_empty() && out.scars.is_empty());
+    }
+
+    /// Rockets that met the ground and wrecks that cook off scar it; a
+    /// rocket's hit on a unit (its record on the unit) does not.
+    #[test]
+    fn rocket_hits_and_wreck_bursts_scar_the_land() {
+        let c = cat();
+        let mut fx = Fx::with(c);
+        let mut out = Started::default();
+        let records = [record(1, "rocket_hit", 0, 0.0), record(1, "wreck_burst", 0, 0.0)];
+        fx.from_records(&records, 2, 0.0, 0, 0.0, Some(5.0));
+        fx.advance(0.0, None, 0.0, &mut out);
+        assert_eq!(out.scars.len(), 2);
+        out.clear();
+        fx.from_records(&[record(3, "rocket_hit", FX_ATTACHED, 0.0)], 4, 0.0, 0, 0.0, Some(5.0));
+        fx.advance(0.0, None, 0.0, &mut out);
+        assert!(!out.bursts.is_empty() && out.scars.is_empty());
+        out.clear();
+        fx.from_records(&[record(5, "rocket_hit", FX_WATER, 0.0)], 6, 0.0, 0, 0.0, Some(5.0));
+        fx.advance(0.0, None, 0.0, &mut out);
+        assert!(out.scars.is_empty());
     }
 
     #[test]

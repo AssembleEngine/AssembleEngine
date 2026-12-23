@@ -1205,6 +1205,12 @@
           "particles": "sparks",
           "count": 12,
           "scale": 0.15
+        },
+        {
+          "scar": 0.2,
+          "on": [
+            "ground"
+          ]
         }
       ]
     },
@@ -1457,6 +1463,12 @@
           "count": 3,
           "scale": 0.3,
           "seed": 625341585
+        },
+        {
+          "scar": 0.25,
+          "on": [
+            "ground"
+          ]
         }
       ]
     },
@@ -1513,7 +1525,7 @@
           ]
         },
         {
-          "scar": 0.5,
+          "scar": 1.0,
           "on": [
             "ground"
           ]
