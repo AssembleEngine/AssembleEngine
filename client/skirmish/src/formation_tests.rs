@@ -192,3 +192,38 @@ fn other_lines_leave_no_crossings() {
         assert_eq!(crossings, 0, "{n} units to {line:?}");
     }
 }
+
+/// A large group's ways are as short in all as when the search was tuned
+/// (the last number, metres), within a thousandth: a faster search may not
+/// be a worse one.
+#[test]
+fn large_groups_ways_stay_short() {
+    let mut rng = Rng(0x5eed_1234);
+    let cases: [(usize, [[f32; 2]; 2], f32); 5] = [
+        (200, [[-100.0, 300.0], [200.0, 300.0]], 55_955.0),
+        (1000, [[-400.0, 300.0], [400.0, 300.0]], 299_483.0),
+        (1000, [[300.0, -100.0], [500.0, 300.0]], 339_040.0),
+        (1000, [[100.0, 100.0], [160.0, 100.0]], 92_004.0),
+        (10_000, [[-400.0, 700.0], [400.0, 700.0]], 4_796_310.0),
+    ];
+    for (n, line, tuned) in cases {
+        let side = (n as f32).sqrt() as usize;
+        let starts: Vec<[f32; 2]> = (0..n)
+            .map(|k| {
+                let (i, j) = (k % side, k / side);
+                [i as f32 * 4.0 + rng.next() * 2.0, j as f32 * 4.0 + rng.next() * 2.0]
+            })
+            .collect();
+        let middle = starts
+            .iter()
+            .fold([0.0; 2], |m, s| [m[0] + s[0] / n as f32, m[1] + s[1] / n as f32]);
+        let places = slots(&line, n, spacing(1.5), middle);
+        let got = assign(&starts, &places, chord(&line));
+        let total = cost(&starts, &places, &got);
+        println!("{n} units to {line:?}: {total:.0} m in all");
+        assert!(
+            total <= tuned * 1.001,
+            "{n} units to {line:?}: {total} m, {tuned} before"
+        );
+    }
+}

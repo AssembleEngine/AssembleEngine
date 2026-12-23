@@ -426,6 +426,7 @@ dependencies = [
  "ae_spatial",
  "ae_store",
  "ae_vfs",
+ "ae_wasm",
  "anyhow",
  "glam 0.30.10",
  "postcard",

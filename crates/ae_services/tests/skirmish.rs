@@ -60,6 +60,7 @@ use ae_store::ComponentId;
 use ae_store::channel::{Channel, Channels};
 use ae_store::pages::PagePool;
 use ae_store::render::RenderWorld;
+use ae_wasm::Metering;
 use anyhow::{Result, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -5949,7 +5950,10 @@ fn snapshot_large_bot_battle() -> Result<()> {
 /// `AE_LINE_COST=line` along an 800 m line across its way there (each unit
 /// its own goal). Prints the order tick's time and nav's time per tick over
 /// the 450 ticks after it. A measurement: run one variant per process,
-/// with the user's consent.
+/// with the user's consent. With `AE_LINE_COUNTS=1` it prints counts in
+/// place of times, which other work on the machine does not change: the
+/// order tick's guest instructions by system, the route contexts nav is
+/// asked for, and how many units wait for one, or have arrived.
 #[test]
 #[ignore = "20,000 units, a measurement: run in release with AE_LINE_COST=point|line"]
 fn line_move_nav_cost() -> Result<()> {
@@ -5963,11 +5967,13 @@ fn line_move_nav_cost() -> Result<()> {
     };
     // `AE_LINE_UNITS=N`: only allyteam 0's first N units are ordered.
     let only: Option<usize> = std::env::var("AE_LINE_UNITS").ok().map(|n| n.parse()).transpose()?;
+    let counts = std::env::var_os("AE_LINE_COUNTS").is_some();
     let _turn = turn();
     let game = Game::new()?;
     let cfg = RuntimeConfig {
         max_workers: 8,
         range_rows: 512,
+        metering: if counts { Metering::Fuel } else { Metering::None },
         ..match_config()
     };
     let mut rt = game.runtime(cfg, None)?;
@@ -6016,6 +6022,10 @@ fn line_move_nav_cost() -> Result<()> {
                     .extend(ae_bot::order(side, 0, spec(ae_bot::MOVE, options, c), &units, &points));
             }
         }
+        if counts && tick == ORDER {
+            ae_profile::par::reset();
+            ae_profile::par::enable(true);
+        }
         let t0 = std::time::Instant::now();
         let s = rt.tick_with(&mut world, 8, &bundle)?;
         let ms = t0.elapsed().as_secs_f64() * 1e3;
@@ -6026,6 +6036,32 @@ fn line_move_nav_cost() -> Result<()> {
             tick_ms.push(ms);
             nav_ms.push(s.host_system_ns[nav] as f64 / 1e6);
         }
+        if counts && [2, 5, 10, 25, 50, 100, 200, AFTER].contains(&tick.saturating_sub(ORDER)) {
+            let mut modes = [0u32; 6];
+            for (_, b) in rt.rows(&world, "NavMode")? {
+                modes[decode::<u32>(&b) as usize] += 1;
+            }
+            println!(
+                "{variant}: tick +{}: {} wait for a route, {} move, {} arrived, {} unreachable",
+                tick - ORDER,
+                modes[1],
+                modes[2],
+                modes[3],
+                modes[5]
+            );
+        }
+    }
+    if counts {
+        let (s, _) = order_stats.unwrap();
+        let mut fuel: Vec<(u64, &str)> = (s.fuel.iter().enumerate())
+            .map(|(i, &f)| (f, rt.system_name(i)))
+            .collect();
+        fuel.sort_by(|a, b| b.cmp(a));
+        for (f, name) in &fuel[..3] {
+            println!("{variant}: order tick: {:.1} M instructions in {name}", *f as f64 / 1e6);
+        }
+        println!("{}", ae_profile::par::format_gauges(&ae_profile::par::gauges()));
+        return Ok(());
     }
     let summary = |v: &mut Vec<f64>| {
         let sum: f64 = v.iter().sum();

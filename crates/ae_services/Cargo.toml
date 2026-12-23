@@ -25,6 +25,7 @@ ae-sdk = { workspace = true, features = ["nav", "catalog", "anim", "fx", "life",
 anyhow.workspace = true
 
 [dev-dependencies]
+ae_wasm.workspace = true
 # `rotation-snap` only for `tests/engine_ids.rs`, which checks every engine type;
 # `weapons` for `tests/skirmish.rs`, which reads Skirmish's `Arms`.
 ae-sdk = { workspace = true, features = ["rotation-snap", "weapons"] }
