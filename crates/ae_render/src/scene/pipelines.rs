@@ -261,7 +261,10 @@ pub fn build(gpu: &GpuDevice, layout: vk::PipelineLayout, p: &Pipeline<'_>) -> R
                 .layout(layout)
                 .push_next(&mut rendering);
             let since = std::time::Instant::now();
-            let result = unsafe { device.create_graphics_pipelines(gpu.pipeline_cache, &[info], None) };
+            let key = crate::device::pipeline_key(&[vertex, fragment, &data]);
+            let result = gpu.with_pipeline_cache(key, |cache| unsafe {
+                device.create_graphics_pipelines(cache, &[info], None)
+            });
             crate::startup::pipeline(since);
             unsafe {
                 device.destroy_shader_module(vs, None);
@@ -333,7 +336,10 @@ fn compute(
         .specialization_info(&info);
     let create = vk::ComputePipelineCreateInfo::default().stage(stage).layout(layout);
     let since = std::time::Instant::now();
-    let result = unsafe { device.create_compute_pipelines(gpu.pipeline_cache, &[create], None) };
+    let key = crate::device::pipeline_key(&[code, &data]);
+    let result = gpu.with_pipeline_cache(key, |cache| unsafe {
+        device.create_compute_pipelines(cache, &[create], None)
+    });
     crate::startup::pipeline(since);
     unsafe { device.destroy_shader_module(module, None) };
     match result {

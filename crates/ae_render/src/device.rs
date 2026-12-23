@@ -17,6 +17,7 @@ use std::ffi::{CStr, c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
 
 /// Validation messages seen by the debug messenger.
 #[derive(Debug, Default)]
@@ -683,17 +684,27 @@ impl GpuDevice {
 /// another GPU or driver.
 static PIPELINES: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
-/// The file [`PIPELINES`] is kept in between runs, once
-/// [`keep_pipelines_on_disk`] set it.
-static PIPELINES_FILE: OnceLock<PathBuf> = OnceLock::new();
+/// The directory of the pipeline cache files, once [`keep_pipelines_on_disk`]
+/// set it, and when that run began.
+static PIPELINES_DIR: OnceLock<(PathBuf, SystemTime)> = OnceLock::new();
 
-/// Keep the pipeline cache in `assemble-engine/pipelines.bin` of the user's
-/// cache directory (`$XDG_CACHE_HOME`, else `~/.cache`; `%LOCALAPPDATA%` on
-/// Windows) between runs: the next device starts from it. The client calls
-/// it; tests do not, so they neither read nor write the file. Without it
-/// every start creates its pipelines anew: 125 for Skirmish's scene, 10 s
-/// on an RTX 3060 Ti whose driver cache missed every time (2026-12-23;
-/// 0.2 s from the file).
+/// The pipeline cache files' total size: past it, the files least recently
+/// used go ([`evict_pipeline_files`]).
+pub const PIPELINES_CAP: u64 = 64 << 20;
+
+/// Keep pipelines on disk between runs, one cache file per pipeline in
+/// `assemble-engine/pipelines/` of the user's cache directory
+/// (`$XDG_CACHE_HOME`, else `~/.cache`; `%LOCALAPPDATA%` on Windows).
+/// A pipeline found there is not compiled again: the driver keys each entry
+/// by the pipeline's whole state and rejects data of another GPU or driver,
+/// so a stale file costs a compile, never a wrong pipeline. A file's mtime
+/// is when a run last used it, and [`evict_pipeline_files`] keeps the files
+/// under [`PIPELINES_CAP`] by dropping the oldest.
+///
+/// The client calls it; tests do not, so they neither read nor write the
+/// files. Without the files every start creates its pipelines anew: 125
+/// for Skirmish's scene, 10 s on an RTX 3060 Ti whose driver cache missed
+/// every time (2026-12-23; 0.2 s from the cache).
 pub fn keep_pipelines_on_disk() {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .filter(|d| !d.is_empty())
@@ -701,52 +712,71 @@ pub fn keep_pipelines_on_disk() {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
         .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from));
     if let Some(base) = base {
-        let _ = PIPELINES_FILE.set(base.join("assemble-engine").join("pipelines.bin"));
+        let dir = base.join("assemble-engine").join("pipelines");
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let _ = PIPELINES_DIR.set((dir, SystemTime::now()));
+        }
     }
 }
 
-/// A pipeline cache that starts from [`PIPELINES`], or from the file when
-/// this is the process's first device.
+/// A pipeline cache that starts from [`PIPELINES`].
 fn pipeline_cache(device: &ash::Device) -> Result<vk::PipelineCache> {
-    let mut kept = PIPELINES.lock().unwrap_or_else(|p| p.into_inner());
-    if kept.is_empty()
-        && let Some(path) = PIPELINES_FILE.get()
-    {
-        // A missing or unreadable file only means pipelines made anew.
-        *kept = std::fs::read(path).unwrap_or_default();
-    }
+    let kept = PIPELINES.lock().unwrap_or_else(|p| p.into_inner());
     let info = vk::PipelineCacheCreateInfo::default().initial_data(&kept);
     unsafe { device.create_pipeline_cache(&info, None) }.context("vkCreatePipelineCache")
 }
 
+/// The key of a pipeline's cache file: a hash of its shaders' SPIR-V and
+/// specialization data. It need not cover the rest of the pipeline's state:
+/// variants of one set of shaders share a file, which holds them all.
+pub fn pipeline_key(parts: &[&[u8]]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    for part in parts {
+        part.hash(&mut h);
+    }
+    h.finish()
+}
+
 impl GpuDevice {
-    /// Keep the pipeline cache for this process's next device and, after
-    /// [`keep_pipelines_on_disk`], in its file when it gained pipelines.
-    /// The render thread calls it after its first frame (the scene's
-    /// pipelines are made by then); the device calls it when dropped.
-    pub fn keep_pipelines(&self) {
-        let Ok(data) = (unsafe { self.device.get_pipeline_cache_data(self.pipeline_cache) }) else {
-            return;
+    /// Run `create` (a `vkCreate*Pipelines` call) with the pipeline cache to
+    /// make the pipeline keyed `key` ([`pipeline_key`]) through. After
+    /// [`keep_pipelines_on_disk`] that is a cache of its own read from the
+    /// key's file, written back when the pipeline added to it and touched
+    /// when not; otherwise the device's [`GpuDevice::pipeline_cache`].
+    pub fn with_pipeline_cache<T>(&self, key: u64, create: impl FnOnce(vk::PipelineCache) -> T) -> T {
+        let Some((dir, _)) = PIPELINES_DIR.get() else {
+            return create(self.pipeline_cache);
         };
-        let mut kept = PIPELINES.lock().unwrap_or_else(|p| p.into_inner());
-        if *kept == data {
-            return;
+        let path = dir.join(format!("{key:016x}.bin"));
+        let old = std::fs::read(&path).ok();
+        let info = vk::PipelineCacheCreateInfo::default().initial_data(old.as_deref().unwrap_or_default());
+        let Ok(cache) = (unsafe { self.device.create_pipeline_cache(&info, None) }) else {
+            return create(self.pipeline_cache);
+        };
+        let made = create(cache);
+        if let Ok(data) = unsafe { self.device.get_pipeline_cache_data(cache) } {
+            let written = if old.as_deref() == Some(&data[..]) {
+                std::fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .and_then(|f| f.set_modified(SystemTime::now()))
+                    .map_err(anyhow::Error::from)
+            } else {
+                write_atomically(&path, &data)
+            };
+            if let Err(e) = written {
+                eprintln!("warning: pipeline cache {}: {e:#}", path.display());
+            }
         }
-        if let Some(path) = PIPELINES_FILE.get()
-            && let Err(e) = write_atomically(path, &data)
-        {
-            eprintln!("warning: pipeline cache not saved to {}: {e:#}", path.display());
-        }
-        *kept = data;
+        unsafe { self.device.destroy_pipeline_cache(cache, None) };
+        made
     }
 }
 
 /// Write `data` to `path` through a temporary file and a rename, so a reader
 /// (another client starting) never sees half a file.
 fn write_atomically(path: &Path, data: &[u8]) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
     std::fs::write(&tmp, data)?;
     std::fs::rename(&tmp, path).inspect_err(|_| {
@@ -755,11 +785,59 @@ fn write_atomically(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Keep the pipeline cache files under [`PIPELINES_CAP`]: drop the least
+/// recently used ones, never one this run used, and temporary files a
+/// crashed writer left an hour or more ago. The render thread calls it
+/// after its first frame, when the scene's pipelines are made.
+pub fn evict_pipeline_files() {
+    let Some((dir, began)) = PIPELINES_DIR.get() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let (Ok(meta), path) = (entry.metadata(), entry.path()) else {
+            continue;
+        };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if path.extension().is_some_and(|e| e == "bin") {
+            files.push((path, meta.len(), modified));
+        } else if modified.elapsed().is_ok_and(|age| age.as_secs() >= 3600) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    for path in least_recently_used(files, PIPELINES_CAP, *began) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// The files (path, size, last used) to drop, oldest first, to bring their
+/// total to `cap` or under; files used since `began` stay.
+pub fn least_recently_used(mut files: Vec<(PathBuf, u64, SystemTime)>, cap: u64, began: SystemTime) -> Vec<PathBuf> {
+    let mut total: u64 = files.iter().map(|f| f.1).sum();
+    files.sort_by_key(|f| f.2);
+    let mut drop = Vec::new();
+    for (path, size, used) in files {
+        if total <= cap || used >= began {
+            break;
+        }
+        total -= size;
+        drop.push(path);
+    }
+    drop
+}
+
 impl Drop for GpuDevice {
     fn drop(&mut self) {
         self.wait_idle();
-        self.keep_pipelines();
         unsafe {
+            if let Ok(data) = self.device.get_pipeline_cache_data(self.pipeline_cache) {
+                *PIPELINES.lock().unwrap_or_else(|p| p.into_inner()) = data;
+            }
             self.device.destroy_pipeline_cache(self.pipeline_cache, None);
         }
         // The allocator must free its memory blocks before the device goes.
@@ -785,4 +863,26 @@ pub fn fatal(err: vk::Result) -> anyhow::Error {
 pub fn is_device_lost(err: &anyhow::Error) -> bool {
     err.chain()
         .any(|e| e.downcast_ref::<vk::Result>() == Some(&vk::Result::ERROR_DEVICE_LOST))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn eviction_drops_the_least_recently_used_but_none_of_this_run() {
+        let t = |s| SystemTime::UNIX_EPOCH + Duration::from_secs(s);
+        let f = |name: &str, size, used| (PathBuf::from(name), size, t(used));
+        let files = vec![f("c", 30, 30), f("a", 30, 10), f("now", 30, 100), f("b", 30, 20)];
+        // 120 bytes, cap 60: the two oldest go.
+        assert_eq!(
+            least_recently_used(files.clone(), 60, t(50)),
+            [PathBuf::from("a"), "b".into()]
+        );
+        // Under the cap: nothing goes.
+        assert!(least_recently_used(files.clone(), 120, t(50)).is_empty());
+        // Cap 0: all but this run's file.
+        assert_eq!(least_recently_used(files, 0, t(50)).len(), 3);
+    }
 }

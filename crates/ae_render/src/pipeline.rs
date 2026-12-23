@@ -239,7 +239,10 @@ fn build_graphics(
         .layout(desc.layout)
         .push_next(&mut rendering);
     let since = std::time::Instant::now();
-    let result = unsafe { device.create_graphics_pipelines(gpu.pipeline_cache, &[info], None) };
+    let key = crate::device::pipeline_key(&[desc.vertex, desc.fragment]);
+    let result = gpu.with_pipeline_cache(key, |cache| unsafe {
+        device.create_graphics_pipelines(cache, &[info], None)
+    });
     crate::startup::pipeline(since);
     unsafe {
         device.destroy_shader_module(vertex, None);
@@ -258,7 +261,10 @@ pub fn compute_pipeline(gpu: &GpuDevice, code: &[u8], layout: vk::PipelineLayout
         .name(c"main");
     let info = vk::ComputePipelineCreateInfo::default().stage(stage).layout(layout);
     let since = std::time::Instant::now();
-    let result = unsafe { device.create_compute_pipelines(gpu.pipeline_cache, &[info], None) };
+    let key = crate::device::pipeline_key(&[code]);
+    let result = gpu.with_pipeline_cache(key, |cache| unsafe {
+        device.create_compute_pipelines(cache, &[info], None)
+    });
     crate::startup::pipeline(since);
     unsafe { device.destroy_shader_module(module, None) };
     let pipelines = result.map_err(|(_, err)| err).context("vkCreateComputePipelines")?;
@@ -281,7 +287,10 @@ pub fn compute_pipeline_subgroup32(gpu: &GpuDevice, code: &[u8], layout: vk::Pip
         .push_next(&mut size);
     let info = vk::ComputePipelineCreateInfo::default().stage(stage).layout(layout);
     let since = std::time::Instant::now();
-    let result = unsafe { device.create_compute_pipelines(gpu.pipeline_cache, &[info], None) };
+    let key = crate::device::pipeline_key(&[code, b"subgroup32"]);
+    let result = gpu.with_pipeline_cache(key, |cache| unsafe {
+        device.create_compute_pipelines(cache, &[info], None)
+    });
     crate::startup::pipeline(since);
     unsafe { device.destroy_shader_module(module, None) };
     let pipelines = result.map_err(|(_, err)| err).context("vkCreateComputePipelines")?;
