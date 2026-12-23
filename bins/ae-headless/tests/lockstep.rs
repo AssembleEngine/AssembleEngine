@@ -150,11 +150,13 @@ fn game(ticks: u64, record: Option<&str>, faults: &[(u32, &str)], trouble: bool)
         clients[1].wait().unwrap();
         // With a world that goes another way: the relay sends it away, and
         // the client joins again by itself, with a new one.
-        clients[1] = client(&invites[1], 1, &["--inject", "40:Position.x:5"]);
+        // A bit of a radius, which nothing writes after the spawn: a moving
+        // unit's position may round its way back to the clean world's.
+        clients[1] = client(&invites[1], 1, &["--inject", "40:Body.radius:5"]);
         let started = Instant::now();
         let part = loop {
             let log = said.lock().unwrap().clone();
-            if let Some(part) = log.lines().find(|l| l.starts_with("  Position: ")) {
+            if let Some(part) = log.lines().find(|l| l.starts_with("  Body: ")) {
                 break part.to_string();
             }
             assert!(started.elapsed() < Duration::from_secs(30), "what differs:\n{log}");
@@ -257,7 +259,7 @@ fn clients_stay_in_sync_and_a_desync_is_caught() {
     // Player 1 flips a bit after tick 40: caught at the checkpoint after
     // it. The two others say what is right, so player 1 alone is sent away,
     // joins again with a new world, and the game ends in sync.
-    let (relay, clients) = game(150, None, &[(1, "40:Position.x:5")], false);
+    let (relay, clients) = game(150, None, &[(1, "40:Body.radius:5")], false);
     let r = text(&relay);
     let said = all(&relay, &clients);
     assert!(
@@ -268,7 +270,7 @@ fn clients_stay_in_sync_and_a_desync_is_caught() {
             && r.contains("final digests agree"),
         "{said}"
     );
-    let part = r.lines().find(|l| l.starts_with("  Position: ")).expect("what differs");
+    let part = r.lines().find(|l| l.starts_with("  Body: ")).expect("what differs");
     assert!(part.contains("player 1 ") && part.contains("; the game "), "{part}");
     assert!(
         clients
@@ -288,14 +290,14 @@ fn clients_stay_in_sync_and_a_desync_is_caught() {
 
     // Players 1 and 2 each flip another bit: three worlds, no two alike.
     // Nobody can say who is wrong: a desync, the game's end for everyone.
-    let (relay, clients) = game(90, None, &[(1, "40:Position.x:5"), (2, "40:Position.x:7")], false);
+    let (relay, clients) = game(90, None, &[(1, "40:Body.radius:5"), (2, "40:Body.radius:7")], false);
     let r = text(&relay);
     assert!(
         !relay.status.success() && r.contains("DESYNC at tick 60"),
         "{}",
         all(&relay, &clients)
     );
-    let part = r.lines().find(|l| l.starts_with("  Position: ")).expect("what differs");
+    let part = r.lines().find(|l| l.starts_with("  Body: ")).expect("what differs");
     assert!(
         ["player 0 ", "; player 1 ", "; player 2 "]
             .iter()

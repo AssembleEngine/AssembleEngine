@@ -510,7 +510,9 @@ fn a_window_out_of_sync_joins_again() {
         let me = w.players.lock().unwrap().iter().find(|p| p.you).cloned();
         me.map(|p| p.connection) == Some(Connection::Differs)
     };
-    let fault = ["--trust-images", "--inject", "70:Position.x:5"];
+    // A bit of a radius, which nothing writes after the spawn: a moving
+    // unit's position may round its way back to the clean world's.
+    let fault = ["--trust-images", "--inject", "70:Body.radius:5"];
 
     let (mut child, addr, invites, log) = relay(Some("300"));
     // There from the first tick: its world runs every bundle itself.
@@ -545,7 +547,7 @@ fn a_window_out_of_sync_joins_again() {
     );
 
     let (mut child, addr, invites, log, begun) = relay_heard(Some("360"), &["--rejoins", "0"]);
-    let fault = ["--trust-images", "--inject", "190:Position.x:5"];
+    let fault = ["--trust-images", "--inject", "190:Body.radius:5"];
     let mut others = [0, 1].map(|seat| bot(&addr, &invites[seat], FEW, &fault));
     // Late: its world begins from a player's image, of before the fault.
     until("the game", || begun.load(Ordering::Relaxed));
