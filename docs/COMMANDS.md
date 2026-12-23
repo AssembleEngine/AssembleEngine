@@ -197,7 +197,7 @@ Nothing in the engine names a game command.
 
 - A line move of 10,000 a side puts the tick past 30 Hz (§ Formation); why nav's per-tick cost
   stays high with 20,000 goals is not established. At 1,000 units it adds 0.5 ms a tick.
-- A line order's tick spends 25–30 ms more in the game's systems for 1,000 units and about 90 ms
+- A line order's tick spends 23–30 ms more in the game's systems for 1,000 units and about 90 ms
   more for 20,000 (§ Formation): which part of placing and assigning is not measured.
 - With `orders.demo=1` (Shift's lines and a third of the units selected, an upper figure for Shift)
   over 10,000 own units with queues the frame costs 2.6 ms more render CPU and 0.93 ms more GPU

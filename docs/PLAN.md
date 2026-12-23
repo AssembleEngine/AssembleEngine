@@ -16414,7 +16414,7 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
 ## TODO (open, not a priority now)
 
 - **Unit commands** (§ Unit commands):
-  - A line order's tick spends 25–30 ms more in the game's systems for 1,000 units (placing and
+  - A line order's tick spends 23–30 ms more in the game's systems for 1,000 units (placing and
     assigning, the part not measured).
   - A line move of 10,000 a side puts the tick past 30 Hz (the cause in nav not established), and
     `orders.demo=1` over 10,000 own units with queues costs 2.6 ms CPU and 0.93 ms GPU a frame.
