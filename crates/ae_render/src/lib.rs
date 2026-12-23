@@ -34,6 +34,7 @@ pub mod pipeline;
 pub mod profile;
 pub mod scaling;
 pub mod scene;
+pub mod startup;
 pub mod swapchain;
 pub mod terrain;
 pub mod text;

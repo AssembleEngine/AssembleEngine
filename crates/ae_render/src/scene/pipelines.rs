@@ -260,7 +260,9 @@ pub fn build(gpu: &GpuDevice, layout: vk::PipelineLayout, p: &Pipeline<'_>) -> R
                 .dynamic_state(&dynamic)
                 .layout(layout)
                 .push_next(&mut rendering);
+            let since = std::time::Instant::now();
             let result = unsafe { device.create_graphics_pipelines(gpu.pipeline_cache, &[info], None) };
+            crate::startup::pipeline(since);
             unsafe {
                 device.destroy_shader_module(vs, None);
                 if let Some(fs) = fs {
@@ -330,7 +332,9 @@ fn compute(
         .name(c"main")
         .specialization_info(&info);
     let create = vk::ComputePipelineCreateInfo::default().stage(stage).layout(layout);
+    let since = std::time::Instant::now();
     let result = unsafe { device.create_compute_pipelines(gpu.pipeline_cache, &[create], None) };
+    crate::startup::pipeline(since);
     unsafe { device.destroy_shader_module(module, None) };
     match result {
         Ok(p) => Ok(p[0]),

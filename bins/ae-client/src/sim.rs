@@ -948,6 +948,10 @@ impl Gate {
         self.opened.notify_all();
     }
 
+    fn is_open(&self) -> bool {
+        *self.open.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     fn wait(&self) {
         let open = self.open.lock().unwrap_or_else(|p| p.into_inner());
         drop(
@@ -1028,6 +1032,11 @@ impl SimThread {
     /// Let the sim tick (once its world is built).
     pub fn go(&self) {
         self.gate.open();
+    }
+
+    /// Whether [`SimThread::go`] was called (or the sim was not held).
+    pub fn going(&self) -> bool {
+        self.gate.is_open()
     }
 
     pub fn stats(&self) -> SimStats {
@@ -1162,7 +1171,7 @@ fn run(
     let mut note = None;
     loop {
         let started = Instant::now();
-        let mut sim = Sim::new(&o, Some(ground.clone()))?;
+        let mut sim = ae_render::startup::phase("sim world built", || Sim::new(&o, Some(ground.clone())))?;
         sim.set_origin(origin.clone());
         if let Some(feed) = &vision {
             sim = sim.with_vision(feed.clone());

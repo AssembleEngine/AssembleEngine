@@ -766,7 +766,8 @@ pub const MAX_UPLOAD_BYTES: usize = 256 << 20;
 impl SceneWasm {
     pub fn load(engine: &Engine, bytes: &[u8]) -> Result<Self> {
         static LAST: LastCompiled = LastCompiled::new();
-        let module = LAST.get(engine, bytes).context("compiling the render module")?;
+        let module = crate::startup::phase("client module compiled", || LAST.get(engine, bytes))
+            .context("compiling the render module")?;
         let mut memory_type = None;
         for import in module.imports() {
             match (import.module(), import.name(), import.ty()) {

@@ -238,7 +238,9 @@ fn build_graphics(
         .dynamic_state(&dynamic)
         .layout(desc.layout)
         .push_next(&mut rendering);
+    let since = std::time::Instant::now();
     let result = unsafe { device.create_graphics_pipelines(gpu.pipeline_cache, &[info], None) };
+    crate::startup::pipeline(since);
     unsafe {
         device.destroy_shader_module(vertex, None);
         device.destroy_shader_module(fragment, None);
@@ -255,7 +257,9 @@ pub fn compute_pipeline(gpu: &GpuDevice, code: &[u8], layout: vk::PipelineLayout
         .module(module)
         .name(c"main");
     let info = vk::ComputePipelineCreateInfo::default().stage(stage).layout(layout);
+    let since = std::time::Instant::now();
     let result = unsafe { device.create_compute_pipelines(gpu.pipeline_cache, &[info], None) };
+    crate::startup::pipeline(since);
     unsafe { device.destroy_shader_module(module, None) };
     let pipelines = result.map_err(|(_, err)| err).context("vkCreateComputePipelines")?;
     Ok(pipelines[0])
@@ -276,7 +280,9 @@ pub fn compute_pipeline_subgroup32(gpu: &GpuDevice, code: &[u8], layout: vk::Pip
         .flags(vk::PipelineShaderStageCreateFlags::REQUIRE_FULL_SUBGROUPS)
         .push_next(&mut size);
     let info = vk::ComputePipelineCreateInfo::default().stage(stage).layout(layout);
+    let since = std::time::Instant::now();
     let result = unsafe { device.create_compute_pipelines(gpu.pipeline_cache, &[info], None) };
+    crate::startup::pipeline(since);
     unsafe { device.destroy_shader_module(module, None) };
     let pipelines = result.map_err(|(_, err)| err).context("vkCreateComputePipelines")?;
     Ok(pipelines[0])

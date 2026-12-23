@@ -353,7 +353,10 @@ fn render_main<A: RenderApp>(
     control: &Control,
     shared: &Mutex<GpuRenderStats>,
 ) -> Result<()> {
+    let since = Instant::now();
     let gpu = Arc::new(GpuDevice::new(instance, Some(surface))?);
+    crate::startup::log("Vulkan device", since);
+    let since = Instant::now();
     let mut hdr = config.hdr;
     let mut swapchain = Swapchain::new(
         &gpu,
@@ -364,6 +367,7 @@ fn render_main<A: RenderApp>(
             hdr: hdr.request,
         },
     )?;
+    crate::startup::log("swapchain", since);
     let mut executor: Executor<A::Pass> = Executor::new(
         gpu.clone(),
         ExecutorConfig {
@@ -380,7 +384,9 @@ fn render_main<A: RenderApp>(
         format: swapchain.format.format,
         color_space: swapchain.format.color_space,
     };
-    app.create(&gpu, executor.bindless_mut(), target, config.frames_in_flight)?;
+    crate::startup::phase("app created", || {
+        app.create(&gpu, executor.bindless_mut(), target, config.frames_in_flight)
+    })?;
     if let Some((levels, gamut)) = app.hdr_metadata() {
         swapchain.set_hdr_metadata(&gpu, levels, gamut)?;
     }
@@ -501,7 +507,26 @@ fn render_main<A: RenderApp>(
                 stats.profile = None;
                 window.reset();
             }
+            // The first frame's steps are startup phases.
+            let first = stats.frames == 0 && crate::startup::on();
+            let mark = |what: &str, since: Instant| {
+                if first {
+                    crate::startup::log(what, since);
+                }
+            };
+            let since = Instant::now();
+            let made = crate::startup::pipelines();
             let (graph, backbuffer) = app.declare(target, executor.bindless_mut())?;
+            if first {
+                let now = crate::startup::pipelines();
+                let what = format!(
+                    "first frame: declare ({} pipelines in {:.0} ms)",
+                    now.0 - made.0,
+                    now.1 - made.1
+                );
+                crate::startup::log(&what, since);
+            }
+            let since = Instant::now();
             if executor.set_graph(graph)? {
                 window.reset();
                 app.on_rebake(&executor.graph_indices())?;
@@ -509,6 +534,7 @@ fn render_main<A: RenderApp>(
                     dump_plan(&executor, &[], true);
                 }
             }
+            mark("first frame: graph baked", since);
             let token = executor.begin_frame()?;
             let acquire_started = Instant::now();
             let (image, suboptimal) = match swapchain.acquire(executor.image_available(token))? {
@@ -525,7 +551,9 @@ fn render_main<A: RenderApp>(
             stats.acquire_ms = acquire_started.elapsed().as_secs_f32() * 1000.0;
             dirty |= suboptimal;
             app.frame_stats(&stats.executor);
+            let since = Instant::now();
             app.prepare(executor.bindless_mut(), token.slot)?;
+            mark("first frame: prepare", since);
             if metadata_pending {
                 if let Some((levels, gamut)) = app.hdr_metadata() {
                     swapchain.set_hdr_metadata(&gpu, levels, gamut)?;
@@ -555,6 +583,7 @@ fn render_main<A: RenderApp>(
                     }
                 })
                 .collect();
+            let since = Instant::now();
             executor.execute(
                 token,
                 app.recorder(),
@@ -565,10 +594,12 @@ fn render_main<A: RenderApp>(
                 )],
                 &[swapchain.render_finished[image as usize]],
             )?;
+            mark("first frame: execute", since);
             let present_started = Instant::now();
             if !swapchain.present(gpu.queue, image)? {
                 dirty = true;
             }
+            mark("first frame: present", present_started);
             stats.present_ms = present_started.elapsed().as_secs_f32() * 1000.0;
             stats.frames += 1;
             control.presented.store(stats.frames, Ordering::Relaxed);

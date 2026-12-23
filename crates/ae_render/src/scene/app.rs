@@ -309,7 +309,8 @@ impl SceneApp {
     /// frame to the tail.
     fn run_step(&mut self) -> Result<()> {
         if let Some(make) = self.make_step.take() {
-            self.step = Some(ThreadBound::new(make().context("the client step")?));
+            let step = crate::startup::phase("client step made", make).context("the client step")?;
+            self.step = Some(ThreadBound::new(step));
         }
         let Some(step) = self.step.as_mut().map(ThreadBound::get) else {
             return Ok(());
@@ -395,14 +396,18 @@ impl RenderApp for SceneApp {
             Output::Present => target.format,
             Output::Readback => self.tail.spec.encoding.readback_format(),
         };
-        self.tail
-            .create(gpu, bindless, format, frames_in_flight, self.has_ui())?;
+        crate::startup::phase("tail created", || {
+            self.tail.create(gpu, bindless, format, frames_in_flight, self.has_ui())
+        })?;
         if self.tail.output == Output::Readback {
             self.tail.create_offscreen(gpu, target.extent)?;
         }
-        self.inputs.create(gpu, bindless, frames_in_flight)?;
+        crate::startup::phase("scene inputs created", || {
+            self.inputs.create(gpu, bindless, frames_in_flight)
+        })?;
         if self.scene.is_none() {
-            let scene = self.load_scene(&self.wasm).context("the scene module")?;
+            let scene = crate::startup::phase("client module loaded", || self.load_scene(&self.wasm))
+                .context("the scene module")?;
             self.scene = Some(scene);
         }
         self.cached = None;

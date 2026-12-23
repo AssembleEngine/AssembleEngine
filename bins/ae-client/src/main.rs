@@ -2484,18 +2484,26 @@ fn run(o: Options) -> Result<ExitCode> {
             ..b.clone()
         });
     }
-    let (source, nav) = terrain_source(&o)?;
+    if o.capture.is_none() {
+        ae_render::startup::begin();
+    }
+    let (source, nav) = ae_render::startup::phase("terrain", || terrain_source(&o))?;
     let source = Arc::new(source);
     if let Some(path) = &o.capture {
         return capture(source, nav, &o, path);
     }
+    let since = Instant::now();
     let mut window = SdlWindow::new("AssembleEngine", 1280, 720)?;
     if o.maximized {
         window.maximize();
     }
     // The run's one Vulkan instance: held until the run ends, dropped before
     // the window.
-    let vulkan = Arc::new(GpuInstance::new(&window.instance_extensions()?, None)?);
+    ae_render::startup::log("window", since);
+    let vulkan = ae_render::startup::phase("Vulkan instance", || {
+        anyhow::Ok(Arc::new(GpuInstance::new(&window.instance_extensions()?, None)?))
+    })?;
+    let since = Instant::now();
     let content = content_reader(&o)?;
     // After the window (SDL's init on the main thread), dropped before it.
     let sound = if o.no_audio {
@@ -2510,9 +2518,12 @@ fn run(o: Options) -> Result<ExitCode> {
             }
         }
     };
+    ae_render::startup::log("content and audio", since);
     // SDL owns the window's HDR state and delivers it once the window is
     // mapped; read it before the swapchain is created (M13 stage 5).
-    let display_state = ae_render::display::settled_hdr_state(&mut window);
+    let display_state = ae_render::startup::phase("window's HDR state", || {
+        ae_render::display::settled_hdr_state(&mut window)
+    });
     let mut hdr_capable = display_state.enabled && display_state.headroom > 1.0 && display_state.sdr_white_level > 0.0;
     let mut headroom = if hdr_capable { display_state.headroom } else { 1.0 };
     let mut display_peak = if hdr_capable { display_state.peak_nits() } else { 0.0 };
@@ -2587,12 +2598,14 @@ fn run(o: Options) -> Result<ExitCode> {
         // Both modules are built (a nested cargo build each, a real compile
         // after their sources change) before the sim's thread starts, so
         // the sim does not tick while the client module still builds.
-        let (name, wasm) = client_module(&o)?;
-        let mut inputs = scene_inputs(source.clone(), &o, false)?;
+        let (name, wasm) = ae_render::startup::phase("client module built (cargo)", || client_module(&o))?;
+        let mut inputs = ae_render::startup::phase("scene inputs", || scene_inputs(source.clone(), &o, false))?;
         if let Some(mut s) = sim_options(&o) {
             s.channels = channels.clone();
-            let link = s.render_link()?;
-            inputs = inputs.with_units(units_setup(&s, link.clone(), o.unit_min_pixels)?);
+            let link = ae_render::startup::phase("sim module built (cargo), models read", || s.render_link())?;
+            inputs = inputs.with_units(ae_render::startup::phase("units set up", || {
+                units_setup(&s, link.clone(), o.unit_min_pixels)
+            })?);
             let vision = observer_vision(&s);
             if let Some(v) = &vision {
                 inputs = inputs.with_vision(v.clone());
@@ -2659,6 +2672,7 @@ fn run(o: Options) -> Result<ExitCode> {
             name.map(|name| watch::ModuleWatch::start(name, wasm, app.reload.clone())),
             app.status.clone(),
         );
+        ae_render::startup::log("render thread starts", Instant::now());
         (
             GpuRenderThread::start(vulkan.clone(), &window, app, config)?,
             terrain,
@@ -2849,6 +2863,9 @@ fn run(o: Options) -> Result<ExitCode> {
         if let Some(sim) = &sim_thread
             && thread.presented_frames() > 0
         {
+            if !sim.going() {
+                ae_render::startup::log("the sim may tick", Instant::now());
+            }
             sim.go();
         }
         let now = Instant::now();
