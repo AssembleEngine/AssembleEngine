@@ -155,14 +155,15 @@ fn record_replay_and_bisect() {
         ]
         .concat(),
     );
-    // The bots' attack orders are in the recording (both sides' first wave).
+    // The bots' fight orders are in the recording: both sides' first wave
+    // of 16, each an `Order` (4 units inline) and 2 `OrderUnits`.
     let commands: usize = out
         .split(" commands,")
         .next()
         .and_then(|l| l.rsplit(' ').next())
         .and_then(|n| n.parse().ok())
         .unwrap_or(0);
-    assert!(ok && commands >= 16 + 16, "{out}");
+    assert!(ok && commands >= 2 * 3, "{out}");
     let (ok, out) = headless(&[
         "--game",
         "skirmish",

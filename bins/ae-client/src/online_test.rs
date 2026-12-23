@@ -337,12 +337,13 @@ fn the_window_plays_in_step_with_a_headless_client() {
     });
     let view = now().expect("the sim runs");
     assert_eq!(view.ally, 1, "the invite says whose view it is");
-    let order = |epoch| attack_move(&army, epoch);
-    // One from before the side was known does nothing.
+    // One from before the side was known does nothing: it names the army
+    // four times, so that its records would show in the relay's count.
+    let stale = attack_move(&army.repeat(4), view.epoch - 1);
     w.ui.lock().unwrap().extend(
-        order(view.epoch - 1)
+        stale
             .into_iter()
-            .chain(order(view.epoch))
+            .chain(attack_move(&army, view.epoch))
             .chain([UiInput::NextObserver]),
     );
     until("how both players do", || {
@@ -369,9 +370,13 @@ fn the_window_plays_in_step_with_a_headless_client() {
     );
     let commands = said.split(" commands (").next().unwrap().split_whitespace().last();
     let commands: usize = commands.unwrap().parse().unwrap();
+    // The window's order (an `Order` with 4 units inline, 8 more in each
+    // `OrderUnits`) and the bot's waves (about as many records), not the
+    // stale order's 4 times as many.
+    let records = 1 + army.len().saturating_sub(4).div_ceil(8);
     assert!(
-        commands >= army.len() && commands < 2 * army.len(),
-        "{commands}: {said}"
+        commands >= records && commands < 4 * records,
+        "{commands} of {records}: {said}"
     );
 
     // No last tick: it goes on until the players leave.
