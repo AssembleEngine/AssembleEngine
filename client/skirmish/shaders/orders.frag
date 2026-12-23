@@ -7,6 +7,7 @@ layout(location = 0) in vec2 inAt;
 layout(location = 1) flat in vec4 inColor;
 layout(location = 2) flat in vec2 inShape;
 layout(location = 3) flat in vec2 inRibbon;
+layout(location = 4) flat in float inLook;
 layout(location = 0) out vec4 outColor;
 
 void main() {
@@ -29,7 +30,7 @@ void main() {
         float along = 1.0 - inAt.y / max(inRibbon.y, 1e-3);
         body = clamp(core + 0.5 - r, 0.0, 1.0);
         rim = clamp(core + 1.5 - r, 0.0, 1.0) * step(2.0, inShape.x);
-        int look = int(u.look.x + 0.5);
+        int look = int(inLook + 0.5);
         if (look == 1) {
             // B: dashes flowing toward the point.
             float d = mod(ahead + u.screen.w * 24.0 * s, 14.0 * s);

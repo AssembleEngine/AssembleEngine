@@ -21,7 +21,8 @@
 //! * `orders.look`, the lines' look, for an A/B: 0 a solid line in a dark
 //!   rim, 1 dashes that flow toward each command's point, 2 chevrons that
 //!   flow toward it on a thin line, 3 a line faint at the unit and bright
-//!   at the point, 4 round dots, 5 a bright core in a glow.
+//!   at the point, 4 round dots, 5 a bright core in a glow; 6 and 7 draw
+//!   the queues as 0 and 5 and the line being drawn as 2.
 
 use crate::command::{self, Drawing, Given};
 use crate::feed::{ATTR_PREV_X, ATTR_PREV_Y, ATTR_RADIUS, ATTR_X, ATTR_Y, Feed, Shown};
@@ -42,6 +43,9 @@ const PIECE: f32 = 12.0;
 /// orders', and the units' drawn only for Shift.
 const WIDE: f32 = 3.0;
 const THIN: f32 = 1.25;
+/// A segment's `b[1]` when it is of the line being drawn (looks 6 and 7
+/// draw it apart).
+const DRAWN: f32 = 1.0;
 /// Most items (segments and markers) a frame.
 const CAPACITY: usize = 1 << 15;
 /// Seconds an order's mark shows.
@@ -114,7 +118,7 @@ impl Settings {
     pub fn new(env: &Env) -> Self {
         Self {
             demo: env.setting_or("orders.demo", 0u8) != 0,
-            look: env.setting_or("orders.look", 0u32).min(5),
+            look: env.setting_or("orders.look", 0u32).min(7),
         }
     }
 }
@@ -176,10 +180,14 @@ pub fn items(frame: &Frame<'_>, color: &dyn Fn(u32, f32) -> [f32; 4]) -> (Vec<It
     };
     if let Some(d) = frame.drawing {
         let c = color(d.kind, 0.95);
+        let start = lines.len();
         if let Some((at, r)) = d.area {
             circle(&mut lines, at, r.max(1.0), c, WIDE);
         }
         lines.extend(d.line.windows(2).map(|w| line(w[0], w[1], c, WIDE)));
+        for l in &mut lines[start..] {
+            l.b[1] = DRAWN;
+        }
         // The places the group will stand in, as the sim lays them out.
         let n = frame.selected.len();
         if n > 1 && d.line.len() >= 2 && formation::length(&d.line) > 0.0 {

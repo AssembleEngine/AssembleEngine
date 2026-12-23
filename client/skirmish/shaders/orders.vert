@@ -7,7 +7,7 @@
 struct Item {
     vec4 a;      // a segment's ends (x, y, x, y); a marker's place, radius (pixels at 1080), shape
     vec4 color;
-    vec4 b;      // a segment's width (pixels at 1080)
+    vec4 b;      // a segment's width (pixels at 1080), 1 if of the line being drawn
 };
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Items { Item items[]; } ae_Items[];
 #define ITEM ae_Items[AE_BUF(1)].items[(ae_program.pad & 0xFFFFFFu) + gl_InstanceIndex]
@@ -16,6 +16,7 @@ layout(location = 0) out vec2 outAt;            // a segment's: across (-1..1), 
 layout(location = 1) flat out vec4 outColor;
 layout(location = 2) flat out vec2 outShape;    // a segment's half width in pixels, -1; a marker's radius in pixels, shape
 layout(location = 3) flat out vec2 outRibbon;   // a segment's ribbon's half width in pixels, its length in metres
+layout(location = 4) flat out float outLook;    // the segment's look (0 to 5)
 
 float heightAt(vec2 p) {
     float ground = textureLod(AE_PROGRAM_IMAGE(0), (p / u.map.x + 0.5) * u.ground.zw, 0.0).r * u.ground.x + u.ground.y;
@@ -52,7 +53,13 @@ void main() {
         // Its line, at least a pixel, and a pixel each side for the rim;
         // the looks that draw beside the line (arrows, dots, a glow) more.
         float half_ = 0.5 * max(it.b.x * u.screen.z, 1.0) + 1.0;
+        // Looks 6 and 7: the line being drawn as chevrons (2), the queues
+        // solid (0) or in a glow (5).
         float look = u.look.x;
+        if (look > 5.5) {
+            look = it.b.y > 0.5 ? 2.0 : (look > 6.5 ? 5.0 : 0.0);
+        }
+        outLook = look;
         float ribbon = look > 1.5 && look < 2.5 || look > 3.5 ? max(half_ * 2.2, half_ + 2.0) : half_;
         here.xy += across * side * ribbon * 2.0 / u.screen.xy * here.w;
         gl_Position = here;
@@ -73,5 +80,6 @@ void main() {
         outAt = corner * reach / radius;
         outShape = vec2(radius, it.a.w);
         outRibbon = vec2(0.0);
+        outLook = 0.0;
     }
 }
