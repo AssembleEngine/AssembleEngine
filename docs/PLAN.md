@@ -16403,15 +16403,17 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
   (allyteam 0 at 17,712 before) with 972 killed (427), the same at one and four workers; its digest
   gains a `(hierarchy)` part (16 custom bones, none before). The bots' waves now fight to their
   point instead of attack-moving. The other pinned digests (`input`, `props`, nav's) are unchanged.
-- **Not measured yet.** Nav's cost for a line's per-unit goals, and the `orders` pass with Shift
-  held at 10,000 a side (a single 20,000-unit capture's frame showed it at 1.5–2.9 ms; one frame, not
-  a measurement).
+- **Measured** (2026-12-23, `docs/COMMANDS.md` § Formation and the client module's Drawing): an 800 m line move
+  of both sides' 10,000 units takes nav 24.4–25.4 ms a tick against 4.1–4.2 ms to one point, the
+  tick 34.7–35.1 ms against 13.9–14.2 ms, and the order's tick 107–109 ms against 18–19 ms. Shift's
+  lines over 10,000 own units with queues (`battle-mech`) cost 0.93 ms of GPU and 2.6 ms of render
+  CPU a frame.
 
 ## TODO (open, not a priority now)
 
 - **Unit commands** (§ Unit commands):
-  - Measure nav's cost for a line move's per-unit goals at 10,000 a side, and the `orders` pass
-    with Shift held (before the branch merges, in a window the user gives).
+  - A line move of 10,000 a side puts the tick past 30 Hz (nav plans one context per goal), and
+    Shift over 10,000 own units with queues costs 2.6 ms CPU and 0.93 ms GPU a frame.
   - Attack ground (`acquire`, the scripts' aim and `fire` need a point target), wait, speed
     matching (nav has no per-unit wanted speed), kiting (`Engage::KITE` is held as `HOLD_AT`).
   - A segment with an end behind the camera loses its pieces there (`orders.vert`).

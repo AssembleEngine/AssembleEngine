@@ -93,8 +93,13 @@ The host tests (`client/skirmish/src/formation_tests.rs`) check the exact assign
 permutation for small groups and that no two paths cross for 120 and 600 units on lines, arcs and
 zigzags.
 
-Each unit goes to its own point, so each gets its own nav group. Nav caches flow fields by sector,
-so distinct goals should mostly cost their goal sectors; this is not measured yet (see Open).
+Each unit goes to its own point, so each gets its own nav group, and nav plans one route context
+per distinct goal (a search over the portal graph and the goal sector's fields). Measured on
+2026-12-23 (`ae_services --test skirmish line_move_nav_cost`, release, 8 workers, three runs of each, alternated): with both
+sides' 10,000 units ordered at once, along an 800 m line each nav takes 24.4–25.4 ms a tick (median
+over the 450 ticks after the order) against 4.1–4.2 ms for the same units sent to one point, and
+the whole tick 34.7–35.1 ms against 13.9–14.2 ms, past the 33 ms a 30 Hz tick has. The order's own
+tick (the `issue` system placing and assigning the units) takes 107–109 ms against 18–19 ms.
 
 ## The queue
 
@@ -164,6 +169,12 @@ Nothing in the engine names a game command.
   the selected units' queues, then the rest.
   - `orders.demo=1` draws every own unit's queue, a third of them (by place) as selected, and a line
     drawn ahead of those (captures).
+  - Measured on 2026-12-23 (`ae-client --bench battle-mech --bench-vision`, RTX 3060 Ti, two runs
+    of each, alternated): 10,000 own units with queues at tick 300, with `orders.demo=1` (Shift's
+    lines for all and a third selected) the `orders` pass takes 0.93 ms (647k triangles, 23M
+    fragments) and the render CPU's frame 3.04–3.08 ms against 0.43–0.44 ms without; `gpu_total`
+    2.51 ms against 1.57–1.58 ms. In `live-fox`, whose own side has no queues, the pass takes
+    17 µs.
 
 ## Decided (2026-12-23)
 
@@ -174,9 +185,12 @@ Nothing in the engine names a game command.
 - The lines are faint at the unit and bright at the command's point. The other looks tried (a solid
   line in a dark rim, flowing dashes, flowing chevrons, round dots, a glow, and chevrons only on the
   line being drawn) were removed.
-- Nav's cost for a line move's distinct goals is measured before the branch merges, in a window the
-  user gives.
+- Nav's cost for a line move's distinct goals and the `orders` pass with Shift held were measured
+  before the merge (§ Formation, § The client module).
 
 ## Open
 
-- Nav's cost of a line move's per-unit goals at scale (not measured).
+- A line move of 10,000 a side puts the tick past 30 Hz (above): what nav shares between the units
+  of one line.
+- Shift held over 10,000 own units with queues costs 2.6 ms of render CPU and 0.93 ms of GPU a
+  frame (§ The client module).
