@@ -16395,8 +16395,9 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
 - **Drawing.** The `orders` pass on the display image after the icons: the selected units'
   queues, every own unit's while Shift is held (thin and faint), the line being drawn with its
   places, a ring where an order was given. Segments follow the ground in 2, 8 or 32 pieces by
-  length; a frame holds 32,768 items, the preview first. `orders.look` 0–5 are six line looks
-  for an A/B (`orders.demo=1` for captures); the GPU test
+  length; a frame holds 32,768 items, the preview first. A segment is faint at the unit and bright
+  at the command's point, the look the user picked from eight A/B captures (near, mid and far; the
+  others were removed); `orders.demo=1` draws a scene for captures. The GPU test
   `the_module_draws_the_line_its_hud_draws` drives a right-drag through the HUD.
 - **What it changed**: the golden bot match is another battle, won by allyteam 1 at tick 34,791
   (allyteam 0 at 17,712 before) with 972 killed (427), the same at one and four workers; its digest
@@ -16411,7 +16412,6 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
 - **Unit commands** (§ Unit commands):
   - Measure nav's cost for a line move's per-unit goals at 10,000 a side, and the `orders` pass
     with Shift held (before the branch merges, in a window the user gives).
-  - Pick the lines' look from the A/B (`orders.look`) and drop the others.
   - Attack ground (`acquire`, the scripts' aim and `fire` need a point target), wait, speed
     matching (nav has no per-unit wanted speed), kiting (`Engage::KITE` is held as `HOLD_AT`).
   - A segment with an end behind the camera loses its pieces there (`orders.vert`).

@@ -156,14 +156,14 @@ Nothing in the engine names a game command.
   patrol's way back to its first point; a segment shared by many units is drawn once. While a line
   is being drawn: the line and a dot per place the group will stand in. Where an order was given: a
   ring that fades in 0.6 s. Colours by kind: move green, fight violet, attack red, patrol blue, guard
-  cyan. The units drawn only for Shift get thin, faint lines. Segments follow the ground in 2, 8 or
+  cyan. A queue's segment is faint at the unit's end and bright at the command's point, with no rim
+  (chosen from eight looks in A/B captures on 2026-12-23); the line being drawn, circles and marks
+  are even. The units drawn only for Shift get thin, fainter
+  lines. Segments follow the ground in 2, 8 or
   32 pieces by length. A frame holds 32,768 items: the line being drawn and the marks first, then
   the selected units' queues, then the rest.
   - `orders.demo=1` draws every own unit's queue, a third of them (by place) as selected, and a line
-    drawn ahead of those (captures). `orders.look` 0–7 picks the lines' look for an A/B: a solid line
-    in a dark rim, flowing dashes, flowing chevrons, a line faint at the unit and bright at the point,
-    round dots, a core in a glow; 6 and 7 draw the queues as the solid line (6) or the glow (7) and
-    the line being drawn as the chevrons.
+    drawn ahead of those (captures).
 
 ## Decided (2026-12-23)
 
@@ -171,10 +171,12 @@ Nothing in the engine names a game command.
 - Hotkeys are the BAR letters; the camera pans with the arrows and the screen's edge; the engine's
   letter keys take Ctrl.
 - The queue holds 32 entries.
+- The lines are faint at the unit and bright at the command's point. The other looks tried (a solid
+  line in a dark rim, flowing dashes, flowing chevrons, round dots, a glow, and chevrons only on the
+  line being drawn) were removed.
 - Nav's cost for a line move's distinct goals is measured before the branch merges, in a window the
   user gives.
 
 ## Open
 
 - Nav's cost of a line move's per-unit goals at scale (not measured).
-- The look of the lines and markers (A/B captures).
