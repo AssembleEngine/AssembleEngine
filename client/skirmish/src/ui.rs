@@ -855,6 +855,11 @@ fn values(state: &mut State, view: Option<&View>) -> Vec<Command> {
     commands
 }
 
+/// Whether any unit is picked.
+pub fn any_selected() -> bool {
+    STATE.with_borrow(|state| !state.selected.is_empty())
+}
+
 /// Whether `entity` is picked.
 pub fn is_selected(entity: u64) -> bool {
     STATE.with_borrow(|state| state.selected.contains(&entity))

@@ -735,7 +735,7 @@ fn is_input(event: &Event) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ae_render::module::SceneWasm;
     use ae_render::window::Input;
@@ -876,8 +876,9 @@ mod tests {
     const SELECT: &str = "ui/select.rml";
     const PLAYERS: &str = "ui/players.rml";
     const END: &str = "ui/end.rml";
-    /// RmlUi allows one context per process; tests take turns.
-    static RUNTIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// RmlUi allows one context per process; tests take turns (the play
+    /// tests' with a HUD too).
+    pub(crate) static RUNTIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]

@@ -15,6 +15,7 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Item
 layout(location = 0) out vec2 outAt;            // a segment's: across (-1..1), metres to its end; a marker's: from its middle, of its radius
 layout(location = 1) flat out vec4 outColor;
 layout(location = 2) flat out vec2 outShape;    // a segment's half width in pixels, -1; a marker's radius in pixels, shape
+layout(location = 3) flat out vec2 outRibbon;   // a segment's ribbon's half width in pixels, its length in metres
 
 float heightAt(vec2 p) {
     float ground = textureLod(AE_PROGRAM_IMAGE(0), (p / u.map.x + 0.5) * u.ground.zw, 0.0).r * u.ground.x + u.ground.y;
@@ -48,12 +49,16 @@ void main() {
         vec2 along = (next.xy / next.w * 0.5 * u.screen.xy - px) * sign(dt);
         float l = length(along);
         vec2 across = l > 1e-4 ? vec2(-along.y, along.x) / l : vec2(0.0, 1.0);
-        // Its line, at least a pixel, and a pixel each side for the rim.
+        // Its line, at least a pixel, and a pixel each side for the rim;
+        // the looks that draw beside the line (arrows, dots, a glow) more.
         float half_ = 0.5 * max(it.b.x * u.screen.z, 1.0) + 1.0;
-        here.xy += across * side * half_ * 2.0 / u.screen.xy * here.w;
+        float look = u.look.x;
+        float ribbon = look > 1.5 && look < 2.5 || look > 3.5 ? max(half_ * 2.2, half_ + 2.0) : half_;
+        here.xy += across * side * ribbon * 2.0 / u.screen.xy * here.w;
         gl_Position = here;
         outAt = vec2(side, (1.0 - t) * distance(it.a.xy, it.a.zw));
         outShape = vec2(half_, -1.0);
+        outRibbon = vec2(ribbon, distance(it.a.xy, it.a.zw));
     } else {
         vec4 clip = project(it.a.xy);
         if (clip.w <= 0.0) {
@@ -67,5 +72,6 @@ void main() {
         gl_Position = clip;
         outAt = corner * reach / radius;
         outShape = vec2(radius, it.a.w);
+        outRibbon = vec2(0.0);
     }
 }

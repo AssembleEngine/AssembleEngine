@@ -497,6 +497,7 @@ mod tests {
     #[test]
     #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
     fn a_hud_selection_rides_on_the_order() -> anyhow::Result<()> {
+        let _turn = crate::hud::tests::RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
         let source = Source::from_source_game("skirmish").expect("Skirmish's UI");
         let mut rig = Rig::new(Some(source))?;
         // An own unit where the middle of the screen meets the ground, an

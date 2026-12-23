@@ -6,6 +6,7 @@
 layout(location = 0) in vec2 inAt;
 layout(location = 1) flat in vec4 inColor;
 layout(location = 2) flat in vec2 inShape;
+layout(location = 3) flat in vec2 inRibbon;
 layout(location = 0) out vec4 outColor;
 
 void main() {
@@ -17,22 +18,53 @@ void main() {
     float rim;
     if (inShape.y < 0.0) {
         // A segment: its line inShape.x - 1 pixels each side of its
-        // middle, a pixel of rim about it where it is at least 2 wide.
-        float r = abs(inAt.x) * inShape.x;
+        // middle, a pixel of rim about it where it is at least 2 wide; the
+        // ribbon is inRibbon.x each side.
+        float r = abs(inAt.x) * inRibbon.x;
         float core = inShape.x - 1.0;
+        float s = u.screen.z;
+        // Pixels to the segment's end (dashes, arrows and dots move toward
+        // it), and how far along it is (0 at its start).
+        float ahead = inAt.y / metres;
+        float along = 1.0 - inAt.y / max(inRibbon.y, 1e-3);
         body = clamp(core + 0.5 - r, 0.0, 1.0);
         rim = clamp(core + 1.5 - r, 0.0, 1.0) * step(2.0, inShape.x);
-        if (u.look.x > 0.5) {
-            // Dashes flowing toward the point: DASH pixels lit in PERIOD,
-            // at SPEED pixels a second (of a screen 1080 high).
-            const float PERIOD = 14.0;
-            const float DASH = 8.0;
-            const float SPEED = 24.0;
-            float s = u.screen.z;
-            float d = mod(inAt.y / metres + u.screen.w * SPEED * s, PERIOD * s);
-            float lit = smoothstep(0.0, 1.0, d) * (1.0 - smoothstep(DASH * s - 1.0, DASH * s, d));
+        int look = int(u.look.x + 0.5);
+        if (look == 1) {
+            // B: dashes flowing toward the point.
+            float d = mod(ahead + u.screen.w * 24.0 * s, 14.0 * s);
+            float lit = smoothstep(0.0, 1.0, d) * (1.0 - smoothstep(8.0 * s - 1.0, 8.0 * s, d));
             body *= lit;
             rim *= mix(0.35, 1.0, lit);
+        } else if (look == 2) {
+            // C: a thin line and chevrons along it pointing to the point,
+            // flowing toward it.
+            float period = 22.0 * s;
+            float d = mod(ahead + u.screen.w * 20.0 * s, period) - 0.5 * period;
+            float w = inRibbon.x - 1.0;
+            float arm = abs(d - 0.9 * (abs(inAt.x) * inRibbon.x));
+            float chevron = (1.0 - smoothstep(0.8, 1.8, arm)) * step(r, w);
+            float thin = clamp(0.5 + 0.5 - r, 0.0, 1.0) * 0.7;
+            body = max(chevron, thin);
+            rim = max((1.0 - smoothstep(1.8, 2.8, arm)) * step(r, w + 1.0), clamp(1.5 - r, 0.0, 1.0)) * step(2.0, inShape.x);
+        } else if (look == 3) {
+            // D: faint at the unit, bright at the point, no rim.
+            float ramp = mix(0.2, 1.0, along * along);
+            body *= ramp;
+            rim = 0.0;
+        } else if (look == 4) {
+            // E: round dots, still.
+            float period = 9.0 * s;
+            float d = mod(ahead, period) - 0.5 * period;
+            float dot_ = length(vec2(d, r));
+            float radius = max(core + 0.5, 1.5);
+            body = clamp(radius + 0.5 - dot_, 0.0, 1.0);
+            rim = clamp(radius + 1.5 - dot_, 0.0, 1.0) * step(2.0, inShape.x);
+        } else if (look == 5) {
+            // F: a bright core in a soft glow, no dark rim.
+            float glow = exp(-2.0 * (r / max(inRibbon.x, 1.0)) * (r / max(inRibbon.x, 1.0)) * 4.0);
+            body = max(clamp(core + 0.5 - r, 0.0, 1.0), 0.45 * glow);
+            rim = 0.0;
         }
     } else {
         float r = length(inAt);

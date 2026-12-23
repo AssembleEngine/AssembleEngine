@@ -168,6 +168,14 @@ fn selected_bits(entities: &[u64], shown: &[feed::Shown]) -> Vec<u32> {
     }
 }
 
+/// Whether the player picked any unit. Never on the host.
+fn any_selected() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return ui::any_selected();
+    #[cfg(not(target_arch = "wasm32"))]
+    false
+}
+
 /// Whether the player picked `entity`. Never on the host.
 fn is_selected(entity: u64) -> bool {
     #[cfg(target_arch = "wasm32")]

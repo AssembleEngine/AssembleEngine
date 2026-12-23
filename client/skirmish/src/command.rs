@@ -241,6 +241,9 @@ impl Intent {
     pub fn cancel(&mut self) {
         self.press = None;
         self.armed = None;
+        // Their keys' releases may never come.
+        self.front = false;
+        self.shift = false;
     }
 
     /// What is being drawn now, if anything.

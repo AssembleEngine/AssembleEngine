@@ -18,8 +18,10 @@
 //! * `orders.demo`: 1 draws every own unit's queue, as Shift does, a third
 //!   of them (by place) as selected, and a line drawn ahead of those
 //!   (captures).
-//! * `orders.look`: 0 a solid line in a dark rim, 1 dashes that flow toward
-//!   each command's point.
+//! * `orders.look`, the lines' look, for an A/B: 0 a solid line in a dark
+//!   rim, 1 dashes that flow toward each command's point, 2 chevrons that
+//!   flow toward it on a thin line, 3 a line faint at the unit and bright
+//!   at the point, 4 round dots, 5 a bright core in a glow.
 
 use crate::command::{self, Drawing, Given};
 use crate::feed::{ATTR_PREV_X, ATTR_PREV_Y, ATTR_RADIUS, ATTR_X, ATTR_Y, Feed, Shown};
@@ -112,7 +114,7 @@ impl Settings {
     pub fn new(env: &Env) -> Self {
         Self {
             demo: env.setting_or("orders.demo", 0u8) != 0,
-            look: env.setting_or("orders.look", 0u32).min(1),
+            look: env.setting_or("orders.look", 0u32).min(5),
         }
     }
 }
@@ -172,39 +174,6 @@ pub fn items(frame: &Frame<'_>, color: &dyn Fn(u32, f32) -> [f32; 4]) -> (Vec<It
         };
         lines.extend((0..CIRCLE).map(|k| line(p(k), p(k + 1), c, width)));
     };
-    // The selected units' ways first, so that a segment they share with
-    // the others' is drawn wide.
-    let selected = frame.ways.iter().filter(|w| w.selected);
-    for way in selected.chain(frame.ways.iter().filter(|w| !w.selected)) {
-        let (width, alpha) = if way.selected { (WIDE, 0.75) } else { (THIN, 0.4) };
-        let mut segment = |lines: &mut Vec<Item>, a: [f32; 2], b: [f32; 2], c: [f32; 4]| {
-            if a != b && seen.insert(key(a, b)) {
-                lines.push(line(a, b, c, width));
-            }
-        };
-        let mut from = way.at;
-        let mut patrol: Option<[f32; 2]> = None;
-        let mut last_patrol = None;
-        for &(kind, p, radius) in &way.steps {
-            let c = color(kind, alpha);
-            segment(&mut lines, from, p, c);
-            if points.insert(key(p, p)) {
-                marks.push(marker(p, if way.selected { 4.5 } else { 2.5 }, DOT, c));
-                if kind == sc::AREA && radius > 0.0 {
-                    circle(&mut lines, p, radius, color(kind, 0.75 * alpha), width);
-                }
-            }
-            if kind == sc::PATROL {
-                patrol.get_or_insert(p);
-                last_patrol = Some(p);
-            }
-            from = p;
-        }
-        // A patrol goes round: back from its last point to its first.
-        if let (Some(first), Some(last)) = (patrol, last_patrol) {
-            segment(&mut lines, last, first, color(sc::PATROL, 0.6 * alpha));
-        }
-    }
     if let Some(d) = frame.drawing {
         let c = color(d.kind, 0.95);
         if let Some((at, r)) = d.area {
@@ -238,7 +207,49 @@ pub fn items(frame: &Frame<'_>, color: &dyn Fn(u32, f32) -> [f32; 4]) -> (Vec<It
             marks.push(marker(p, 11.0 - 5.0 * t, RING, c));
         }
     }
+    // The queues last, the selected units' first (a segment they share
+    // with the others' is drawn wide): a frame over its capacity drops
+    // what is drawn only for Shift first, the line being drawn never.
+    let selected = frame.ways.iter().filter(|w| w.selected);
+    for way in selected.chain(frame.ways.iter().filter(|w| !w.selected)) {
+        let (width, alpha) = if way.selected { (WIDE, 0.75) } else { (THIN, 0.4) };
+        let mut segment = |lines: &mut Vec<Item>, a: [f32; 2], b: [f32; 2], c: [f32; 4]| {
+            if a != b && seen.insert(key(a, b)) {
+                lines.push(line(a, b, c, width));
+            }
+        };
+        let mut from = way.at;
+        let mut patrol: Option<[f32; 2]> = None;
+        let mut last_patrol = None;
+        for &(kind, p, radius) in &way.steps {
+            let c = color(kind, alpha);
+            segment(&mut lines, from, p, c);
+            if points.insert(key(p, p)) {
+                marks.push(marker(p, if way.selected { 4.5 } else { 2.5 }, DOT, c));
+                if kind == sc::AREA && radius > 0.0 {
+                    circle(&mut lines, p, radius, color(kind, 0.75 * alpha), width);
+                }
+            }
+            if kind == sc::PATROL {
+                patrol.get_or_insert(p);
+                last_patrol = Some(p);
+            }
+            from = p;
+        }
+        // A patrol goes round: back from its last point to its first.
+        if let (Some(first), Some(last)) = (patrol, last_patrol) {
+            segment(&mut lines, last, first, color(sc::PATROL, 0.6 * alpha));
+        }
+    }
     (lines, marks)
+}
+
+/// Keeps `lines` and `marks` within `capacity` items together, each's
+/// first: the markers keep up to a quarter of it.
+fn fit(lines: &mut Vec<Item>, marks: &mut Vec<Item>, capacity: usize) {
+    let room = marks.len().min(capacity / 4);
+    lines.truncate(capacity - room);
+    marks.truncate(capacity - lines.len());
 }
 
 /// A draw: the vertices of each instance, the instances, push word 3.
@@ -376,6 +387,10 @@ impl Orders {
         self.marks.drain(..over);
         let marks: Vec<(f32, Given)> = self.marks.iter().map(|(at, g)| (f.time - at, g.clone())).collect();
 
+        if !shift && !self.settings.demo && drawing.is_none() && marks.is_empty() && !crate::any_selected() {
+            self.drawn.clear();
+            return;
+        }
         // Each own row's place between its last two ticks, by entity.
         let at = |i: usize| {
             let v = |column: usize| f32::from_bits(feed.columns[column][i]);
@@ -433,10 +448,8 @@ impl Orders {
             let [r, g, b] = colors.get(kind as usize).copied().unwrap_or([0.7; 3]);
             [r, g, b, alpha]
         };
-        let (mut lines, marks) = items(&frame, &color);
-        lines.truncate(CAPACITY);
-        let room = CAPACITY - lines.len();
-        let marks = &marks[..marks.len().min(room)];
+        let (mut lines, mut marks) = items(&frame, &color);
+        fit(&mut lines, &mut marks, CAPACITY);
         self.drawn = draws(&mut lines, marks.len());
         if self.drawn.is_empty() {
             return;
@@ -461,7 +474,7 @@ impl Orders {
         };
         up.write(self.block, 0, bytes_of(&block));
         up.write_pod(self.list, 0, &lines);
-        up.write_pod(self.list, (lines.len() * size_of::<Item>()) as u64, marks);
+        up.write_pod(self.list, (lines.len() * size_of::<Item>()) as u64, &marks);
         let mut table = [ae_render_sdk::abi::table::NO_INDEX; TABLE_WORDS];
         table[0] = ix.sampled(self.heights);
         table[1] = ix.storage_buffer(self.list);
@@ -642,6 +655,41 @@ mod tests {
             "5 and 20 m in 2, 30 m in 8, 100 m and 1 km in 32, then the markers"
         );
         assert_eq!(lines[4].a[2], 1000.0);
+    }
+
+    #[test]
+    fn a_full_frame_keeps_the_line_being_drawn() {
+        // More queues than the frame holds, a line being drawn by three.
+        let ways: Vec<Way> = (0..300)
+            .map(|k| Way {
+                at: [k as f32, 0.0],
+                steps: vec![(sc::FIGHT, [k as f32, 100.0], 0.0)],
+                selected: false,
+            })
+            .collect();
+        let selected = [[0.0, -20.0], [5.0, -20.0], [10.0, -20.0]];
+        let drawing = Drawing {
+            kind: sc::MOVE,
+            line: vec![[0.0, 50.0], [40.0, 50.0]],
+            ..Drawing::default()
+        };
+        let frame = Frame {
+            ways: &ways,
+            drawing: Some(&drawing),
+            selected: &selected,
+            radius: 1.0,
+            ..Frame::default()
+        };
+        let (mut lines, mut marks) = items(&frame, &plain);
+        fit(&mut lines, &mut marks, 100);
+        assert_eq!((lines.len(), marks.len()), (75, 25));
+        assert_eq!(lines[0].a, [0.0, 50.0, 40.0, 50.0], "the line drawn");
+        assert!(
+            marks[..3]
+                .iter()
+                .all(|m| m.a[1] <= 50.0 && m.color[0] == sc::MOVE as f32),
+            "its places"
+        );
     }
 
     #[test]
