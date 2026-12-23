@@ -10,19 +10,16 @@
 //! each a quad facing the screen. Push word 3 is where a draw's items start
 //! in the list, and its pieces (0: markers) in its top 8 bits.
 //!
-//! A unit drawn only because Shift is held gets a thin, faint line: with
-//! thousands of units their lines would cover the ground (and fill the
-//! screen's pixels many times over).
+//! A queue's segment is faint at its start (the unit's end) and bright at
+//! its end (the command's point), with no rim; the line being drawn, the
+//! circles and the marks are even. A unit drawn only because Shift is
+//! held gets a thin, fainter line: with thousands of units their lines
+//! would cover the ground (and fill the screen's pixels many times over).
 //!
 //! Settings:
 //! * `orders.demo`: 1 draws every own unit's queue, as Shift does, a third
 //!   of them (by place) as selected, and a line drawn ahead of those
 //!   (captures).
-//! * `orders.look`, the lines' look, for an A/B: 0 a solid line in a dark
-//!   rim, 1 dashes that flow toward each command's point, 2 chevrons that
-//!   flow toward it on a thin line, 3 a line faint at the unit and bright
-//!   at the point, 4 round dots, 5 a bright core in a glow; 6 and 7 draw
-//!   the queues as 0 and 5 and the line being drawn as 2.
 
 use crate::command::{self, Drawing, Given};
 use crate::feed::{ATTR_PREV_X, ATTR_PREV_Y, ATTR_RADIUS, ATTR_X, ATTR_Y, Feed, Shown};
@@ -43,9 +40,9 @@ const PIECE: f32 = 12.0;
 /// orders', and the units' drawn only for Shift.
 const WIDE: f32 = 3.0;
 const THIN: f32 = 1.25;
-/// A segment's `b[1]` when it is of the line being drawn (looks 6 and 7
-/// draw it apart).
-const DRAWN: f32 = 1.0;
+/// A segment's `b[1]` when it fades from its start to its end (a queue's
+/// leg; the others are even).
+const FADE: f32 = 1.0;
 /// Most items (segments and markers) a frame.
 const CAPACITY: usize = 1 << 15;
 /// Seconds an order's mark shows.
@@ -104,21 +101,18 @@ struct Block {
     screen: [f32; 4],
     ground: [f32; 4],
     map: [f32; 4],
-    look: [f32; 4],
 }
 
 /// The pass's settings.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Settings {
     pub demo: bool,
-    pub look: u32,
 }
 
 impl Settings {
     pub fn new(env: &Env) -> Self {
         Self {
             demo: env.setting_or("orders.demo", 0u8) != 0,
-            look: env.setting_or("orders.look", 0u32).min(7),
         }
     }
 }
@@ -180,14 +174,10 @@ pub fn items(frame: &Frame<'_>, color: &dyn Fn(u32, f32) -> [f32; 4]) -> (Vec<It
     };
     if let Some(d) = frame.drawing {
         let c = color(d.kind, 0.95);
-        let start = lines.len();
         if let Some((at, r)) = d.area {
             circle(&mut lines, at, r.max(1.0), c, WIDE);
         }
         lines.extend(d.line.windows(2).map(|w| line(w[0], w[1], c, WIDE)));
-        for l in &mut lines[start..] {
-            l.b[1] = DRAWN;
-        }
         // The places the group will stand in, as the sim lays them out.
         let n = frame.selected.len();
         if n > 1 && d.line.len() >= 2 && formation::length(&d.line) > 0.0 {
@@ -223,7 +213,9 @@ pub fn items(frame: &Frame<'_>, color: &dyn Fn(u32, f32) -> [f32; 4]) -> (Vec<It
         let (width, alpha) = if way.selected { (WIDE, 0.75) } else { (THIN, 0.4) };
         let mut segment = |lines: &mut Vec<Item>, a: [f32; 2], b: [f32; 2], c: [f32; 4]| {
             if a != b && seen.insert(key(a, b)) {
-                lines.push(line(a, b, c, width));
+                let mut leg = line(a, b, c, width);
+                leg.b[1] = FADE;
+                lines.push(leg);
             }
         };
         let mut from = way.at;
@@ -478,7 +470,6 @@ impl Orders {
                 0.0,
                 0.0,
             ],
-            look: [self.settings.look as f32, 0.0, 0.0, 0.0],
         };
         up.write(self.block, 0, bytes_of(&block));
         up.write_pod(self.list, 0, &lines);
@@ -584,6 +575,10 @@ mod tests {
         // The shared one as the selected unit's.
         let wide = lines.iter().filter(|l| l.b[0] == WIDE).count();
         assert_eq!((wide, lines.len() - wide), (3, 2));
+        assert!(
+            lines.iter().all(|l| l.b[1] == FADE),
+            "a queue's legs fade toward their points"
+        );
     }
 
     #[test]
@@ -625,6 +620,10 @@ mod tests {
         };
         let (lines, marks) = items(&frame, &plain);
         assert_eq!(lines.len(), 2);
+        assert!(
+            lines.iter().all(|l| l.b[1] == 0.0),
+            "the line being drawn is even, not beaded"
+        );
         let slots = formation::slots(&drawing.line, 3, formation::spacing(1.0), [5.0, -20.0]);
         let drawn: Vec<[f32; 2]> = marks.iter().map(|m| [m.a[0], m.a[1]]).collect();
         assert_eq!(drawn, slots);

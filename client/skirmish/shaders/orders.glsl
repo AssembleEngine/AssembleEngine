@@ -11,7 +11,6 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Order
     vec4 screen;  // width, height (pixels), of a screen 1080 high, time (s)
     vec4 ground;  // height scale, offset; 1 / its corners
     vec4 map;     // cell size; the water's level
-    vec4 look;    // x: the lines' look, 0 to 7 (src/orders.rs)
 } ae_uniforms[];
 #define u AE_UNIFORMS
 
