@@ -2175,29 +2175,36 @@ impl NavService {
                 .as_ref()
                 .is_none_or(|o| o.clear(at, p.unit_radius, p.crush))
         };
-        // The places taken, and the cells they are in.
+        // The places taken, and the cells they are in: a byte a cell, as
+        // units whose places are on ground they cannot use look through
+        // hundreds of cells each, most of them taken.
         let mut held: BTreeSet<(u32, u32)> = kept.iter().map(|k| (k.0.x.to_bits(), k.0.y.to_bits())).collect();
-        let mut taken: BTreeSet<(i32, i32)> = kept.iter().map(|k| (k.1.x, k.1.y)).collect();
+        let mut taken = vec![false; (geom.cells_x * geom.cells_y) as usize];
+        for k in kept {
+            taken[geom.cell_index(k.1)] = true;
+        }
         let mut found: Vec<Option<(WorldPos, CellPos)>> = Vec::with_capacity(wanted.len());
         for &(_, pid, comp, p) in &wanted {
             let c = geom.world_to_cell(p);
             let own =
                 geom.in_bounds(c) && ok(pid, comp, c) && clear(pid, p) && held.insert((p.x.to_bits(), p.y.to_bits()));
             if own {
-                taken.insert((c.x, c.y));
+                taken[geom.cell_index(c)] = true;
             }
             found.push(own.then_some((p, c)));
         }
         for (slot, &(_, pid, comp, p)) in found.iter_mut().zip(&wanted) {
             if slot.is_none() {
                 let open = |c: CellPos| ok(pid, comp, c) && clear(pid, geom.cell_center(c));
-                let free = |c: CellPos| !taken.contains(&(c.x, c.y)) && open(c);
+                let free = |c: CellPos| !taken[geom.cell_index(c)] && open(c);
                 let c = geom.world_to_cell(p);
                 let c = terrain
                     .nearest_open_cell(c, 16, free)
                     .or_else(|| terrain.nearest_open_cell(c, 48, open));
                 *slot = c.map(|c| (geom.cell_center(c), c));
-                taken.extend(c.map(|c| (c.x, c.y)));
+                if let Some(c) = c {
+                    taken[geom.cell_index(c)] = true;
+                }
             }
         }
         let mut squares = Squares::new();

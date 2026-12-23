@@ -823,10 +823,10 @@ impl Terrain {
         }
         for r in 1..=max_radius {
             for dy in -r..=r {
-                for dx in -r..=r {
-                    if dx.abs() != r && dy.abs() != r {
-                        continue;
-                    }
+                // The square's edge only: whole rows at its top and bottom,
+                // the two ends of those between.
+                let step = if dy.abs() == r { 1 } else { 2 * r };
+                for dx in (-r..=r).step_by(step as usize) {
                     let p = CellPos::new(c.x + dx, c.y + dy);
                     if self.geom.in_bounds(p) && accept(p) {
                         return Some(p);

@@ -6076,6 +6076,12 @@ fn line_move_nav_cost() -> Result<()> {
         )
     };
     println!("{variant}: order tick {order_ms:.3} ms");
+    let mut worst: Vec<(f64, usize)> = nav_ms.iter().enumerate().map(|(i, &ms)| (ms, i + 1)).collect();
+    worst.sort_by(|a, b| b.0.total_cmp(&a.0));
+    println!(
+        "{variant}: nav's worst ticks (ms, ticks after the order): {:.1?}",
+        &worst[..5]
+    );
     let (s, nav_ns) = order_stats.unwrap();
     let ms = |ns: u64| ns as f64 / 1e6;
     println!(
