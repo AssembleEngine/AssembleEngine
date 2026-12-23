@@ -28,8 +28,8 @@ use ae_services::nav::Map;
 use ae_ui_sdk::{Connection, Player, Seat};
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const CONTENT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content");
@@ -75,11 +75,18 @@ fn options(units: u32) -> SimOptions {
     }
 }
 
-/// Wait up to two minutes for `what`.
+/// What the latest relay has said so far, for a test that times out. The
+/// tests that start one run one at a time ([`crate::ONE_RUNTIME`]).
+static RELAY_SAID: Mutex<String> = Mutex::new(String::new());
+
+/// Wait up to two minutes for `what`. Its panic carries what the relay said.
 fn until(what: &str, mut done: impl FnMut() -> bool) {
     let started = Instant::now();
     while !done() {
-        assert!(started.elapsed() < Duration::from_secs(120), "waiting for {what}");
+        if started.elapsed() >= Duration::from_secs(120) {
+            let said = RELAY_SAID.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            panic!("waiting for {what}; the relay said:\n{said}");
+        }
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -141,6 +148,7 @@ fn relay_heard(
         .map(str::to_string)
         .collect();
     let mut out = relay.stdout.take().unwrap();
+    *RELAY_SAID.lock().unwrap_or_else(|p| p.into_inner()) = said.clone();
     let begun = Arc::new(AtomicBool::new(false));
     let begins = begun.clone();
     let log = std::thread::spawn(move || {
@@ -150,6 +158,7 @@ fn relay_heard(
                 begins.store(true, Ordering::Relaxed);
             }
             said.push_str(&line);
+            RELAY_SAID.lock().unwrap_or_else(|p| p.into_inner()).push_str(&line);
             line.clear();
         }
         out.read_to_string(&mut said).unwrap();
