@@ -15890,8 +15890,9 @@ least 0.6): about 1 to 1.5 m, under the body. Guns' `impact` never scarred, and 
 `wreck_burst` had no scar layer.
 
 - `unit_blast`'s scar is 1.0 again; its other layers stay at 0.4 of the explosion's.
-- `rocket_hit` scars the ground at 0.2 (about 2.8 m at a rocket's 4 m blast, its scale) and `wreck_burst` at 0.25 (of the wreck's
-  radius; the buildings' four blasts too); neither on the water.
+- `rocket_hit` scars the ground at 0.4 (11 m across at a rocket's 4 m blast, its scale) and `wreck_burst` at 0.75 (a half-width 2.6 times the
+  wreck's radius; the buildings' four blasts too); neither on the water. The user chose the sizes from scars placed side by side
+  at the causeway (`decals.place`): at first 0.2 and 0.25 were too small.
 - An effect on a unit (`FX_ATTACHED`) leaves no scar, as it leaves no burns: a splash weapon's hit puts a record on each unit it hurt
   and one at its point, and only that one scars. No effect on a unit had a scar layer before.
 - Checked: the module's 140 host tests (`rocket_hits_and_wreck_bursts_scar_the_land`) and `--units 300` in a window at sim
