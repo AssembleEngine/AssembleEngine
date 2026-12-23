@@ -234,6 +234,9 @@ struct FrameUbo {
     /// The wrecks of units' rows (the first, how many) and their palette
     /// ranges (the first entry, the joints a range; 0: none is fitted).
     wrecks: [u32; 4],
+    /// Per class, the pixels wide under which only its icon is drawn
+    /// ([`crate::icons::drop_pixels`]).
+    icon_drop: [[f32; 4]; MAX_CLASSES / 4],
 }
 
 /// The engine's model and stream inputs.
@@ -1247,6 +1250,10 @@ impl Units {
                     self.wreck_fit.first,
                     self.wreck_fit.joints,
                 ]
+            },
+            icon_drop: {
+                let px: [f32; MAX_CLASSES] = crate::icons::drop_pixels(feed.shape.looks, f.height as f32);
+                std::array::from_fn(|k| [px[4 * k], px[4 * k + 1], px[4 * k + 2], px[4 * k + 3]])
             },
         };
         up.write(self.frame, 0, bytes_of(&ubo));

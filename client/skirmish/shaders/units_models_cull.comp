@@ -89,6 +89,8 @@ void cull(uint i) {
 #endif
     Unit unit = loadUnit(i);
     placeUnit(UNIT_VISIBLE_INDEX, i, unit);
+    // Only its icon shows: no model, nor its reflection.
+    bool gone = !isStill(i) && dropped(unit.pos, attrf(ATTR_RADIUS, i), unit.cls);
     ModelClass mc = modelClasses[unit.cls];
     uint pose = isStill(i) ? NO_POSE : attru(ATTR_POSE, i);
     if (pose != NO_POSE && (pose & POSE_ALWAYS) != 0u) {
@@ -130,13 +132,13 @@ void cull(uint i) {
             vec4 s = mc.sphere;
             vec3 c = place(m, s.xyz);
             float mr = s.w * m.size + rideMargin(m) + fitMargin(i, m);
-            if (mirrorReachesWater(c, mr) && inMirrorView(c, mr)) {
+            if (!gone && mirrorReachesWater(c, mr) && inMirrorView(c, mr)) {
                 appendMirror(i, mc, level);
             }
         }
     }
 #endif
-    if (mc.cmd.y == 0u || attru(ATTR_VIEW, i) == VIEW_BLIP) {
+    if (mc.cmd.y == 0u || attru(ATTR_VIEW, i) == VIEW_BLIP || gone) {
         return;
     }
     vec4 sphere = mc.sphere;

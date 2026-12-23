@@ -71,6 +71,7 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame
     uvec4 sky;           // the sky's map, its sampler, its diffuse light, 1 = reflected (sky_map.glsl)
     vec4 vision;         // the vision grid (vision.glsl), w 0: everything is seen
     uvec4 decor;         // x: the decor's first row (isDecor); y, z: the classes that cast no shadow, a bit each (castsNone); w: the fog of war's look (vision.glsl)
+    vec4 iconDrop[MAX_CLASSES / 4]; // per class: the pixels wide under which only its icon is drawn (0: never; src/icons.rs, drop_pixels)
     uvec4 wrecks;        // the wrecks of units (src/props.rs, Wrecks): x their first row, y their rows, z the palette's first entry of their ranges, w the joints a range (0: no wreck's pieces are fitted; units_wrecks_fit.comp)
 // The mirror frame (src/water/reflect.rs) and the camera's inverse
 // view-projection: written whenever the scene has water (the cull reads
@@ -304,6 +305,20 @@ void sizeUnit(inout Unit unit, uint i, float radius) {
     }
     float pixels = 2.0 * radius * u.camPos.w / max(distance(unit.pos, UNIT_VIEW_POS), 1e-3);
     unit.size = radius * max(1.0, u.sun.w / max(pixels, 1e-6));
+}
+
+// A unit of class `cls` at `pos`, `radius` its body's (ATTR_RADIUS), so
+// small on the screen that its icon is solid (src/icons.rs): then nothing
+// of it is drawn, in any view. Seen from the camera, as the icon is (from
+// its place over the ground or water), also by the reflection's passes,
+// so every view drops the same units. Not for the still rows (isStill):
+// props and decor have no icon.
+bool dropped(vec3 pos, float radius, uint cls) {
+    float px = u.iconDrop[cls >> 2u][cls & 3u];
+    if (px <= 0.0) return false;
+    float top = groundAt(pos.xz);
+    if (u.height.w > 0.5) top = max(top, u.height.z);
+    return 2.0 * radius * u.camPos.w <= px * distance(vec3(pos.x, top + radius, pos.z), u.camPos.xyz);
 }
 
 // How much of its size decor i is drawn at: all while it is a few pixels

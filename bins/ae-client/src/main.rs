@@ -159,7 +159,8 @@
 //! levels. `--capture-seconds S` then keeps the sim running for S seconds
 //! of game time, two frames per tick on a clock pinned to the ticks, so the
 //! capture shows live wakes, impact rings and particles (without units,
-//! only the clock runs).
+//! only the clock runs). With `--capture-zoom FAR,DIR` the camera goes out to
+//! FAR metres and back over those seconds, and every frame is written to DIR.
 //!
 //! `--bench` measures fixed scenes offscreen and writes `ae_bench` reports
 //! (see `bench.rs`; `--bench list` names them).
@@ -372,6 +373,9 @@ struct Options {
     capture_size: (u32, u32),
     /// `--capture-frames`: frames rendered before the capture is read.
     capture_frames: u32,
+    /// `--capture-zoom FAR,DIR`: over `--capture-seconds` the camera goes
+    /// out to FAR metres and back, every frame written to DIR.
+    capture_zoom: Option<(f32, String)>,
     /// `--capture-seconds S`: after the settling frames, keep the sim
     /// running for S seconds of game time (two frames per tick, the clock
     /// pinned to the ticks), so wakes, rings and particles are live.
@@ -504,6 +508,7 @@ impl Default for Options {
             explode: 0,
             capture_size: (1280, 720),
             capture_frames: 60,
+            capture_zoom: None,
             capture_seconds: None,
             lights: 0,
             bench: None,
@@ -835,6 +840,13 @@ fn parse() -> Result<Options> {
                     .parse::<u32>()
                     .context("--capture-frames N")?
                     .max(1)
+            }
+            "--capture-zoom" => {
+                let text = value("--capture-zoom", &mut args)?;
+                let (far, dir) = text.split_once(',').context("--capture-zoom FAR,DIR")?;
+                let far: f32 = far.parse().context("--capture-zoom FAR,DIR")?;
+                anyhow::ensure!(far > 0.0, "--capture-zoom {text}: FAR is metres");
+                o.capture_zoom = Some((far, dir.into()));
             }
             "--capture-seconds" => {
                 let seconds: f32 = value("--capture-seconds", &mut args)?
@@ -2315,6 +2327,10 @@ fn capture(source: Arc<TerrainSource>, nav: Arc<Terrain>, o: &Options, path: &st
         Some(seconds) => {
             const TICK: f32 = 1.0 / 30.0;
             view.lock().unwrap().time = Some(0.0);
+            let near = view.lock().unwrap().camera.distance;
+            if let Some((_, dir)) = &o.capture_zoom {
+                std::fs::create_dir_all(dir)?;
+            }
             headless.frames(&mut app, o.capture_frames as usize)?;
             collect(&mut headless);
             for tick in 0..(seconds / TICK).round() as u32 {
@@ -2324,9 +2340,20 @@ fn capture(source: Arc<TerrainSource>, nav: Arc<Terrain>, o: &Options, path: &st
                     *ui_view.lock().unwrap() = sim.ui_view();
                 }
                 for half in 0..2 {
-                    view.lock().unwrap().time = Some((tick as f32 + half as f32 * 0.5) * TICK);
+                    let time = (tick as f32 + half as f32 * 0.5) * TICK;
+                    view.lock().unwrap().time = Some(time);
+                    if let Some((far, _)) = &o.capture_zoom {
+                        // Even in doublings, slowing at the ends.
+                        let turn = 0.5 - 0.5 * (std::f32::consts::TAU * time / seconds).cos();
+                        view.lock().unwrap().camera.distance = near * (far / near).powf(turn);
+                    }
                     headless.frames(&mut app, 1)?;
                     collect(&mut headless);
+                    if let Some((_, dir)) = &o.capture_zoom {
+                        headless.wait()?;
+                        let name = format!("{dir}/{:04}.ppm", tick * 2 + half);
+                        write_ppm(&name, &app.readback().context("no readback")?, extent)?;
+                    }
                 }
             }
             headless.finish()?
@@ -2393,9 +2420,7 @@ fn capture(source: Arc<TerrainSource>, nav: Arc<Terrain>, o: &Options, path: &st
     }
     drop(live);
     let pixels = app.readback().context("no readback")?;
-    let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
-    ppm.extend(pixels.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
-    std::fs::write(path, ppm).with_context(|| format!("writing {path}"))?;
+    write_ppm(path, &pixels, extent)?;
     RenderApp::destroy(&mut app, &gpu);
     drop(app);
     drop(gpu);
@@ -2415,6 +2440,12 @@ fn capture(source: Arc<TerrainSource>, nav: Arc<Terrain>, o: &Options, path: &st
     } else {
         ExitCode::SUCCESS
     })
+}
+
+fn write_ppm(path: &str, pixels: &[u8], extent: ash::vk::Extent2D) -> Result<()> {
+    let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
+    ppm.extend(pixels.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+    std::fs::write(path, ppm).with_context(|| format!("writing {path}"))
 }
 
 /// The lines over the GPU profile's table: what was drawn and how, and

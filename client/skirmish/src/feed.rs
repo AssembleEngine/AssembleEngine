@@ -195,6 +195,8 @@ pub struct Feed {
     /// Per row: its entity (ascending), what the observer sees.
     pub entities: Vec<u64>,
     pub shown: Vec<Shown>,
+    /// Per row: its side.
+    pub allies: Vec<u32>,
     /// Per row: it is dying.
     pub dying: Vec<bool>,
     /// The own units with a radar (every row, not only those drawn).
@@ -268,6 +270,7 @@ impl Feed {
         self.observer = observer;
         self.entities.clear();
         self.shown.clear();
+        self.allies.clear();
         self.dying.clear();
         // The columns sized once and written by row (not a push per
         // column and row).
@@ -312,6 +315,7 @@ impl Feed {
             }
             self.entities.push(r.entity);
             self.shown.push(shown);
+            self.allies.push(r.ally);
             self.dying.push(r.dead);
             let model = self.shape.models.get(class as usize).copied().flatten();
             if let (Some(m), Some(layers)) = (model, r.layers)
