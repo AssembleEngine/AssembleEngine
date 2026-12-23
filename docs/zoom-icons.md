@@ -1,7 +1,7 @@
 # Zoomed-out unit icons: how other RTS games do it (2026-12-21)
 
-Research, written before the prototype was built (`client/skirmish/src/icons.rs`, off by default:
-`--set icons=1`); nothing here is measured. It covers how RTS games and engines replace units
+Research, written before the prototype was built (`client/skirmish/src/icons.rs`, its
+settings `--set icons.*`); nothing here is measured. It covers how RTS games and engines replace units
 with icons as the camera zooms out, then what AssembleEngine has today and the choices open to it.
 
 **How far to trust each claim.** Each one carries a tag:
