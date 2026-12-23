@@ -16353,6 +16353,18 @@ RTX 3060 Ti (driver 620.85.02), idle machine, one start per row.
   first frame the oldest go until the total is 64 MB or under (checked with 70 MB of old files
   added: 14 went, the 112 in use stayed).
 
+## The map's edge (2026-12-23)
+
+What lies past the map's edge, as stand-ins in the terrain's resolve and the water's shaders
+(`client/skirmish/shaders/map_edge.glsl`), picked with `--set edges=N`: 0 none (as before),
+1 mirror, 2 sea, 3 slab (the default), 4 dark, 5 clouds. `docs/map-edges.md` has how games
+handle it, what each look draws and the comparison sheet. They are analytic shapes tested per
+pixel: no depth, shadows or reflections, and the mirror ray-marches up to 240 height reads a
+pixel. GPU cost not measured.
+
+- TODO: pick a look and build it properly (geometry, not per-pixel tests; `docs/map-edges.md`
+  § Building one for real), then measure it.
+
 ## TODO (open, not a priority now)
 
 - **Client startup** (§ Client startup):
