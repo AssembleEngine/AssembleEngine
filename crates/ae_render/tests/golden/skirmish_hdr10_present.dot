@@ -44,9 +44,10 @@ digraph frame_graph {
   p40 [label="40: bloom blur y\nGraphics (conditional)", fillcolor="#cfe2ff"];
   p41 [label="41: tonemap\nGraphics (conditional)", fillcolor="#cfe2ff"];
   p42 [label="42: unit icons\nGraphics (conditional)", fillcolor="#cfe2ff"];
-  p43 [label="43: ui\nGraphics", fillcolor="#cfe2ff"];
-  p44 [label="44: encode\nGraphics", fillcolor="#cfe2ff"];
-  p45 [label="45: present\nPresent", fillcolor="#e2e3e5"];
+  p43 [label="43: orders\nGraphics (conditional)", fillcolor="#cfe2ff"];
+  p44 [label="44: ui\nGraphics", fillcolor="#cfe2ff"];
+  p45 [label="45: encode\nGraphics", fillcolor="#cfe2ff"];
+  p46 [label="46: present\nPresent", fillcolor="#e2e3e5"];
   p0 -> p5 [label="hill shadows"];
   p0 -> p8 [label="hill shadows"];
   p0 -> p17 [label="hill shadows"];
@@ -218,7 +219,8 @@ digraph frame_graph {
   p41 -> p42 [label="display"];
   p42 -> p43 [label="display"];
   p43 -> p44 [label="display"];
-  p44 -> p45 [label="backbuffer"];
+  p44 -> p45 [label="display"];
+  p45 -> p46 [label="backbuffer"];
   // physical 0 Transient: lights.list
   // resource lights.list: sampled -, storage image -, storage buffer 1
   // physical 1 Transient: visibility.spans

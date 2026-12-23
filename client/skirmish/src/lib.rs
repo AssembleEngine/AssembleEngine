@@ -35,6 +35,7 @@ mod icons;
 mod leb;
 mod lighting;
 mod lights;
+mod orders;
 mod outcome;
 mod params;
 mod particles;
@@ -207,6 +208,8 @@ struct Scene {
     radar: Option<radar::RadarDots>,
     /// The zoomed-out icons (with units, unless `icons=0`).
     icons: Option<icons::Icons>,
+    /// The orders drawn over the scene (with units).
+    orders: Option<orders::Orders>,
     lights: lights::Lights,
     terrain: terrain::Terrain,
     waves: Option<waves::Waves>,
@@ -639,6 +642,17 @@ impl SceneModule for Scene {
                 |s: &mut Scene| s.icons.as_ref().expect("icons"),
             )
         });
+        // The orders over the icons.
+        let orders = units.as_ref().map(|_| {
+            orders::Orders::declare(
+                g,
+                orders::Settings::new(env),
+                heights,
+                display,
+                (w, h),
+                |s: &mut Scene| s.orders.as_ref().expect("orders"),
+            )
+        });
         let feed = units.as_ref().map(|_| feed::Feed::new(units::feed_shape(env)));
         rays::start(env, fx::catalogue());
         let mut scene = Scene {
@@ -658,6 +672,7 @@ impl SceneModule for Scene {
             vision,
             radar,
             icons,
+            orders,
             lights,
             terrain,
             waves,
@@ -709,6 +724,9 @@ impl SceneModule for Scene {
                 new.carry(old);
             }
             if let (Some(new), Some(old)) = (scene.icons.as_mut(), old.icons) {
+                new.carry(old);
+            }
+            if let (Some(new), Some(old)) = (scene.orders.as_mut(), old.orders) {
                 new.carry(old);
             }
             if let (Some(new), Some(old)) = (scene.decals.as_mut(), old.decals) {
@@ -956,6 +974,9 @@ impl SceneModule for Scene {
         }
         if let (Some(i), Some(feed)) = (self.icons.as_mut(), self.feed.as_ref()) {
             i.update(c, f, feed, ticked, ix, up);
+        }
+        if let (Some(o), Some(feed)) = (self.orders.as_mut(), self.feed.as_ref()) {
+            o.update(c, f, feed, ix, up);
         }
         if let Some(wt) = self.water.as_mut() {
             wt.ride = ride;

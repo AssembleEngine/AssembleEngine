@@ -478,6 +478,10 @@ impl Intent {
             _ => Vec::new(),
         };
         if !points.is_empty() {
+            // The scene takes them each frame; without one, the newest few.
+            if self.given.len() >= 16 {
+                self.given.remove(0);
+            }
             self.given.push(Given {
                 kind: spec.kind,
                 points,

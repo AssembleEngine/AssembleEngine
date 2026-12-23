@@ -2622,6 +2622,173 @@ fn the_module_draws_the_units_its_hud_selected() {
     assert_clean(&gpu);
 }
 
+/// The module's order input reaches its scene: with a unit selected, a
+/// right-drag across the ground draws the line being drawn (a move's green)
+/// over the scene, and nothing is drawn there without the drag.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn the_module_draws_the_line_its_hud_draws() {
+    use ae_render::scene::{ClientStep, ModuleUi};
+    use ae_render::terrain::heightmap::Heightmap;
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use ae_render::thread::{Headless, TargetInfo};
+    use ae_render::units::{UnitClass, UnitsSetup};
+    use ae_ui::module::{Grounder, Projector};
+    use ae_ui::{Event, MouseButton};
+    use glam::{Vec2, Vec4};
+
+    /// The own unit (entity 1) the UI sees at pixel (50, 50).
+    const UNIT: (f32, f32) = (560.0, 512.0);
+    /// The line's ends on the ground, and the pixels the UI is told they
+    /// are under.
+    const FROM: [f32; 2] = [440.0, 560.0];
+    const TO: [f32; 2] = [600.0, 560.0];
+    fn projector() -> Projector {
+        Arc::new(|x: f32, y: f32| ((x, y) == UNIT).then_some([50.0, 50.0]))
+    }
+    fn grounder() -> Grounder {
+        // Pixel x 100..260 along the line, at its height.
+        Arc::new(|x: f32, _| {
+            let t = ((x - 100.0) / 160.0).clamp(0.0, 1.0);
+            Some([FROM[0] + (TO[0] - FROM[0]) * t, 50.0, FROM[1] + (TO[1] - FROM[1]) * t])
+        })
+    }
+
+    /// Selects the unit, then (with `drag`) presses the right button at
+    /// pixel (100, 120) and moves to (260, 120) without letting go.
+    struct Drag {
+        drag: bool,
+        done: bool,
+    }
+    impl ClientStep for Drag {
+        fn step(&mut self, module: &mut ModuleUi<'_>, _: [u32; 2]) -> Option<Arc<ae_ui::Frame>> {
+            module.set_projector(Some(projector()));
+            module.set_grounder(Some(grounder()));
+            if !std::mem::replace(&mut self.done, true) {
+                let button = |button, down, x, click| Event::Button {
+                    button,
+                    down,
+                    x,
+                    y: if button == MouseButton::Left { 50.0 } else { 120.0 },
+                    mods: 0,
+                    click,
+                };
+                let mut events = vec![
+                    Event::Started,
+                    button(MouseButton::Left, true, 50.0, false),
+                    button(MouseButton::Left, false, 50.0, true),
+                ];
+                if self.drag {
+                    events.push(button(MouseButton::Right, true, 100.0, false));
+                    events.extend((1..=16).map(|k| Event::Pointer {
+                        x: 100.0 + 10.0 * k as f32,
+                        y: 120.0,
+                        over_ui: false,
+                        mods: 0,
+                    }));
+                }
+                let commands = module.update(Some(projector()), &events).expect("the UI half");
+                assert!(
+                    commands.contains(&ae_ui::Command::select([1])),
+                    "the module picked the unit: {commands:?}"
+                );
+            }
+            None
+        }
+    }
+
+    let gpu = gpu();
+    let heightmap = Heightmap {
+        width: 129,
+        height: 129,
+        data: vec![0.5; 129 * 129],
+    };
+    let info = TerrainInfo::new(&heightmap, 8.0, 100.0, 0.0, None);
+    let source = Arc::new(TerrainSource::corners(heightmap, info));
+    let red = UnitClass {
+        color: [1.0, 0.02, 0.02],
+        gamut: ae_render::colorspace::Gamut::Bt709,
+        floats: false,
+    };
+    let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
+    let (x, y) = UNIT;
+    let words = [x, y, x, y, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 20.0].map(f32::to_bits);
+    for (a, word) in words.into_iter().chain([0]).enumerate() {
+        columns[a].push(word);
+    }
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let mut camera = None;
+    // The pixel at the middle of the line, with the drag or without.
+    let mut render = |drag: bool| -> [i32; 3] {
+        let setup = UnitsSetup {
+            still: Vec::new(),
+            world: unit_world(7, at_rest(columns.clone()), 0),
+            looks: 0,
+            posed: Vec::new(),
+            capacity: 64,
+            tick_hz: 30,
+            classes: vec![red],
+            min_pixels: 28.0,
+            models: Vec::new(),
+        };
+        let mut app = App::new(source.clone()).with_units(setup).with_step(Box::new(move || {
+            Ok(Box::new(Drag { drag, done: false }) as Box<dyn ClientStep>)
+        }));
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera.target = Vec2::new(512.0, 512.0);
+            view.camera.pitch = 1.4;
+            view.camera.distance = 700.0;
+            view.fog = false;
+            camera = Some(view.camera);
+        }
+        let target = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        let config = ExecutorConfig {
+            frames_in_flight: 2,
+            profile: false,
+            bake: BakeOptions::default(),
+            record_threads: 1,
+        };
+        let mut run = Headless::new(&gpu, &mut app, target, config).unwrap();
+        run.frames(&mut app, 8).unwrap();
+        run.wait().unwrap();
+        let pixels = app.readback().unwrap();
+        run.finish().unwrap();
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        if let Ok(dir) = std::env::var("AE_TEST_CAPTURE_DIR") {
+            let mut ppm = format!("P6\n{} {}\n255\n", extent.width, extent.height).into_bytes();
+            ppm.extend(pixels.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+            let name = format!("orders-drawn-{}.ppm", drag as u8);
+            std::fs::write(std::path::Path::new(&dir).join(name), ppm).unwrap();
+        }
+        let view_proj = lod_view(&source, camera.as_ref().unwrap(), extent.width, extent.height).view_proj;
+        let mid = [(FROM[0] + TO[0]) / 2.0, (FROM[1] + TO[1]) / 2.0];
+        let clip = view_proj * Vec4::new(mid[0], 51.0, mid[1], 1.0);
+        let (u, v) = (
+            (clip.x / clip.w * 0.5 + 0.5) * extent.width as f32,
+            (clip.y / clip.w * 0.5 + 0.5) * extent.height as f32,
+        );
+        let i = (v as usize * extent.width as usize + u as usize) * 4;
+        [pixels[i], pixels[i + 1], pixels[i + 2]].map(i32::from)
+    };
+    let (plain, drawn) = (render(false), render(true));
+    let [r, g, b] = drawn;
+    assert!(
+        g > r + 40 && g > b + 40 && g > plain[1] + 40,
+        "the line is a move's green over the ground: {plain:?} -> {drawn:?}"
+    );
+    assert_clean(&gpu);
+}
+
 #[test]
 #[ignore = "needs a Vulkan 1.3 GPU"]
 fn units_render_over_terrain() {
