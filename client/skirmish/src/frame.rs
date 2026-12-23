@@ -19,6 +19,8 @@ pub const FLAG_WEIGHTS: u32 = 32;
 pub const FLAG_VISION: u32 = 64;
 pub const FLAG_WATER: u32 = 128;
 pub const FLAG_SHADOWS: u32 = 256;
+/// The map's edge look (`Config::edges`) in bits 9..11.
+pub const EDGE_SHIFT: u32 = 9;
 
 /// The units' shadow cascades as the shaders read them (`shadow.rs`).
 #[repr(C)]
@@ -131,6 +133,7 @@ pub fn build(c: &Config, f: &FrameData, x: &Extras) -> FrameUbo {
     if g.shadows && on(f, debug::SHADOWS) {
         flags |= FLAG_SHADOWS;
     }
+    flags |= c.edges << EDGE_SHIFT;
     let sky = crate::lighting::sky_radiance(c.working, c.sky_lux);
     let fog = on(f, debug::FOG);
     FrameUbo {

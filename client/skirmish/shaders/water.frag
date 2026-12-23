@@ -30,6 +30,7 @@
 #include "clouds_sky.glsl"
 #include "terrain_shading.glsl"
 #include "lights.glsl"
+#include "map_edge.glsl"
 #ifdef REFRACT
 #include "water_refraction.glsl"
 #endif
@@ -95,6 +96,14 @@ void main() {
 #endif
     bool wide = u.photometry.y > 0.5;
     vec3 P = inWorld;
+    if (edgeLook() != EDGE_LOOK_NONE) {
+        // Hidden behind the shapes off the map.
+        vec3 toP = P - u.camPos.xyz;
+        float l = length(toP);
+        float th;
+        vec3 nn;
+        if (edgeHit(u.camPos.xyz, toP / l, l - 0.5, th, nn) != EDGE_NONE) discard;
+    }
     float t = u.water.w;
     vec3 toEye = u.camPos.xyz - P;
     float dist = length(toEye);
@@ -284,7 +293,7 @@ void main() {
     }
 #endif
     // Stored exposed, like the rest of the scene.
-    outColor = vec4(rgb * u.photometry.x, alpha);
+    outColor = vec4(rgb * edgeDim(P.xz) * u.photometry.x, alpha);
     // The water replaces the glow under it: its glints are its own light.
     outGlow = vec4(surfaceGlow * u.photometry.x, 1.0);
 #ifdef RICH

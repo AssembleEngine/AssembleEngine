@@ -52,6 +52,9 @@ pub struct Config {
     /// (`terrain.cull`, default 1; 0 draws both sides, the reference the
     /// tests compare against).
     pub terrain_cull: bool,
+    /// What lies past the map's edge (`edges`, default 3): 0 nothing,
+    /// 1 mirror, 2 sea, 3 slab, 4 dark, 5 clouds (`shaders/map_edge.glsl`).
+    pub edges: u32,
     /// The depth prepass records its draws (`prepass.draws`, default 1). 0
     /// keeps the pass and its clears but draws nothing: a test's proof
     /// that the shading reads what it wrote (every pixel is then the sky).
@@ -167,6 +170,11 @@ impl Config {
             hdr: env.encoding.uses_display(),
             ground,
             terrain_cull: env.setting_or("terrain.cull", 1u8) != 0,
+            edges: {
+                let e = env.setting_or("edges", 3u32);
+                assert!(e <= 5, "edges={e}: 0 none, 1 mirror, 2 sea, 3 slab, 4 dark, 5 clouds");
+                e
+            },
             prepass_draws: env.setting_or("prepass.draws", 1u8) != 0,
             units: env.has(m::DECLARE_UNITS),
             water: env.has(m::DECLARE_WATER) && ground.water_level.is_some(),

@@ -635,6 +635,9 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     return s;
 }
 
+#define EDGE_SHADE
+#include "map_edge.glsl"
+
 void main() {
     // No light of its own until a glowing decal says otherwise; every
     // return path below leaves the glow black.
@@ -648,6 +651,14 @@ void main() {
         // Infinite reverse Z: clip depth zero unprojects to a direction
         // (w = 0). Never divide it by w or decode the sentinel as a leaf.
         vec3 ray = normalize((u.inverseViewProj * vec4(shadeXY / size * 2.0 - 1.0, 0.0, 1.0)).xyz);
+        vec3 edgeColor;
+        if (edgeShade(u.camPos.xyz, ray, 1e30, edgeColor)) {
+            outColor = vec4(min(edgeColor * u.photometry.x, vec3(65504.0)), 1.0);
+#ifndef MIRROR
+            outGlow = vec4(0.0);
+#endif
+            return;
+        }
         vec3 sky = daylight(ray, u.sun.xyz, u.fog.rgb, u.photometry, true);
         // The sun's disc is a light source: the bloom takes it too. The
         // clouds hide both.
@@ -669,6 +680,20 @@ void main() {
     inWorld = resolveWorld(shadeXY, size, z);
     surfaceFragCoord = vec4(shadeXY, z, 1.0);
     inDepth = depthOf(uint(leaves[visLeaf(vis)].b.z));
+    if (edgeLook() != EDGE_LOOK_NONE) {
+        // The shapes off the map stand before the map's far ground
+        // (seen from outside, through the cut a hill makes at the edge).
+        vec3 toSurface = inWorld - u.camPos.xyz;
+        float surface = length(toSurface);
+        vec3 edgeColor;
+        if (edgeShade(u.camPos.xyz, toSurface / surface, surface - 0.5, edgeColor)) {
+            outColor = vec4(min(edgeColor * u.photometry.x, vec3(65504.0)), 1.0);
+#ifndef MIRROR
+            outGlow = vec4(0.0);
+#endif
+            return;
+        }
+    }
     if (visWire(vis)) {
         // The wireframe's line (debug; the prepass drew it over the
         // surface, `prepass_wire.frag`): lighter on deeper (smaller) leaves
@@ -863,6 +888,7 @@ void main() {
     vec3 emitted = glow * 19660.8;
     color += emitted;
 
+    color *= edgeDim(inWorld.xz);
     float dist = distance(inWorld, TERRAIN_EYE);
     float fogged = fogAmount(dist);
     color = mix(color, u.fog.rgb, fogged);

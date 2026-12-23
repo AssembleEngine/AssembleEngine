@@ -13,6 +13,7 @@
 #include "terrain_common.glsl"
 #include "photometry.glsl"
 #include "terrain_shading.glsl"
+#include "map_edge.glsl"
 #ifdef WATER_MESH
 #define WAVE_SAMPLE 14
 #include "water_patch.glsl"
@@ -76,6 +77,15 @@ void main() {
     // edge, which draws over it. On the far side it ends a pixel short, or
     // it would line the surface's rim against the sky.
     bool enters = dot(P.xz - u.camPos.xz, inOutward) < 0.0;
+    // The outside continues past the far sides.
+    if (!enters && edgeHidesFarWall()) discard;
+    if (edgeLook() != EDGE_LOOK_NONE) {
+        // Hidden behind the shapes off the map.
+        float l = length(ray);
+        float th;
+        vec3 nn;
+        if (edgeHit(u.camPos.xyz, ray / l, l - 0.5, th, nn) != EDGE_NONE) discard;
+    }
     float top = edgeCoverage(surface + (enters ? 2.0 : -1.0) * pixel - P.y);
 
     // No water over the ground here.
