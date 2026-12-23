@@ -16,6 +16,17 @@ fn main() {
     s = s.variant("water.frag", "water_reflect.frag", "REFLECT");
     // The shading from the visibility buffer, in compute (RESOLVE's
     // `#pragma shader_stage(compute)`), and its classify pass.
+    for (file, defines) in [
+        ("terrain_fused.comp", "RESOLVE,FUSED_RATE"),
+        ("terrain_fused_ms.comp", "RESOLVE,FUSED_RATE,MSAA"),
+        ("terrain_fused_owner.comp", "WATER_REFRACT_OWNER,RESOLVE,FUSED_RATE"),
+        (
+            "terrain_fused_owner_ms.comp",
+            "WATER_REFRACT_OWNER,RESOLVE,FUSED_RATE,MSAA",
+        ),
+    ] {
+        s = s.variant("terrain.frag", file, defines);
+    }
     s = s.variant("terrain.frag", "terrain_resolve.comp", "RESOLVE");
     s = s.variant(
         "terrain.frag",
@@ -25,6 +36,11 @@ fn main() {
     // MSAA (`msaa=N`): the classify pass and the shading read the
     // multisampled visibility buffer and depth.
     s = s.variant("visibility_classify.comp", "visibility_classify_ms.comp", "MSAA");
+    s = s.variant(
+        "visibility_terrain_fill.comp",
+        "visibility_terrain_direct.comp",
+        "DIRECT",
+    );
     s = s.variant("terrain.frag", "terrain_resolve_ms.comp", "RESOLVE,MSAA");
     s = s.variant(
         "terrain.frag",

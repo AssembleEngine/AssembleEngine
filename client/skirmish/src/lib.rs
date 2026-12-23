@@ -218,6 +218,8 @@ struct Scene {
     emitted: u32,
     /// The effects started so far, and this frame's.
     fx: fx::Fx,
+    /// Current view-projection and whether GPU history was reset.
+    rate_view: (glam::Mat4, bool),
     /// The sim's measured speed, for the sounds' late starts.
     sim_rate: sound::SimRate,
     started: fx::Started,
@@ -371,6 +373,15 @@ impl SceneModule for Scene {
         // view-projection there (`terrain.frag`'s RESOLVE), on a dry map as
         // well.
         let frame_tail = size_of::<reflect::MirrorFrame>() + size_of::<params::UnderwaterFrame>();
+        let rate = visibility::Rate {
+            mode: env.setting_or("terrain.rate", 0u32),
+            contrast: env.setting_or("terrain.rate.contrast", 0.15f32),
+            fill: env.setting_or("terrain.rate.fill", 0u32),
+            predict: env.setting_or("terrain.rate.predict", 0u32),
+            replay: env.setting_or("terrain.rate.replay", 0u32),
+            pattern: env.setting_or("terrain.rate.pattern", 0u32),
+            fraction: env.setting_or("terrain.rate.fraction", 0.1f32),
+        };
         let mut terrain = terrain::Terrain::declare(
             g,
             &c,
@@ -380,6 +391,7 @@ impl SceneModule for Scene {
             samplers,
             frame_tail,
             refract,
+            rate,
             |s: &mut Scene| &mut s.terrain,
         );
         // The waves, the mesh and the shore field.
@@ -497,12 +509,12 @@ impl SceneModule for Scene {
             targets.scene,
             targets.glow,
             (w, h),
-            (
-                env.setting_or("terrain.rate", 0u32),
-                env.setting_or("terrain.rate.contrast", 0.15f32),
-            ),
+            rate,
+            depth,
+            |s: &Scene| s.rate_view,
         );
         terrain.reshade = shading.reshade_queue();
+        terrain.rate_flags = shading.rate_flags();
         terrain.declare_clouds(g, depth, (w, h), |s: &mut Scene| &mut s.terrain);
         terrain.declare_draw(g, targets, lights.buffers, shading, sun, |s: &mut Scene| &mut s.terrain);
         // The water's reflection: the terrain and the units mirrored in its
@@ -656,6 +668,7 @@ impl SceneModule for Scene {
             per_frame_spread: env.setting_or("particles.per_frame_spread", 0.0),
             emitted: 0,
             fx: fx::Fx::default(),
+            rate_view: (glam::Mat4::IDENTITY, true),
             sim_rate: sound::SimRate::default(),
             shells: shells::Shells::default(),
             shell_kind: shells::Trails::load(fx::catalogue()),
@@ -790,6 +803,7 @@ impl SceneModule for Scene {
         // units near the listener hum.
         let wants = sound::wants(self.fx.heard.drain(..), water_level, f);
         let paused = f.flags & ae_render_sdk::abi::module::debug::PAUSED != 0;
+        self.rate_view = (frame::mat(&f.view_proj), f.flags & FRAME_STATE_FRESH != 0);
         // Prototype: N flips the terrain checkerboard (`terrain.rate`).
         visibility::RATE_FLIPPED.store(
             f.flags & ae_render_sdk::abi::module::debug::MODULE_0 != 0,

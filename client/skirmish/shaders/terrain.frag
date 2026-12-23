@@ -907,28 +907,45 @@ const uint SCAR_QUEUE_CAPACITY = 262144u;
 // queue is AE_BUF(17), laid out as the scar queue, without a cap.
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer ReshadeQueue { uint reshadeWords[]; } ae_ReshadeQueue[];
 #define reshadeQueue ae_ReshadeQueue[AE_BUF(17)].reshadeWords
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer RateFlags { uint rateWords[]; } rateFlags[];
+#define rateWords rateFlags[AE_BUF(18)].rateWords
+layout(constant_id = 4) const bool TRACK_GLOW = false;
+#ifdef FUSED_RATE
+#include "terrain_rate_fused.glsl"
+#endif
 void main() {
-    if (AE_SAMPLER(7) != 0u) {
+    bool listed = true;
+    if (AE_SAMPLER(7) == 1u) {
         uint i = gl_GlobalInvocationID.x;
         if (i >= reshadeQueue[3]) {
             return;
         }
         shadeAt(reshadeQueue[4u + i]);
-        resolveMain();
-        shadeEnd(outColor, outGlow);
-        return;
-    }
-    if (SCAR_STAGE == 2u) {
+    } else if (SCAR_STAGE == 2u) {
         uint i = gl_GlobalInvocationID.x;
         if (i >= min(scarQueue[3], SCAR_QUEUE_CAPACITY)) {
             return;
         }
         shadeAt(scarQueue[4u + i]);
-    } else if (!shadeBegin(VIS_KIND_TERRAIN)) {
-        return;
+    } else {
+        listed = shadeBegin(VIS_KIND_TERRAIN);
     }
-    resolveMain();
-    shadeEnd(outColor, outGlow);
+    if (listed) {
+        resolveMain();
+        shadeEnd(outColor, outGlow);
+    }
+#ifdef FUSED_RATE
+    // Even tail lanes must take the barrier. Replays never enter here.
+    if (AE_SAMPLER(7) == 0u && SCAR_STAGE != 2u) fuseRate(listed);
+#endif
+    if (!listed) return;
+    // Only scar stage 2 can emit terrain glow. Bit 3 tells the minimal
+    // fill to fetch glow for footprints touching this quad. Sky and
+    // multi-surface pixels never belong to the minimal footprint.
+    if (TRACK_GLOW && AE_SAMPLER(7) == 2u && any(notEqual(outGlow.rgb, vec3(0.0)))) {
+        ivec2 q = shadePixel / 2;
+        atomicOr(rateWords[q.y * ((int(resolveSize.x) + 1) / 2) + q.x], 8u);
+    }
     if (SCAR_STAGE == 1u && scarQueued) {
         uint at = atomicAdd(scarQueue[3], 1u);
         if (at < SCAR_QUEUE_CAPACITY) {

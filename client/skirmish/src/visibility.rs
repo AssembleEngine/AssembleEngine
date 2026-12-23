@@ -54,6 +54,36 @@ const KINDS: u64 = 3;
 /// dispatches (x, 1, 1, 0).
 const KIND_BYTES: u64 = 16;
 
+/// Optional experiments. Zero for every switch preserves the tiled prototype.
+#[derive(Clone, Copy)]
+pub struct Rate {
+    pub mode: u32,
+    pub contrast: f32,
+    pub fill: u32,
+    pub predict: u32,
+    pub replay: u32,
+    pub pattern: u32,
+    pub fraction: f32,
+}
+
+impl Rate {
+    pub fn track_glow(self) -> bool {
+        self.mode == 1 && self.fill == 6
+    }
+
+    pub fn fused(self) -> bool {
+        self.mode == 1 && self.fill == 3 && self.predict == 0 && self.pattern == 0
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Checker {
+    flags: BufferId,
+    queue: BufferId,
+    history: Option<BufferId>,
+    config: Rate,
+}
+
 /// What a kind's shading reads and writes.
 #[derive(Clone, Copy)]
 pub struct Shading {
@@ -64,10 +94,7 @@ pub struct Shading {
     pub glow: ImageId,
     /// MSAA: the multisampled buffer, the other samples' results and the edges.
     ms: Option<(ImageId, BufferId, BufferId)>,
-    /// Prototype (`terrain.rate=1|2`): the classify pass's quad flags, the
-    /// mode, the re-shade queue and its contrast threshold
-    /// (`terrain.rate.contrast`; `visibility_terrain_fill.comp`).
-    rate: Option<(BufferId, u32, BufferId, f32)>,
+    rate: Option<Checker>,
 }
 
 /// The depth prepass's multisampled targets (MSAA) and the pass that copies
@@ -160,6 +187,7 @@ impl Multisampled {
 impl Shading {
     /// The clear and the grouping, after the depth prepass; `ms`: the
     /// multisampled buffer the prepass drew instead of `visibility`.
+    #[allow(clippy::too_many_arguments)]
     pub fn declare<M: 'static>(
         g: &mut Graph<M>,
         visibility: ImageId,
@@ -167,10 +195,12 @@ impl Shading {
         scene: ImageId,
         glow: ImageId,
         (w, h): (u32, u32),
-        (rate, contrast): (u32, f32),
+        config: Rate,
+        depth: ImageId,
+        view: impl Fn(&M) -> (glam::Mat4, bool) + 'static,
     ) -> Self {
         let storage = vk::BUFFER_STORAGE;
-        let rate = (rate != 0).then(|| {
+        let rate = (config.mode != 0).then(|| {
             let quads = u64::from(w.div_ceil(2)) * u64::from(h.div_ceil(2));
             let flags = g.buffer("terrain.rate.flags", quads * 4, storage, Class::Transient);
             // Dispatch (x, 1, 1), the count, then at most two pixels a quad.
@@ -180,7 +210,14 @@ impl Shading {
                 storage | vk::BUFFER_INDIRECT | vk::BUFFER_TRANSFER_DST,
                 Class::State,
             );
-            (flags, rate, queue, contrast)
+            let history = (config.predict != 0 && config.mode == 1)
+                .then(|| g.buffer("terrain.rate.history", quads * 4, storage, Class::State));
+            Checker {
+                flags,
+                queue,
+                history,
+                config,
+            }
         });
         let area = u64::from(w) * u64::from(h);
         let samples = ms.map_or(1, |m| u64::from(m.samples));
@@ -232,7 +269,8 @@ impl Shading {
         };
         // The same sample count created the visibility image. Specialize
         // the duplicate checks so their indices can stay in registers.
-        let spec = vec![samples as u32, u32::from(rate.is_some())];
+        let history = rate.and_then(|c| c.history);
+        let spec = vec![samples as u32, u32::from(rate.is_some()), u32::from(history.is_some())];
         let scatter = compute(g, "visibility scatter", code, spec);
         let lay_out = compute(g, "visibility spans", spirv!("visibility_spans.comp"), Vec::new());
         let cs = ShaderStage::Compute;
@@ -266,20 +304,43 @@ impl Shading {
             None => scatter_pass,
         };
         let scatter_pass = match rate {
-            Some((flags, ..)) => scatter_pass.discard(flags, Role::StorageBufferWrite(cs)),
+            Some(c) => scatter_pass.discard(c.flags, Role::StorageBufferWrite(cs)),
             None => scatter_pass,
         };
-        g.add_pass(scatter_pass.executes(move |_: &mut M, r| {
+        // Both passes touch persistent state. A plain read here would
+        // depend on the fill's first write and create a graph cycle.
+        let scatter_pass = match history {
+            Some(mask) => scatter_pass.read_write(mask, cs).sampled(depth, cs),
+            None => scatter_pass,
+        };
+        let mut previous = None;
+        g.add_pass(scatter_pass.executes(move |m: &mut M, r| {
             let (image, edges) = match ms {
                 Some((_, _, edges)) => (r.sampled(read), r.storage_buffer(edges)),
                 None => (r.storage_image(read), 0),
             };
             let mut push = Push {
                 words: [image, r.storage_buffer(pixels), r.storage_buffer(spans), edges],
-                words2: [w, h, room, rate.map_or(0, |(f, ..)| r.storage_buffer(f))],
+                words2: [w, h, room, rate.map_or(0, |c| r.storage_buffer(c.flags))],
                 ..Push::default()
             };
-            push.images[0][0] = u32::from(rate.is_some() && rate_on());
+            push.samplers[0][3] = u32::from(rate.is_some() && rate_on());
+            if let Some(mask) = history {
+                let (current, fresh) = view(m);
+                push.samplers[0] = [r.storage_buffer(mask), r.sampled(depth), 0, push.samplers[0][3]];
+                if let Some(old) = previous.filter(|_| !fresh) {
+                    if old == current {
+                        push.samplers[0][2] = 1;
+                    } else if config.predict >= 2 {
+                        let transform: glam::Mat4 = old * current.inverse();
+                        if transform.is_finite() {
+                            push.samplers[0][2] = 2;
+                            push.images = transform.to_cols_array_2d().map(|v| v.map(f32::to_bits));
+                        }
+                    }
+                }
+                previous = rate_on().then_some(current);
+            }
             r.bind(scatter);
             r.push(&push);
             r.dispatch(blocks.0, blocks.1, 1);
@@ -313,21 +374,47 @@ impl Shading {
     /// Prototype (`terrain.rate`): the dropped terrain pixels rebuilt after
     /// the terrain's shading (`visibility_terrain_fill.comp`).
     pub fn declare_fill<M: 'static>(&self, g: &mut Graph<M>, depth: ImageId, visibility: ImageId, (w, h): (u32, u32)) {
-        let Some((flags, mode, queue, contrast)) = self.rate else {
+        let Some(Checker {
+            flags,
+            queue,
+            history,
+            config,
+        }) = self.rate
+        else {
             return;
         };
+        let Rate { mode, contrast, .. } = config;
+        let direct = mode == 1 && (config.fill != 0 || history.is_some() || config.pattern != 0);
         let msaa = self.ms.is_some();
         let pipeline = g.pipeline(&Pipeline::Compute {
             name: "terrain rate fill",
-            code: spirv!("visibility_terrain_fill.comp"),
+            code: if direct {
+                spirv!("visibility_terrain_direct.comp")
+            } else {
+                spirv!("visibility_terrain_fill.comp")
+            },
             flags: 0,
-            spec: Vec::new(),
+            spec: if direct {
+                vec![
+                    u32::from(matches!(config.fill, 2 | 5)),
+                    u32::from(history.is_some()),
+                    config.pattern,
+                    u32::from(matches!(config.fill, 4..=6)),
+                    u32::from(config.track_glow()),
+                ]
+            } else {
+                Vec::new()
+            },
         });
         let cs = ShaderStage::Compute;
         let (scene, glow) = (self.scene, self.glow);
+        let pass = Pass::compute("terrain rate fill");
+        let pass = match history {
+            Some(mask) => pass.read_write(mask, cs),
+            None => pass,
+        };
         g.add_pass(
-            Pass::compute("terrain rate fill")
-                .sampled(depth, cs)
+            pass.sampled(depth, cs)
                 .access(visibility, Role::StorageImageRead(cs))
                 .read(flags, cs)
                 .access(queue, Role::StorageBufferReadWrite(cs))
@@ -362,6 +449,8 @@ impl Shading {
                         ..Push::default()
                     };
                     push.images[0] = [u32::from(msaa), r.storage_buffer(queue), contrast.to_bits(), 0];
+                    push.images[0][3] = history.map_or(0, |mask| r.storage_buffer(mask));
+                    push.images[1][0] = config.fraction.clamp(0.0, 1.0).to_bits();
                     r.bind(pipeline);
                     r.push(&push);
                     r.dispatch(w.div_ceil(2).div_ceil(8), h.div_ceil(2).div_ceil(8), 1);
@@ -413,7 +502,13 @@ impl Shading {
     /// Prototype: the re-shade queue (`terrain.rate`), which the terrain
     /// shades after the fill.
     pub fn reshade_queue(&self) -> Option<BufferId> {
-        self.rate.map(|(_, _, queue, _)| queue)
+        self.rate.map(|c| c.queue)
+    }
+
+    pub fn rate_flags(&self) -> Option<BufferId> {
+        self.rate
+            .filter(|c| c.config.fused() || c.config.track_glow())
+            .map(|c| c.flags)
     }
 
     /// MSAA: the other samples' results' storage buffer index (0 without).

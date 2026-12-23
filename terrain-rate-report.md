@@ -95,3 +95,7 @@ In the window, the user saw 110 FPS with the checkerboard off and 120 FPS with i
 - Find out why the fill costs what it does: try without glow, try other workgroup shapes, try a fill that only writes the queue. Then run one short consented timing batch.
 - If kept, turn it into a real change. The engine ABI bit (`debug::MODULE_0`) and the borrowed push slot (sampler 7) are prototype shortcuts. It also needs tests, docs and a decision on defaults (0.4).
 - Dropped pixels never queue scars. A re-shaded pixel on a scar uses the stage-2 pipeline. A dropped scar pixel that is not re-shaded gets its scar only through the neighbour average.
+
+## Follow-up: fill variants (2026-12-23)
+
+A second round of variants is in [docs/TERRAIN_RATE.md](docs/TERRAIN_RATE.md), with its timings there. Direct fill reads neighbours without shared memory and produces the same image. It cuts the fill to 0.29 ms at 60 m and 0.45 ms at 400 m. The checkerboard then saves 0.68 ms at 60 m, 0.83 ms at 400 m and 0.63 ms while panning at 60 m, all at contrast 0.4. History prediction, tracked glow, minimal fill, split replay and fused fill bring no reliable gain over direct.

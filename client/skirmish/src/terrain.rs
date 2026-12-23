@@ -352,6 +352,8 @@ pub struct Terrain {
     /// Prototype (`terrain.rate`): the checkerboard's pixels to shade after
     /// the fill (`visibility.rs`; the table's AE_BUF(17)).
     pub reshade: Option<BufferId>,
+    pub rate_flags: Option<BufferId>,
+    rate: crate::visibility::Rate,
     /// This frame's relief mode when decals may be on screen.
     pub decals_live: Option<u32>,
     wire: PipelineId,
@@ -408,6 +410,7 @@ impl Terrain {
         samplers: Samplers,
         extra_frame_bytes: usize,
         refract: bool,
+        rate: crate::visibility::Rate,
         get: impl Fn(&mut M) -> &mut Terrain + Copy + 'static,
     ) -> Self {
         let max_depth = max_depth(c.ground.root_cells);
@@ -477,7 +480,13 @@ impl Terrain {
                 code,
                 flags: 0,
                 // Unit shadows, decals, the decals' relief mode, the scars' stage.
-                spec: vec![u32::from(c.shadows), u32::from(decals.is_some()), mode, stage],
+                spec: vec![
+                    u32::from(c.shadows),
+                    u32::from(decals.is_some()),
+                    mode,
+                    stage,
+                    u32::from(rate.track_glow() && stage == 2),
+                ],
             })
         };
         // The shading and, with decals, its two stages per relief mode.
@@ -508,10 +517,11 @@ impl Terrain {
                 "terrain decals normal scars",
                 "terrain decals rcsm scars",
             ],
-            if c.msaa > 1 {
-                spirv!("terrain_resolve_ms.comp")
-            } else {
-                spirv!("terrain_resolve.comp")
+            match (rate.fused(), c.msaa > 1) {
+                (true, true) => spirv!("terrain_fused_ms.comp"),
+                (true, false) => spirv!("terrain_fused.comp"),
+                (false, true) => spirv!("terrain_resolve_ms.comp"),
+                (false, false) => spirv!("terrain_resolve.comp"),
             },
         );
         // Defer the water tint to the refraction pass only when it runs.
@@ -527,10 +537,11 @@ impl Terrain {
                     "terrain refract decals normal scars",
                     "terrain refract decals rcsm scars",
                 ],
-                if c.msaa > 1 {
-                    spirv!("terrain_refract_owner_resolve_ms.comp")
-                } else {
-                    spirv!("terrain_refract_owner_resolve.comp")
+                match (rate.fused(), c.msaa > 1) {
+                    (true, true) => spirv!("terrain_fused_owner_ms.comp"),
+                    (true, false) => spirv!("terrain_fused_owner.comp"),
+                    (false, true) => spirv!("terrain_refract_owner_resolve_ms.comp"),
+                    (false, false) => spirv!("terrain_refract_owner_resolve.comp"),
                 },
             )
         });
@@ -651,6 +662,8 @@ impl Terrain {
             owner,
             scars,
             reshade: None,
+            rate_flags: None,
+            rate,
             decals_live: None,
             wire,
             clouds,
@@ -751,6 +764,10 @@ impl Terrain {
             None => pass,
         };
         let pass = shading.reads(pass, crate::visibility::KIND_TERRAIN);
+        let pass = match self.rate_flags {
+            Some(flags) => pass.read_write(flags, cs),
+            None => pass,
+        };
         let pass = match self.scars {
             Some(queue) => pass.access(queue, Role::StorageBufferReadWrite(cs)),
             None => pass,
@@ -938,6 +955,9 @@ impl Terrain {
         handles.push(self.scars.map_or(0, |queue| ix.storage_buffer(queue)));
         // The checkerboard's re-shade queue (`terrain.frag`'s AE_BUF(17)).
         handles.push(self.reshade.map_or(0, |queue| ix.storage_buffer(queue)));
+        if let Some(flags) = self.rate_flags {
+            handles.extend([ix.storage_buffer(flags), self.rate.contrast.to_bits()]);
+        }
         up.write_pod(self.table, 0, &handles);
         let gi = &self.ground;
         let mut push = Push::default();
@@ -1047,6 +1067,26 @@ impl Terrain {
         (draw, scars, self.push)
     }
 
+    fn reset_scars(r: &mut Recorder<'_>, queue: BufferId) {
+        // Empty the queue: no groups (x, 1, 1) and a count of 0, after
+        // the last frame's second stage read it.
+        r.barrier(Barrier {
+            src_stages: STAGE_COMPUTE | STAGE_INDIRECT,
+            src_access: 0,
+            dst_stages: STAGE_TRANSFER,
+            dst_access: ACCESS_TRANSFER_WRITE,
+        });
+        r.fill(queue, 0, 4, 0);
+        r.fill(queue, 4, 8, 1);
+        r.fill(queue, 12, 4, 0);
+        r.barrier(Barrier {
+            src_stages: STAGE_TRANSFER,
+            src_access: ACCESS_TRANSFER_WRITE,
+            dst_stages: STAGE_COMPUTE,
+            dst_access: ACCESS_SHADER_READ | ACCESS_SHADER_WRITE,
+        });
+    }
+
     /// Prototype: the re-shade queue's dispatch, with the draw's push block
     /// and sampler slot 7 set; decals through the scars' stage.
     fn record_reshade(
@@ -1079,9 +1119,24 @@ impl Terrain {
             dst_stages: STAGE_COMPUTE | STAGE_INDIRECT,
             dst_access: ACCESS_SHADER_READ | ACCESS_INDIRECT_READ,
         });
-        r.bind(scars.unwrap_or(draw));
+        // 1 repeats the normal split. 2 measures a decal-free replay
+        // while leaving the original terrain and its scar pass intact.
+        let split = scars.zip(self.scars).filter(|_| self.rate.replay == 1);
+        if let Some((_, candidates)) = split {
+            Self::reset_scars(r, candidates);
+        }
+        let plain = self.owner.filter(|_| self.water).map_or(self.draw, |o| o.0);
+        r.bind(match self.rate.replay {
+            1 => draw,
+            2 => plain,
+            _ => scars.unwrap_or(draw),
+        });
         r.push(&push);
         r.dispatch_indirect(queue, 0);
+        if let Some((scars, candidates)) = split {
+            push.sampler(7, 0);
+            Self::draw_scars(r, scars, candidates, &push);
+        }
     }
 
     /// The shading from the visibility buffer (`terrain.frag`'s RESOLVE):
@@ -1109,38 +1164,30 @@ impl Terrain {
         push.image(13, glow);
         let queue = scars.zip(self.scars);
         if let Some((_, queue)) = queue {
-            // Empty the queue: no groups (x, 1, 1) and a count of 0, after
-            // the last frame's second stage read it.
-            r.barrier(Barrier {
-                src_stages: STAGE_COMPUTE | STAGE_INDIRECT,
-                src_access: 0,
-                dst_stages: STAGE_TRANSFER,
-                dst_access: ACCESS_TRANSFER_WRITE,
-            });
-            r.fill(queue, 0, 4, 0);
-            r.fill(queue, 4, 8, 1);
-            r.fill(queue, 12, 4, 0);
-            r.barrier(Barrier {
-                src_stages: STAGE_TRANSFER,
-                src_access: ACCESS_TRANSFER_WRITE,
-                dst_stages: STAGE_COMPUTE,
-                dst_access: ACCESS_SHADER_READ | ACCESS_SHADER_WRITE,
-            });
+            Self::reset_scars(r, queue);
         }
         r.bind(pipeline);
         r.push(&push);
         shading.dispatch(r, crate::visibility::KIND_TERRAIN);
         if let Some((scars, queue)) = queue {
-            // The queued pixels over the first stage's colours.
-            r.barrier(Barrier {
-                src_stages: STAGE_COMPUTE,
-                src_access: ACCESS_SHADER_WRITE,
-                dst_stages: STAGE_COMPUTE | STAGE_INDIRECT,
-                dst_access: ACCESS_SHADER_READ | ACCESS_SHADER_WRITE | ACCESS_INDIRECT_READ,
-            });
-            r.bind(scars);
-            r.push(&push);
-            r.dispatch_indirect(queue, 0);
+            // Only the first scar pass supplies neighbours to reconstruction.
+            if self.rate.track_glow() {
+                push.sampler(7, 2);
+            }
+            Self::draw_scars(r, scars, queue, &push);
         }
+    }
+
+    fn draw_scars(r: &mut Recorder<'_>, scars: PipelineId, queue: BufferId, push: &Push) {
+        // The queued pixels over the first stage's colours.
+        r.barrier(Barrier {
+            src_stages: STAGE_COMPUTE,
+            src_access: ACCESS_SHADER_WRITE,
+            dst_stages: STAGE_COMPUTE | STAGE_INDIRECT,
+            dst_access: ACCESS_SHADER_READ | ACCESS_SHADER_WRITE | ACCESS_INDIRECT_READ,
+        });
+        r.bind(scars);
+        r.push(push);
+        r.dispatch_indirect(queue, 0);
     }
 }

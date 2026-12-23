@@ -46,6 +46,26 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer FillQueue { u
 #define depthTex ae_images[ae.words2.w]
 
 const float DEPTH_STEP = 0.03;
+#ifdef DIRECT
+layout(constant_id = 0) const bool COLOR_ONLY = false;
+layout(constant_id = 1) const bool PREDICT = false;
+layout(constant_id = 2) const uint PATTERN = 0u;
+layout(constant_id = 3) const bool MINIMAL = false;
+layout(constant_id = 4) const bool TRACK_GLOW = false;
+bool glowing = true;
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) writeonly buffer NextRate { uint mask[]; } nextRate[];
+
+// Queue synthetic selections instead of high contrast to isolate locality.
+// The contiguous case takes a repeating horizontal band in each 128 rows.
+bool synthetic(ivec2 p) {
+    float fraction = uintBitsToFloat(ae.images[1].x);
+    if (PATTERN == 2u) return float(p.y & 127) < 128.0 * fraction;
+    uint h = uint(p.x) + uint(p.y) * 65537u;
+    h = (h ^ (h >> 16u)) * 0x7feb352du;
+    h = (h ^ (h >> 15u)) * 0x846ca68bu;
+    return float(h ^ (h >> 16u)) * (1.0 / 4294967296.0) < fraction;
+}
+#else
 // The tile: 16x16 pixels and a border of one; 8x8 quads and a border of one.
 const int TILE = 18;
 const int QUADS = 10;
@@ -55,6 +75,7 @@ shared vec3 tileGlow[TILE * TILE];
 shared uint tileFlags[QUADS * QUADS];
 shared uint anyFlagged;
 
+#endif
 ivec2 size;
 ivec2 tileOrigin; // the tile's first pixel (one before the workgroup's)
 ivec2 quadOrigin; // and its first quad
@@ -70,10 +91,15 @@ bool usable(ivec2 q, ivec2 centre) {
     if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) {
         return false;
     }
+#ifdef DIRECT
+    if (q.x < 32 && (q.y & ~1) >= size.y - 32) return false;
+    if (flags[(q.y / 2) * ((size.x + 1) / 2) + q.x / 2] != 0u) return true;
+#else
     ivec2 t = q / 2 - quadOrigin;
     if (tileFlags[t.y * QUADS + t.x] != 0u) {
         return true;
     }
+#endif
     if (visKind(imageLoad(visibilityImage, q).xy) != VIS_KIND_TERRAIN) {
         return false;
     }
@@ -85,33 +111,49 @@ bool usable(ivec2 q, ivec2 centre) {
     return abs(d - centreDepth) <= DEPTH_STEP * max(d, centreDepth);
 }
 
+#ifdef DIRECT
+#define tileAt(q) (q)
+#define Address ivec2
+#define readColor(i) imageLoad(sceneImage, i).rgb
+#define readGlow(i) ((COLOR_ONLY || !glowing) ? vec3(0.0) : imageLoad(glowImage, i).rgb)
+#else
+#define Address int
+#define readColor(i) tileColor[i]
+#define readGlow(i) tileGlow[i]
 int tileAt(ivec2 q) {
     ivec2 t = q - tileOrigin;
     return t.y * TILE + t.x;
 }
 
+#endif
+
 // One axis's estimate and weight; `contrast` grows by its pair's difference.
 void axisOf(ivec2 p, ivec2 axis, inout float contrast, out vec3 color, out vec3 glow, out float weight) {
     ivec2 lo = p - axis, hi = p + axis;
+#ifdef DIRECT
+    // MINIMAL has already checked the two external quads.
+    bool hasLo = MINIMAL || usable(lo, p), hasHi = MINIMAL || usable(hi, p);
+#else
     bool hasLo = usable(lo, p), hasHi = usable(hi, p);
+#endif
     color = vec3(0.0);
     glow = vec3(0.0);
     weight = 0.0;
     if (!hasLo && !hasHi) {
         return;
     }
-    int ia = tileAt(hasLo ? lo : hi);
-    vec3 a = tileColor[ia];
-    vec3 ga = tileGlow[ia];
+    Address ia = tileAt(hasLo ? lo : hi);
+    vec3 a = readColor(ia);
+    vec3 ga = readGlow(ia);
     if (!(hasLo && hasHi)) {
         color = a * 0.25;
         glow = ga * 0.25;
         weight = 0.25;
         return;
     }
-    int ib = tileAt(hi);
-    vec3 b = tileColor[ib];
-    vec3 gb = tileGlow[ib];
+    Address ib = tileAt(hi);
+    vec3 b = readColor(ib);
+    vec3 gb = readGlow(ib);
     float d = difference(a, b);
     contrast = max(contrast, d);
     // The flatter pair leads: an edge along an axis keeps its sharpness.
@@ -139,6 +181,14 @@ void main() {
         }
         return;
     }
+#ifdef DIRECT
+    if (!inside) return;
+    uint index = uint(quad.y * ((size.x + 1) / 2) + quad.x);
+    uint state = flags[index];
+    uint nextMask = 0u;
+    bool dropped = (state & 1u) != 0u;
+    int stride = (size.x + 1) / 2;
+#else
     uint lane = gl_LocalInvocationIndex;
     quadOrigin = ivec2(gl_WorkGroupID.xy) * 8 - 1;
     tileOrigin = quadOrigin * 2 + 1;
@@ -177,6 +227,7 @@ void main() {
 
     ivec2 local = quad - quadOrigin;
     bool dropped = inside && tileFlags[local.y * QUADS + local.x] != 0u;
+#endif
     bool marker = inside && origin.x < 32 && origin.y >= size.y - 32;
     bool debug = mode == 2u;
     float threshold = uintBitsToFloat(ae.images[0].z);
@@ -185,6 +236,28 @@ void main() {
     if (dropped && !marker) {
         for (int j = 1; j <= 2; j++) {
             ivec2 p = origin + ivec2(j & 1, j >> 1);
+#ifdef DIRECT
+            // Bits 1 and 2 are already shaded. Predictions still need
+            // their contrast refreshed so the mask can also shrink.
+            bool retained = (state & (1u << j)) != 0u;
+            if (!PREDICT && retained) continue;
+            // The two neighbours in our own quad are always valid.
+            // Send uncertain boundaries to exact shading instead of
+            // sampling depth or visibility in this specialization.
+            if (MINIMAL) {
+                int dir = j == 1 ? 1 : -1;
+                bool safe = p.x > 0 && p.y > 0 && p.x + 1 < size.x && p.y + 1 < size.y
+                            && !(p.x <= 32 && p.y >= size.y - 33);
+                uint side = safe ? flags[int(index) + dir] : 0u;
+                uint other = safe ? flags[int(index) - dir * stride] : 0u;
+                if (TRACK_GLOW) glowing = ((state | side | other) & 8u) != 0u;
+                if ((side & other & 1u) == 0u) {
+                    if (PREDICT) nextMask |= 1u << j;
+                    if (!retained) entries[count++] = uint(p.x) | (uint(p.y) << (ae.images[0].x != 0u ? 14u : 16u));
+                    continue;
+                }
+            }
+#endif
             centreRead = false;
             float contrast = 0.0;
             vec3 cx, cy, gx, gy;
@@ -198,16 +271,28 @@ void main() {
             vec3 color = (cx + cy) / w;
             vec3 glow = (gx + gy) / w;
             bool reshade = threshold > 0.0 && contrast > threshold;
+#ifdef DIRECT
+            if (PATTERN != 0u) reshade = synthetic(p);
+            if (PREDICT && reshade) nextMask |= 1u << j;
+            if (retained) continue;
+#endif
             if (debug) {
                 color = reshade ? vec3(0.6, 0.0, 0.0) : vec3(0.0, 0.6, 0.0);
                 glow = vec3(0.0);
             } else if (reshade) {
                 entries[count++] = ae.images[0].x != 0u ? uint(p.x) | (uint(p.y) << 14u) : uint(p.x) | (uint(p.y) << 16u);
+#ifdef DIRECT
+                // The indirect dispatch owns both outputs.
+                continue;
+#endif
             }
             imageStore(sceneImage, p, vec4(color, 1.0));
             imageStore(glowImage, p, vec4(glow, 0.0));
         }
     }
+#ifdef DIRECT
+    if (PREDICT) nextRate[ae.images[0].w].mask[index] = nextMask;
+#endif
     // The appends, one atomic a subgroup; the dispatch's groups of 64
     // (visibility_shade.glsl) follow the count.
     uint total = subgroupAdd(count);
@@ -226,7 +311,8 @@ void main() {
     if (marker) {
         // On: a yellow square in the bottom-left corner.
         for (int j = 0; j < 4; j++) {
-            imageStore(sceneImage, origin + ivec2(j & 1, j >> 1), vec4(2.0, 2.0, 0.0, 1.0));
+            ivec2 p = origin + ivec2(j & 1, j >> 1);
+            if (all(lessThan(p, size))) imageStore(sceneImage, p, vec4(2.0, 2.0, 0.0, 1.0));
         }
     }
 }
