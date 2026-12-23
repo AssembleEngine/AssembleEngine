@@ -15,14 +15,14 @@
 
 #![cfg(target_arch = "wasm32")]
 
-use crate::command::Spec;
+use crate::command::{self, Button, Intent};
 use crate::feed::Shown as RowState;
 use crate::outcome::Outcome;
 use crate::{View, ViewRow, icons, vision};
-use ae_skirmish_components::{command, options};
+use ae_skirmish_components::command as sc;
 use ae_ui_sdk::{Command, Connection, Declaration, Event, Model, MouseButton, Player, Seat, Type, json, key, mods};
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MODEL: &str = "hud";
 const HUD: &str = "ui/hud.rml";
@@ -34,6 +34,8 @@ const FOG: &str = "ui/fog.rml";
 const PLAYERS: &str = "ui/players.rml";
 /// How the match ended; open once it has.
 const END: &str = "ui/end.rml";
+/// The command card, while units are selected.
+const COMMANDS: &str = "ui/commands.rml";
 /// A click picks the nearest own unit this close on the screen (pixels).
 const PICK_RADIUS: f32 = 24.0;
 /// A press that moves this far (pixels, summed over both axes) is a drag.
@@ -98,8 +100,9 @@ struct State {
     online: bool,
     /// The player pressed the rematch button.
     asked: bool,
-    /// The last order's number (`Order::seq`).
-    seq: u32,
+    /// The stance the player last gave each unit: fire state, holding its
+    /// position.
+    stances: BTreeMap<u64, (u32, bool)>,
 }
 
 impl State {
@@ -141,6 +144,9 @@ fn init() -> Declaration {
         ("page_label", Type::String),
         ("paged", Type::Bool),
         ("selected", Type::Int),
+        ("armed", Type::String),
+        ("fire", Type::String),
+        ("holding", Type::Bool),
         ("fog_look", Type::String),
         ("dragging", Type::Bool),
         ("box_left", Type::Int),
@@ -179,6 +185,10 @@ fn init() -> Declaration {
                 "burst_part",
                 "leave",
                 "rematch",
+                "arm",
+                "stop",
+                "set_fire",
+                "hold_position",
             ]
             .map(String::from)
             .into(),
@@ -242,86 +252,69 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                     commands.push(Command::open(HUD));
                     commands.push(Command::open(INTEL));
                     commands.push(Command::open(FOG));
+                    commands.push(Command::open(COMMANDS));
                     // The left button picks units, the right gives orders; the
                     // world keeps the middle button (camera) and the wheel.
                     commands.push(Command::claim(&[MouseButton::Left, MouseButton::Right], false));
                 }
+                // The left button selects, or gives the armed command; the
+                // right gives orders (`crate::command::Intent`).
                 Event::Button {
-                    button: MouseButton::Left,
+                    button: button @ (MouseButton::Left | MouseButton::Right),
                     down,
                     x,
                     y,
                     mods: held,
                     ..
                 } => {
-                    if down {
-                        state.press = Some(([x, y], [x, y]));
-                    } else if let Some((start, _)) = state.press.take() {
-                        state.press = Some((start, [x, y]));
-                        let picked = pick(state, view.as_deref());
-                        state.press = None;
-                        if held & mods::SHIFT == 0 {
-                            state.selected.clear();
-                        }
-                        if !picked.is_empty() {
-                            crate::sound::hud("select");
-                        }
-                        state.selected.extend(picked);
-                        commands.push(Command::select(state.selected.iter().copied()));
-                    }
-                }
-                // A right click orders the selection onto the enemy there,
-                // or to the ground point there.
-                Event::Button {
-                    button: MouseButton::Right,
-                    down: false,
-                    x,
-                    y,
-                    mods: held,
-                    click: true,
-                } => {
-                    if state.selected.is_empty() {
-                        continue;
-                    }
-                    let enemy = view.as_deref().and_then(|view| enemy_at(view, &state.selected, x, y));
-                    let fight = held & mods::CTRL != 0;
-                    let spec = match enemy.filter(|_| !fight) {
-                        Some(id) => Some(Spec {
-                            kind: command::ATTACK,
-                            target: id,
-                            ..Spec::default()
-                        }),
-                        None => ae_ui_sdk::guest::ground(&[[x, y]])
-                            .first()
-                            .copied()
-                            .flatten()
-                            .map(|[gx, _, gy]| Spec {
-                                kind: if fight { command::FIGHT } else { command::MOVE },
-                                x: gx,
-                                y: gy,
-                                ..Spec::default()
-                            }),
+                    let b = match button {
+                        MouseButton::Left => Button::Left,
+                        _ => Button::Right,
                     };
-                    if let Some(mut spec) = spec {
-                        if held & mods::SHIFT != 0 {
-                            spec.options |= options::APPEND;
+                    let units: Vec<u64> = state.selected.iter().copied().collect();
+                    let ask = Asker {
+                        view: view.as_deref(),
+                        selected: &state.selected,
+                    };
+                    let intent = command::with(|i| match down {
+                        true if i.takes(b) => {
+                            i.press(b, [x, y], &ask);
+                            Some(None)
                         }
-                        let units: Vec<u64> = state.selected.iter().copied().collect();
-                        state.seq = state.seq.wrapping_add(1);
-                        if crate::command::send(&crate::command::records(state.seq, spec, &units, &[])) {
-                            crate::sound::hud("order");
-                        }
+                        false if i.pressing(b) => Some(i.release(b, [x, y], held, &units, &ask)),
+                        _ => None,
+                    });
+                    match intent {
+                        Some(Some(records)) => give(&records),
+                        Some(None) => {}
+                        None if b == Button::Left => select(state, view.as_deref(), down, x, y, held, &mut commands),
+                        None => {}
                     }
                 }
-                Event::Pointer { x, y, .. } => {
+                Event::Pointer { x, y, mods: held, .. } => {
+                    command::with(|i| {
+                        i.shift = held & mods::SHIFT != 0;
+                        i.moved(
+                            [x, y],
+                            &Asker {
+                                view: view.as_deref(),
+                                selected: &state.selected,
+                            },
+                        );
+                    });
                     if let Some((_, at)) = &mut state.press {
                         *at = [x, y];
                     }
                 }
-                Event::FocusLost => state.press = None,
+                Event::FocusLost => {
+                    state.press = None;
+                    command::with(Intent::cancel);
+                }
                 // Another observer: what it sees is another world.
                 Event::Observer { .. } => {
                     state.press = None;
+                    command::with(Intent::cancel);
+                    state.stances.clear();
                     state.page = 0;
                     if !state.selected.is_empty() {
                         state.selected.clear();
@@ -371,10 +364,56 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                 } if Some(pressed) == key::letter('k') && held & (mods::CTRL | mods::ALT | mods::META) == 0 => {
                     vision::choose(vision::choice().next());
                 }
+                // The order keys (`crate::command::Intent::key`).
+                Event::Key {
+                    key: pressed,
+                    down,
+                    repeat,
+                    mods: held,
+                } if !repeat || pressed == key::SPACE => {
+                    let units: Vec<u64> = state.selected.iter().copied().collect();
+                    let given = command::with(|i| i.key(pressed, down, held, &units, &stance(state)));
+                    for records in given {
+                        remember(state, &records);
+                        give(&records);
+                    }
+                }
                 // A HUD button was pressed: every markup event is one.
                 Event::Ui { name, args, .. } => {
                     crate::sound::hud("click");
+                    let units: Vec<u64> = state.selected.iter().copied().collect();
                     match name.as_str() {
+                        "arm" => {
+                            let kind = match args.first().and_then(|a| a.as_str()) {
+                                Some("move") => Some(sc::MOVE),
+                                Some("fight") => Some(sc::FIGHT),
+                                Some("attack") => Some(sc::ATTACK),
+                                Some("patrol") => Some(sc::PATROL),
+                                Some("guard") => Some(sc::GUARD),
+                                _ => None,
+                            };
+                            command::with(|i| i.armed = kind.filter(|_| !units.is_empty()));
+                        }
+                        "stop" => {
+                            let spec = command::Spec {
+                                kind: sc::STOP,
+                                ..command::Spec::default()
+                            };
+                            give(&command::with(|i| i.order(spec, &units, &[])));
+                        }
+                        "set_fire" | "hold_position" => {
+                            let (fire, hold) = match (name.as_str(), args.first().and_then(|a| a.as_str())) {
+                                ("hold_position", _) => (None, Some(!holding(state))),
+                                (_, Some("return")) => (Some(command::RETURN_FIRE), None),
+                                (_, Some("hold")) => (Some(command::HOLD_FIRE), None),
+                                _ => (Some(command::AT_WILL), None),
+                            };
+                            let given = command::with(|i| i.stances(fire, hold, &units, &stance(state)));
+                            for records in given {
+                                remember(state, &records);
+                                give(&records);
+                            }
+                        }
                         "toggle_intel" => toggle_intel(state, &mut commands),
                         "close_intel" if state.intel_open => {
                             state.intel_open = false;
@@ -412,6 +451,110 @@ fn update(events: Vec<Event>) -> Vec<Command> {
         commands.extend(end(state, view.as_deref()));
         commands
     })
+}
+
+/// A press or release of the left button that selects: a press starts the
+/// box, a release picks (Shift adds).
+fn select(state: &mut State, view: Option<&View>, down: bool, x: f32, y: f32, held: u8, commands: &mut Vec<Command>) {
+    if down {
+        state.press = Some(([x, y], [x, y]));
+    } else if let Some((start, _)) = state.press.take() {
+        state.press = Some((start, [x, y]));
+        let picked = pick(state, view);
+        state.press = None;
+        if held & mods::SHIFT == 0 {
+            state.selected.clear();
+        }
+        if !picked.is_empty() {
+            crate::sound::hud("select");
+        }
+        state.selected.extend(picked);
+        commands.push(Command::select(state.selected.iter().copied()));
+    }
+}
+
+/// Send an order's records, with its sound.
+fn give(records: &command::Records) {
+    if command::send(records) {
+        crate::sound::hud("order");
+    }
+}
+
+/// The stances the player gave, by unit (the sim's `Stance` does not reach
+/// the module): from a stance order's records.
+fn remember(state: &mut State, records: &command::Records) {
+    let Some(o) = records.order.first().filter(|o| o.kind == sc::STANCE) else {
+        return;
+    };
+    let units = o.units.iter().chain(records.units.iter().flat_map(|p| p.units.iter()));
+    let stance = (o.options & 0xFF, (o.options >> 8) & command::HOLD_POSITION != 0);
+    for u in units.take(o.count as usize) {
+        state.stances.insert(u.0, stance);
+    }
+}
+
+/// A unit's stance as the player last gave it (the sim's default before).
+fn stance(state: &State) -> impl Fn(u64) -> (u32, bool) + '_ {
+    |u| state.stances.get(&u).copied().unwrap_or((command::AT_WILL, false))
+}
+
+/// Whether every selected unit holds its position (as the player told it).
+fn holding(state: &State) -> bool {
+    !state.selected.is_empty() && state.selected.iter().all(|u| state.stances.get(u).is_some_and(|s| s.1))
+}
+
+/// The world under the pointer for the order input: the enemy there (as
+/// [`enemy_at`] finds it), else the own unit there, else the ground.
+struct Asker<'a> {
+    view: Option<&'a View>,
+    selected: &'a BTreeSet<u64>,
+}
+
+impl command::Ask for Asker<'_> {
+    fn under(&self, [x, y]: [f32; 2]) -> command::Under {
+        let Some(view) = self.view else {
+            return command::Under::Nothing;
+        };
+        if let Some(id) = enemy_at(view, self.selected, x, y) {
+            return command::Under::Enemy(id);
+        }
+        if let Some(id) = own_at(view, x, y) {
+            return command::Under::Own(id);
+        }
+        self.ground([x, y])
+            .map_or(command::Under::Nothing, command::Under::Ground)
+    }
+
+    fn ground(&self, px: [f32; 2]) -> Option<[f32; 2]> {
+        let [x, _, y] = ae_ui_sdk::guest::ground(&[px]).first().copied().flatten()?;
+        Some([x, y])
+    }
+}
+
+/// The own unit at pixel (`x`, `y`): the one whose volume its ray meets
+/// first, else the nearest ground point within [`PICK_RADIUS`].
+fn own_at(view: &View, x: f32, y: f32) -> Option<u64> {
+    let own: Vec<&ViewRow> = view
+        .rows
+        .iter()
+        .filter(|r| r.shown == RowState::Own && !r.dead)
+        .collect();
+    let camera = ae_ui_sdk::guest::camera().map(|(m, size)| crate::pick::Camera::new(m, size));
+    if let Some(c) = &camera {
+        let placed: Vec<(u64, crate::pick::Placed)> =
+            own.iter().filter_map(|r| r.placed.map(|p| (r.entity, p))).collect();
+        let units: Vec<crate::pick::Placed> = placed.iter().map(|p| p.1).collect();
+        if let Some(k) = c.pick(glam::Vec2::new(x, y), &units) {
+            return Some(placed[k].0);
+        }
+    }
+    let points: Vec<[f32; 2]> = own.iter().map(|r| r.pos).collect();
+    let screen = ae_ui_sdk::guest::project(&points);
+    (own.iter().zip(screen))
+        .filter_map(|(r, at)| at.map(|[ux, uy]| (r.entity, (ux - x).hypot(uy - y))))
+        .filter(|&(_, d)| d <= PICK_RADIUS)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(id, _)| id)
 }
 
 /// The own units the finished press picks: those whose volume's centre
@@ -623,7 +766,9 @@ fn values(state: &mut State, view: Option<&View>) -> Vec<Command> {
     ];
     let Some(view) = view else {
         state.selected.clear();
+        command::with(|i| i.armed = None);
         commands.push(set("selected", json!(0)));
+        commands.push(set("armed", json!("")));
         commands.push(set("clock", json!("—")));
         return commands;
     };
@@ -662,8 +807,31 @@ fn values(state: &mut State, view: Option<&View>) -> Vec<Command> {
         .collect();
     let shown = roster.len();
     state.selected = alive;
+    if state.selected.is_empty() {
+        command::with(|i| i.armed = None);
+    }
+    let armed = match command::with(|i| i.armed) {
+        Some(sc::MOVE) => "move",
+        Some(sc::FIGHT) => "fight",
+        Some(sc::ATTACK) => "attack",
+        Some(sc::PATROL) => "patrol",
+        Some(sc::GUARD) => "guard",
+        _ => "",
+    };
+    // The selection's fire state, when all share one.
+    let now = stance(state);
+    let fires: BTreeSet<u32> = state.selected.iter().map(|&u| now(u).0).collect();
+    let fire = match fires.iter().next().filter(|_| fires.len() == 1) {
+        Some(&command::AT_WILL) => "at_will",
+        Some(&command::RETURN_FIRE) => "return",
+        Some(&command::HOLD_FIRE) => "hold",
+        _ => "",
+    };
     commands.extend([
         set("selected", json!(state.selected.len())),
+        set("armed", json!(armed)),
+        set("fire", json!(fire)),
+        set("holding", json!(holding(state))),
         // It stops with the match; the world goes on.
         set("clock", json!(clock(view.ended.map_or(view.tick, |(_, at)| at)))),
         set("own", json!(own)),

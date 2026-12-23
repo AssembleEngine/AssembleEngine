@@ -29,6 +29,18 @@ body {
 .top-right { top: 20px; right: 20px; }
 .bottom-left { bottom: 20px; left: 20px; }
 .top-middle { top: 20px; left: 50%; margin-left: -143px; }
+/* The command card (commands.rml), over the bottom edge's middle. */
+.bottom-middle { bottom: 20px; left: 50%; width: 470px; margin-left: -251px; }
+#commands { padding: 8px 12px 9px; }
+#commands .tabs button {
+    font-size: 13px;
+    padding: 3px 7px;
+}
+.hint {
+    color: #8aa0ab;
+    font-size: 12px;
+    margin: 5px 0 0;
+}
 h1 {
     font-size: 21px;
     font-weight: bold;

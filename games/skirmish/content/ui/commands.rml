@@ -1,0 +1,25 @@
+<rml>
+<head>
+    <title>Commands</title>
+    <link type="text/rcss" href="skirmish.rcss"/>
+</head>
+<body data-model="hud">
+    <div class="panel bottom-middle" id="commands" data-if="selected > 0">
+        <div class="tabs">
+            <button id="cmd-move" data-class-selected="armed == 'move'" data-event-click="arm('move')">Move · M</button>
+            <button id="cmd-fight" data-class-selected="armed == 'fight'" data-event-click="arm('fight')">Fight · F</button>
+            <button id="cmd-attack" data-class-selected="armed == 'attack'" data-event-click="arm('attack')">Attack · A</button>
+            <button id="cmd-patrol" data-class-selected="armed == 'patrol'" data-event-click="arm('patrol')">Patrol · P</button>
+            <button id="cmd-guard" data-class-selected="armed == 'guard'" data-event-click="arm('guard')">Guard · G</button>
+            <button id="cmd-stop" data-event-click="stop()">Stop · S</button>
+        </div>
+        <div class="tabs">
+            <button id="fire-at-will" data-class-selected="fire == 'at_will'" data-event-click="set_fire('at_will')">Fire at will</button>
+            <button id="fire-return" data-class-selected="fire == 'return'" data-event-click="set_fire('return')">Return fire</button>
+            <button id="fire-hold" data-class-selected="fire == 'hold'" data-event-click="set_fire('hold')">Hold fire</button>
+            <button id="hold-position" data-class-selected="holding" data-event-click="hold_position()">Hold position · H</button>
+        </div>
+        <p class="hint">Right: move, attack, guard · drag: line · Shift: queue · Space: first</p>
+    </div>
+</body>
+</rml>

@@ -209,6 +209,7 @@ dependencies = [
 name = "ae_bot"
 version = "0.1.0"
 dependencies = [
+ "ae_abi",
  "ae_sim",
  "anyhow",
 ]

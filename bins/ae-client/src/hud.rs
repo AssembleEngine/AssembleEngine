@@ -1359,14 +1359,14 @@ mod tests {
         };
         click(&mut hud, &mut router, (702.0, 398.0), 0);
         click(&mut hud, &mut router, (508.0, 304.0), ae_render::window::mods::SHIFT);
-        click(&mut hud, &mut router, (300.0, 420.0), 0);
+        click(&mut hud, &mut router, (100.0, 380.0), 0);
         assert_eq!(chosen(&mut hud), [(0, vec![11]), (0, vec![7, 11]), (0, vec![])]);
 
         // The right button is the module's too: with nothing selected its
         // click orders nothing; with 7 selected the module sends 7's move,
         // made in this epoch. The world gets no click.
         let right = |hud: &mut Rig, router: &mut Router| {
-            let at = at(300.0, 380.0);
+            let at = at(100.0, 380.0);
             send(
                 hud,
                 router,
@@ -1688,16 +1688,16 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert!(
-            press(&mut hud, Click::RIGHT, at(300.0, 380.0)).is_empty(),
+            press(&mut hud, Click::RIGHT, at(100.0, 380.0)).is_empty(),
             "no units: no order"
         );
         assert_eq!(press(&mut hud, Click::LEFT, at(502.0, 301.0)), ["audio/select.wav"]);
-        assert_eq!(press(&mut hud, Click::RIGHT, at(300.0, 380.0)), ["audio/order.wav"]);
+        assert_eq!(press(&mut hud, Click::RIGHT, at(100.0, 380.0)), ["audio/order.wav"]);
         assert!(
-            press(&mut hud, Click::LEFT, at(300.0, 420.0)).is_empty(),
+            press(&mut hud, Click::LEFT, at(100.0, 420.0)).is_empty(),
             "empty ground picks none"
         );
-        assert!(press(&mut hud, Click::RIGHT, at(300.0, 380.0)).is_empty());
+        assert!(press(&mut hud, Click::RIGHT, at(100.0, 380.0)).is_empty());
         Ok(())
     }
 
