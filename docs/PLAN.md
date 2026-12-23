@@ -2224,7 +2224,10 @@ until 2026-12-16):
   tick closes for spectators alone. Their digests are held against the players' and never the other
   way around. With `--ticks`, those connected get up to 60 s to reach the last tick.
 - Clients with `--script orders` send their own player's orders (at most 32 per order tick);
-  `--inject` makes one client diverge.
+  `--inject` makes one client diverge. The tests flip a bit of a `Body.radius`, which nothing
+  writes after the spawn: a flipped bit of a moving unit's position can round its way back, and in
+  3 of 21 recorded games the faulty world equalled the clean one from tick 79 on, so no checkpoint
+  differed.
 - The client binds any local address of the relay's family. The relay's default address is loopback;
   `--bind 0.0.0.0:7600` takes players from the network.
 - Run between two machines over Wi-Fi: the relay and one client on the DGX Spark (arm64), two
