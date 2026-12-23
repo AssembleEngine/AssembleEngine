@@ -15,9 +15,11 @@
 
 #![cfg(target_arch = "wasm32")]
 
+use crate::command::Spec;
 use crate::feed::Shown as RowState;
 use crate::outcome::Outcome;
 use crate::{View, ViewRow, icons, vision};
+use ae_skirmish_components::{command, options};
 use ae_ui_sdk::{Command, Connection, Declaration, Event, Model, MouseButton, Player, Seat, Type, json, key, mods};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -96,6 +98,8 @@ struct State {
     online: bool,
     /// The player pressed the rematch button.
     asked: bool,
+    /// The last order's number (`Order::seq`).
+    seq: u32,
 }
 
 impl State {
@@ -281,18 +285,30 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                     }
                     let enemy = view.as_deref().and_then(|view| enemy_at(view, &state.selected, x, y));
                     let fight = held & mods::CTRL != 0;
-                    let click = match enemy.filter(|_| !fight) {
-                        Some(id) => Some(crate::command::Click::Enemy(id)),
+                    let spec = match enemy.filter(|_| !fight) {
+                        Some(id) => Some(Spec {
+                            kind: command::ATTACK,
+                            target: id,
+                            ..Spec::default()
+                        }),
                         None => ae_ui_sdk::guest::ground(&[[x, y]])
                             .first()
                             .copied()
                             .flatten()
-                            .map(|[gx, _, gy]| crate::command::Click::Ground { x: gx, y: gy, fight }),
+                            .map(|[gx, _, gy]| Spec {
+                                kind: if fight { command::FIGHT } else { command::MOVE },
+                                x: gx,
+                                y: gy,
+                                ..Spec::default()
+                            }),
                     };
-                    if let Some(click) = click {
+                    if let Some(mut spec) = spec {
+                        if held & mods::SHIFT != 0 {
+                            spec.options |= options::APPEND;
+                        }
                         let units: Vec<u64> = state.selected.iter().copied().collect();
-                        let orders = crate::command::unit_commands(&units, click, held & mods::SHIFT != 0);
-                        if crate::command::send(&orders) {
+                        state.seq = state.seq.wrapping_add(1);
+                        if crate::command::send(&crate::command::records(state.seq, spec, &units, &[])) {
                             crate::sound::hud("order");
                         }
                     }

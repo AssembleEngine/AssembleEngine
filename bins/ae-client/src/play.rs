@@ -466,10 +466,10 @@ mod tests {
         Ok(())
     }
 
-    /// Skirmish's `UnitCommand`s in `orders` (the records the module sent):
-    /// (epoch, unit, kind, append, target).
+    /// Skirmish's one-unit `Order`s in `orders` (the records the module
+    /// sent): (epoch, unit, kind, options, target).
     fn unit_commands(orders: &[UiInput]) -> Vec<(u64, u64, u32, u32, u64)> {
-        let stream = ae_abi::name_id("UnitCommand");
+        let stream = ae_abi::name_id("Order");
         let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
         let long = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
         orders
@@ -480,10 +480,10 @@ mod tests {
                     bytes,
                     epoch,
                 } if *s == stream => bytes
-                    .as_chunks::<40>()
+                    .as_chunks::<80>()
                     .0
                     .iter()
-                    .map(|c| (*epoch, long(c, 0), word(c, 8), word(c, 12), long(c, 24)))
+                    .map(|c| (*epoch, long(c, 40), word(c, 0), word(c, 4), long(c, 16)))
                     .collect::<Vec<_>>(),
                 other => panic!("not a unit command: {other:?}"),
             })
@@ -557,10 +557,10 @@ mod tests {
         rig.step(click(Click::LEFT, (0.5, 0.5)).into());
         assert!(rig.orders().is_empty(), "a selection is no order");
         // `games/skirmish`'s `command` kinds.
-        let (go, attack_move, attack) = (1, 2, 5);
+        let (go, fight, attack) = (1, 2, 5);
         rig.step(click(Click::RIGHT, (0.3, 0.6)).into());
         assert_eq!(unit_commands(&rig.orders()), [(3, 41, go, 0, 0)], "a move of unit 41");
-        // On the enemy: an attack on it; with ctrl an attack-move there; a
+        // On the enemy: an attack on it; with ctrl a fight there; a
         // click beside it in the same batch is for the ground.
         rig.step([click(Click::RIGHT, (0.4, 0.4)), click(Click::RIGHT, (0.3, 0.6))].concat());
         assert_eq!(
@@ -582,7 +582,7 @@ mod tests {
             other => other,
         });
         rig.step(held.into());
-        assert_eq!(unit_commands(&rig.orders()), [(3, 41, attack_move, 0, 0)]);
+        assert_eq!(unit_commands(&rig.orders()), [(3, 41, fight, 0, 0)]);
         Ok(())
     }
 }

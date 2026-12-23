@@ -749,7 +749,7 @@ fn a_bot_match_plays_out_to_its_golden() -> Result<()> {
                 );
             }
             for (e, q) in rt.rows(&world, "Queue")? {
-                let state: u32 = decode(&q[52..]);
+                let state: u32 = decode(&q[644..]);
                 match state {
                     3 => engaged[0] += 1,
                     4 => engaged[1] += 1,
@@ -1212,13 +1212,7 @@ fn rays_hit_units_and_the_ground() -> Result<()> {
     // Its host systems' pool has 4 threads.
     let mut world = rt.world_for(EXTENT << 24 | UNITS << 40, 4)?;
     rt.tick(&mut world, 1)?;
-    let stream = rt
-        .schema
-        .components
-        .iter()
-        .find(|c| c.name == "UnitCommand")
-        .unwrap()
-        .id;
+    let stream = rt.schema.components.iter().find(|c| c.name == "Order").unwrap().id;
     let row = |rt: &Runtime, w: &World, name: &str, e: u64| -> Result<Vec<u8>> {
         rt.rows(w, name)?
             .into_iter()
@@ -1475,11 +1469,15 @@ enum Spot {
 /// metres east and south of the spot's middle.
 enum Order {
     Move(usize, (f32, f32)),
+    /// A fight to the place.
     Attack(usize, (f32, f32)),
     /// Attack that fighter, after what it was told before (`true`).
     Target(usize, usize, bool),
     /// Its stance's `fire` and `flags`.
     Stance(usize, u32, u32),
+    /// Any order (`ae_bot::Spec`, its place from the middle) for these
+    /// fighters, its `target` a fighter's index, with a drawn line.
+    Give(Vec<usize>, ae_bot::Spec, Vec<(f32, f32)>),
 }
 
 /// A fighter as a tick left it: its slots, place, health (0: gone) and what
@@ -1493,6 +1491,8 @@ struct Frame {
     place: [f32; 2],
     /// Its script holds the bone it aims with (a gun arm: it is up).
     up: bool,
+    /// Its queue: length, state, the head's kind and point.
+    queue: (u32, u32, u32, [f32; 2]),
 }
 
 /// What a [`fight`] showed: every fighter as it started, and after each
@@ -1815,13 +1815,7 @@ fn fight_with(
     for _ in 0..5 {
         rt.tick(&mut world, workers)?;
     }
-    let stream = rt
-        .schema
-        .components
-        .iter()
-        .find(|c| c.name == "UnitCommand")
-        .unwrap()
-        .id;
+    let stream = rt.schema.components.iter().find(|c| c.name == "Order").unwrap().id;
     let row = |rt: &Runtime, w: &World, name: &str, e: u64| -> Result<Option<Vec<u8>>> {
         Ok(rt.rows(w, name)?.into_iter().find(|r| r.0 == e).map(|r| r.1))
     };
@@ -1846,7 +1840,16 @@ fn fight_with(
                 (Some(at), _) => {
                     let seek = row(rt, w, "Seek", e)?.unwrap();
                     let health: u32 = decode(&row(rt, w, "Health", e)?.unwrap());
+                    // Queue: kind[32], x[32], y[32], units[32], len, state.
+                    let q = row(rt, w, "Queue", e)?.unwrap();
+                    let queue = (
+                        decode(&q[640..]),
+                        decode(&q[644..]),
+                        decode::<u32>(&q) & 0xFF,
+                        [decode(&q[128..]), decode(&q[256..])],
+                    );
                     Frame {
+                        queue,
                         arms: decode(&row(rt, w, "Arms", e)?.unwrap()),
                         at: decode(&at),
                         health,
@@ -1887,7 +1890,7 @@ fn fight_with(
             .all(|(f, p)| apart(f.at, [p.0, p.1]) < 8.0);
         let mut idle = true;
         for &e in &who {
-            idle &= decode::<u32>(&row(&rt, &world, "Queue", e)?.unwrap()[48..]) == 0;
+            idle &= decode::<u32>(&row(&rt, &world, "Queue", e)?.unwrap()[640..]) == 0;
         }
         if there && idle {
             break;
@@ -1924,7 +1927,7 @@ fn fight_with(
             f.team,
             stream,
             who[0],
-            ae_bot::ATTACK,
+            ae_bot::FIGHT,
             false,
             p.0,
             p.1,
@@ -1933,13 +1936,26 @@ fn fight_with(
     rt.tick_with(&mut world, workers, &bundle)?;
     while seen.ticks.len() < ticks {
         let mut bundle = TickBundle::new(world.tick);
-        for order in script(&seen) {
+        for (seq, order) in script(&seen).into_iter().enumerate() {
             let m = seen.middle;
+            if let Order::Give(ks, mut spec, line) = order {
+                let team = fighters[ks[0]].team;
+                let units: Vec<u64> = ks.iter().map(|&k| who[k]).collect();
+                (spec.x, spec.y) = (m[0] + spec.x, m[1] + spec.y);
+                if spec.kind == ae_bot::ATTACK || spec.kind == ae_bot::GUARD {
+                    spec.target = who[spec.target as usize];
+                }
+                let line: Vec<[f32; 2]> = line.iter().map(|&(x, y)| [m[0] + x, m[1] + y]).collect();
+                bundle
+                    .commands
+                    .extend(ae_bot::order(team, seq as u32, spec, &units, &line));
+                continue;
+            }
             bundle.commands.push(match order {
                 Order::Move(k, (x, y)) | Order::Attack(k, (x, y)) => {
                     let kind = match order {
                         Order::Move(..) => ae_bot::MOVE,
-                        _ => ae_bot::ATTACK,
+                        _ => ae_bot::FIGHT,
                     };
                     ae_bot::unit_command(fighters[k].team, stream, who[k], kind, false, m[0] + x, m[1] + y)
                 }
@@ -1947,6 +1963,7 @@ fn fight_with(
                     ae_bot::attack_command(fighters[k].team, stream, who[k], who[at], append)
                 }
                 Order::Stance(k, fire, flags) => ae_bot::stance_command(fighters[k].team, stream, who[k], fire, flags),
+                Order::Give(..) => unreachable!("given above"),
             });
         }
         rt.tick_with(&mut world, workers, &bundle)?;
@@ -4001,6 +4018,328 @@ fn a_unit_goes_after_the_one_it_is_told_to_attack() -> Result<()> {
     Ok(())
 }
 
+/// A spec of `kind` at `(x, y)` (from the middle), `options` set.
+fn spec(kind: u32, options: u32, (x, y): (f32, f32)) -> ae_bot::Spec {
+    ae_bot::Spec {
+        kind,
+        options,
+        x,
+        y,
+        ..ae_bot::Spec::default()
+    }
+}
+
+/// An allyteam's six starting units told to move along a line drawn across
+/// their way stand on it, one at each of six places spread evenly from end
+/// to end, in the order they stood in (their ways do not cross); the order
+/// names four of them in itself and two in a part. The same at 4 workers.
+#[test]
+fn a_line_order_stands_its_units_along_the_line() -> Result<()> {
+    let kinds = [
+        "fox_gun",
+        "gunner_gun",
+        "big_fox_gun",
+        "fox_gun",
+        "marsh_fox_gun",
+        "gunner_gun",
+    ];
+    let who: Vec<Fighter> = (kinds.iter().enumerate())
+        .map(|(k, w)| Fighter::new(w, 0, (-80.0, -40.0 + 16.0 * k as f32)).passive())
+        .collect();
+    let run = |workers: usize| {
+        let game = Game {
+            workers,
+            ..Game::new()?
+        };
+        fight_with(
+            game,
+            Spot::Level(0.0, 0.0),
+            &who,
+            false,
+            600,
+            &mut |seen| match seen.ticks.len() {
+                0 => vec![Order::Give(
+                    (0..6).collect(),
+                    spec(ae_bot::MOVE, ae_bot::options::LINE, (0.0, 0.0)),
+                    vec![(0.0, -50.0), (0.0, 50.0)],
+                )],
+                _ => Vec::new(),
+            },
+        )
+    };
+    let f = run(1)?;
+    let m = f.middle;
+    let ends: Vec<[f32; 2]> = (0..6)
+        .map(|k| [f.last(k).at[0] - m[0], f.last(k).at[1] - m[1]])
+        .collect();
+    println!("they stand at {ends:?}");
+    for (k, e) in ends.iter().enumerate() {
+        let slot = -50.0 + 20.0 * k as f32;
+        ensure!(
+            e[0].abs() < 3.0 && (e[1] - slot).abs() < 3.0,
+            "fox {k} at {e:?}, not at its place (0, {slot})"
+        );
+    }
+    let f4 = run(4)?;
+    ensure!(f.ticks == f4.ticks, "1 and 4 workers differ");
+    Ok(())
+}
+
+/// A single fox told to move along a drawn line follows it: its points
+/// become its waypoints, it passes the corner and ends at the line's end.
+#[test]
+fn a_single_unit_follows_its_drawn_line() -> Result<()> {
+    let who = [Fighter::new("fox_gun", 0, (-80.0, -60.0)).passive()];
+    let line = vec![(-80.0, -60.0), (-80.0, 60.0), (80.0, 60.0)];
+    let f = fight_with(
+        Game::new()?,
+        Spot::Level(0.0, 0.0),
+        &who,
+        false,
+        900,
+        &mut |seen| match seen.ticks.len() {
+            0 => vec![Order::Give(
+                vec![0],
+                spec(ae_bot::MOVE, ae_bot::options::LINE, (0.0, 0.0)),
+                line.clone(),
+            )],
+            _ => Vec::new(),
+        },
+    )?;
+    let m = f.middle;
+    let corner = [m[0] - 80.0, m[1] + 60.0];
+    let closest = f.ticks.iter().map(|t| apart(t[0].at, corner)).fold(f32::MAX, f32::min);
+    let (len, ..) = f.ticks[0][0].queue;
+    let end = f.last(0).at;
+    println!(
+        "{len} waypoints; passed {closest} m from the corner; ends {:?} from the middle, queue {:?}",
+        [end[0] - m[0], end[1] - m[1]],
+        f.last(0).queue
+    );
+    ensure!(len == 2, "the line's points after the first are its waypoints: {len}");
+    ensure!(closest < 8.0, "it went by the corner: {closest} m off");
+    ensure!(
+        apart(f.last(0).at, [m[0] + 80.0, m[1] + 60.0]) < 6.0,
+        "it ends at the line's end"
+    );
+    Ok(())
+}
+
+/// Queued moves: the fox goes on to the next point before it stops at the
+/// first (within a few metres of it); a move inserted at the front goes
+/// first and the queue resumes after it; a second Shift-click on a queued
+/// point removes it.
+#[test]
+fn queued_points_are_cut_inserted_in_front_and_toggled() -> Result<()> {
+    use ae_bot::options::{APPEND, FRONT, TOGGLE};
+    let who = [Fighter::new("fox_gun", 0, (-100.0, 0.0)).passive()];
+    let f = fight_with(Game::new()?, Spot::Level(0.0, 0.0), &who, false, 900, &mut |seen| {
+        let give = |kind, options, at| Order::Give(vec![0], spec(kind, options, at), Vec::new());
+        match seen.ticks.len() {
+            0 => vec![
+                give(ae_bot::MOVE, 0, (0.0, 0.0)),
+                give(ae_bot::MOVE, APPEND, (100.0, 0.0)),
+                give(ae_bot::MOVE, APPEND, (100.0, 80.0)),
+                // The same point again: off the queue.
+                give(ae_bot::MOVE, APPEND | TOGGLE, (100.0, 81.0)),
+            ],
+            1 => vec![give(ae_bot::MOVE, FRONT, (-100.0, 60.0))],
+            _ => Vec::new(),
+        }
+    })?;
+    let m = f.middle;
+    let heads: Vec<(usize, (u32, [f32; 2]))> = {
+        let mut out: Vec<(usize, (u32, [f32; 2]))> = Vec::new();
+        for (k, t) in f.ticks.iter().enumerate() {
+            let (len, _, _, at) = t[0].queue;
+            let head = (len, [at[0] - m[0], at[1] - m[1]]);
+            if out.last().is_none_or(|l| l.1 != head) {
+                out.push((k, head));
+            }
+        }
+        out
+    };
+    println!("heads {heads:?}");
+    let points: Vec<[f32; 2]> = heads.iter().filter(|h| h.1.0 > 0).map(|h| h.1.1).collect();
+    ensure!(
+        points == [[0.0, 0.0], [-100.0, 60.0], [0.0, 0.0], [100.0, 0.0]],
+        "toggled off, then the front one first, then on: {points:?}"
+    );
+    ensure!(
+        heads[1].1.0 == 3,
+        "the toggled point is gone, the inserted one came: {heads:?}"
+    );
+    // It left (0, 0) for (100, 0) a few metres short of it.
+    let on = heads.iter().find(|h| h.1.1 == [100.0, 0.0]).unwrap().0;
+    let short = apart(f.ticks[on][0].at, [m[0], m[1]]);
+    ensure!(short > 0.5 && short < 7.0, "on {short} m from the point");
+    ensure!(apart(f.last(0).at, [m[0] + 100.0, m[1]]) < 4.0);
+    Ok(())
+}
+
+/// A patrol goes back and forth between where the fox stood and its point,
+/// the queue's two entries turning round.
+#[test]
+fn a_patrol_goes_back_and_forth() -> Result<()> {
+    let who = [Fighter::new("fox_gun", 0, (-60.0, 0.0)).passive()];
+    let f = fight_with(
+        Game::new()?,
+        Spot::Level(0.0, 0.0),
+        &who,
+        false,
+        1500,
+        &mut |seen| match seen.ticks.len() {
+            0 => vec![Order::Give(vec![0], spec(ae_bot::PATROL, 0, (60.0, 0.0)), Vec::new())],
+            _ => Vec::new(),
+        },
+    )?;
+    let m = f.middle;
+    // Each time it comes near an end.
+    let mut ends = Vec::new();
+    for t in &f.ticks {
+        let x = t[0].at[0] - m[0];
+        let end = if x > 50.0 {
+            1
+        } else if x < -50.0 {
+            -1
+        } else {
+            0
+        };
+        if end != 0 && ends.last() != Some(&end) {
+            ends.push(end);
+        }
+    }
+    println!("ends {ends:?}");
+    ensure!(ends.len() >= 4, "back and forth: {ends:?}");
+    ensure!(f.ticks.iter().all(|t| t[0].queue.0 == 2), "always both points");
+    Ok(())
+}
+
+/// A guard follows the fox it guards, and attacks the enemy that shoots at
+/// that one.
+#[test]
+fn a_guard_follows_its_unit_and_attacks_its_attacker() -> Result<()> {
+    let who = [
+        Fighter::new("fox_gun", 0, (-120.0, 0.0)).passive(),
+        Fighter::new("fox_gun", 0, (-100.0, 0.0)).passive(),
+        Fighter::new("gunner_gun", 1, (120.0, 120.0)).passive(),
+    ];
+    let f = fight_with(
+        Game::of_rays()?,
+        Spot::Level(0.0, 0.0),
+        &who,
+        false,
+        1200,
+        &mut |seen| {
+            let mut guard = spec(ae_bot::GUARD, 0, (0.0, 0.0));
+            guard.target = 1;
+            match seen.ticks.len() {
+                0 => vec![Order::Give(vec![0], guard, Vec::new()), Order::Move(1, (60.0, 0.0))],
+                // The enemy shoots, at what is in range.
+                300 => vec![Order::Stance(2, Stance::AT_WILL, 0)],
+                _ => Vec::new(),
+            }
+        },
+    )?;
+    let near = f.ticks[250][0].at;
+    let ward = f.ticks[250][1].at;
+    println!(
+        "at 250 the guard is {} m from its unit; fired at {:?}",
+        apart(near, ward),
+        fired_at(&f)
+    );
+    ensure!(apart(near, ward) < 20.0, "it followed");
+    let hit = f.hurts(1);
+    ensure!(
+        !hit.is_empty() || f.last(2).health == 0,
+        "the enemy shot at the guarded fox"
+    );
+    ensure!(fired_at(&f).contains(&2), "the guard shot back: {:?}", fired_at(&f));
+    Ok(())
+}
+
+/// An area attack shoots at the enemies in its circle, one after the other,
+/// and at none outside it; with none left in it the queue is empty.
+#[test]
+fn an_area_attack_takes_the_enemies_in_its_circle() -> Result<()> {
+    let who = [
+        Fighter::new("fox_gun", 0, (-120.0, 0.0)).passive(),
+        Fighter::new("gunner_gun", 1, (60.0, -10.0)).passive(),
+        Fighter::new("gunner_gun", 1, (60.0, 10.0)).passive(),
+        Fighter::new("big_fox_gun", 1, (-40.0, 40.0)).passive(),
+    ];
+    let f = fight_with(
+        Game::of_rays()?,
+        Spot::Level(0.0, 0.0),
+        &who,
+        false,
+        1500,
+        &mut |seen| {
+            let mut area = spec(ae_bot::AREA, 0, (60.0, 0.0));
+            area.radius = 30.0;
+            match seen.ticks.len() {
+                0 => vec![Order::Give(vec![0], area, Vec::new())],
+                _ => Vec::new(),
+            }
+        },
+    )?;
+    let to = fired_at(&f);
+    let dead = [1, 2, 3].map(|k| f.when(k, |x| x.health == 0));
+    println!("fired at {to:?}, dead {dead:?}");
+    ensure!(to.contains(&1) && to.contains(&2) && !to.contains(&3), "{to:?}");
+    ensure!(dead[0].is_some() && dead[1].is_some() && dead[2].is_none(), "{dead:?}");
+    ensure!(f.last(0).queue.0 == 0, "done");
+    Ok(())
+}
+
+/// A fight engages the enemy near its way, chases it while it stays near
+/// the way, lets it go once it runs off, and goes back to its way and on
+/// to its point.
+#[test]
+fn a_fight_keeps_to_its_way() -> Result<()> {
+    let who = [
+        Fighter::new("fox_gun", 0, (-120.0, 0.0)),
+        Fighter::new("big_fox_gun", 1, (0.0, 200.0)).passive(),
+    ];
+    let f = fight_with(
+        Game::of_rays()?,
+        Spot::Level(0.0, 0.0),
+        &who,
+        false,
+        2400,
+        &mut |seen| {
+            match seen.ticks.len() {
+                0 => vec![Order::Attack(0, (120.0, 0.0))],
+                // It runs.
+                60 => vec![Order::Move(1, (0.0, 700.0))],
+                _ => Vec::new(),
+            }
+        },
+    )?;
+    let m = f.middle;
+    let off = f.ticks.iter().map(|t| (t[0].at[1] - m[1]).abs()).fold(0.0f32, f32::max);
+    let states: Vec<u32> = {
+        let mut out: Vec<u32> = Vec::new();
+        for t in &f.ticks {
+            if out.last() != Some(&t[0].queue.1) {
+                out.push(t[0].queue.1);
+            }
+        }
+        out
+    };
+    println!(
+        "states {states:?}, at most {off} m off its way, ends {:?}",
+        f.last(0).at
+    );
+    ensure!(states.contains(&3), "it chased: {states:?}");
+    ensure!(off < 280.0, "not past its leash: {off} m");
+    ensure!(
+        apart(f.last(0).at, [m[0] + 120.0, m[1]]) < 6.0,
+        "it went on to its point"
+    );
+    Ok(())
+}
+
 /// Told to attack one behind a hill a unit goes where its line is clear, not
 /// for an enemy in the open; one that holds its position gives up, and shoots
 /// once the other steps into the open.
@@ -4921,7 +5260,7 @@ fn bad_weapon_files_stop_the_first_tick() -> Result<()> {
     Ok(())
 }
 
-/// `UnitCommand`s into a fox's `Queue`: a starting fox holds its place
+/// `Order`s into a fox's `Queue`: a starting fox holds its place
 /// until a move, appended commands queue behind it, the head is popped on arrival, and a
 /// stop clears the queue.
 #[test]
@@ -4930,17 +5269,11 @@ fn unit_commands_queue_and_advance() -> Result<()> {
     let game = Game::new()?;
     let mut rt = game.runtime(RuntimeConfig::default(), None)?;
     let mut world = rt.world_for(EXTENT << 24 | UNITS << 40, 1)?;
-    let stream = rt
-        .schema
-        .components
-        .iter()
-        .find(|c| c.name == "UnitCommand")
-        .unwrap()
-        .id;
+    let stream = rt.schema.components.iter().find(|c| c.name == "Order").unwrap().id;
     for _ in 0..5 {
         rt.tick(&mut world, 1)?;
     }
-    // Queue: kind[4], x[4], y[4], len, state, ...
+    // Queue: kind[32], x[32], y[32], units[32], len, state, ...
     let queue = |rt: &Runtime, w: &ae_sim::runtime::World, e: u64| -> Result<(u32, u32, [f32; 4])> {
         let b = rt
             .rows(w, "Queue")?
@@ -4948,7 +5281,7 @@ fn unit_commands_queue_and_advance() -> Result<()> {
             .find(|r| r.0 == e)
             .map(|r| r.1)
             .unwrap();
-        Ok((decode(&b[48..]), decode(&b[52..]), decode(&b[16..])))
+        Ok((decode(&b[640..]), decode(&b[644..]), decode(&b[128..])))
     };
     let fox = rt.rows(&world, "Queue")?[0].0;
     let (len, state, _) = queue(&rt, &world, fox)?;
@@ -4959,10 +5292,11 @@ fn unit_commands_queue_and_advance() -> Result<()> {
     let command = |kind: u32, append: bool, x: f32, y: f32| ae_bot::unit_command(0, stream, fox, kind, append, x, y);
     let (bx, by) = ae_bot::bases(&rt, &world)?.unwrap()[0];
     let mut bundle = TickBundle::new(world.tick);
+    // (The fox stands at (bx + 40, by): its first point is 40 m south.)
     bundle.commands = vec![
-        command(ae_bot::MOVE, false, bx + 40.0, by),
+        command(ae_bot::MOVE, false, bx + 40.0, by + 40.0),
         command(ae_bot::MOVE, true, bx + 600.0, by + 600.0),
-        command(ae_bot::ATTACK, true, bx, by),
+        command(ae_bot::FIGHT, true, bx, by),
     ];
     rt.tick_with(&mut world, 1, &bundle)?;
     let (len, state, xs) = queue(&rt, &world, fox)?;
@@ -5137,7 +5471,7 @@ fn muzzle_off(
 }
 
 /// Ten thousand foxes standing in their disc while a few enemies circle
-/// it on move orders (`UnitCommand` every 45 ticks to a point 30° on
+/// it on move orders (`Order` every 45 ticks to a point 30° on
 /// around the disc, 100 m out): the foxes in range take them as targets,
 /// aim and fire, the circling ones fire back and die. Checked:
 /// * every answered aim's head points along the asked direction, within
@@ -5161,13 +5495,7 @@ fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
         };
         let fx = FxTap::new(&game.vfs)?;
         let mut rt = game.runtime(cfg, Some(&fx))?;
-        let stream = rt
-            .schema
-            .components
-            .iter()
-            .find(|c| c.name == "UnitCommand")
-            .unwrap()
-            .id;
+        let stream = rt.schema.components.iter().find(|c| c.name == "Order").unwrap().id;
         let mut world = rt.world_for(param, workers)?;
         let mut out = Many::default();
         let mut aimed: BTreeMap<u64, u32> = BTreeMap::new();
@@ -5479,13 +5807,7 @@ fn snapshot_battle_continues_across_worker_counts() -> Result<()> {
         rt.poke(&mut world, id, "Factory", "start_tick", 14)?;
         rt.poke(&mut world, id, "Factory", "progress", 60)?;
     }
-    let stream = rt
-        .schema
-        .components
-        .iter()
-        .find(|c| c.name == "UnitCommand")
-        .unwrap()
-        .id;
+    let stream = rt.schema.components.iter().find(|c| c.name == "Order").unwrap().id;
     let bundle = |tick| {
         let mut b = TickBundle::new(tick);
         if tick == 4 || tick == 13 || tick == 18 {

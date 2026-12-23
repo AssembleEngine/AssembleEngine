@@ -296,16 +296,25 @@ fn attach(link: &RenderLink) {
     link.attach(Arc::new(world.expect("a render world")).writer().expect("its writer"));
 }
 
-/// What Skirmish's client module sends for an attack-move of `army` to
-/// (1000, 1000), made in observer epoch `epoch`.
-fn attack_move(army: &[u64], epoch: u64) -> UiInput {
-    let stream = ae_abi::name_id("UnitCommand");
-    let order = |&e: &u64| ae_bot::unit_command(0, stream, e, ae_bot::ATTACK, false, 1000.0, 1000.0).bytes;
-    UiInput::Send {
-        stream,
-        bytes: army.iter().flat_map(order).collect(),
-        epoch,
-    }
+/// What Skirmish's client module sends for a fight of `army` to (1000,
+/// 1000), made in observer epoch `epoch`: one order, its parts first.
+fn attack_move(army: &[u64], epoch: u64) -> Vec<UiInput> {
+    let spec = ae_bot::Spec {
+        kind: ae_bot::FIGHT,
+        x: 1000.0,
+        y: 1000.0,
+        ..ae_bot::Spec::default()
+    };
+    let records = ae_bot::order(0, 1, spec, army, &[]);
+    let (head, parts) = records.split_first().expect("the order");
+    let send = |stream, bytes| UiInput::Send { stream, bytes, epoch };
+    vec![
+        send(
+            ae_abi::name_id("OrderUnits"),
+            parts.iter().flat_map(|c| c.bytes.clone()).collect(),
+        ),
+        send(head.stream, head.bytes.clone()),
+    ]
 }
 
 #[test]
@@ -330,9 +339,12 @@ fn the_window_plays_in_step_with_a_headless_client() {
     assert_eq!(view.ally, 1, "the invite says whose view it is");
     let order = |epoch| attack_move(&army, epoch);
     // One from before the side was known does nothing.
-    w.ui.lock()
-        .unwrap()
-        .extend([order(view.epoch - 1), order(view.epoch), UiInput::NextObserver]);
+    w.ui.lock().unwrap().extend(
+        order(view.epoch - 1)
+            .into_iter()
+            .chain(order(view.epoch))
+            .chain([UiInput::NextObserver]),
+    );
     until("how both players do", || {
         w.thread.stats().failed
             // The bot's load may round to nothing. The relay's 30 ms on the way to the bot, and the window's too.
@@ -412,7 +424,7 @@ fn the_window_plays_in_step_with_a_headless_client() {
     let cells: u32 = seen.los.iter().map(|w| w.count_ones()).sum();
     let grid = w.vision.grid;
     assert_eq!(cells, grid.width * grid.height, "all of the map");
-    w.ui.lock().unwrap().push(attack_move(&army, view.epoch));
+    w.ui.lock().unwrap().extend(attack_move(&army, view.epoch));
     assert!(w.is(0, Connection::Connected) && w.is(1, Connection::Left));
     other.kill().unwrap();
     other.wait().unwrap();

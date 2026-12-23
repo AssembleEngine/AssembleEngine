@@ -32,7 +32,7 @@ fn mix(mut z: u64) -> u64 {
 
 /// `--script orders`: every 40 ticks (from tick 5) each player moves about
 /// one of their skirmish units in 8 (a `Queue` row of their allyteam, by a
-/// hash of entity and tick) to a point up to 800 m away (a `UnitCommand`
+/// hash of entity and tick) to a point up to 800 m away (an `Order`
 /// that replaces its queue). Deterministic from the world alone.
 pub fn orders(rt: &Runtime, world: &World) -> Result<TickBundle> {
     let tick = world.tick;
@@ -44,8 +44,8 @@ pub fn orders(rt: &Runtime, world: &World) -> Result<TickBundle> {
         .schema
         .components
         .iter()
-        .find(|c| c.name == "UnitCommand")
-        .context("--script orders plays the skirmish game (no `UnitCommand` stream)")?
+        .find(|c| c.name == "Order")
+        .context("--script orders plays the skirmish game (no `Order` stream)")?
         .id;
     let units: BTreeSet<u64> = rt.rows(world, "Queue")?.into_iter().map(|(e, _)| e).collect();
     let owners: BTreeMap<u64, u32> = (rt.rows(world, "Team")?.into_iter())

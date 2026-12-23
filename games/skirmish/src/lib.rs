@@ -62,13 +62,14 @@
 //! * `engage`: each armed unit's `Engage` from its hooks ([`hooks`]): hold
 //!   at 0.9 of its first weapon's range, enemies looked for out to
 //!   [`ACQUIRE`] times it, a blocked target kept for [`PATIENCE`].
-//! * `orders`: players' `UnitCommand`s (move, attack-move, attack a unit, stop; replace
-//!   or append; stance) into each unit's `Queue` (or `Stance`), and the
-//!   queue's head into nav orders (nav takes them next tick). A unit from
-//!   the factory first gathers at its allyteam's rally point; an
-//!   attack-move diverts to enemies within its `Engage`'s reach, then goes
-//!   on; an attack goes after its unit until that is gone. Nothing moves to
-//!   attack on its own: players and bots (`ae_bot`)
+//! * `issue` → `orders` ([`commands`]): players' `Order`s (move, fight,
+//!   attack a unit or an area, patrol, guard, stop; replace, append, insert
+//!   at the front, toggle; stance), each unit's share (its place on a drawn
+//!   line), into each unit's `Queue` (or `Stance`), and the queue's head into
+//!   nav orders (nav takes them next tick). A unit from the factory first
+//!   gathers at its allyteam's rally point; a fight engages around its way
+//!   and goes back onto it; an attack goes after its unit until that is
+//!   gone. Nothing moves to attack on its own: players and bots (`ae_bot`)
 //!   send the attacks. A unit whose first slot is blocked goes to the place
 //!   `fire` found for a clear line (`Seek`): attacking, until its line
 //!   clears or it gives up; with no orders, within [`LEASH`] of its place,
@@ -168,8 +169,8 @@ use ae_sdk::expire::{Expires, despawn_expired};
 use ae_sdk::fx;
 use ae_sdk::life::Dying;
 use ae_sdk::nav::{
-    ANY_DEPTH, Body, CELL_SIZE, Ground, MapProp, MapStart, MoveOrder, MovementClass, NavAgent, NavMode, Obstacle,
-    Position, Team, TerrainCrater, mode, start_ground, start_water,
+    ANY_DEPTH, Body, CELL_SIZE, Ground, MapProp, MapStart, MovementClass, NavAgent, Obstacle, Position, Team,
+    TerrainCrater, start_ground, start_water,
 };
 use ae_sdk::script::{self, Callins, Either, Script, Unit, callin, join, race};
 use ae_sdk::shots::{self, Launch, Shot, ShotMotion};
@@ -260,6 +261,7 @@ ae_sdk::script_slots!(
 pub use ae_skirmish_components::*;
 
 pub mod beams;
+pub mod commands;
 pub mod damage;
 pub mod data;
 pub mod deaths;
@@ -273,6 +275,7 @@ pub mod view;
 pub mod wreck_scripts;
 pub mod wrecks;
 use beams::{beam_aims, beams};
+use commands::{issue, orders};
 use deaths::buildings;
 use effect::held;
 use flight::{guide, impacts, incoming, shoot_down};
@@ -706,50 +709,6 @@ fn rally_point(m: &Match, ally: u32) -> Option<(f32, f32)> {
     Some((bx + dx / d * RALLY, by + dy / d * RALLY))
 }
 
-/// Nav order groups of one tick: orders to the same point share a group
-/// (one flow field), whichever row range gives them (`orders` runs once a
-/// range, so the id is the point's, not a count kept by the call): a hash
-/// of the tick and the point's bits, in 62 bits (a stop's point is NaN, so
-/// never a move's).
-struct Groups {
-    tick: u64,
-}
-
-impl Groups {
-    fn of(&mut self, x: f32, y: f32) -> u64 {
-        let mix = |mut h: u64| {
-            h ^= h >> 33;
-            h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
-            h ^= h >> 33;
-            h = h.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
-            h ^ (h >> 33)
-        };
-        let h = mix(mix(self.tick) ^ ((x.to_bits() as u64) << 32 | y.to_bits() as u64));
-        1u64 << 62 | h >> 2
-    }
-}
-
-fn pop(q: &mut Queue) {
-    for k in 1..QUEUE {
-        q.kind[k - 1] = q.kind[k];
-        q.x[k - 1] = q.x[k];
-        q.y[k - 1] = q.y[k];
-        q.units[k - 1] = q.units[k];
-    }
-    q.len = q.len.saturating_sub(1);
-    (q.kind[QUEUE - 1], q.units[QUEUE - 1]) = (0, Entity(0));
-    q.state = state::IDLE;
-    q.target = Entity(0);
-}
-
-fn push(q: &mut Queue, kind: u32, x: f32, y: f32, unit: Entity) {
-    let n = q.len as usize;
-    if n < QUEUE {
-        (q.kind[n], q.x[n], q.y[n], q.units[n]) = (kind, x, y, unit);
-        q.len += 1;
-    }
-}
-
 /// Each unit's [`Loadout`] mounted into its [`Arms`] once its row exists
 /// (in the tick it is spawned): its weapons in slots from 0, with their
 /// definitions' spreads.
@@ -778,350 +737,6 @@ fn engage(run: &Run) {
             entity: ids[i],
         };
         engages[i] = hooks.engage(ctx, &arms[i]);
-    }
-}
-
-/// No map reaches this far (metres): a command for a place beyond it, or
-/// for a NaN, is refused. Nav's arithmetic would stop the sim on one.
-const FAR: f32 = 1e6;
-
-/// Players' commands into queues, then each unit's head into nav orders:
-/// * a new unit queues a move to its allyteam's rally point;
-/// * a move goes to its point; on arrival (or when it cannot get there)
-///   the queue moves on;
-/// * an attack-move also looks for the nearest enemy within its
-///   [`Engage`]'s reach (`b`) every 8 ticks (staggered by entity): beyond
-///   its distance (`a`) it chases it, within it it stops and holds (the
-///   weapons fire on their own); with none left it goes on to its point.
-///   Enemies its first slot gave up on are passed by, and while that slot
-///   is wary ([`Arms::wary`]) it stops only for what the slot has taken. So
-///   it does on return fire, for its attacker; told to hold its fire, or with
-///   [`Engage::NONE`], it engages nothing on its way; `KITE` is held as
-///   `HOLD_AT` for now;
-/// * an attack on a unit ([`command::ATTACK_UNIT`]) goes after it, stops
-///   within [`Engage`]'s distance (by the reach of the first slot that picks
-///   it) and is over once it is gone, cannot be reached or is not for the
-///   unit's weapons (an ally, a domain none of them picks). While the first
-///   slot has given up on it the unit goes on closer, unless it holds its
-///   position;
-/// * a unit `fire` found a place to shoot from for ([`Seek`]) goes there,
-///   until its first slot is no longer blocked (its line cleared, its
-///   target is gone or given up on) or it arrives, still blocked, and
-///   `fire` looks again from there (a place it could not get to is not
-///   tried again, [`Seek::tried`]). An attack then goes on as above;
-///   a unit with no orders stays, shooting, until it has had no target for
-///   [`HOME_AFTER`], and goes back to its place. A command ends it, a
-///   stance that holds its position too;
-/// * a stance command sets the unit's [`Stance`] and leaves its queue.
-///
-/// A unit takes commands from its allyteam's player alone, and gets one order
-/// a tick, the last it was given.
-///
-/// Runs after `scan` (this tick's `Presence`) and `engage`; nav takes its
-/// orders next tick. Only armed units (a weapon in their `Arms`) take
-/// orders; a dying unit takes none.
-#[system(
-    read(Team, Position, NavMode, Arms, Engage),
-    write(Queue, Stance, Seek),
-    reads_events(UnitCommand, Seen),
-    single(Match),
-    emits(MoveOrder),
-    get(Position),
-    without(Dying)
-)]
-fn orders(run: &Run) {
-    let (teams, positions, modes, arms, engages, queues, stances, seeks, ids) = (
-        run.read::<Team>(),
-        run.read::<Position>(),
-        run.read::<NavMode>(),
-        run.read::<Arms>(),
-        run.read::<Engage>(),
-        run.write::<Queue>(),
-        run.write::<Stance>(),
-        run.write::<Seek>(),
-        run.entities(),
-    );
-    let tick = run.tick();
-    let mut cmds: Vec<(u64, usize)> = run
-        .events::<UnitCommand>()
-        .iter()
-        .enumerate()
-        .map(|(k, c)| (c.entity.0, k))
-        .collect();
-    cmds.sort_unstable();
-    let all = run.events::<UnitCommand>();
-    let seen = run.events::<Seen>();
-    let the_match = run.single::<Match>();
-    let mut groups = Groups { tick };
-    let near = Near::new(seen);
-    for i in run.rows() {
-        if arms[i].count == 0 {
-            continue;
-        }
-        let (q, e, ally, b) = (&mut queues[i], ids[i], teams[i].ally, positions[i]);
-        // What nav is told: one order a unit and tick, the last given (nav
-        // takes a tick's orders by groups, not by unit).
-        let mut order: Option<MoveOrder> = None;
-        'unit: {
-            if q.state == state::NEW && tick < START_TICKS {
-                // A starting unit: it holds its place.
-                q.state = state::IDLE;
-            } else if q.state == state::NEW
-                && let Some((x, y)) = the_match.and_then(|m| rally_point(m, ally))
-            {
-                push(q, command::MOVE, x, y, Entity(0));
-                q.state = state::IDLE;
-            }
-            let g = engages[i];
-            // An enemy it may be told to attack, with the first slot that
-            // picks it.
-            let foe = |unit: Entity| {
-                let at = run.get_of::<Position>(unit).filter(|_| g.mode != Engage::NONE)?;
-                let p = near.find(ally, unit, at.x, at.y)?;
-                let slots = 0..(arms[i].count as usize).min(ae_sdk::weapons::SLOTS);
-                let s = slots
-                    .into_iter()
-                    .find(|&s| data::weapon(arms[i].weapon[s]).targets & p.domain != 0)?;
-                Some((*p, s))
-            };
-            // (Before its commands: one may clear the state, not the walk.)
-            let walks = matches!(q.state, state::CHASE | state::SEEK);
-            let from = cmds.partition_point(|c| c.0 < e.0);
-            for &(_, k) in cmds[from..].iter().take_while(|c| c.0 == e.0) {
-                let c = all[k];
-                // Not this player's unit, or a place on no map (or none).
-                let on_map = c.x.abs() <= FAR && c.y.abs() <= FAR;
-                if c.player != ally || !on_map {
-                    continue;
-                }
-                if c.kind == command::STOP {
-                    q.len = 0;
-                    q.state = state::IDLE;
-                    q.target = Entity(0);
-                    q.since = tick;
-                    seeks[i] = Seek::default();
-                    order = Some(MoveOrder::stop(e, groups.of(f32::NAN, 0.0)));
-                    continue;
-                }
-                if c.kind == command::STANCE {
-                    let fire = c.append & 0xFF;
-                    if fire <= Stance::HOLD {
-                        stances[i] = Stance {
-                            fire,
-                            flags: c.append >> 8,
-                        };
-                    }
-                    // Told to hold its position on the way to a place to shoot
-                    // from (or back): here.
-                    if stances[i].flags & Stance::HOLD_POSITION != 0 && seeks[i].state != seek::NONE {
-                        seeks[i] = Seek::default();
-                        if q.len == 0 {
-                            order = Some(MoveOrder::stop(e, groups.of(f32::NAN, 0.0)));
-                        } else if q.state == state::SEEK {
-                            q.state = state::IDLE;
-                        }
-                    }
-                    continue;
-                }
-                if !matches!(c.kind, command::MOVE | command::ATTACK | command::ATTACK_UNIT) {
-                    continue;
-                }
-                // No such enemy, or none for its weapons: what it was doing.
-                if c.kind == command::ATTACK_UNIT && foe(c.target).is_none() {
-                    continue;
-                }
-                if c.append == 0 {
-                    q.len = 0;
-                    q.state = state::IDLE;
-                    q.target = Entity(0);
-                }
-                match c.kind {
-                    command::ATTACK_UNIT => push(q, c.kind, 0.0, 0.0, c.target),
-                    _ => push(q, c.kind, c.x, c.y, Entity(0)),
-                }
-                seeks[i] = Seek::default();
-                if q.state == state::SEEK {
-                    q.state = state::IDLE;
-                }
-            }
-            // Those that are gone, or not for it, are done with.
-            let mut done = false;
-            while q.len > 0 && q.kind[0] == command::ATTACK_UNIT && foe(q.units[0]).is_none() {
-                pop(q);
-                done = true;
-            }
-            if done {
-                seeks[i] = Seek::default();
-                if q.len == 0 {
-                    if walks {
-                        order = Some(MoveOrder::stop(e, groups.of(f32::NAN, 0.0)));
-                    }
-                    break 'unit;
-                }
-            }
-            // On its way to a place to shoot from, or back from one.
-            let there = |since: u64| matches!(modes[i].mode, mode::ARRIVED | mode::UNREACHABLE) && tick > since + 2;
-            let k = &mut seeks[i];
-            if arms[i].blocked[0] == blocked::NONE {
-                k.tried = 0;
-            }
-            // Its line is clear again, or it looks on from where it arrived:
-            // what it engages is decided this tick.
-            let mut resumed = false;
-            'seek: {
-                if k.state == seek::NONE {
-                    break 'seek;
-                }
-                let blocked = arms[i].blocked[0] != blocked::NONE;
-                let idle = q.len == 0;
-                if !idle && !matches!(q.kind[0], command::ATTACK | command::ATTACK_UNIT) {
-                    *k = Seek::default();
-                } else if k.state == seek::FOUND {
-                    (k.state, k.at) = (seek::GOING, tick);
-                    if !idle {
-                        (q.state, q.target, q.since, q.ox, q.oy) = (state::SEEK, arms[i].target[0], tick, k.x, k.y);
-                    }
-                    order = Some(MoveOrder::move_to(e, k.x, k.y, groups.of(k.x, k.y)));
-                    break 'unit;
-                } else if k.state == seek::GOING && blocked && !there(k.at) {
-                    break 'unit;
-                } else if k.state == seek::GOING || !idle {
-                    if !idle {
-                        *k = Seek {
-                            tried: k.tried,
-                            from_x: k.from_x,
-                            from_y: k.from_y,
-                            ..Seek::default()
-                        };
-                        q.state = state::IDLE;
-                        resumed = true;
-                        break 'seek;
-                    }
-                    (k.state, k.at, k.searched) = (seek::AWAY, tick, 0);
-                    order = Some(MoveOrder::stop(e, groups.of(f32::NAN, 0.0)));
-                } else if k.state == seek::AWAY {
-                    if arms[i].target_kind[0] != target::NONE {
-                        k.at = tick;
-                    } else if tick >= k.at + data::ticks(HOME_AFTER) {
-                        (k.state, k.at) = (seek::HOME, tick);
-                        order = Some(MoveOrder::move_to(e, k.home_x, k.home_y, groups.of(k.home_x, k.home_y)));
-                    }
-                } else if there(k.at) {
-                    *k = Seek::default();
-                }
-            }
-            if q.len == 0 {
-                break 'unit;
-            }
-            // The head reached: next command.
-            if q.state == state::HEADING && there(q.since) {
-                pop(q);
-                if q.len == 0 {
-                    break 'unit;
-                }
-            }
-            let (kind, hx, hy) = (q.kind[0], q.x[0], q.y[0]);
-            if kind == command::ATTACK_UNIT {
-                // (Gone: the next tick's to see.)
-                let Some((p, s)) = foe(q.units[0]) else {
-                    break 'unit;
-                };
-                if !(resumed || q.state == state::IDLE || (e.0 + tick).is_multiple_of(8)) {
-                    break 'unit;
-                }
-                let a = &arms[i];
-                let within = match s {
-                    0 => g.a,
-                    _ => HOLD_WITHIN * data::reach(a, s),
-                };
-                let d2 = (p.x - b.x) * (p.x - b.x) + (p.y - b.y) * (p.y - b.y);
-                let hidden = a.gave_up_on(s, p.entity, tick) && stances[i].flags & Stance::HOLD_POSITION == 0;
-                if d2 <= within * within && !hidden {
-                    if q.state != state::HOLD {
-                        (q.state, q.target, q.since) = (state::HOLD, p.entity, tick);
-                        order = Some(MoveOrder::stop(e, groups.of(f32::NAN, 0.0)));
-                    }
-                    break 'unit;
-                }
-                let stands = q.state == state::CHASE && there(q.since);
-                if stands && modes[i].mode == mode::UNREACHABLE {
-                    pop(q);
-                    break 'unit;
-                }
-                // It follows where the enemy goes, the closer once it is there.
-                let far = if stands { CELL_SIZE } else { 32.0 };
-                let moved = (p.x - q.ox) * (p.x - q.ox) + (p.y - q.oy) * (p.y - q.oy) > far * far;
-                // It arrived and is still out of range: its place in a large
-                // group was, or no way leads nearer. It goes again from here,
-                // and is done when that got it no nearer.
-                let short = stands && !moved && d2 > within * within;
-                if short {
-                    let (d, last) = (ae_sdk::math::sqrt(d2), q.x[0]);
-                    if last > 0.0 && d > last - CELL_SIZE {
-                        pop(q);
-                        break 'unit;
-                    }
-                    q.x[0] = d;
-                } else if moved || q.state != state::CHASE {
-                    q.x[0] = 0.0;
-                }
-                if q.state != state::CHASE || moved || short {
-                    (q.state, q.target, q.since, q.ox, q.oy) = (state::CHASE, p.entity, tick, p.x, p.y);
-                    order = Some(MoveOrder::move_to(e, p.x, p.y, groups.of(p.x, p.y)));
-                }
-                break 'unit;
-            }
-            if kind == command::ATTACK && g.mode != Engage::NONE && (resumed || (e.0 + tick).is_multiple_of(8)) {
-                let a = &arms[i];
-                // (squared distance, who, where).
-                let best = match stances[i].fire {
-                    Stance::HOLD => None,
-                    // What its slot may shoot or found it can, where it stands.
-                    fire if fire == Stance::RETURN || a.wary(0, tick) => {
-                        let [x, _, y] = a.point(0);
-                        // A shot it shoots at on the way does not stop it.
-                        let engaged = a.target_kind[0] == target::OBJECT && !a.at_shot(0);
-                        engaged.then_some((0.0, a.target[0], x, y))
-                    }
-                    _ => {
-                        let targets = data::weapon(a.weapon[0]).targets;
-                        near.nearest_enemy(ally, b.x, b.y, g.b, |p| {
-                            a.gave_up_on(0, p.entity, tick) || targets & p.domain == 0
-                        })
-                        .map(|(d2, p)| (d2, p.entity, p.x, p.y))
-                    }
-                };
-                match best {
-                    Some((d2, p, ..)) if d2 <= g.a * g.a => {
-                        if q.state != state::HOLD {
-                            q.state = state::HOLD;
-                            q.target = p;
-                            q.since = tick;
-                            order = Some(MoveOrder::stop(e, groups.of(f32::NAN, 0.0)));
-                        }
-                    }
-                    Some((_, p, x, y)) => {
-                        let moved = (x - q.ox) * (x - q.ox) + (y - q.oy) * (y - q.oy) > 32.0 * 32.0;
-                        if q.state != state::CHASE || q.target != p || moved {
-                            (q.state, q.target, q.since, q.ox, q.oy) = (state::CHASE, p, tick, x, y);
-                            order = Some(MoveOrder::move_to(e, x, y, groups.of(x, y)));
-                        }
-                    }
-                    None => {
-                        if q.state != state::HEADING {
-                            q.state = state::IDLE;
-                        }
-                    }
-                }
-            }
-            if q.state == state::IDLE {
-                (q.state, q.target, q.since, q.ox, q.oy) = (state::HEADING, Entity(0), tick, hx, hy);
-                order = Some(MoveOrder::move_to(e, hx, hy, groups.of(hx, hy)));
-            }
-        }
-        if let Some(order) = order {
-            emit(&order);
-        }
     }
 }
 
@@ -1549,7 +1164,7 @@ fn raised(w: &Weapons) -> bool {
 /// in the open and that its own shots can meet, unless what is in flight at
 /// it will do ([`Near::shots`]); a block of its unit waits meanwhile
 /// ([`Arms::hold_block`]). Of the units its weapon's `targets` let it pick:
-/// the one its unit is told to attack ([`command::ATTACK_UNIT`]) while it is
+/// the one its unit is told to attack ([`commands::told`]) while it is
 /// in range, under every stance and however much is in flight at it, unless
 /// that is certain to kill it ([`Seen::sure`]), when the stance may name a
 /// better one for the while; given up on, it is looked at every
@@ -1746,8 +1361,7 @@ fn acquire(run: &Run) {
                 && a.wary_until[s] + 1 >= tick + data::ticks(GIVE_UP_FOR);
             let looks = gave_up || turn.is_multiple_of(every);
             let q = &queues[i];
-            let told = (q.len > 0 && q.kind[0] == command::ATTACK_UNIT)
-                .then_some(q.units[0])
+            let told = commands::told(q)
                 .and_then(pick)
                 .and_then(|p| Some((p, near.find(me, p.entity, p.x, p.y)?.sure)))
                 .filter(|(p, _)| {
@@ -2476,11 +2090,10 @@ fn fire(run: &Run) {
         // Attacking, or with no orders: at will, on its leash.
         let attacking = q.len > 0
             && g.mode != Engage::NONE
-            && match q.kind[0] {
-                command::ATTACK => true,
+            && match entry::kind(q.kind[0]) {
+                command::FIGHT | command::PATROL => true,
                 // Not for what it shoots at on its way.
-                command::ATTACK_UNIT => a.target[0] == q.units[0],
-                _ => false,
+                _ => commands::told(q) == Some(a.target[0]),
             };
         let idle = q.len == 0 && stances[i].fire == Stance::AT_WILL && g.leash > 0.0;
         let looks = !going && (k.searched == 0 || tick >= k.searched + data::ticks(SEARCH_EVERY));
@@ -3731,6 +3344,7 @@ schedule!(
     host(shots),
     mount,
     engage,
+    issue,
     orders,
     face,
     acquire,

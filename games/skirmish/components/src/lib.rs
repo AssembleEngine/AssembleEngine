@@ -7,6 +7,8 @@
 
 extern crate alloc;
 
+pub mod formation;
+
 use alloc::vec::Vec;
 use ae_sdk::vision::{Grid, Side};
 use ae_sdk::{Component, Entity};
@@ -533,32 +535,63 @@ pub struct Factory {
     pub reserved: u32,
 }
 
-/// A unit's command queue: up to [`QUEUE`] commands (`kind`, `x`, `y`,
-/// `units`; the head first) and what it is doing about the head (`state`). All
-/// zeros is a unit fresh from the factory ([`state::NEW`]).
+/// A unit's command queue: up to [`QUEUE`] commands (the head first) and
+/// what it is doing about the head (`state`). All zeros is a unit fresh
+/// from the factory ([`state::NEW`]).
 #[repr(C)]
 #[derive(Clone, Copy, Component)]
 #[component(view = "owner")]
 pub struct Queue {
+    /// Each command's word: bits 0..8 its kind ([`command`]), 8..24 an
+    /// [`command::AREA`]'s radius in whole metres ([`entry`]).
     pub kind: [u32; QUEUE],
-    /// Each command's point; an [`command::ATTACK_UNIT`]'s `x` is how far from
-    /// the unit it last arrived out of range (0: it did not).
+    /// Each command's point.
     pub x: [f32; QUEUE],
     pub y: [f32; QUEUE],
+    /// Each command's unit ([`command::ATTACK`], [`command::GUARD`]; else 0).
+    pub units: [Entity; QUEUE],
     pub len: u32,
     pub state: u32,
-    /// The enemy being chased or held against ([`state::CHASE`], [`state::HOLD`]).
+    /// The enemy being chased or held against ([`state::CHASE`],
+    /// [`state::HOLD`]).
     pub target: Entity,
     /// Tick of the last nav order.
     pub since: u64,
     /// Where the last nav order sent it.
     pub ox: f32,
     pub oy: f32,
-    /// Each command's unit ([`command::ATTACK_UNIT`]; else 0).
-    pub units: [Entity; QUEUE],
+    /// Where the head's way starts: the point of the command before it, or
+    /// where the unit stood when it became the head; for a fight, where it
+    /// left its way to engage (it goes back to the line from here to its
+    /// point).
+    pub from_x: f32,
+    pub from_y: f32,
+    /// How far from its enemy an attacking unit last arrived out of range
+    /// (0: it did not).
+    pub short: f32,
+    pub reserved: u32,
 }
 
-pub const QUEUE: usize = 4;
+pub const QUEUE: usize = 32;
+
+/// A queue entry's word ([`Queue::kind`]).
+pub mod entry {
+    /// The command kind of word `w`.
+    pub const fn kind(w: u32) -> u32 {
+        w & 0xFF
+    }
+
+    /// An area's radius in metres from word `w`.
+    pub const fn radius(w: u32) -> f32 {
+        ((w >> 8) & 0xFFFF) as f32
+    }
+
+    /// The word of `kind` with `radius` (whole metres, at most 65,535).
+    pub fn word(kind: u32, radius: f32) -> u32 {
+        let r = if radius > 0.0 { (radius as u32).min(0xFFFF) } else { 0 };
+        (kind & 0xFF) | r << 8
+    }
+}
 
 /// [`Queue::state`].
 pub mod state {
@@ -568,13 +601,18 @@ pub mod state {
     pub const IDLE: u32 = 1;
     /// Ordered to the head's point.
     pub const HEADING: u32 = 2;
-    /// Attack-moving, diverted toward an enemy out of range, or after the
-    /// unit it was told to attack.
+    /// Engaging on its way, diverted toward an enemy out of range, or after
+    /// the unit it was told to attack.
     pub const CHASE: u32 = 3;
     /// Attacking, stopped with an enemy in range.
     pub const HOLD: u32 = 4;
     /// Attacking, on its way to a place to shoot from ([`super::Seek`]).
     pub const SEEK: u32 = 5;
+    /// Fighting, on its way back to its way ([`super::Queue::from_x`]) after
+    /// an engagement drew it off.
+    pub const REJOIN: u32 = 6;
+    /// Guarding, beside the unit it guards.
+    pub const BESIDE: u32 = 7;
 }
 
 /// Where a unit goes for a clear line of fire while its first slot is
@@ -618,43 +656,137 @@ pub mod seek {
     pub const HOME: u32 = 4;
 }
 
-/// A player's command for one of their units ([`UnitCommand::kind`]).
+/// What a player orders ([`Order::kind`]) and a queue holds.
 pub mod command {
-    /// Go to `(x, y)`, ignoring enemies on the way.
+    /// Go to the point; enemies on the way are shot at as they come, never
+    /// chased.
     pub const MOVE: u32 = 1;
-    /// Go to `(x, y)`, engaging every enemy that comes within acquisition
-    /// range (the game's `ACQUIRE` × weapon range) on the way, then going on.
-    pub const ATTACK: u32 = 2;
+    /// Go to the point, engaging the enemies within the unit's `Engage`
+    /// reach on the way, chasing them no further than a leash from it, and
+    /// back onto the way after each.
+    pub const FIGHT: u32 = 2;
     /// Clear the queue and stop.
     pub const STOP: u32 = 3;
-    /// Set the unit's stance (`ae_sdk::weapons::Stance`), its queue left
-    /// as it is: `append` carries it, bits 0..8 its `fire`, bits 8..32 its
+    /// Set the unit's stance (`ae_sdk::weapons::Stance`), its queue left as
+    /// it is: the options carry it, bits 0..8 its `fire`, bits 8..32 its
     /// `flags` (a `fire` the stance does not know is ignored).
     pub const STANCE: u32 = 4;
-    /// Attack the enemy `UnitCommand::target` until it is gone: go after it
-    /// and shoot at it, whatever the stance.
-    pub const ATTACK_UNIT: u32 = 5;
+    /// Attack the enemy `target` until it is gone: go after it and shoot at
+    /// it, whatever the stance.
+    pub const ATTACK: u32 = 5;
+    /// Attack the enemies in the circle of `radius` about the point, the
+    /// nearest to its middle first; done when none is left in it.
+    pub const AREA: u32 = 6;
+    /// A fight to the point, after which the command goes to the back of the
+    /// queue. Given to a queue that does not end in one, where the unit
+    /// stands (or its last point) is queued first, so the patrol loops.
+    pub const PATROL: u32 = 7;
+    /// Stay beside the own unit `target`, following it, and attack what
+    /// attacks it; done when it is gone.
+    pub const GUARD: u32 = 8;
+
+    /// Whether a queue headed by `kind` engages enemies on its own.
+    pub const fn engages(kind: u32) -> bool {
+        matches!(kind, FIGHT | ATTACK | AREA | PATROL | GUARD)
+    }
+
+    /// Whether `kind` goes to a point (and may be a waypoint of a line).
+    pub const fn has_point(kind: u32) -> bool {
+        matches!(kind, MOVE | FIGHT | AREA | PATROL)
+    }
 }
 
-/// A command for a unit (sent by players and bots as tick commands):
-/// `append` 0 replaces the queue, 1 adds to its end (dropped when full;
-/// for [`command::STANCE`], the stance).
-/// Commands for entities that are gone or have no queue are ignored, and so
-/// are those for units of another allyteam than the sender's.
+/// [`Order::options`] bits.
+pub mod options {
+    /// Added at the queue's end (Shift); without it and [`FRONT`], the
+    /// order replaces the queue.
+    pub const APPEND: u32 = 1;
+    /// Inserted before the head, which resumes after it (Space).
+    pub const FRONT: u32 = 2;
+    /// With [`APPEND`]: a queued command of the same kind at the same place
+    /// (within the game's `CANCEL` metres) or on the same unit is removed in
+    /// its place (a second Shift-click on a waypoint).
+    pub const TOGGLE: u32 = 4;
+    /// The order's points ([`super::OrderPath`]) are a line drawn for it:
+    /// one unit takes them as waypoints, more stand along it
+    /// ([`super::formation`]).
+    pub const LINE: u32 = 8;
+}
+
+/// Units an [`Order`] names itself; the rest come in [`OrderUnits`].
+pub const ORDER_UNITS: usize = 4;
+/// Units an [`OrderUnits`] and points an [`OrderPath`] carry.
+pub const PART: usize = 8;
+/// The most units one order may name.
+pub const MAX_ORDER_UNITS: u32 = 1 << 16;
+
+/// A player's order for their units (sent as tick commands by the client
+/// module and the bots): `kind` ([`command`]) at `(x, y)`, on `target` or
+/// in `radius`, with `options` ([`options`]), for `count` units, the first
+/// [`ORDER_UNITS`] in `units` and the rest in [`OrderUnits`] records, and
+/// with `points` points of a line in [`OrderPath`] records. The parts carry
+/// the order's `seq`, which the sender numbers its orders of a tick by.
+/// Units of another allyteam than the sender's, and those that are gone or
+/// take no orders, are passed over.
 #[repr(C)]
 #[derive(Clone, Copy, Component)]
 #[component(event, command)]
-pub struct UnitCommand {
-    pub entity: Entity,
+pub struct Order {
     pub kind: u32,
-    pub append: u32,
+    pub options: u32,
     pub x: f32,
     pub y: f32,
-    /// [`command::ATTACK_UNIT`]'s enemy (else not read).
     pub target: Entity,
+    pub radius: f32,
+    pub seq: u32,
+    pub count: u32,
+    pub points: u32,
+    pub units: [Entity; ORDER_UNITS],
     /// Who sent it: player `n` has allyteam `n`.
     #[field(sender)]
     pub player: u32,
+    pub reserved: u32,
+}
+
+/// More units of the sender's order `seq`, in order (`Entity(0)` past the
+/// last).
+#[repr(C)]
+#[derive(Clone, Copy, Component)]
+#[component(event, command)]
+pub struct OrderUnits {
+    pub seq: u32,
+    #[field(sender)]
+    pub player: u32,
+    pub units: [Entity; PART],
+}
+
+/// Points `part × PART` on of the line of the sender's order `seq`.
+#[repr(C)]
+#[derive(Clone, Copy, Component)]
+#[component(event, command)]
+pub struct OrderPath {
+    pub seq: u32,
+    pub part: u32,
+    pub x: [f32; PART],
+    pub y: [f32; PART],
+    #[field(sender)]
+    pub player: u32,
+    pub reserved: u32,
+}
+
+/// One unit's share of an order, as the game's `issue` hands it to `orders`
+/// (its own point on a line, one waypoint of a single unit's line).
+#[repr(C)]
+#[derive(Clone, Copy, Component)]
+#[component(event)]
+pub struct UnitOrder {
+    pub entity: Entity,
+    pub kind: u32,
+    pub options: u32,
+    pub x: f32,
+    pub y: f32,
+    pub target: Entity,
+    pub radius: f32,
     pub reserved: u32,
 }
 

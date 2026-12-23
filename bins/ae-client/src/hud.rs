@@ -1381,11 +1381,11 @@ mod tests {
         assert_eq!(chosen(&mut hud), [(0, vec![7])]);
         match &sent[..] {
             [(0, stream, bytes)] => {
-                assert_eq!(*stream, ae_abi::name_id("UnitCommand"));
+                assert_eq!(*stream, ae_abi::name_id("Order"));
                 assert_eq!(
-                    (bytes.len(), &bytes[..8]),
-                    (40, &7u64.to_le_bytes()[..]),
-                    "unit 7's command"
+                    (bytes.len(), &bytes[40..48]),
+                    (80, &7u64.to_le_bytes()[..]),
+                    "unit 7's order"
                 );
             }
             other => panic!("one command record: {other:?}"),

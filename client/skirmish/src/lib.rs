@@ -26,6 +26,8 @@ mod decals;
 mod effects;
 mod feed;
 mod flares;
+#[cfg(test)]
+mod formation_tests;
 mod frame;
 mod fx;
 mod hills;

@@ -8,8 +8,8 @@
 //!
 //! [`SkirmishBot`] plays `games/skirmish`: it waits until `wave` of its
 //! units stand idle (the factory's new units gather at the rally point)
-//! and then sends all of them to attack-move the enemy base (from the
-//! game's `Match`, which every player sees).
+//! and then sends all of them, in one order, to fight their way to the
+//! enemy base (from the game's `Match`, which every player sees).
 
 use ae_sim::input::Command;
 use ae_sim::runtime::{Runtime, World};
@@ -23,7 +23,6 @@ pub struct SkirmishBot {
     pub wave: usize,
     /// Ticks between decisions (each bot decides at its own phase).
     pub every: u64,
-    stream: u64,
     team_ally: usize,
     queue_len: usize,
     queue_state: usize,
@@ -31,40 +30,127 @@ pub struct SkirmishBot {
 
 /// `games/skirmish`'s `command` kinds and `state::NEW`.
 pub const MOVE: u32 = 1;
-pub const ATTACK: u32 = 2;
+/// The smart attack-move: engages around its way and goes back onto it.
+pub const FIGHT: u32 = 2;
 pub const STOP: u32 = 3;
 /// Sets the unit's stance (`ae_sdk::weapons::Stance`); [`stance_command`]
 /// builds it.
 pub const STANCE: u32 = 4;
 /// Attacks one enemy; [`attack_command`] builds it.
-pub const ATTACK_UNIT: u32 = 5;
+pub const ATTACK: u32 = 5;
+/// Attacks the enemies in a circle.
+pub const AREA: u32 = 6;
+pub const PATROL: u32 = 7;
+/// Stays beside an own unit and attacks what attacks it.
+pub const GUARD: u32 = 8;
 const NEW: u32 = 0;
 
-/// A skirmish `UnitCommand { entity, kind, append, x, y, target, player }`
-/// (no target) from `player` on `stream` (the game's `UnitCommand` id). The
-/// runtime writes its `player`.
-pub fn unit_command(player: u32, stream: u64, entity: u64, kind: u32, append: bool, x: f32, y: f32) -> Command {
-    let mut bytes = Vec::with_capacity(40);
-    bytes.extend_from_slice(&entity.to_le_bytes());
-    for w in [kind, append as u32, x.to_bits(), y.to_bits()] {
-        bytes.extend_from_slice(&w.to_le_bytes());
-    }
-    bytes.extend_from_slice(&[0; 16]);
-    Command { player, stream, bytes }
+/// `games/skirmish`'s order options.
+pub mod options {
+    pub const APPEND: u32 = 1;
+    pub const FRONT: u32 = 2;
+    pub const TOGGLE: u32 = 4;
+    pub const LINE: u32 = 8;
 }
 
-/// A skirmish [`ATTACK_UNIT`] command: `entity` is to attack `target`.
-pub fn attack_command(player: u32, stream: u64, entity: u64, target: u64, append: bool) -> Command {
-    let mut c = unit_command(player, stream, entity, ATTACK_UNIT, append, 0.0, 0.0);
-    c.bytes[24..32].copy_from_slice(&target.to_le_bytes());
+/// Units an `Order` record names itself, and an `OrderUnits` or `OrderPath`
+/// record's units or points.
+const ORDER_UNITS: usize = 4;
+const PART: usize = 8;
+
+/// What a skirmish order says ([`order`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Spec {
+    pub kind: u32,
+    pub options: u32,
+    pub x: f32,
+    pub y: f32,
+    pub target: u64,
+    pub radius: f32,
+}
+
+/// A skirmish order from `player` for `units` as `spec` says, with a drawn
+/// `line` (with [`options::LINE`]), as tick commands: its `Order` record
+/// (the first 4 units), then `OrderUnits` records for the rest and
+/// `OrderPath` records for the line, all carrying `seq` (unique among the
+/// player's orders of a tick when it has parts). The runtime writes the
+/// sender fields.
+pub fn order(player: u32, seq: u32, spec: Spec, units: &[u64], line: &[[f32; 2]]) -> Vec<Command> {
+    let words = |bytes: &mut Vec<u8>, ws: &[u32]| ws.iter().for_each(|w| bytes.extend_from_slice(&w.to_le_bytes()));
+    let mut head = Vec::with_capacity(80);
+    words(
+        &mut head,
+        &[spec.kind, spec.options, spec.x.to_bits(), spec.y.to_bits()],
+    );
+    head.extend_from_slice(&spec.target.to_le_bytes());
+    words(
+        &mut head,
+        &[spec.radius.to_bits(), seq, units.len() as u32, line.len() as u32],
+    );
+    for k in 0..ORDER_UNITS {
+        head.extend_from_slice(&units.get(k).copied().unwrap_or(0).to_le_bytes());
+    }
+    words(&mut head, &[0, 0]);
+    let mut out = vec![Command {
+        player,
+        stream: ae_abi::name_id("Order"),
+        bytes: head,
+    }];
+    for chunk in units.get(ORDER_UNITS..).unwrap_or(&[]).chunks(PART) {
+        let mut bytes = Vec::with_capacity(72);
+        words(&mut bytes, &[seq, 0]);
+        for k in 0..PART {
+            bytes.extend_from_slice(&chunk.get(k).copied().unwrap_or(0).to_le_bytes());
+        }
+        out.push(Command {
+            player,
+            stream: ae_abi::name_id("OrderUnits"),
+            bytes,
+        });
+    }
+    for (part, chunk) in line.chunks(PART).enumerate() {
+        let mut bytes = Vec::with_capacity(80);
+        words(&mut bytes, &[seq, part as u32]);
+        let at = |k: usize, c: usize| chunk.get(k).map_or(0.0, |p| p[c]).to_bits();
+        words(&mut bytes, &(0..PART).map(|k| at(k, 0)).collect::<Vec<_>>());
+        words(&mut bytes, &(0..PART).map(|k| at(k, 1)).collect::<Vec<_>>());
+        words(&mut bytes, &[0, 0]);
+        out.push(Command {
+            player,
+            stream: ae_abi::name_id("OrderPath"),
+            bytes,
+        });
+    }
+    out
+}
+
+/// A skirmish `Order` of `kind` to `(x, y)` for one unit, `entity`, from
+/// `player` on `stream` (the game's `Order` id), appended with `append`.
+pub fn unit_command(player: u32, stream: u64, entity: u64, kind: u32, append: bool, x: f32, y: f32) -> Command {
+    let spec = Spec {
+        kind,
+        options: append as u32,
+        x,
+        y,
+        ..Spec::default()
+    };
+    let mut c = order(player, 0, spec, &[entity], &[]).remove(0);
+    c.stream = stream;
     c
 }
 
-/// A skirmish [`STANCE`] command: the stance's `fire` and `flags` in its
-/// `append` field (bits 0..8 and 8..32).
+/// A skirmish [`ATTACK`] order: `entity` is to attack `target`.
+pub fn attack_command(player: u32, stream: u64, entity: u64, target: u64, append: bool) -> Command {
+    let mut c = unit_command(player, stream, entity, ATTACK, append, 0.0, 0.0);
+    c.bytes[16..24].copy_from_slice(&target.to_le_bytes());
+    c
+}
+
+/// A skirmish [`STANCE`] order: the stance's `fire` and `flags` in its
+/// options (bits 0..8 and 8..32).
 pub fn stance_command(player: u32, stream: u64, entity: u64, fire: u32, flags: u32) -> Command {
     let mut c = unit_command(player, stream, entity, STANCE, false, 0.0, 0.0);
-    c.bytes[12..16].copy_from_slice(&((fire & 0xFF) | (flags << 8)).to_le_bytes());
+    c.bytes[4..8].copy_from_slice(&((fire & 0xFF) | (flags << 8)).to_le_bytes());
     c
 }
 
@@ -102,18 +188,15 @@ pub fn bases(rt: &Runtime, world: &World) -> Result<Option<[(f32, f32); 2]>> {
 
 impl SkirmishBot {
     pub fn new(rt: &Runtime, ally: u32, wave: usize) -> Result<Self> {
-        let stream = rt
-            .schema
+        rt.schema
             .components
             .iter()
-            .find(|c| c.name == "UnitCommand")
-            .context("no `UnitCommand` stream: not the skirmish game?")?
-            .id;
+            .find(|c| c.name == "Order")
+            .context("no `Order` stream: not the skirmish game?")?;
         Ok(Self {
             ally,
             wave,
             every: 30,
-            stream,
             team_ally: field(rt, "Team", "ally")?,
             queue_len: field(rt, "Queue", "len")?,
             queue_state: field(rt, "Queue", "state")?,
@@ -156,10 +239,13 @@ impl SkirmishBot {
         idle.sort_unstable();
         let Some(bases) = bases(rt, world)? else { return Ok(()) };
         let (x, y) = bases[(self.ally as usize + 1) % 2];
-        out.extend(
-            idle.into_iter()
-                .map(|e| unit_command(self.ally, self.stream, e, ATTACK, false, x, y)),
-        );
+        let spec = Spec {
+            kind: FIGHT,
+            x,
+            y,
+            ..Spec::default()
+        };
+        out.extend(order(self.ally, 0, spec, &idle, &[]));
         Ok(())
     }
 }

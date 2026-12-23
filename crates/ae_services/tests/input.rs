@@ -1,6 +1,6 @@
 //! Player commands (`Runtime::tick_with`) on the skirmish game, whose
 //! starting foxes hold their places until ordered (no bots here):
-//! * `UnitCommand` moves for the 40 foxes at the front of a disc, sent at
+//! * `Order` moves for the 40 foxes at the front of a disc, sent at
 //!   tick 10, away from it: only those travel
 //!   far (others are at most pushed aside), nearly all of them;
 //! * the same bundles in a fresh run give the same digest;
@@ -46,7 +46,7 @@ fn state(d: &Digest) -> Vec<&(String, u128, u64)> {
 /// A unit, where it stands, and its allyteam.
 type Unit = (u64, Position, u32);
 
-/// Each tick's bundle from the tick, the `UnitCommand` stream and the
+/// Each tick's bundle from the tick, the `Order` stream and the
 /// units.
 type Script<'a> = &'a dyn Fn(u64, u64, &[Unit]) -> TickBundle;
 
@@ -76,20 +76,18 @@ fn run(script: Script<'_>) -> Result<Outcome> {
             Arc::new(models),
         ],
     )?;
-    let stream = rt
-        .schema
-        .components
-        .iter()
-        .find(|c| c.name == "UnitCommand")
-        .unwrap()
-        .id;
+    let stream = rt.schema.components.iter().find(|c| c.name == "Order").unwrap().id;
     // Whatever else a module takes from players has no check of whose units
     // it is for.
-    let taken: Vec<&str> = (rt.schema.components.iter())
+    let mut taken: Vec<&str> = (rt.schema.components.iter())
         .filter(|c| rt.is_command_stream(c.id))
         .map(|c| c.name.as_str())
         .collect();
-    ensure!(taken == ["UnitCommand"], "players may send {taken:?}");
+    taken.sort_unstable();
+    ensure!(
+        taken == ["Order", "OrderPath", "OrderUnits"],
+        "players may send {taken:?}"
+    );
     let mut world = rt.world_for(PARAM, 2)?;
     let (mut accepted, mut dropped) = (0, 0);
     let mut start: Vec<Unit> = Vec::new();
@@ -271,13 +269,14 @@ fn commands_reach_the_sim_identically() -> Result<()> {
             let enemy = units.iter().find(|u| u.2 != chosen(units)[0].2).unwrap().0;
             for (e, at, ally) in chosen(units) {
                 let (other, x, y) = (1 - ally, at.x + 300.0, at.y + 200.0);
-                for kind in [ae_bot::MOVE, ae_bot::ATTACK, ae_bot::STOP] {
+                for kind in [ae_bot::MOVE, ae_bot::FIGHT, ae_bot::STOP] {
                     b.commands.push(ae_bot::unit_command(other, s, e, kind, false, x, y));
                 }
                 b.commands.push(ae_bot::attack_command(other, s, e, enemy, false));
                 b.commands.push(ae_bot::stance_command(other, s, e, 2, 4));
                 let mut forged = ae_bot::unit_command(other, s, e, ae_bot::MOVE, false, x, y);
-                forged.bytes[32..36].copy_from_slice(&ally.to_le_bytes());
+                // Its sender field (`Order::player`).
+                forged.bytes[72..76].copy_from_slice(&ally.to_le_bytes());
                 b.commands.push(forged);
             }
         }
@@ -302,7 +301,7 @@ fn commands_reach_the_sim_identically() -> Result<()> {
                 b.commands
                     .push(ae_bot::unit_command(ally, s, e, ae_bot::MOVE, false, far, at.y));
                 b.commands
-                    .push(ae_bot::unit_command(ally, s, e, ae_bot::ATTACK, false, at.x, far));
+                    .push(ae_bot::unit_command(ally, s, e, ae_bot::FIGHT, false, at.x, far));
             }
         }
         b
@@ -325,7 +324,8 @@ fn commands_reach_the_sim_identically() -> Result<()> {
                     .push(ae_bot::attack_command(*ally, s, *e, targets[k % 5], k % 2 == 0));
                 let kind = [0, ae_bot::MOVE, ae_bot::STANCE, 6, u32::MAX][(k + t as usize) % 5];
                 let mut c = ae_bot::unit_command(*ally, s, *e, kind, true, at.x, at.y);
-                c.bytes[12..16].copy_from_slice(&u32::MAX.to_le_bytes());
+                // Every option (`Order::options`).
+                c.bytes[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
                 b.commands.push(c);
             }
         }

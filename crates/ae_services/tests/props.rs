@@ -401,7 +401,7 @@ fn a_battle_wears_the_props_down() -> Result<()> {
     for workers in [4, 1] {
         let (mut rt, props, _) = game_of(no_wrecks()?, workers)?;
         let mut world = rt.world_for(PARAM, workers)?;
-        let stream = name_id("UnitCommand");
+        let stream = name_id("Order");
         let mut sent: Vec<u64> = Vec::new();
         while world.tick < 9000 {
             let mut bundle = TickBundle::new(world.tick);
@@ -411,7 +411,7 @@ fn a_battle_wears_the_props_down() -> Result<()> {
                     let [x, y] = MEET;
                     bundle
                         .commands
-                        .push(unit_command(teams[e], stream, *e, ae_bot::ATTACK, false, x, y));
+                        .push(unit_command(teams[e], stream, *e, ae_bot::FIGHT, false, x, y));
                     sent.push(*e);
                 }
             }
@@ -496,10 +496,10 @@ fn a_saved_battle_among_props_goes_on_the_same() -> Result<()> {
         if world.tick == 40 {
             let teams: BTreeMap<u64, u32> = rows(&rt, &world, "Team")?;
             for e in rows::<[f32; 2]>(&rt, &world, "NavAgent")?.keys() {
-                let ([x, y], stream) = (MEET, name_id("UnitCommand"));
+                let ([x, y], stream) = (MEET, name_id("Order"));
                 bundle
                     .commands
-                    .push(unit_command(teams[e], stream, *e, ae_bot::ATTACK, false, x, y));
+                    .push(unit_command(teams[e], stream, *e, ae_bot::FIGHT, false, x, y));
             }
         }
         rt.tick_with(&mut world, 4, &bundle)?;
@@ -584,7 +584,7 @@ fn units_fell_what_they_can_and_go_round_the_rest() -> Result<()> {
         )?;
         let render = Arc::new(render);
         let (mut writer, mut reader) = (render.writer().unwrap(), render.reader().unwrap());
-        let stream = name_id("UnitCommand");
+        let stream = name_id("Order");
         let mut told: BTreeSet<u64> = BTreeSet::new();
         // Ticks each unit was deeper in something solid to it than a hair.
         let mut deep = 0.0f32;
@@ -679,7 +679,7 @@ fn units_fell_what_they_can_and_go_round_the_rest() -> Result<()> {
         let modes: BTreeMap<u64, u32> = rows(&rt, &world, "NavMode")?;
         let queues: BTreeMap<u64, Vec<u8>> = rt.rows(&world, "Queue")?.into_iter().collect();
         let going = (queues.iter())
-            .filter(|(e, q)| sent.contains(e) && q[48..52] != [0; 4])
+            .filter(|(e, q)| sent.contains(e) && q[640..644] != [0; 4])
             .count();
         eprintln!(
             "felled {by_kind:?}, {} told; {deep} m deep at most; {going} of {} still on their way; modes {:?}",
