@@ -490,7 +490,19 @@ impl SceneModule for Scene {
         });
         // The visibility buffer's pixels grouped by kind; each kind's
         // shading is a compute dispatch over its run (`visibility.rs`).
-        let shading = visibility::Shading::declare(g, targets.visibility, ms, targets.scene, targets.glow, (w, h));
+        let shading = visibility::Shading::declare(
+            g,
+            targets.visibility,
+            ms,
+            targets.scene,
+            targets.glow,
+            (w, h),
+            (
+                env.setting_or("terrain.rate", 0u32),
+                env.setting_or("terrain.rate.contrast", 0.15f32),
+            ),
+        );
+        terrain.reshade = shading.reshade_queue();
         terrain.declare_clouds(g, depth, (w, h), |s: &mut Scene| &mut s.terrain);
         terrain.declare_draw(g, targets, lights.buffers, shading, sun, |s: &mut Scene| &mut s.terrain);
         // The water's reflection: the terrain and the units mirrored in its
@@ -516,6 +528,10 @@ impl SceneModule for Scene {
         if let Some(u) = &units {
             u.declare_draw(g, shading, sun, terrain.fog_images(), units_of);
         }
+        // Prototype (`terrain.rate`): after the units, so the N key's marker
+        // stays on top.
+        shading.declare_fill(g, depth, visibility, (w, h));
+        terrain.declare_reshade(g, targets, lights.buffers, shading, sun, |s: &mut Scene| &mut s.terrain);
         // MSAA: every kind shaded, the samples averaged in.
         shading.declare_resolve(g, (w, h));
         // With refraction the particles' sim runs before the view under the
@@ -774,6 +790,11 @@ impl SceneModule for Scene {
         // units near the listener hum.
         let wants = sound::wants(self.fx.heard.drain(..), water_level, f);
         let paused = f.flags & ae_render_sdk::abi::module::debug::PAUSED != 0;
+        // Prototype: N flips the terrain checkerboard (`terrain.rate`).
+        visibility::RATE_FLIPPED.store(
+            f.flags & ae_render_sdk::abi::module::debug::MODULE_0 != 0,
+            core::sync::atomic::Ordering::Relaxed,
+        );
         let speed = self.sim_rate.step(
             shown.map(|(tick, alpha, _)| (tick as f64 + alpha as f64) / TICKS_PER_SECOND),
             if paused { 0.0 } else { f.dt },

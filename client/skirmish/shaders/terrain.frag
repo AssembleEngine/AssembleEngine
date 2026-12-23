@@ -901,7 +901,23 @@ void main() {
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer ScarQueue { uint scarQueue[]; } ae_ScarQueue[];
 #define scarQueue ae_ScarQueue[AE_BUF(16)].scarQueue
 const uint SCAR_QUEUE_CAPACITY = 262144u;
+// Prototype (terrain.rate): the checkerboard's pixels whose neighbours
+// disagree (visibility_terrain_fill.comp), shaded after the fill. Push
+// sampler slot 7 (free in the terrain's push) is 1 for this dispatch; the
+// queue is AE_BUF(17), laid out as the scar queue, without a cap.
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer ReshadeQueue { uint reshadeWords[]; } ae_ReshadeQueue[];
+#define reshadeQueue ae_ReshadeQueue[AE_BUF(17)].reshadeWords
 void main() {
+    if (AE_SAMPLER(7) != 0u) {
+        uint i = gl_GlobalInvocationID.x;
+        if (i >= reshadeQueue[3]) {
+            return;
+        }
+        shadeAt(reshadeQueue[4u + i]);
+        resolveMain();
+        shadeEnd(outColor, outGlow);
+        return;
+    }
     if (SCAR_STAGE == 2u) {
         uint i = gl_GlobalInvocationID.x;
         if (i >= min(scarQueue[3], SCAR_QUEUE_CAPACITY)) {

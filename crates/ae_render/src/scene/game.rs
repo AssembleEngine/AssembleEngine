@@ -371,6 +371,7 @@ impl EngineSide for GameInputs {
             (view.bloom, debug::BLOOM),
             (view.frozen.is_some(), debug::LOD_FROZEN),
             (view.underwater_camera, debug::UNDERWATER_CAMERA),
+            (view.module_flags & 1 != 0, debug::MODULE_0),
         ] {
             if on {
                 flags |= bit;

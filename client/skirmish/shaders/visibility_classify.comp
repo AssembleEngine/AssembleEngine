@@ -38,6 +38,13 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer ClassifySpans
 #define pixels ae_ClassifyPixels[ae.words.y].pixels
 #define spans ae_ClassifySpans[ae.words.z].spans
 
+// Prototype (terrain.rate): a 2x2 quad whose four pixels are terrain with
+// one surface each drops its two odd pixels ((x + y) odd) from the list and
+// sets its word in the flags (words2.w); visibility_terrain_fill.comp
+// rebuilds them from their shaded neighbours.
+layout(constant_id = 1) const uint checker = 0u;
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) writeonly buffer ClassifyFlags { uint flags[]; } ae_ClassifyFlags[];
+
 #ifdef MSAA
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) writeonly buffer ClassifyEdges { uint edges[]; } ae_ClassifyEdges[];
 #define edges ae_ClassifyEdges[ae.words.w].edges
@@ -72,6 +79,7 @@ void main() {
     uint entries[4];
     uvec2 at[4];
     uvec3 mine = uvec3(0u);
+    bool interior = true;
     for (uint j = 0u; j < 4u; j++) {
         uint m = 4u * lane + j;
         at[j] = block + uvec2(compact(m), compact(m >> 1u));
@@ -83,6 +91,7 @@ void main() {
         uvec2 seen[samples];
         seen[0] = texelFetch(visibilityImage, ivec2(at[j]), 0).xy;
         uint e = entryBit(seen[0], 0u);
+        bool ground = visKind(seen[0]) == VIS_KIND_TERRAIN;
         for (uint s = 1u; s < samples; s++) {
             uvec2 v = texelFetch(visibilityImage, ivec2(at[j]), int(s)).xy;
             seen[s] = v;
@@ -96,9 +105,29 @@ void main() {
             e |= EDGE | (first ? entryBit(v, s) : 0u);
         }
 #else
-        uint e = entryBit(imageLoad(visibilityImage, ivec2(at[j])).xy, 0u);
+        uvec2 v0 = imageLoad(visibilityImage, ivec2(at[j])).xy;
+        uint e = entryBit(v0, 0u);
+        bool ground = visKind(v0) == VIS_KIND_TERRAIN;
 #endif
         entries[j] = e;
+        interior = interior && ground && e == 1u;
+    }
+    // A quad partly off the target has an entry 0 there: not interior.
+    for (uint j = 0u; j < 4u; j++) {
+        interior = interior && all(lessThan(at[j], size));
+    }
+    // ae.images[0].x: on this frame (the N key flips it).
+    if (checker != 0u && ae.images[0].x != 0u && all(lessThan(at[0], size))) {
+        bool drop = interior;
+        if (drop) {
+            entries[1] = 0u;
+            entries[2] = 0u;
+        }
+        uint quadsX = (size.x + 1u) / 2u;
+        ae_ClassifyFlags[ae.words2.w].flags[(at[0].y / 2u) * quadsX + at[0].x / 2u] = drop ? 1u : 0u;
+    }
+    for (uint j = 0u; j < 4u; j++) {
+        uint e = entries[j];
         mine += uvec3(bitCount(e & 0xffu), bitCount(e & 0xff00u), e >> 16u);
     }
     uvec3 rank = subgroupExclusiveAdd(mine);

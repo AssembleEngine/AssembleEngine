@@ -2288,9 +2288,16 @@ fn capture(source: Arc<TerrainSource>, nav: Arc<Terrain>, o: &Options, path: &st
     if profile.is_some() {
         headless.set_profile(ae_render::profile::ProfileLevel::Draws)?;
     }
+    // Optional per-frame pass timings for offscreen comparisons
+    // (`AE_GPU_FRAMES=<csv>` with `--gpu-profile`), written after capture.
+    let csv = std::env::var_os("AE_GPU_FRAMES").filter(|_| o.gpu_profile);
+    let mut rows = Vec::new();
     let mut collect = |headless: &mut Headless<_>| {
         if let Some(window) = profile.as_mut() {
             for frame in headless.take_gpu_detail() {
+                if csv.is_some() {
+                    rows.push(frame.passes.clone());
+                }
                 window.push(Instant::now(), frame);
             }
         }
@@ -2332,6 +2339,23 @@ fn capture(source: Arc<TerrainSource>, nav: Arc<Terrain>, o: &Options, path: &st
             headless.finish()?
         }
     };
+    if let Some(path) = csv {
+        use std::io::Write;
+        let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
+        write!(out, "frame")?;
+        for name in &executor.pass_names {
+            write!(out, ",\"{}\"", name.replace('"', "\"\""))?;
+        }
+        writeln!(out)?;
+        for (i, row) in rows.iter().enumerate() {
+            write!(out, "{}", i + 1)?;
+            for ms in row {
+                write!(out, ",{ms}")?;
+            }
+            writeln!(out)?;
+        }
+        out.flush()?;
+    }
     if let Some(summary) = profile.and_then(|w| w.summary(&executor.pass_names)) {
         let summary = ae_render::profile::ProfileSummary {
             queries: executor.profile_queries,

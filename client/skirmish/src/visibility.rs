@@ -23,9 +23,27 @@
 //! antialiased: the water, the overlay and the particles draw single-sampled
 //! over the copied depth.
 
+use ae_render_sdk::abi::commands::Barrier;
 use ae_render_sdk::abi::table::vk as tvk;
 use ae_render_sdk::scene::*;
 use ae_render_sdk::{spirv, vk};
+
+// Synchronization 2 stage and access bits (the re-shade queue's reset, as
+// terrain.rs's scar queue).
+const STAGE_INDIRECT: u64 = 0x2;
+const STAGE_COMPUTE: u64 = 0x800;
+const STAGE_TRANSFER: u64 = 0x1000;
+const ACCESS_SHADER_READ: u64 = 0x20;
+const ACCESS_SHADER_WRITE: u64 = 0x40;
+const ACCESS_TRANSFER_WRITE: u64 = 0x1000;
+
+/// Prototype: the N key flips the terrain checkerboard (`terrain.rate`) off
+/// and on; the module stores it each frame.
+pub static RATE_FLIPPED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+fn rate_on() -> bool {
+    !RATE_FLIPPED.load(core::sync::atomic::Ordering::Relaxed)
+}
 
 /// The kinds (`visibility.glsl`'s `visKind`); 0, the sky, runs with terrain.
 pub const KIND_TERRAIN: u64 = 1;
@@ -46,6 +64,10 @@ pub struct Shading {
     pub glow: ImageId,
     /// MSAA: the multisampled buffer, the other samples' results and the edges.
     ms: Option<(ImageId, BufferId, BufferId)>,
+    /// Prototype (`terrain.rate=1|2`): the classify pass's quad flags, the
+    /// mode, the re-shade queue and its contrast threshold
+    /// (`terrain.rate.contrast`; `visibility_terrain_fill.comp`).
+    rate: Option<(BufferId, u32, BufferId, f32)>,
 }
 
 /// The depth prepass's multisampled targets (MSAA) and the pass that copies
@@ -145,8 +167,21 @@ impl Shading {
         scene: ImageId,
         glow: ImageId,
         (w, h): (u32, u32),
+        (rate, contrast): (u32, f32),
     ) -> Self {
         let storage = vk::BUFFER_STORAGE;
+        let rate = (rate != 0).then(|| {
+            let quads = u64::from(w.div_ceil(2)) * u64::from(h.div_ceil(2));
+            let flags = g.buffer("terrain.rate.flags", quads * 4, storage, Class::Transient);
+            // Dispatch (x, 1, 1), the count, then at most two pixels a quad.
+            let queue = g.buffer(
+                "terrain.rate.queue",
+                4 * (4 + 2 * quads),
+                storage | vk::BUFFER_INDIRECT | vk::BUFFER_TRANSFER_DST,
+                Class::State,
+            );
+            (flags, rate, queue, contrast)
+        });
         let area = u64::from(w) * u64::from(h);
         let samples = ms.map_or(1, |m| u64::from(m.samples));
         if ms.is_some() {
@@ -197,7 +232,7 @@ impl Shading {
         };
         // The same sample count created the visibility image. Specialize
         // the duplicate checks so their indices can stay in registers.
-        let spec = ms.map_or_else(Vec::new, |_| vec![samples as u32]);
+        let spec = vec![samples as u32, u32::from(rate.is_some())];
         let scatter = compute(g, "visibility scatter", code, spec);
         let lay_out = compute(g, "visibility spans", spirv!("visibility_spans.comp"), Vec::new());
         let cs = ShaderStage::Compute;
@@ -230,16 +265,21 @@ impl Shading {
                 .discard(edges, Role::StorageBufferWrite(cs)),
             None => scatter_pass,
         };
+        let scatter_pass = match rate {
+            Some((flags, ..)) => scatter_pass.discard(flags, Role::StorageBufferWrite(cs)),
+            None => scatter_pass,
+        };
         g.add_pass(scatter_pass.executes(move |_: &mut M, r| {
             let (image, edges) = match ms {
                 Some((_, _, edges)) => (r.sampled(read), r.storage_buffer(edges)),
                 None => (r.storage_image(read), 0),
             };
-            let push = Push {
+            let mut push = Push {
                 words: [image, r.storage_buffer(pixels), r.storage_buffer(spans), edges],
-                words2: [w, h, room, 0],
+                words2: [w, h, room, rate.map_or(0, |(f, ..)| r.storage_buffer(f))],
                 ..Push::default()
             };
+            push.images[0][0] = u32::from(rate.is_some() && rate_on());
             r.bind(scatter);
             r.push(&push);
             r.dispatch(blocks.0, blocks.1, 1);
@@ -266,7 +306,67 @@ impl Shading {
             scene,
             glow,
             ms,
+            rate,
         }
+    }
+
+    /// Prototype (`terrain.rate`): the dropped terrain pixels rebuilt after
+    /// the terrain's shading (`visibility_terrain_fill.comp`).
+    pub fn declare_fill<M: 'static>(&self, g: &mut Graph<M>, depth: ImageId, visibility: ImageId, (w, h): (u32, u32)) {
+        let Some((flags, mode, queue, contrast)) = self.rate else {
+            return;
+        };
+        let msaa = self.ms.is_some();
+        let pipeline = g.pipeline(&Pipeline::Compute {
+            name: "terrain rate fill",
+            code: spirv!("visibility_terrain_fill.comp"),
+            flags: 0,
+            spec: Vec::new(),
+        });
+        let cs = ShaderStage::Compute;
+        let (scene, glow) = (self.scene, self.glow);
+        g.add_pass(
+            Pass::compute("terrain rate fill")
+                .sampled(depth, cs)
+                .access(visibility, Role::StorageImageRead(cs))
+                .read(flags, cs)
+                .access(queue, Role::StorageBufferReadWrite(cs))
+                .access(scene, Role::StorageImageReadWrite(cs))
+                .access(glow, Role::StorageImageReadWrite(cs))
+                .executes(move |_: &mut M, r| {
+                    // Empty the queue (no groups, a count of 0) after the
+                    // last frame's re-shade read it.
+                    r.barrier(Barrier {
+                        src_stages: STAGE_COMPUTE | STAGE_INDIRECT,
+                        src_access: 0,
+                        dst_stages: STAGE_TRANSFER,
+                        dst_access: ACCESS_TRANSFER_WRITE,
+                    });
+                    r.fill(queue, 0, 4, 0);
+                    r.fill(queue, 4, 8, 1);
+                    r.fill(queue, 12, 4, 0);
+                    r.barrier(Barrier {
+                        src_stages: STAGE_TRANSFER,
+                        src_access: ACCESS_TRANSFER_WRITE,
+                        dst_stages: STAGE_COMPUTE,
+                        dst_access: ACCESS_SHADER_READ | ACCESS_SHADER_WRITE,
+                    });
+                    let mut push = Push {
+                        words: [
+                            r.storage_image(scene),
+                            r.storage_image(glow),
+                            r.storage_buffer(flags),
+                            if rate_on() { mode } else { 0 },
+                        ],
+                        words2: [w, h, r.storage_image(visibility), r.sampled(depth)],
+                        ..Push::default()
+                    };
+                    push.images[0] = [u32::from(msaa), r.storage_buffer(queue), contrast.to_bits(), 0];
+                    r.bind(pipeline);
+                    r.push(&push);
+                    r.dispatch(w.div_ceil(2).div_ceil(8), h.div_ceil(2).div_ceil(8), 1);
+                }),
+        );
     }
 
     /// MSAA: the edges' samples averaged into the scene and the glow, after every
@@ -308,6 +408,12 @@ impl Shading {
                     r.dispatch_indirect(dispatch, 0);
                 }),
         );
+    }
+
+    /// Prototype: the re-shade queue (`terrain.rate`), which the terrain
+    /// shades after the fill.
+    pub fn reshade_queue(&self) -> Option<BufferId> {
+        self.rate.map(|(_, _, queue, _)| queue)
     }
 
     /// MSAA: the other samples' results' storage buffer index (0 without).
