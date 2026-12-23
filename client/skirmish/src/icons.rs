@@ -12,8 +12,8 @@
 //!   icons would overlap).
 //! * `icons.counts`: 1 writes a group's count under it.
 //! * `icons.fade_start`, `icons.fade_end`: a unit's icon fades in from where
-//!   the unit is `fade_start` times as wide on the screen as its icon (1.5)
-//!   to where it is `fade_end` times (1); from there only the icon is drawn,
+//!   the unit is `fade_start` times as wide on the screen as its icon (0.5)
+//!   to where it is `fade_end` times (0.3); from there only the icon is drawn,
 //!   nothing of the unit (no model, shadow, reflection or lights). The fade
 //!   is even in the camera's distance.
 //! * `icons.hard`: 1 switches at once, at `fade_end`, in place of the fade.
@@ -96,8 +96,8 @@ impl Settings {
             steps: on("icons.steps", 0),
             delay: env.setting_or("icons.delay", Zoom::REST).clamp(0.0, 5.0),
             fade: {
-                let end = env.setting_or("icons.fade_end", 1.0f32).clamp(0.25, 4.0);
-                [env.setting_or("icons.fade_start", 1.5f32).clamp(end, 8.0), end]
+                let end = env.setting_or("icons.fade_end", 0.3f32).clamp(0.05, 4.0);
+                [env.setting_or("icons.fade_start", 0.5f32).clamp(end, 8.0), end]
             },
             white: on("icons.white", 0),
             demo: on("icons.demo", 0),

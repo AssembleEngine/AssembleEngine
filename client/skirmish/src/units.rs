@@ -238,7 +238,8 @@ struct FrameUbo {
     /// ranges (the first entry, the joints a range; 0: none is fitted).
     wrecks: [u32; 4],
     /// Per class, the pixels wide under which only its icon is drawn
-    /// ([`crate::icons::drop_pixels`]).
+    /// ([`crate::icons::drop_pixels`]). After `wrecks`, as in
+    /// `units_common.glsl`'s `Frame`: the two orders must match.
     icon_drop: [[f32; 4]; MAX_CLASSES / 4],
 }
 
