@@ -115,9 +115,23 @@ with `AE_LINE_COUNTS=1` (`ae_services --test skirmish`, both sides' 10,000 units
 | `issue`'s instructions on the order's tick, 20,000 units | 1,665 M | 132 M |
 | The same for 1,000 | 516 M | 126 M |
 
-Times before (2026-12-23, release, 8 workers; not measured again since): nav 24.4–25.4 ms a tick for
-the 20,000 against 4.1–4.2 ms to one point, the order's tick 107–109 ms against 18–19 ms, and 39–48
-against 16–18 ms for 1,000.
+Times (`line_move_nav_cost`, release, 8 workers, medians over the 450 ticks after the order; before on
+2026-12-23, now on 2026-12-24, three runs of each, alternated):
+
+| | line, before | line, now | one point, now |
+|---|---|---|---|
+| Nav a tick, 20,000 units | 24.4–25.4 ms | 4.2–4.3 ms | 4.1–4.2 ms |
+| The whole tick, 20,000 | 34.7–35.1 ms | 12.6–13.2 ms | 13.7–14.2 ms |
+| The order's tick, 20,000 | 107–109 ms | 27–29 ms | 19–20 ms |
+| Nav a tick, 1,000 | 2.6 ms | 2.1 ms | 2.1–2.2 ms |
+| The order's tick, 1,000 | 39–48 ms | 22–23 ms | 16–19 ms |
+
+Single ticks are longer. Nav plans the command on the tick after the order's, and again when terrain
+under it changes: in those runs 122–129 ms on the first tick after for the 20,000 (64–67 ms to one
+point, whose worst tick was the 41st, 104–114 ms). Most of a line's extra was the search for a cell for the
+4,269 of a side's 10,000 units whose places are on ground they cannot use. That search now takes
+579 M instructions over the run in place of 4,420 M, with the same results; the ticks are not timed
+again since.
 
 ## The queue
 
@@ -188,12 +202,17 @@ Nothing in the engine names a game command.
   the selected units' queues, then the rest.
   - `orders.demo=1` draws every own unit's queue, a third of them (by place) as selected, and a line
     drawn ahead of those; `orders.demo=2` draws them with none selected (captures, benchmarks).
-  - Measured on 2026-12-23 before the bundling, not again since (`ae-client --bench battle-mech --bench-vision`, RTX 3060 Ti, two runs
-    of each, alternated): 10,000 own units with queues at tick 300, with `orders.demo=1` (Shift's
-    lines for all and a third selected) the `orders` pass takes 0.93 ms (647k triangles, 23M
-    fragments) and the render CPU's frame 3.04–3.08 ms against 0.43–0.44 ms without; `gpu_total`
-    2.51 ms against 1.57–1.58 ms. In `live-fox`, whose own side has no queues, the pass takes
-    17 µs.
+  - Measured on 2026-12-24 (`ae-client --bench battle-mech --bench-vision`, RTX 3060 Ti, three runs
+    of each, alternated), 10,000 own units with queues at tick 300:
+
+    | | `orders` pass | `gpu_total` | render CPU's frame |
+    |---|---|---|---|
+    | No lines | 5 µs | 1.57–1.58 ms | 0.43–0.44 ms |
+    | Shift, none selected (`orders.demo=2`) | 0.36–0.52 ms | 1.93–2.09 ms | 1.64–1.65 ms |
+    | Shift, a third selected (`orders.demo=1`) | 0.61–0.65 ms | 2.19–2.22 ms | 1.91–1.93 ms |
+    | The same before the bundling | 0.94–0.97 ms | 2.51–2.54 ms | 3.03–3.08 ms |
+
+    In `live-fox`, whose own side has no queues, the pass took 17 µs (2026-12-23, before the bundling).
 
 ## Decided (2026-12-23)
 

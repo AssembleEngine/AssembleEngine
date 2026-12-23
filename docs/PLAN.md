@@ -16409,12 +16409,17 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
   seconds: each had a nav group, so a route context, of its own, and nav builds 24 a tick. Now
   `MoveOrder::place` gives a group's units each their place and one route a 64-cell square, the
   assignment takes a twelfth of the instructions (a quarter for 1,000 units), and the lines drawn
-  only for Shift are bundled by 16 m squares. The times are not measured again yet.
+  only for Shift are bundled by 16 m squares. Measured on 2026-12-24: nav 4.2–4.3 ms a tick, the
+  order's tick 27–29 ms, and with Shift held over 10,000 own units with queues (none selected) 0.4–0.5 ms
+  of GPU and 1.2 ms of render CPU a frame. The tick after the order's took nav 122–129 ms (64–67 ms to
+  one point); the search behind most of the difference takes an eighth of the instructions since.
 
 ## TODO (open, not a priority now)
 
 - **Unit commands** (§ Unit commands):
-  - Time a line move and Shift's lines again (before the branch merges, in a window the user gives).
+  - Time the tick after a line order again (`line_move_nav_cost`, in a window the user gives).
+  - An order to 20,000 units stalls nav for a tick even to one point (64–67 ms on the first tick, up
+    to 114 ms on the 41st).
   - Attack ground (`acquire`, the scripts' aim and `fire` need a point target), wait, speed
     matching (nav has no per-unit wanted speed), kiting (`Engage::KITE` is held as `HOLD_AT`).
   - A segment with an end behind the camera loses its pieces there (`orders.vert`).
