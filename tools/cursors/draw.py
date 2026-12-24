@@ -4,7 +4,7 @@ each a strip of FRAMES square frames side by side, SIDE pixels each (shown at
 half that, so a scaled desktop has the pixels for a sharp one). The hot spot is
 the frame's middle. Needs rsvg-convert and Pillow.
 
-    tools/cursors/draw.py [--look reticle|pointer|badge] [--out DIR]
+    tools/cursors/draw.py [--out DIR]
 """
 import argparse, io, math, subprocess
 from pathlib import Path
@@ -65,44 +65,8 @@ def reticle(kind, t):
     return f'<g opacity="{1 - t:.3f}">{stroke(ring(round(r, 2)), c, 2.2)}</g>' + turned(stroke(SHIELD, c, 2.8, c + "55"), 0)
 
 
-ARROW = "M0 0L0 19L5 14.5L8.5 22L12 20.4L8.6 13H15Z"
-
-
-def glyph(kind, t):
-    """A small sign for a command, about 16 across."""
-    c, wave = COLOURS[kind], 0.5 - 0.5 * math.cos(2 * math.pi * t)
-    if kind == "attack":
-        r = 7 - 1.5 * wave
-        return stroke(ring(5), c, 2) + "".join(turned(stroke(f"M{r - 2:.2f} 0H{r + 2.5:.2f}", c, 2.2), a) for a in (0, 90, 180, 270))
-    if kind == "move":
-        return "".join(f'<g opacity="{0.35 + 0.65 * max(0, math.cos(2 * math.pi * (t - k / 3))):.3f}">'
-                       + stroke(f"M{-6 + 5 * k} -5L{-1 + 5 * k} 0L{-6 + 5 * k} 5", c, 2.6) + "</g>" for k in range(3))
-    if kind == "fight":
-        swing = 10 * wave
-        blade = stroke("M0 8V-8M-3.5 4H3.5", c, 2.4)
-        return turned(blade, 45 + swing) + turned(blade, -45 - swing)
-    if kind == "patrol":
-        return turned("".join(stroke(arc(6.5, a + 20, a + 140), c, 2.4) + turned(solid("M-3.6 -1.5H3.6L0 4Z", c), a + 140, 6.5 * math.cos(math.radians(a + 140)), 6.5 * math.sin(math.radians(a + 140))) for a in (0, 180)), 180 * t)
-    return turned(stroke(SHIELD, c, 2.4, c + "77"), 0, 0, 0, 0.72 + 0.1 * wave)
-
-
-def pointer(kind, t):
-    """The usual arrow in the command's colour, its sign beside it."""
-    return solid(ARROW, COLOURS[kind]) + turned(glyph(kind, t), 0, 13, -11)
-
-
-def badge(kind, t):
-    """A white cross at the point, the command's sign on a disc below."""
-    cross = "".join(turned(stroke("M4 0H11", "#ffffff", 2.4), a) for a in (0, 90, 180, 270))
-    disc = f'<circle cx="13" cy="13" r="10.5" fill="#0d1216" fill-opacity=".82" stroke="{COLOURS[kind]}" stroke-width="1.6"/>'
-    return cross + disc + turned(glyph(kind, t), 0, 13, 13, 0.72)
-
-
-LOOKS = {"reticle": reticle, "pointer": pointer, "badge": badge}
-
-
-def strip(look, kind):
-    frames = "".join(f'<svg x="{48 * k}" width="48" height="48" viewBox="-24 -24 48 48">{LOOKS[look](kind, k / FRAMES)}</svg>' for k in range(FRAMES))
+def strip(kind):
+    frames = "".join(f'<svg x="{48 * k}" width="48" height="48" viewBox="-24 -24 48 48">{reticle(kind, k / FRAMES)}</svg>' for k in range(FRAMES))
     svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="{48 * FRAMES}" height="48" fill="none" stroke-linecap="round" stroke-linejoin="round">{frames}</svg>'
     png = subprocess.run(["rsvg-convert", "-w", str(SIDE * FRAMES), "-h", str(SIDE)], input=svg.encode(), stdout=subprocess.PIPE, check=True).stdout
     return Image.open(io.BytesIO(png)).convert("RGBA")
@@ -110,9 +74,8 @@ def strip(look, kind):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--look", choices=LOOKS, default="reticle")
     p.add_argument("--out", type=Path, default=Path(__file__).resolve().parents[2] / "games/skirmish/content/ui/cursors")
     o = p.parse_args()
     o.out.mkdir(parents=True, exist_ok=True)
     for kind in COLOURS:
-        strip(o.look, kind).save(o.out / f"{kind}.png", optimize=True)
+        strip(kind).save(o.out / f"{kind}.png", optimize=True)

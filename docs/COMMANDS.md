@@ -221,7 +221,7 @@ Nothing in the engine names a game command.
 - **Pointer.** While a command is armed the pointer over the world is that command's, animated (12
   frames, 0.84 s a round), in the command's colour: move, fight, attack, patrol, guard. Over a panel
   it is the system's, except during a drag. The images are `ui/cursors/*.png`, written by
-  `tools/cursors/draw.py` (`--look reticle`, the one in use, `pointer` or `badge`).
+  `tools/cursors/draw.py` (chosen from three looks on 2026-12-24).
 - **Command card** (`ui/commands.rml`, bottom middle, while units are selected): the commands, the
   fire states and hold position. Stance orders keep each unit's other half: units that end up alike
   share one order. The module keeps the stances it gave (the sim's `Stance` does not reach it).
