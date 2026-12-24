@@ -34,6 +34,7 @@ the sim, what each unit does with it, and how orders are drawn. The research beh
 | `FIGHT` | point | Goes there, engaging on its way (below). |
 | `ATTACK` | unit | Goes after it until it is gone. |
 | `AREA` | circle | Attacks the nearest enemy in the circle, then the next; done when none is left. |
+| `GROUND` | point | Goes within range, stops and shoots at the ground there, until told otherwise; about 5 s (`BARRAGE`) with another command behind it. |
 | `PATROL` | point | A fight to the point; then the point goes to the back of the queue. |
 | `GUARD` | own unit | Stays near it, follows it, attacks what attacked it; done when it is gone. |
 | `STOP` | — | Clears the queue and stops. |
@@ -43,9 +44,8 @@ Options (`options`, bits): `APPEND` (Shift), `FRONT` (Space: insert before the h
 after), `TOGGLE` (a Shift-click: remove a queued entry of the same kind within `CANCEL`, 4 m,
 instead of adding), `LINE` (the order's points are a drawn line).
 
-Not built: attack ground (`acquire`, the scripts' aim and `fire` need a point target), wait, speed
-matching (nav has no per-unit wanted speed), kiting (`Engage::KITE` is held as `HOLD_AT`), target
-priority beyond the nearest the unit can shoot.
+Not built: wait, speed matching (nav has no per-unit wanted speed), kiting by a unit with no orders,
+target priority beyond the nearest the unit can shoot.
 
 ## The wire
 
@@ -151,7 +151,7 @@ of its enemy an attacker last arrived.
   its way, the start of the way is where the unit stands, so the line it keeps to follows nav's path
   round obstacles. Within `Engage::a` it holds and fires; beyond, it chases while the enemy is within
   `Engage::b + FIGHT_STRAY` (40 m) of the line from that start to the point (with hold position, never).
-  With no enemy left and more than `REJOIN` (24 m) off the line, it goes back to the line,
+  With no enemy left and more than `REJOIN` (24 m) off the line (and not behind its start), it goes back to the line,
   `REJOIN_AHEAD` (16 m) on from its nearest point, then on.
 - `PATROL` on arrival goes to the back of the queue. A patrol given without `APPEND` first queues the
   unit's last point (or where it stands) as a patrol point, so the unit goes back and forth.
@@ -160,9 +160,37 @@ of its enemy an attacker last arrived.
   attacked.
 - `AREA` takes the nearest enemy in the circle that its first weapon can shoot, attacks it as
   `ATTACK` does, then the next; with none, it is popped.
+- `GROUND` goes within range of its point as `ATTACK` does of its enemy, by the first slot that can
+  shoot at ground (or water, where the point is under it). It is over when the unit cannot get there,
+  or when its line of fire has been blocked for the unit's patience by anything but an ally.
 
 The game's `acquire` and `fire` read the queue through `commands::told`: the head's unit, or the enemy
-an area or a guard took.
+an area or a guard took; and `commands::told_ground`: the head's point, which `acquire` gives every
+slot that can shoot at it before any enemy. They aim as high as the ground was when they began (or is,
+if that is higher), since the shots dig it.
+
+## Kiting
+
+As in Zero-K, a unit keeps out of reach of what it outranges by itself. It applies to a unit that has
+stopped to shoot on `FIGHT`, `PATROL`, `ATTACK`, `AREA` or `GUARD`; not on `MOVE` or `GROUND`, not with
+no orders, and not while it holds its position (H), which is how a player turns it off.
+
+- An enemy's reach is its farthest slot's (`Engage::reach`). The unit outranges it when that reach plus
+  `KITE_CLEAR` (8 m) is less than 0.9 of the reach of its own first weapon (`Engage::a`). With today's
+  units that is mainly `big_fox` and `orc`, and `gunner` and `demon`, against `fox` and `alien`.
+- Every 8 ticks (staggered) it looks for the nearest such enemy. One nearer than its reach plus
+  `KITE_CLEAR` makes the unit back off straight away from it (`state::BACK`): at most 48 m at a time, no
+  farther than it still shoots from, and at most 80 m from where it stopped to shoot.
+- It runs backwards, facing its target and firing, then stands and shoots until the next one comes near.
+  A step that leads nowhere, that nav has no route for at once, or that takes more than 5 s makes it
+  stand for 4 s.
+- The steps back, and the ways back to a fight's line, are `MoveOrder::place`s, so units bound for the
+  same part of the map share a route.
+- In a battle of 10,000 a side that starts with the armies in range, where half of the units kite
+  (counts, 2026-12-24), the simulation's 1,500 ticks take 1,298 G instructions against 905 G without
+  kiting: the battle lasts longer, more units live and they move. Nav is asked for 45 routes a tick more than it
+  has built, on average (835 at most; it builds 24 a tick), against 0.3 without. Each step back asks
+  for one, though most units walk straight there. Not timed.
 
 ## The engine side
 
@@ -183,7 +211,8 @@ Nothing in the engine names a game command.
 - **Buttons.** The module claims left and right; middle-drag orbits the camera. Left selects, or
   gives the armed command. Right click gives the smart order: an enemy under the pointer `ATTACK`, an
   own unit `GUARD`, the ground `MOVE` (with Ctrl `FIGHT`). Right-drag draws a line for the armed
-  command or `MOVE`; a drag with `ATTACK` armed draws an `AREA`'s circle. A right click disarms.
+  command or `MOVE`; with `ATTACK` armed a click on
+  the ground gives `GROUND` and a drag draws an `AREA`'s circle. A right click disarms.
 - **Keys** (BAR's): A attack, F fight, M move, P patrol, G guard arm a command; S stops; H toggles
   hold position. Shift queues (and keeps the command armed); Space held puts the order first.
 - **Command card** (`ui/commands.rml`, bottom middle, while units are selected): the commands, the
@@ -227,7 +256,3 @@ Nothing in the engine names a game command.
   line being drawn) were removed.
 - A line move's assignment, its routes in nav and the lines drawn for Shift are made cheap before the
   branch merges.
-
-## Open
-
-- The times of a line move and of Shift's lines after the changes above.

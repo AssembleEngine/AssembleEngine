@@ -16413,12 +16413,22 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
   order's tick 27–29 ms, and with Shift held over 10,000 own units with queues (none selected) 0.4–0.5 ms
   of GPU and 1.2 ms of render CPU a frame. Nav's worst tick is 24–27 ms, and to one
   point too (108–109 ms before `generate_slots` walked only the rings' own cells).
+- **Attack ground and kiting** (2026-12-24, `docs/COMMANDS.md` § Commands, § Kiting). `GROUND` (A and a
+  click on the ground) shoots at a point until told otherwise, or for 5 s with more queued. A unit that
+  has stopped to shoot backs off, facing its target and firing, from enemies whose reach
+  (`Engage::reach`, new) is well inside its own; hold position turns it off.
+  - The golden bot match is another battle, re-pinned on purpose: allyteam 0 at tick 21,132 with 537
+    killed (allyteam 1 at 34,791 with 972), the same at one and four workers.
+  - Found by it: a wreck lies up to 5 m from where its unit stood, so a unit that died at the map's edge left
+    one off the map, and `nav_obstacles` stopped the simulation. Such a wreck now lies where the unit
+    stood (`a_wreck_never_lies_off_the_map`).
 
 ## TODO (open, not a priority now)
 
 - **Unit commands** (§ Unit commands):
-  - Attack ground (`acquire`, the scripts' aim and `fire` need a point target), wait, speed
-    matching (nav has no per-unit wanted speed), kiting (`Engage::KITE` is held as `HOLD_AT`).
+  - Wait, speed matching (nav has no per-unit wanted speed), kiting by units with no orders.
+  - Kiting in a very large battle is not timed. Each step back asks nav for a route, though most units
+    walk straight there: 45 a tick more than it has built at 10,000 a side, so other orders wait longer.
   - A segment with an end behind the camera loses its pieces there (`orders.vert`).
 
 - **Client startup** (§ Client startup):
