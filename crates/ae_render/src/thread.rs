@@ -365,6 +365,7 @@ fn render_main<A: RenderApp>(
         SwapchainOptions {
             present: config.present,
             hdr: hdr.request,
+            frames_in_flight: config.frames_in_flight,
         },
     )?;
     crate::startup::log("swapchain", since);
@@ -457,6 +458,7 @@ fn render_main<A: RenderApp>(
                 swapchain.set_options(SwapchainOptions {
                     present: swapchain.policy(),
                     hdr: hdr.request,
+                    frames_in_flight: config.frames_in_flight,
                 });
                 if !swapchain.recreate(&gpu, size)? {
                     if !stopped {

@@ -200,6 +200,18 @@ pub fn resolve_target(formats: &[vk::SurfaceFormatKHR], request: HdrRequest) -> 
 pub struct SwapchainOptions {
     pub present: PresentPolicy,
     pub hdr: HdrRequest,
+    /// The executor's frames in flight: each needs an image of its own
+    /// ([`image_count`]).
+    pub frames_in_flight: usize,
+}
+
+/// The images to ask a surface for (`min` and `max` its bounds, `max` 0:
+/// none): one for each frame in flight and one on the display, 3 at the
+/// least. With fewer, a frame's acquire waits for an image where its slot
+/// was free, so three frames in flight ran as two.
+fn image_count(min: u32, max: u32, frames_in_flight: usize) -> u32 {
+    let count = min.max(3).max(frames_in_flight as u32 + 1);
+    if max > 0 { count.min(max) } else { count }
 }
 
 pub struct Swapchain {
@@ -293,10 +305,11 @@ impl Swapchain {
             PresentPolicy::Mailbox if modes.contains(&vk::PresentModeKHR::MAILBOX) => vk::PresentModeKHR::MAILBOX,
             _ => vk::PresentModeKHR::FIFO,
         };
-        let mut image_count = capabilities.min_image_count.max(3);
-        if capabilities.max_image_count > 0 {
-            image_count = image_count.min(capabilities.max_image_count);
-        }
+        let image_count = image_count(
+            capabilities.min_image_count,
+            capabilities.max_image_count,
+            self.options.frames_in_flight,
+        );
         let old = self.handle;
         let info = vk::SwapchainCreateInfoKHR::default()
             .surface(self.surface)
@@ -479,6 +492,18 @@ pub fn color_range() -> vk::ImageSubresourceRange {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two frames in flight keep the 3 images they had; each frame more
+    /// asks for one more, within the surface's bounds.
+    #[test]
+    fn each_frame_in_flight_has_an_image() {
+        assert_eq!(image_count(2, 8, 1), 3);
+        assert_eq!(image_count(2, 8, 2), 3);
+        assert_eq!(image_count(2, 8, 3), 4);
+        assert_eq!(image_count(2, 0, 4), 5);
+        assert_eq!(image_count(2, 3, 4), 3);
+        assert_eq!(image_count(5, 8, 2), 5);
+    }
 
     fn pairs() -> Vec<vk::SurfaceFormatKHR> {
         vec![
