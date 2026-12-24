@@ -16426,6 +16426,50 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
   An armed command shows as an animated system cursor (`Command::Cursor`, `ae-ui-sdk` version 10), and
   what the own units are ordered to attack has an animated cross-hair on it until the order is done.
   The pointer does not yet show what a right click would do (attack over an enemy).
+- **Where a 10,000-a-side battle's time goes** (2026-12-24). `ae-client --battle --units 10000`, the
+  bases 1,465 m apart so the armies meet at once, the camera 1,800 m away, maximized, mailbox, 8 sim
+  workers, Ryzen 9 5900X and RTX 3060 Ti, the machine idle, ticks 301 to 1,788 (24,142 to 21,633 rows
+  streamed). Temporary timers (`TickStats` and the frame's phases per tick and frame), `AE_PAR_STATS`
+  over ticks 600 to 1,500, and one 12 s `perf` recording at 1,999 Hz with wasmtime's perf map: one run
+  each. Native call chains were unusable (no frame pointers), so native code is known by leaf function.
+  - **The tick** is 17.4 ms at the median and its stream 2.6 ms. Of the mean tick, 18.2 ms, and its stream, in ms
+    (0.4 ms of the tick is in none of the parts):
+
+    | Part | ms | Of it |
+    |---|---|---|
+    | `host(nav)` | 9.1 | steer 2.2, avoidance 1.9, commands 1.3, contexts 1.0, physics 0.8, statuses 0.8, jobs 0.5 |
+    | The module's systems | 5.0 | `acquire` with `impacts` 1.6, `shots face judge` 0.6, `scripts` 0.6, `held animate` 0.5, `beams` 0.5 and `sort_seen` 0.4 (one job each), `guide orders` 0.35 |
+    | The stream | 2.6 | its copies 1.3, the view systems 0.5 |
+    | The other host systems | 2.7 | spatial 0.8, shots 0.6, nav_obstacles 0.5, sensors 0.4, ground 0.3 |
+    | Applying commands, preparing ranges | 1.0 | |
+
+  - **Every tick over 33.3 ms is nav's** (25 of 1,488, each at tick 60n + 4: 39.4 ms on average, nav
+    30.1). There the repair of the last 2 s of terrain and obstacle edits is installed
+    (`REPAIR_EVERY_MS`): 17.8 ms on the tick's thread, 12.6 of them `reassign_slots` for 119 commands
+    a repair on average. Of its about 200 samples in the recording, 64 collect a `Vec<ArrivalSlot>`, 33
+    are in `install_hierarchy`, 33 in a walk over every unit for each cohort and 28 in
+    `generate_slots`. Ticks
+    30n are 7.8 ms longer, all nav (16.2 ms); by the code that is where the crowd map is rebuilt
+    (`crowd::UPDATE_TICKS`), which was not timed on its own. Ticks 30n + 8 and 30n + 19 have 3.0 ms
+    outside the tick's own counters (0.2 ms on the others): likely the two bots' turns, not checked.
+  - **Nav's work grows through the battle**: over ticks 600 to 1,500 the live commands were 672 at
+    the fewest and 1,490 at the end, the cohorts 911 and 2,077; the cached fields reach 2,048, with
+    27,511 evictions by tick 1,500, and the nav workers build 23 fields a tick (0.30 ms each, off the
+    tick's thread).
+  - **The workers** are busy 5.3 cores of 8, about half of it looking for work (crossbeam's and rayon's
+    stealing). The module's systems take 24.9 ms of CPU a tick over all workers (`acquire` 7.8, `face`
+    3.2, `scripts` 2.5, `animate` 2.4, `orders` 2.2) and `ae_nav` 29.9 (the avoidance's neighbour search
+    4.6, `best_step_toward` 3.0).
+  - **The render thread's long frame** is the one that takes a new tick: `prepare` 24.4 ms at the
+    median (the scene 21.3, the HUD's step 2.9) against 3.7 ms on the other frames, one such frame a
+    tick. In the recording `Scene::update` is 22.4 ms of it: `Clusters::step`, the grouping of the
+    zoomed-out icons, 13.4 ms (its `log2` 3.3 and `hypot` 2.9, once a unit in `join` and `apart`),
+    `feed::read` 1.3 (it runs a second time under the HUD's `ae_ui_update`, 1.4 of that entry's
+    1.7 ms), `Beams::update` 1.2, and 3.9 ms inlined into `update` itself. With `--set icons=0` (which
+    also draws every unit as a model) the scene's part of that frame is 10.0 ms, its `prepare` 13.3 ms
+    against 3.2 on the other frames, and the run shows 4,916 frames in 62 s against 3,620: the long
+    frame halves and stays. At this distance every unit is an icon; `Icons::update` groups on every
+    tick at any distance.
 
 ## TODO (open, not a priority now)
 
@@ -16434,8 +16478,22 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
   - Each step back asks nav for a route, though most units walk straight there: 45 a tick more than it
     has built where half of 10,000 a side can kite at once, so other orders wait longer. In a battle of
     the bots kiting took no measurable time (`docs/COMMANDS.md` § Kiting).
-  - In a 10,000-a-side battle about one frame a tick takes the render thread 20 to 30 ms of CPU, nearly
-    all in the client module, on master too. Which part of the module is not known.
+  - A 10,000-a-side battle (§ Unit commands, "Where a 10,000-a-side battle's time goes"), by what each
+    would give; none is started:
+    - Render: the icons' grouping is 11 to 13 ms of the frame that takes a tick. It could compare
+      squared distances and keep each group's size factor (`log2` and `hypot` are 6.2 ms of it), or
+      run on fewer ticks; skipping it where no icon shows helps only a near camera, which was not
+      measured.
+    - Render: the feed is read twice on that frame (1.3 and 1.4 ms); the scene's other 3.9 ms is not
+      split. Without the icons the frame is still 13 ms of `prepare`.
+    - Sim: installing a repair makes every tick over 33.3 ms: 17.8 ms, 12.6 of them `reassign_slots`
+      over 119 commands. What in it to change needs a closer look than leaf samples.
+    - Sim: ticks 30n are 7.8 ms longer in nav (the crowd map's rebuild, by the code).
+    - Sim: nav's per-command parts (commands 1.3 ms, statuses 0.8 ms) grow with the live commands,
+      1,490 by tick 1,500 from 672 at the fewest; why the bots' battle keeps so many is not looked
+      into. 23 fields are built a tick, with fields evicted all along.
+    - Sim: `beams` and `sort_seen` run as one job (0.5 and 0.4 ms); the workers spend half their time
+      looking for work.
   - A segment with an end behind the camera loses its pieces there (`orders.vert`).
 
 - **Client startup** (§ Client startup):
