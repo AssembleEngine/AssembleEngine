@@ -102,12 +102,22 @@ pub struct View {
 
 thread_local! {
     static VIEW: std::cell::RefCell<Option<std::rc::Rc<View>>> = const { std::cell::RefCell::new(None) };
+    /// The scene's last frame took R's newest frame, so the view kept is of
+    /// the frame R holds.
+    static SCENE_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// What the player sees in the render world's newest frame (`None`
-/// before the first): read again when the frame is new. Either half may
-/// ask; an acquire with nothing new keeps the frame.
+/// What the player sees (`None` before the first frame). The HUD's step
+/// runs before the scene's frame, and the scene reads R for both: while
+/// the scene draws, this is the view of its last frame, in every update of
+/// a step. So the HUD meets a new tick one drawn frame after the scene,
+/// and R is read once a tick. Where the scene's last frame read nothing
+/// (no units to draw, the first frame), R's newest frame is taken and read
+/// here.
 pub fn view() -> Option<std::rc::Rc<View>> {
+    if let Some(v) = scene_s(SCENE_READ.get(), VIEW.with_borrow(Clone::clone)) {
+        return Some(v);
+    }
     let frame = ae_render_sdk::world::acquire()?;
     if let Some(v) = VIEW.with_borrow(Clone::clone)
         && v.tick == frame.tick
@@ -118,9 +128,15 @@ pub fn view() -> Option<std::rc::Rc<View>> {
     Some(set_view(frame.tick, frame.observer, &feed::read().0))
 }
 
+/// The view [`view`] answers with and no read of R: the one `kept`, when
+/// the scene's last frame `read` R.
+fn scene_s(read: bool, kept: Option<std::rc::Rc<View>>) -> Option<std::rc::Rc<View>> {
+    kept.filter(|_| read)
+}
+
 /// The view of `rows` (R's at `tick` for `observer`), kept for [`view`]:
-/// the scene sets it from the rows it read, so the HUD does not read R
-/// again.
+/// the scene sets it from the rows it read, and the HUD's next step takes
+/// it and does not read R.
 fn set_view(tick: u64, observer: u32, rows: &[feed::Row<'_>]) -> std::rc::Rc<View> {
     let rows = rows
         .iter()
@@ -762,11 +778,16 @@ impl SceneModule for Scene {
         // The props that are others from this frame on.
         let mut props = Vec::new();
         self.fallen_whole |= f.flags & FRAME_STATE_FRESH != 0;
+        // Until this frame takes R's newest, the HUD reads R itself.
+        SCENE_READ.set(false);
         if let (Some(feed), Some(u)) = (self.feed.as_mut(), self.units.as_ref()) {
             let fresh = f.flags & FRAME_STATE_FRESH != 0;
             let refract = u.refracts(&self.config, f);
             match ae_render_sdk::world::acquire() {
                 Some(frame) => {
+                    // R is this frame until the scene's next: the HUD's
+                    // next step takes the view of it and reads nothing.
+                    SCENE_READ.set(true);
                     let rebuilt = frame.tick != feed.tick || frame.observer != feed.observer || fresh;
                     ticked = rebuilt;
                     if rebuilt {
@@ -1032,3 +1053,21 @@ impl SceneModule for Scene {
 }
 
 ae_render_sdk::scene_module!(Scene);
+
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+
+    /// The HUD takes the kept view only where the scene's last frame read
+    /// R: otherwise, and with no view yet, it reads R itself.
+    #[test]
+    fn the_hud_takes_the_view_of_the_scene_s_last_frame() {
+        let kept = std::rc::Rc::new(View {
+            tick: 7,
+            ..View::default()
+        });
+        assert!(std::rc::Rc::ptr_eq(&scene_s(true, Some(kept.clone())).unwrap(), &kept));
+        assert!(scene_s(false, Some(kept)).is_none());
+        assert!(scene_s(true, None).is_none());
+    }
+}
