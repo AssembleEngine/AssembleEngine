@@ -16557,6 +16557,12 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
       reads R (`view`); then the scene reads R again for the same tick and sets the view again
       (`set_view` 0.15 each), though it sets it so that the HUD need not read. In one read the
       sort of the rows' keys is 0.5 ms and the bones' 0.1.
+      Since then the HUD takes the view the scene's last frame set (`view`, `SCENE_READ`) and
+      reads R only where that frame read nothing (no units to draw, the first frame). It meets a
+      new tick one drawn frame after the scene, and what else it reads of R is of the view's
+      frame, because only the scene moves R now. Counted in a battle of 500 a side over 10 s: 224
+      reads for 223 ticks drawn, where it was two a tick. Not timed again; by the split above it
+      is the HUD's 1.5 ms read and its 0.15 ms `set_view` of that frame.
     - The beams 1.8 ms, 1.4 of it on every frame (`Beams::update` 1.2 and 1.1, `Beams::advance`
       0.6 and 0.3).
     - The sounds 0.45 ms (the movers' hum 0.2, `sound::movers` 0.13), `Orders::update` 0.23,
@@ -16601,10 +16607,10 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
     would give; none is started:
     - Render: the icons' grouping was 15.3 ms of the frame that takes a tick and is 4.1, 2.2 with
       `icons.crowd=8` (§ M7 progress, Zoomed-out unit icons). That frame's `prepare` is still about
-      17 ms against 3.5 on the others ("That frame split" there). By what is left: R read twice a
-      tick, once by the HUD and once by the scene (1.5 ms for the second); `Feed::build` 2.4 ms,
-      1.6 of it the poses, which go over every posed unit each tick; the sort of the rows' keys in
-      a read 0.5 ms; the beams 1.4 ms on every frame.
+      17 ms against 3.5 on the others ("That frame split" there), measured while the HUD still read
+      R a second time each tick (1.65 ms, gone since, not timed again). By what is left:
+      `Feed::build` 2.4 ms, 1.6 of it the poses, which go over every posed unit each tick; the
+      sort of the rows' keys in a read 0.5 ms; the beams 1.4 ms on every frame.
     - Sim: installing a repair makes every tick over 33.3 ms: 17.8 ms, 12.6 of them `reassign_slots`
       over 119 commands. What in it to change needs a closer look than leaf samples.
     - Sim: ticks 30n are 7.8 ms longer in nav (the crowd map's rebuild, by the code).
