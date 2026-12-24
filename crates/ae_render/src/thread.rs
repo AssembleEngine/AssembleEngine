@@ -591,7 +591,10 @@ fn render_main<A: RenderApp>(
             // its frame the frame is drawn, as nothing after can give it up.
             // The slot's semaphore may still be waited on then, so these
             // frames take theirs from a ring (`acquired`).
-            let early = config.early != Early::Never;
+            // Under mailbox only: under FIFO the swapchain has no image
+            // more for it, and the acquire would wait where the slot's
+            // wait does.
+            let early = config.early != Early::Never && swapchain.present_mode == vk::PresentModeKHR::MAILBOX;
             let token = if early { None } else { Some(executor.begin_frame()?) };
             let available = match token {
                 Some(token) => executor.image_available(token),
@@ -606,6 +609,11 @@ fn render_main<A: RenderApp>(
                 }
                 Acquired::TimedOut => {
                     stats.acquire_timeouts += 1;
+                    if token.is_none() {
+                        // No image while frames are in flight: the slot's
+                        // wait is where a hung GPU is found.
+                        executor.begin_frame()?;
+                    }
                     continue;
                 }
             };
@@ -768,6 +776,9 @@ pub struct Headless<P> {
     executor: Executor<P>,
     target: TargetInfo,
     last: Option<crate::executor::FrameToken>,
+    /// Which frames run [`RenderApp::prepare_early`] before their slot's
+    /// wait, as a window's do (never, unless a test says).
+    pub early: Early,
 }
 
 impl<P: Sync> Headless<P> {
@@ -785,6 +796,7 @@ impl<P: Sync> Headless<P> {
             executor,
             target,
             last: None,
+            early: Early::Never,
         })
     }
 
@@ -795,6 +807,9 @@ impl<P: Sync> Headless<P> {
             anyhow::ensure!(backbuffer.is_none(), "headless graphs have no backbuffer");
             if self.executor.set_graph(graph)? {
                 app.on_rebake(&self.executor.graph_indices())?;
+            }
+            if self.early != Early::Never {
+                app.prepare_early(self.early)?;
             }
             let token = self.executor.begin_frame()?;
             app.frame_stats(&self.executor.stats());

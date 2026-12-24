@@ -235,6 +235,8 @@ pub struct SceneApp {
     /// `prepare_early` made this frame's data and ran the module's frame:
     /// `prepare` has the slot's part left.
     early: bool,
+    /// The frames `prepare_early` has prepared.
+    pub early_frames: u64,
     /// The window's HDR settings and the `--display-gamut` override: a
     /// presenting app's output follows the swapchain's colour space.
     hdr: Option<Arc<Mutex<crate::encode::HdrSettings>>>,
@@ -267,6 +269,7 @@ impl SceneApp {
             status: Arc::new(Mutex::new(None)),
             frames: 0,
             early: false,
+            early_frames: 0,
             hdr: None,
             display_gamut: None,
             content: None,
@@ -605,6 +608,7 @@ impl RenderApp for SceneApp {
         let scene = self.scene.as_mut().context("no scene module")?;
         scene.compute(data, self.inputs.as_ref())?;
         self.early = true;
+        self.early_frames += 1;
         Ok(())
     }
 

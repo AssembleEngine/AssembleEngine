@@ -821,6 +821,10 @@ impl RenderApp for App {
         self.inner().on_rebake(indices)
     }
 
+    fn prepare_early(&mut self, early: ae_render::thread::Early) -> Result<()> {
+        self.inner().prepare_early(early)
+    }
+
     fn prepare(&mut self, bindless: &mut Bindless, slot: usize) -> Result<()> {
         self.inner().prepare(bindless, slot)
     }
@@ -3283,6 +3287,21 @@ fn a_bolt_of_plasma_is_white_in_red() {
 #[test]
 #[ignore = "needs a Vulkan GPU"]
 fn terrain_edits_reach_the_heightfield() {
+    terrain_edits(ae_render::thread::Early::Never);
+}
+
+/// The same with every frame's slot-free work before its slot's wait, as a
+/// window's frames have it (`--prepare-early`): the client's step, the
+/// frame's data (the edits taken) and the module's frame first, then the
+/// slot's writes (the edits staged, the uploads). The pictures pass the
+/// same checks.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn terrain_edits_reach_the_heightfield_prepared_early() {
+    terrain_edits(ae_render::thread::Early::Always);
+}
+
+fn terrain_edits(early: ae_render::thread::Early) {
     use ae_render::terrain::edit::TerrainEditor;
     use ae_render::terrain::view::{TerrainSource, lod_view};
     use ae_render::thread::{Headless, TargetInfo};
@@ -3369,6 +3388,7 @@ fn terrain_edits_reach_the_heightfield() {
         record_threads: 1,
     };
     let mut run = Headless::new(&gpu, &mut app, target, config).unwrap();
+    run.early = early;
     let step = |run: &mut Headless<_>, app: &mut App| {
         run.frames(app, 12).unwrap();
         run.wait().unwrap();
@@ -3514,6 +3534,13 @@ fn terrain_edits_reach_the_heightfield() {
     let lowered = step(&mut run, &mut app);
     assert!(red(rgb(&lowered, low)), "the red unit returned to the original height");
     assert_eq!(edits.lock().unwrap().version, 6);
+    // The frames went the way asked.
+    let prepared = app.inner().early_frames;
+    assert_eq!(
+        prepared > 0,
+        early != ae_render::thread::Early::Never,
+        "{prepared} frames prepared early"
+    );
     run.finish().unwrap();
     ae_render::thread::RenderApp::destroy(&mut app, &gpu);
     assert_clean(&gpu);
