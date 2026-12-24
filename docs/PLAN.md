@@ -16550,20 +16550,23 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
     the other frames) and the HUD's `ae_ui_update` 1.8 (none).
     - `Icons::update` 4.8 ms (0.4 on the other frames): the grouping 4.1, reading the feed's rows
       0.2, the draw order's sort 0.15.
-    - `Feed::build` 2.4 ms: the poses 1.6 (`Poser::pose`, 0.6 of it comparing and writing cells),
-      the rows' columns 0.7. `Feed::rows` 0.1.
-    - `feed::read` 1.4 ms, and 1.5 again under the HUD: on a new tick the HUD's step comes first,
-      finds its view a tick old and reads R (`view`); then the scene reads R again for the same
-      tick and sets the view again (`set_view` 0.15 each). In one read the sort of the rows' keys
-      is 0.5 ms and the bones' 0.1.
+    - `Feed::build` 2.4 ms: the poses 1.6 (`Poser::pose`), the rows' columns 0.7. `Feed::rows`
+      0.1.
+    - `feed::read` 1.4 ms, and 1.5 again under the HUD: the host's `prepare` runs the HUD's step
+      before the scene's (`scene/app.rs`), so on a new tick the HUD finds its view a tick old and
+      reads R (`view`); then the scene reads R again for the same tick and sets the view again
+      (`set_view` 0.15 each), though it sets it so that the HUD need not read. In one read the
+      sort of the rows' keys is 0.5 ms and the bones' 0.1.
     - The beams 1.8 ms, 1.4 of it on every frame (`Beams::update` 1.2 and 1.1, `Beams::advance`
       0.6 and 0.3).
     - The sounds 0.45 ms (the movers' hum 0.2, `sound::movers` 0.13), `Orders::update` 0.23,
       `Wrecks::update` 0.17; the rest is what every frame does (`Fx::advance` 0.3,
       `Particles::update`, `Units::update`, `Waves::update` 0.1 each).
-    - Outside the module's entries the thread spends 2.8 ms on that frame against 1.1 on the
-      others, 1.15 and 0.45 of it in libc with no caller recorded (the host has no frame
-      pointers). The frame timers give the HUD's step 3.1 ms, so about 1.3 of it is the host's.
+    - 2.8 ms of that frame's samples against 1.1 of the others' have no caller recorded (the host
+      has no frame pointers), 1.15 and 0.45 of them in libc: host code, some of it called by the
+      module (`WorldView::parent`, 0.13 ms, is a read's `parents`), so the parts above are a
+      little short. That run's frame timers give the HUD's step 3.1 ms, 1.8 of it the module's
+      entry.
 
 ## TODO (open, not a priority now)
 
