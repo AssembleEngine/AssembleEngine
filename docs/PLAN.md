@@ -3402,14 +3402,14 @@ Decals (`cargo test -p ae_render --test gpu decals -- --ignored --nocapture`, `c
       carpet a quarter of the icons stood more than a quarter of a width from where they stand now.
     - Tests: `grown_is_its_table`, `a_length_is_the_hypotenuse`, `a_grid_finds_what_its_cells_hold`,
       `the_pairs_are_a_plain_search_s`, `the_merge_s_shortcut_changes_nothing`.
-  - **Crowded icons stay in place (2026-12-24, branch `commands`; off by default).** The last part
+  - **Crowded icons stay in place (2026-12-24, branch `commands`; on by default, N = 8).** The last part
     of a step moves the icons of one side's different roles off one another (the nudge: each at
-    most its own width, four rounds, a building never). With `icons.crowd=N` an icon with more than
+    most its own width, four rounds, a building never). With `icons.crowd=N` (8) an icon with more than
     N icons of its side's other roles around it (within two and a half single icons of its edge) is
     crowded: it stays at its units' middle and is not looked at for pairs, and an icon that is not
     crowded moves off it as off a building. It stays crowded until three quarters of N are left
     around it. With no more than `icons.few` icons in all (1000) none is crowded, and once there
-    were more, until three quarters of that are left. 0, the default, is the nudge as it was: the
+    were more, until three quarters of that are left. 0 is the nudge as it was: the
     160 replayed steps of the cost's check above give the same bits.
     - Why the count of all icons too: each role of a mixed army has its own layer of icons, so the
       number around an icon does not fall as the camera goes out and the groups grow. In the
@@ -16631,8 +16631,8 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
     the bots kiting took no measurable time (`docs/COMMANDS.md` § Kiting).
   - A 10,000-a-side battle (§ Unit commands, "Where a 10,000-a-side battle's time goes"), by what each
     would give; none is started:
-    - Render: the icons' grouping was 15.3 ms of the frame that takes a tick and is 4.1, 2.2 with
-      `icons.crowd=8` (§ M7 progress, Zoomed-out unit icons). That frame's `prepare` is still about
+    - Render: the icons' grouping was 15.3 ms of the frame that takes a tick and is 2.2 with
+      `icons.crowd=8`, the default (4.1 with 0; § M7 progress, Zoomed-out unit icons). That frame's `prepare` is still about
       17 ms against 3.5 on the others ("That frame split" there), measured while the HUD still read
       R a second time each tick (1.65 ms, gone since, not timed again). By what is left:
       `Feed::build` 2.4 ms, 1.6 of it the poses, which go over every posed unit each tick; the
@@ -16668,8 +16668,8 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
     each side has seen.
   - When groups merge or split, the new icon fades in over 0.3 s while the models stay dropped.
   - The GPU suites with them on are not run. Of their frame cost only the grouping is measured:
-    4.1 ms on the frame that takes a tick at 10,000 a side, 2.2 with `icons.crowd=8`. That is off
-    by default until its look is chosen (and its N and `icons.few`). What else would cut it changes
+    2.2 ms on the frame that takes a tick at 10,000 a side with `icons.crowd=8`, the default
+    (4.1 with 0). What else would cut it changes
     what is drawn: the step on fewer ticks, or its parts on the frames between two ticks.
 
 - **The golden bot match can stalemate** (§ Wrecks cook off): on one trajectory the attackers came strung out and died at a belt
