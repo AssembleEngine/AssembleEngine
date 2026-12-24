@@ -16574,6 +16574,12 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
       of 5.5 ms for the GPU to free a frame slot, recording the passes 0.39, the acquire, submit
       and present 0.2 together. Another frame: `prepare` 3.9 ms (all of it the scene), the wait
       2.3 at the mean (none at the median, 6.6 at the 90th percentile), recording 0.38.
+    - The wait is the executor's, at a frame's start and before `prepare`: with two frames in
+      flight a frame waits until the GPU has finished the frame two before it. By a frame's place
+      after the one that takes a tick: the first waits 0.00 ms and takes 4.5 ms in all, the second
+      (in half of the ticks) waits 6.1 and takes 10.8, and the next one that takes a tick waits
+      5.6. So that frame's wait is for the short frames submitted before it, not for its own work,
+      and the GPU is idle while it prepares.
     - The GPU takes 10.7 ms a frame, the passes' times added up (12.1 at the 90th percentile), the
       same on both kinds of frame: the terrain 2.6 (its main pass 1.37, its reflection 0.59, the
       rate fill, reshade and LOD 0.63), the particles 1.8 (the packets 1.26), the units 1.4 (their
