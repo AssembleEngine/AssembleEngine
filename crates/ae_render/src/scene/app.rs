@@ -595,7 +595,7 @@ impl RenderApp for SceneApp {
             Early::NewTick => tick(),
             Early::Always => true,
         };
-        if !wanted || !self.inputs.splits() || self.scene.is_none() {
+        if self.early || !wanted || !self.inputs.splits() || self.scene.is_none() {
             return Ok(());
         }
         // As `prepare` begins, less what a slot takes.

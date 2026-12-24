@@ -344,6 +344,8 @@ pub struct Executor<R> {
     graph_handles_by_id: Vec<GraphHandles>,
     external_states: BTreeMap<u64, AccessState>,
     frame: u64,
+    /// The time [`Self::slot_free`] waited for the next frame's slot.
+    waited_ms: f32,
     stats: ExecutorStats,
     gpu_accum: Vec<(f64, u64)>,
     /// Profiled frames, oldest first; capped at [`MAX_GPU_FRAMES`] and
@@ -422,6 +424,7 @@ impl<R> Executor<R> {
             graph_handles_by_id: Vec::new(),
             external_states: BTreeMap::new(),
             frame: 0,
+            waited_ms: 0.0,
             stats: ExecutorStats::default(),
             gpu_accum: Vec::new(),
             gpu_frames: Vec::new(),
@@ -822,6 +825,23 @@ impl<R> Executor<R> {
         }
     }
 
+    /// Whether the next frame's slot is free (its previous submission has
+    /// completed), after waiting at most `timeout` for it: a caller with
+    /// something to do meanwhile waits in steps, then calls
+    /// [`Self::begin_frame`], whose wait time includes these.
+    pub fn slot_free(&mut self, timeout: std::time::Duration) -> Result<bool> {
+        let slot_index = (self.frame % self.config.frames_in_flight as u64) as usize;
+        let started = Instant::now();
+        let fence = [self.slots[slot_index].fence];
+        let free = match unsafe { self.gpu.device.wait_for_fences(&fence, true, timeout.as_nanos() as u64) } {
+            Ok(()) => true,
+            Err(vk::Result::TIMEOUT) => false,
+            Err(err) => return Err(crate::device::fatal(err)).context("waiting for a frame fence"),
+        };
+        self.waited_ms += started.elapsed().as_secs_f32() * 1000.0;
+        Ok(free)
+    }
+
     /// Wait for the next slot's previous submission (bounded by frames in
     /// flight) and collect its timestamps.
     pub fn begin_frame(&mut self) -> Result<FrameToken> {
@@ -829,7 +849,7 @@ impl<R> Executor<R> {
         let started = Instant::now();
         let slot = &mut self.slots[slot_index];
         wait_fence(&self.gpu, slot.fence).context("waiting for a frame fence")?;
-        self.stats.wait_ms = started.elapsed().as_secs_f32() * 1000.0;
+        self.stats.wait_ms = std::mem::take(&mut self.waited_ms) + started.elapsed().as_secs_f32() * 1000.0;
         // The slot's fence has signalled, so its set is idle: applying the
         // queued writes here needs no update-after-bind feature.
         self.stats.bindless_writes += self.bindless.begin_frame(&self.gpu.device, slot_index);

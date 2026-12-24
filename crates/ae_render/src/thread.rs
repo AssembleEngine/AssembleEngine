@@ -104,7 +104,8 @@ pub trait RenderApp: Send + 'static {
     /// The frame's work that needs no slot, before the wait for one
     /// ([`GpuRenderConfig::early`]; a window's frames only, its image
     /// already acquired, so `prepare` follows). An app that does some
-    /// leaves `prepare` the rest.
+    /// leaves `prepare` the rest. Called again while the frame waits: the
+    /// work is done once a frame.
     fn prepare_early(&mut self, _early: Early) -> Result<()> {
         Ok(())
     }
@@ -166,8 +167,9 @@ pub enum Early {
     /// None: the wait, then all of `prepare` (as before the choice).
     #[default]
     Never,
-    /// Those that find a new sim tick (the app's word for it): their work
-    /// is long, so little of the wait is left after it.
+    /// Those that find a new sim tick (the app's word for it), before the
+    /// wait or during it: their work is long, so little of the wait is
+    /// left after it.
     NewTick,
     Always,
 }
@@ -611,6 +613,16 @@ fn render_main<A: RenderApp>(
                 Some(token) => token,
                 None => {
                     app.prepare_early(config.early)?;
+                    // A tick that comes during the wait starts its work
+                    // then, not after it. Bounded: a hung GPU is
+                    // `begin_frame`'s to report.
+                    let waiting = Instant::now();
+                    while config.early == Early::NewTick
+                        && waiting.elapsed() < EARLY_WAIT
+                        && !executor.slot_free(EARLY_STEP)?
+                    {
+                        app.prepare_early(config.early)?;
+                    }
                     executor.begin_frame()?
                 }
             };
@@ -866,6 +878,11 @@ pub fn run_headless<A: RenderApp>(
     headless.frames(app, frames)?;
     headless.finish()
 }
+
+/// With [`Early::NewTick`] the wait for a slot looks for a new tick this
+/// often, for at most this long.
+const EARLY_STEP: Duration = Duration::from_micros(250);
+const EARLY_WAIT: Duration = Duration::from_secs(1);
 
 /// The frames that hold a swapchain image at once: those in flight, and
 /// with early work the one being prepared.
