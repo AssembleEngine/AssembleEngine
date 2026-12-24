@@ -16431,8 +16431,11 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
 
 - **Unit commands** (§ Unit commands):
   - Wait, speed matching (nav has no per-unit wanted speed), kiting by units with no orders.
-  - Kiting in a very large battle is not timed. Each step back asks nav for a route, though most units
-    walk straight there: 45 a tick more than it has built at 10,000 a side, so other orders wait longer.
+  - Each step back asks nav for a route, though most units walk straight there: 45 a tick more than it
+    has built where half of 10,000 a side can kite at once, so other orders wait longer. In a battle of
+    the bots kiting took no measurable time (`docs/COMMANDS.md` § Kiting).
+  - In a 10,000-a-side battle about one frame a tick takes the render thread 20 to 30 ms of CPU, nearly
+    all in the client module, on master too. Which part of the module is not known.
   - A segment with an end behind the camera loses its pieces there (`orders.vert`).
 
 - **Client startup** (§ Client startup):

@@ -190,7 +190,23 @@ no orders, and not while it holds its position (H), which is how a player turns 
   (counts, 2026-12-24), the simulation's 1,500 ticks take 1,298 G instructions against 905 G without
   kiting: the battle lasts longer, more units live and they move. Nav is asked for 45 routes a tick more than it
   has built, on average (835 at most; it builds 24 a tick), against 0.3 without. Each step back asks
-  for one, though most units walk straight there. Not timed.
+  for one, though most units walk straight there.
+- Timed in the client (2026-12-24, idle PC: Ryzen 9 5900X, RTX 3060 Ti, release): 10,000 a side, bots on
+  both sides, the discs starting 50 m apart, maximized window without v-sync, 8 sim workers, ticks 301 to
+  about 1,787, two runs each. Without kiting is the same build with it switched off; master is b59c1ee4
+  with the wreck fix.
+
+  | | Tick with stream, median | p99 | Ticks over 33.3 ms | Nav, median | Frame, p95 | Frame, p99 | Frames a second |
+  |---|---|---|---|---|---|---|---|
+  | With kiting | 19.6, 19.7 ms | 40.6, 40.3 | 25, 25 | 8.3, 8.2 ms | 32.1, 34.3 ms | 34.1, 38.1 | 61.9, 52.0 |
+  | Without | 20.6, 19.6 ms | 41.9, 40.0 | 25, 25 | 8.3, 8.1 ms | 34.8, 34.9 ms | 38.1, 38.5 | 51.4, 50.6 |
+  | Master | 17.9, 17.9 ms | 38.7, 38.2 | 20, 22 | 7.3, 7.3 ms | 34.9, 31.3 ms | 37.7, 33.7 | 50.1, 60.4 |
+
+  Kiting costs nothing measurable here: 76 to 241 units were stepping back at a time (sampled every 200
+  ticks). The branch's tick is about 1.8 ms longer than master's, 1.0 of it nav and 0.7 the stream. Frame
+  times differ more between two runs of one version than between versions. The longest frames, 20 to 30 ms
+  of the render thread's CPU about once a tick, are there on master too; with kiting on, 88% of the
+  render thread's samples were in the client module. No longer battle was timed.
 
 ## The engine side
 
