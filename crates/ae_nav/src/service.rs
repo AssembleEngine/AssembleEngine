@@ -1483,8 +1483,12 @@ impl NavService {
     /// command are ever assigned the same physical slot. Each slot must be
     /// clearance-passable for the unit's profile, in the goal's component and
     /// have clearance-aware line of sight to that profile's snapped goal.
-    /// With `avoid_crowd`, cells in blocks with a standing crowd are skipped.
-    #[allow(clippy::too_many_arguments)]
+    /// With `avoid_crowd`, cells in blocks with a standing crowd are taken only
+    /// by units left without a slot.
+    ///
+    /// Units without one look at every cell of the map, so a ring is walked
+    /// without its inside, and only as far as the map goes: 20,000 units sent
+    /// to one point took 108 ms of a tick when it walked the whole squares.
     /// `need_sight`: a slot must see the goal in a straight passable line
     /// (pathsim's rule; off only for the last-resort pass, see
     /// `assign_command_slots`).
@@ -1496,67 +1500,58 @@ impl NavService {
         goal: CellPos,
         unit_ids: &[u32],
         spacing: i32,
-        taken: &mut BTreeSet<(i32, i32)>,
-        reserved: &BTreeSet<CellPos>,
+        taken: &mut TakenCells,
         avoid_crowd: bool,
         need_sight: bool,
     ) -> Vec<ArrivalSlot> {
-        let mut out = Vec::with_capacity(unit_ids.len());
-        if unit_ids.is_empty() {
-            return out;
-        }
+        let mut out: Vec<ArrivalSlot> = Vec::with_capacity(unit_ids.len());
         let terrain = &self.hierarchy.terrain;
         let geom = &terrain.geom;
         let grid = self.hierarchy.grid(profile_id);
         let spacing = spacing.max(1);
         let goal_comp = self.hierarchy.component_at(profile_id, goal);
-        let need = (unit_ids.len() + taken.len()) as f32;
+        let need = (unit_ids.len() + taken.slots) as f32;
         let max_ring = ((ae_math::sqrt(need) * 1.35) as i32 + 32).min(420);
-        for ring in 0..=max_ring {
-            let mut ring_candidates: Vec<(i32, i32)> = Vec::new();
-            for gy in -ring..=ring {
-                for gx in -ring..=ring {
-                    if gx.abs() != ring && gy.abs() != ring {
-                        continue;
-                    }
-                    ring_candidates.push((gx, gy));
-                }
-            }
-            ring_candidates.sort_by_key(|&(gx, gy)| (gx * gx + gy * gy, gy, gx));
-            for (gx, gy) in ring_candidates {
-                if out.len() >= unit_ids.len() {
-                    break;
-                }
-                if taken.contains(&(gx, gy)) {
-                    continue;
-                }
-                let c = CellPos::new(anchor.x + gx * spacing, anchor.y + gy * spacing);
-                if reserved.contains(&c) {
-                    continue;
-                }
-                if !geom.in_bounds(c) || !grid.is_passable(terrain, c) || !self.room_at(profile_id, c) {
-                    continue;
-                }
-                if avoid_crowd && self.crowd.raw_level_at(c) > 0 {
-                    continue;
-                }
-                if self.hierarchy.component_at(profile_id, c) != goal_comp {
-                    continue;
-                }
-                if need_sight && !line_clear(&self.hierarchy, profile_id, goal, c) {
-                    continue;
-                }
-                taken.insert((gx, gy));
-                let idx = out.len();
+        // The last ring with a cell on the map.
+        let (right, down) = (geom.cells_x - 1 - anchor.x, geom.cells_y - 1 - anchor.y);
+        let on_map = anchor.x.max(right).max(anchor.y).max(down) / spacing;
+        // The slot in `c` for the next unit, if it is one of the goal's.
+        let take = |out: &mut Vec<ArrivalSlot>, taken: &mut TakenCells, c: CellPos| {
+            if self.hierarchy.component_at(profile_id, c) == goal_comp
+                && (!need_sight || line_clear(&self.hierarchy, profile_id, goal, c))
+            {
+                taken.cells[geom.cell_index(c)] = true;
+                taken.slots += 1;
                 out.push(ArrivalSlot {
-                    unit_id: unit_ids[idx],
+                    unit_id: unit_ids[out.len()],
                     cell: c,
                     position: geom.cell_center(c),
                 });
             }
+        };
+        let mut crowded = Vec::new();
+        for (gx, gy) in (0..=max_ring.min(on_map)).flat_map(ring_nearest_first) {
+            if out.len() >= unit_ids.len() {
+                return out;
+            }
+            let c = CellPos::new(anchor.x + gx * spacing, anchor.y + gy * spacing);
+            if !geom.in_bounds(c)
+                || taken.cells[geom.cell_index(c)]
+                || !grid.is_passable(terrain, c)
+                || !self.room_at(profile_id, c)
+            {
+                continue;
+            }
+            match avoid_crowd && self.crowd.raw_level_at(c) > 0 {
+                true => crowded.push(c),
+                false => take(&mut out, taken, c),
+            }
+        }
+        for c in crowded {
             if out.len() >= unit_ids.len() {
                 break;
             }
+            take(&mut out, taken, c);
         }
         out
     }
@@ -1610,34 +1605,17 @@ impl NavService {
         });
         let units: usize = groups.iter().map(|g| g.2.len()).sum();
         let avoid_crowd = units as u32 >= CROWD_AWARE_MIN_UNITS && self.crowd.raw_level_at(anchor) == 0;
-        let mut taken = BTreeSet::new();
+        let mut taken = TakenCells {
+            cells: vec![false; (geom.cells_x * geom.cells_y) as usize],
+            slots: 0,
+        };
+        for &c in reserved {
+            taken.cells[geom.cell_index(c)] = true;
+        }
         let mut out = Vec::new();
         for i in order {
             let (pid, goal, ids) = &groups[i];
-            let mut slots = self.generate_slots(
-                *pid,
-                anchor,
-                *goal,
-                ids,
-                spacing,
-                &mut taken,
-                reserved,
-                avoid_crowd,
-                true,
-            );
-            if slots.len() < ids.len() && avoid_crowd {
-                slots.extend(self.generate_slots(
-                    *pid,
-                    anchor,
-                    *goal,
-                    &ids[slots.len()..],
-                    spacing,
-                    &mut taken,
-                    reserved,
-                    false,
-                    true,
-                ));
-            }
+            let mut slots = self.generate_slots(*pid, anchor, *goal, ids, spacing, &mut taken, avoid_crowd, true);
             // Last resort (not in pathsim): in a narrow winding channel (a
             // river for ships) few cells see the goal in a straight line, and
             // units without a slot gave up as unreachable. Any cell of the
@@ -1650,7 +1628,6 @@ impl NavService {
                     &ids[slots.len()..],
                     spacing,
                     &mut taken,
-                    reserved,
                     false,
                     false,
                 );
@@ -5693,6 +5670,31 @@ struct Moved {
     class_of: Vec<u8>,
 }
 
+/// The cells the slots of a command being assigned are in, with those it
+/// must leave alone.
+struct TakenCells {
+    /// By cell index.
+    cells: Vec<bool>,
+    /// How many slots were assigned.
+    slots: usize,
+}
+
+/// The offsets of the square ring `r`, nearest first, equals by row and then
+/// by column. (`k` is the offset along the side.)
+fn ring_nearest_first(r: i32) -> impl Iterator<Item = (i32, i32)> {
+    (0..=r).flat_map(move |k| {
+        let all = [(-k, -r), (k, -r), (-r, -k), (r, -k), (-r, k), (r, k), (-k, r), (k, r)];
+        // A side's middle is at `k` and `-k`, a corner on two sides.
+        let distinct: &[usize] = match k {
+            _ if r == 0 => &[0],
+            0 => &[0, 2, 3, 6],
+            _ if k == r => &[0, 1, 4, 5],
+            _ => &[0, 1, 2, 3, 4, 5, 6, 7],
+        };
+        distinct.iter().map(move |&i| all[i])
+    })
+}
+
 /// A serial step of the tick in the parallel statistics (measurement only).
 #[track_caller]
 fn timed(name: &'static str, items: usize) -> ae_profile::par::Section {
@@ -5739,6 +5741,18 @@ fn stages_in_use(par: &Par, units: &[Unit]) -> Vec<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ring_goes_nearest_first() {
+        for r in 0..20i32 {
+            let mut ring: Vec<(i32, i32)> = (-r..=r)
+                .flat_map(|y| (-r..=r).map(move |x| (x, y)))
+                .filter(|&(x, y)| x.abs() == r || y.abs() == r)
+                .collect();
+            ring.sort_by_key(|&(x, y)| (x * x + y * y, y, x));
+            assert_eq!(ring_nearest_first(r).collect::<Vec<_>>(), ring, "ring {r}");
+        }
+    }
     use crate::nav::default_profiles;
     use crate::terrain::TestTerrain;
 
