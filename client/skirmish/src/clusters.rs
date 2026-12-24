@@ -530,6 +530,9 @@ pub struct Clusters {
     pub changes: u32,
     /// The pairs of icons the last step nudged apart: about as many again.
     pairs: usize,
+    /// Every group is gone through for those it takes, with no shortcut.
+    #[cfg(test)]
+    plain: bool,
 }
 
 /// Which way the camera's level went.
@@ -604,9 +607,9 @@ impl Clusters {
             }
             let grids = grids.get_or_insert_with(|| {
                 let mut grids = Grids::new(wide * 2.0 * Role::Building.scale());
-                for c in 0..old.len() {
+                for (c, &kind) in kind.iter().enumerate() {
                     if sums.count[c] > 0 {
-                        grids.of(kind[c]).add(sums.mean[c], c as u32, 0);
+                        grids.of(kind).add(sums.mean[c], c as u32, 0);
                     }
                 }
                 grids.sort();
@@ -669,6 +672,10 @@ impl Clusters {
             // has them.
             let mut grew: Vec<u32> = Vec::new();
             let mut found = Vec::new();
+            #[cfg(test)]
+            let plain = self.plain;
+            #[cfg(not(test))]
+            let plain = false;
             for &a in &order {
                 if into[a as usize] != a {
                     continue;
@@ -682,7 +689,8 @@ impl Clusters {
                 // measured, but for the few that grew (past a few, as in a
                 // zoom out, every group is gone through).
                 let n = grid.within(at, reach(&sums, a, sums.count[a]), &mut found);
-                let any = grew.len() > 16
+                let any = plain
+                    || grew.len() > 16
                     || found[..n].iter().any(|e| takes(&sums, &into, a, e.item as usize))
                     || grew.iter().any(|&b| takes(&sums, &into, a, b as usize));
                 if !any {
@@ -1436,6 +1444,80 @@ mod tests {
                 assert_eq!(got, want);
             }
         }
+    }
+
+    /// Looking first for whether a group takes any other changes nothing:
+    /// two armies of four roles that close in, seen from further and
+    /// nearer, group as they do when every group is gone through.
+    #[test]
+    fn the_merge_s_shortcut_changes_nothing() {
+        let roles = [Role::Light, Role::Gunner, Role::Amphibious, Role::Heavy];
+        let army = |step: u32| -> Vec<Unit> {
+            carpet(36)
+                .into_iter()
+                .filter(|u| (u.entity * 7 + 3) % 97 >= step as u64 / 2)
+                .map(|mut u| {
+                    let (i, side) = (u.entity, (u.entity % 2) as u32);
+                    // Each side walks towards the other, its rows at their own pace.
+                    let way = if side == 0 { 1.0 } else { -1.0 };
+                    let pace = 0.4 + (i % 5) as f32 * 0.15;
+                    u.prev = [u.pos[0] + way * pace * step.saturating_sub(1) as f32, u.pos[1]];
+                    u.pos = [
+                        u.pos[0] + way * pace * step as f32,
+                        u.pos[1] + ((i * 31 + step as u64) % 3) as f32 * 0.1,
+                    ];
+                    Unit {
+                        side,
+                        role: roles[(i / 7 % 4) as usize],
+                        ..u
+                    }
+                })
+                .collect()
+        };
+        let (mut fast, mut full) = (Clusters::default(), Clusters::default());
+        full.plain = true;
+        let mut icon = 14.0;
+        let mut merges = 0;
+        for step in 0..90 {
+            let units = army(step);
+            let zoom = match step {
+                20 | 35 => Some((Move::Out, 1.8)),
+                50 | 70 => Some((Move::In, 1.0 / 1.8)),
+                _ => None,
+            };
+            for c in [&mut fast, &mut full] {
+                let mut shown = None;
+                if let Some((way, by)) = zoom {
+                    c.step(&units, icon * by, 1.0, way, shown, FLAT);
+                    shown = Some(0.0);
+                }
+                c.step(&units, icon * zoom.map_or(1.0, |z| z.1), 1.0, Move::Stay, shown, FLAT);
+                c.advance(1.0 / 30.0);
+            }
+            icon *= zoom.map_or(1.0, |z| z.1);
+            merges += fast.changes;
+            assert_eq!(fast.of, full.of, "step {step}");
+            assert_eq!(fast.changes, full.changes, "step {step}");
+            let places = |c: &Clusters| -> Vec<[u32; 6]> {
+                let bits = |v: [f32; 2]| v.map(f32::to_bits);
+                c.list
+                    .iter()
+                    .map(|g| {
+                        [bits(g.pos), bits(g.at(1.0)), [g.count, g.size.to_bits()]]
+                            .concat()
+                            .try_into()
+                            .unwrap()
+                    })
+                    .collect()
+            };
+            assert_eq!(places(&fast), places(&full), "step {step}");
+            assert_eq!(fast.leaving.len(), full.leaving.len(), "step {step}");
+        }
+        assert!(
+            merges > 200 && fast.list.len() > 20,
+            "{merges} changes, {} groups",
+            fast.list.len()
+        );
     }
 
     /// The pairs to nudge apart are those a plain search of every icon
