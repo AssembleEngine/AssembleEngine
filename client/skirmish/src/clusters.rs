@@ -38,6 +38,12 @@ const SLIDE: f32 = 1.5;
 /// An icon keeps its place beside the others until a better one is this
 /// many icon widths away.
 const HOLD: f32 = 0.7;
+/// A crowded icon ([`Clusters::crowd`]) is one again of those moved once no
+/// more than this part of the others that made it crowded are around it.
+const THIN: f32 = 0.75;
+/// In a [`Grid`]'s word of an icon: its role, and whether it is crowded.
+const ROLE: u32 = 0xff;
+const CROWDED: u32 = 0x100;
 const NONE: u32 = u32::MAX;
 
 /// What a unit is to the player (its icon's shape). In the order they are
@@ -90,6 +96,8 @@ pub struct Cluster {
     /// Where it would be nudged to now: `nudge` follows once they are
     /// [`HOLD`] apart.
     want: [f32; 2],
+    /// Among too many others to be moved off them ([`Clusters::crowd`]).
+    crowded: bool,
     offset: [f32; 2],
     /// The offset's change a second.
     speed: [f32; 2],
@@ -530,6 +538,11 @@ pub struct Clusters {
     pub changes: u32,
     /// The pairs of icons the last step nudged apart: about as many again.
     pairs: usize,
+    /// An icon with more than this many icons of its side's other roles
+    /// around it (within two and a half single icons of its edge) is
+    /// crowded: it stays at its units' middle, and those that are not move
+    /// off it. 0: none is.
+    pub crowd: u32,
     /// Every group is gone through for those it takes, with no shortcut.
     #[cfg(test)]
     plain: bool,
@@ -544,8 +557,19 @@ pub enum Move {
 }
 
 impl Clusters {
+    /// No groups yet, and [`Self::crowd`].
+    pub fn new(crowd: u32) -> Self {
+        Self {
+            crowd,
+            ..Self::default()
+        }
+    }
+
     pub fn clear(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            crowd: self.crowd,
+            ..Self::default()
+        };
     }
 
     /// The groups of `units`, a single light icon `icon` metres wide on the
@@ -744,6 +768,7 @@ impl Clusters {
             // It is drawn on from where it (or what it came out of) was.
             let from = old.get(origin[c] as usize);
             let (nudge, want, mut speed) = from.map_or(Default::default(), |o| (o.nudge, o.want, o.speed));
+            let crowded = from.is_some_and(|o| o.crowded);
             let mut offset = [0.0; 2];
             let mut alpha = 0.0;
             if let Some(o) = from {
@@ -771,6 +796,7 @@ impl Clusters {
                 radius: sums.radius[c],
                 nudge,
                 want,
+                crowded,
                 offset,
                 speed,
                 size: from.map_or_else(|| grown(sums.count[c]), |o| o.size),
@@ -839,10 +865,21 @@ impl Clusters {
                 .iter()
                 .map(|c| icon * c.role.scale() * grown(c.count))
                 .collect();
-            let pairs = pairs(&self.list, &base, &width, icon, self.pairs);
+            let mut grids = sides(&self.list, &base, icon);
+            let crowded = self.crowd > 0 && crowd(&mut self.list, &mut grids, &base, &width, icon, self.crowd);
+            for (p, c) in push.iter_mut().zip(&self.list) {
+                if c.crowded {
+                    *p = [0.0; 2];
+                }
+            }
+            let pairs = pairs(&self.list, &grids, &base, &width, icon, crowded, self.pairs);
             self.pairs = pairs.len();
             spread(&self.list, &base, &mut push, &width, &pairs, icon);
             for ((n, p), c) in nudge.iter_mut().zip(&push).zip(&mut self.list) {
+                if c.crowded {
+                    (c.want, *n) = ([0.0; 2], [0.0; 2]);
+                    continue;
+                }
                 c.want = world(*p);
                 if apart(flat(*n), *p) > HOLD * icon {
                     *n = c.want;
@@ -892,17 +929,84 @@ impl Clusters {
     }
 }
 
-/// The icons of one side's different roles that may overlap: two within
-/// their widths' mean (the third of a pair) and two single icons. In the
-/// icons' order, each one's by the cells of four buildings' icons around it.
-/// `about`: how many to expect.
-fn pairs(list: &[Cluster], base: &[[f32; 2]], width: &[f32], icon: f32, about: usize) -> Vec<(u32, u32, f32)> {
-    let widest = width.iter().copied().fold(0.0, f32::max);
+/// Each side's icons at `base`, by the cells of four buildings' icons, each
+/// with its role.
+fn sides(list: &[Cluster], base: &[[f32; 2]], icon: f32) -> Grids<u32> {
     let mut grids: Grids<u32> = Grids::new(icon * 4.0 * Role::Building.scale());
     for (i, (&p, c)) in base.iter().zip(list).enumerate() {
         grids.of(c.side).add(p, i as u32, c.role as u32);
     }
     grids.sort();
+    grids
+}
+
+/// Marks the icons with more than `most` others around them as crowded, in
+/// `list` and in the grids' words: whether any is. The others are the icons
+/// of the side's other roles within two and a half single icons of its
+/// edge; one crowded stays so until [`THIN`] of `most` are left. A building
+/// is never crowded: it stands still as it is.
+fn crowd(list: &mut [Cluster], grids: &mut Grids<u32>, base: &[[f32; 2]], width: &[f32], icon: f32, most: u32) -> bool {
+    let thin = (most as f32 * THIN) as u32;
+    // In each cell, the first of the icons not yet gone through: the icon's
+    // own entry.
+    let mut rest: Vec<Vec<u32>> = grids.grids.iter().map(|g| g.starts.clone()).collect();
+    let mut marks: Vec<(usize, u32)> = Vec::new();
+    for (i, c) in list.iter_mut().enumerate() {
+        let Some(k) = grids.kinds.iter().position(|side| *side == c.side) else {
+            continue;
+        };
+        let (grid, rest) = (&grids.grids[k], &mut rest[k]);
+        let (x, y) = grid.key(base[i]);
+        let Some(own) = grid.id(x as i64, y as i64) else {
+            continue;
+        };
+        let entry = rest[own];
+        rest[own] += 1;
+        debug_assert_eq!(grid.entries[entry as usize].item, i as u32);
+        if c.role == Role::Building {
+            c.crowded = false;
+            continue;
+        }
+        let reach = 0.5 * width[i] + 2.5 * icon;
+        let (within, role, p) = (reach * reach, c.role as u32, base[i]);
+        let mut n = 0;
+        grid.reached(p, reach, |id| {
+            // Past `most` the count says no more.
+            if n > most {
+                return;
+            }
+            for e in grid.cell(id) {
+                let (dx, dy) = (e.pos[0] - p[0], e.pos[1] - p[1]);
+                n += u32::from((dx * dx + dy * dy <= within) & (e.word != role));
+            }
+        });
+        c.crowded = n > most || c.crowded && n > thin;
+        if c.crowded {
+            marks.push((k, entry));
+        }
+    }
+    for &(k, entry) in &marks {
+        grids.grids[k].entries[entry as usize].word |= CROWDED;
+    }
+    !marks.is_empty()
+}
+
+/// The icons of one side's different roles that may overlap: two within
+/// their widths' mean (the third of a pair) and two single icons. In the
+/// icons' order, each one's by the cells of `grids` around it. A pair has
+/// one that moves: a crowded icon's are those with the ones that are not
+/// (`crowded`: whether any is), found from those, and it has none with a
+/// building. `about`: how many to expect.
+fn pairs(
+    list: &[Cluster],
+    grids: &Grids<u32>,
+    base: &[[f32; 2]],
+    width: &[f32],
+    icon: f32,
+    crowded: bool,
+    about: usize,
+) -> Vec<(u32, u32, f32)> {
+    let widest = width.iter().copied().fold(0.0, f32::max);
     // In each cell, the first of the icons not yet gone through: an icon's
     // pairs are with later ones, so each pair is met once.
     let mut rest: Vec<Vec<u32>> = grids.grids.iter().map(|g| g.starts.clone()).collect();
@@ -916,17 +1020,38 @@ fn pairs(list: &[Cluster], base: &[[f32; 2]], width: &[f32], icon: f32, about: u
         if let Some(own) = grid.id(x as i64, y as i64) {
             rest[own] += 1;
         }
+        if a.crowded {
+            continue;
+        }
+        let fixed = a.role == Role::Building;
         // None is a pair from further than this: most are passed by
         // unmeasured.
         let reach = 0.5 * (width[i] + widest) + 2.0 * icon;
         let (most, role, p) = (reach * reach * 1.001, a.role as u32, base[i]);
         grid.reached(p, reach, |id| {
-            for e in &grid.entries[rest[id] as usize..grid.starts[id + 1] as usize] {
+            let (first, next, end) = (
+                grid.starts[id] as usize,
+                rest[id] as usize,
+                grid.starts[id + 1] as usize,
+            );
+            for e in &grid.entries[next..end] {
                 let (dx, dy) = (e.pos[0] - p[0], e.pos[1] - p[1]);
-                if (dx * dx + dy * dy <= most) & (e.word != role) {
+                if (dx * dx + dy * dy <= most) & (e.word & ROLE != role) {
                     let want = 0.5 * (width[i] + width[e.item as usize]);
-                    if apart(p, e.pos) < want + 2.0 * icon {
+                    if apart(p, e.pos) < want + 2.0 * icon && !(fixed && e.word >= CROWDED) {
                         pairs.push((i as u32, e.item, want));
+                    }
+                }
+            }
+            // The crowded ones before it looked for none.
+            if crowded && !fixed {
+                for e in &grid.entries[first..next] {
+                    let (dx, dy) = (e.pos[0] - p[0], e.pos[1] - p[1]);
+                    if (dx * dx + dy * dy <= most) & (e.word >= CROWDED) & (e.word & ROLE != role) {
+                        let want = 0.5 * (width[i] + width[e.item as usize]);
+                        if apart(p, e.pos) < want + 2.0 * icon {
+                            pairs.push((i as u32, e.item, want));
+                        }
                     }
                 }
             }
@@ -945,8 +1070,11 @@ fn spread(
     pairs: &[(u32, u32, f32)],
     icon: f32,
 ) {
-    // A building stands still.
-    let share: Vec<f32> = list.iter().map(|c| f32::from(c.role != Role::Building)).collect();
+    // A building stands still, and so does a crowded icon.
+    let share: Vec<f32> = list
+        .iter()
+        .map(|c| f32::from(c.role != Role::Building && !c.crowded))
+        .collect();
     for _ in 0..4 {
         for &(i, j, want) in pairs {
             let (i, j) = (i as usize, j as usize);
@@ -1520,8 +1648,29 @@ mod tests {
         );
     }
 
+    /// An icon as a step leaves it, not nudged.
+    fn icon_of(side: u32, role: Role, count: u32) -> Cluster {
+        Cluster {
+            side,
+            role,
+            count,
+            pos: [0.0; 2],
+            prev: [0.0; 2],
+            radius: 1.0,
+            nudge: [0.0; 2],
+            want: [0.0; 2],
+            crowded: false,
+            offset: [0.0; 2],
+            speed: [0.0; 2],
+            size: 1.0,
+            alpha: 1.0,
+            id: 0,
+        }
+    }
+
     /// The pairs to nudge apart are those a plain search of every icon
-    /// around finds, in its order: the nudges depend on it.
+    /// around finds, in its order: the nudges depend on it. With crowded
+    /// icons they are those of which one moves, in another order.
     #[test]
     fn the_pairs_are_a_plain_search_s() {
         let icon = 9.0;
@@ -1535,21 +1684,13 @@ mod tests {
                 .enumerate()
                 .map(|(i, p)| [p[0] + clumps[i % clumps.len()][0], p[1] + clumps[i % clumps.len()][1]])
                 .collect();
-            let list: Vec<Cluster> = (0..n)
-                .map(|_| Cluster {
-                    side: (next() % 3) as u32,
-                    role: roles[(next() % 5) as usize],
-                    count: 1 + (next() % 40) as u32,
-                    pos: [0.0; 2],
-                    prev: [0.0; 2],
-                    radius: 1.0,
-                    nudge: [0.0; 2],
-                    want: [0.0; 2],
-                    offset: [0.0; 2],
-                    speed: [0.0; 2],
-                    size: 1.0,
-                    alpha: 1.0,
-                    id: 0,
+            let mut list: Vec<Cluster> = (0..n)
+                .map(|_| {
+                    icon_of(
+                        (next() % 3) as u32,
+                        roles[(next() % 5) as usize],
+                        1 + (next() % 40) as u32,
+                    )
                 })
                 .collect();
             let width: Vec<f32> = list.iter().map(|c| icon * c.role.scale() * grown(c.count)).collect();
@@ -1559,21 +1700,181 @@ mod tests {
             for (i, &p) in base.iter().enumerate() {
                 cells.entry(key(p)).or_default().push(i);
             }
-            let mut want = Vec::new();
-            for (i, a) in list.iter().enumerate() {
-                let (x, y) = key(base[i]);
-                for k in (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (x + dx, y + dy))) {
-                    for &j in cells.get(&k).into_iter().flatten().filter(|&&j| j > i) {
-                        let b = &list[j];
-                        let apart_at = 0.5 * (width[i] + width[j]);
-                        if a.side == b.side && a.role != b.role && apart(base[i], base[j]) < apart_at + 2.0 * icon {
-                            want.push((i as u32, j as u32, apart_at));
+            let plain = |list: &[Cluster]| {
+                let moves = |c: &Cluster| c.role != Role::Building && !c.crowded;
+                let mut want = Vec::new();
+                for (i, a) in list.iter().enumerate() {
+                    let (x, y) = key(base[i]);
+                    for k in (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (x + dx, y + dy))) {
+                        for &j in cells.get(&k).into_iter().flatten().filter(|&&j| j > i) {
+                            let b = &list[j];
+                            let apart_at = 0.5 * (width[i] + width[j]);
+                            let near = apart(base[i], base[j]) < apart_at + 2.0 * icon;
+                            if a.side == b.side && a.role != b.role && near && (moves(a) || moves(b)) {
+                                want.push((i as u32, j as u32, apart_at));
+                            }
                         }
                     }
                 }
-            }
+                want
+            };
+            let want = plain(&list);
             assert!(want.len() > n, "{n}: {} pairs", want.len());
-            assert_eq!(pairs(&list, &base, &width, icon, 0), want, "{n}");
+            assert_eq!(
+                pairs(&list, &sides(&list, &base, icon), &base, &width, icon, false, 0),
+                want,
+                "{n}"
+            );
+            // A third of the icons crowded.
+            for c in list.iter_mut().filter(|c| c.role != Role::Building) {
+                c.crowded = next() % 3 == 0;
+            }
+            let mut grids = sides(&list, &base, icon);
+            for e in grids.grids.iter_mut().flat_map(|g| &mut g.entries) {
+                e.word |= if list[e.item as usize].crowded { CROWDED } else { 0 };
+            }
+            let ordered = |mut pairs: Vec<(u32, u32, f32)>| {
+                for p in &mut pairs {
+                    (p.0, p.1) = (p.0.min(p.1), p.0.max(p.1));
+                }
+                pairs.sort_by_key(|p| (p.0, p.1));
+                pairs
+            };
+            let fewer = plain(&list);
+            assert!(
+                fewer.len() > n / 2 && fewer.len() < want.len(),
+                "{n}: {} pairs",
+                fewer.len()
+            );
+            let found = pairs(&list, &grids, &base, &width, icon, true, 0);
+            assert_eq!(ordered(found), ordered(fewer), "{n}");
         }
+    }
+
+    /// An icon is crowded with more others of its side's other roles around
+    /// it than the most, and stays so until three quarters of them are
+    /// left; one's own role, another side and a building's own count do not
+    /// make one.
+    #[test]
+    fn an_icon_is_crowded_by_its_side_s_other_roles() {
+        let icon = 10.0;
+        // A light icon with `others` gunners in a ring two icons from it,
+        // some of its own role and the other side's, and a building.
+        let scene = |others: usize, crowded: bool| {
+            let mut list = vec![icon_of(0, Role::Light, 1)];
+            let mut base = vec![[500.0, -300.0]];
+            list[0].crowded = crowded;
+            let mut ring = |list: &mut Vec<Cluster>, n: usize, side: u32, role: Role, far: f32| {
+                for k in 0..n {
+                    let a = k as f32 / n as f32 * std::f32::consts::TAU + far;
+                    base.push([500.0 + far * a.cos(), -300.0 + far * a.sin()]);
+                    list.push(icon_of(side, role, 1));
+                }
+            };
+            ring(&mut list, others, 0, Role::Gunner, 20.0);
+            ring(&mut list, 12, 0, Role::Light, 17.0);
+            ring(&mut list, 12, 1, Role::Heavy, 14.0);
+            ring(&mut list, 1, 0, Role::Building, 9.0);
+            // Past two and a half icons of its edge.
+            ring(&mut list, 12, 0, Role::Gunner, 31.0);
+            let width: Vec<f32> = list.iter().map(|c| icon * c.role.scale() * grown(c.count)).collect();
+            let mut grids = sides(&list, &base, icon);
+            let any = crowd(&mut list, &mut grids, &base, &width, icon, 8);
+            // The grids say what the list does.
+            for e in grids.grids.iter().flat_map(|g| &g.entries) {
+                assert_eq!(e.word >= CROWDED, list[e.item as usize].crowded);
+                assert_eq!(e.word & ROLE, list[e.item as usize].role as u32);
+            }
+            assert_eq!(any, list.iter().any(|c| c.crowded));
+            assert!(
+                !list
+                    .iter()
+                    .any(|c| c.crowded && (c.side == 1 || c.role == Role::Building))
+            );
+            list[0].crowded
+        };
+        // The building is one of the others.
+        assert!(!scene(7, false));
+        assert!(scene(8, false));
+        assert!(scene(6, true), "it holds");
+        assert!(!scene(5, true));
+    }
+
+    fn lattice() -> Vec<Unit> {
+        // Four roles a metre apart at each place of a lattice 14 m wide, and
+        // three on one spot far from it.
+        let roles = [Role::Light, Role::Gunner, Role::Amphibious, Role::Heavy];
+        let mut units: Vec<Unit> = (0..12 * 12 * 4)
+            .map(|i| {
+                let (at, role) = (i / 4, roles[i as usize % 4]);
+                unit(
+                    i + 1,
+                    0,
+                    role,
+                    (at % 12) as f32 * 14.0 + (i % 4) as f32,
+                    (at / 12) as f32 * 14.0,
+                )
+            })
+            .collect();
+        for (k, role) in roles[..3].iter().enumerate() {
+            units.push(unit(1000 + k as u64, 0, *role, 900.0 + k as f32, 900.0));
+        }
+        units
+    }
+
+    /// With a most set, the icons in the thick of a crowd stay at their
+    /// units' middle and the few on one spot are still moved apart; with
+    /// none, as before, every icon may move.
+    #[test]
+    fn a_crowd_s_icons_stay_and_a_few_are_still_nudged() {
+        let units = lattice();
+        let run = |crowd: u32| {
+            let mut c = Clusters {
+                crowd,
+                ..Default::default()
+            };
+            for _ in 0..40 {
+                c.step(&units, 10.0, 1.0, Move::Stay, None, FLAT);
+            }
+            assert_eq!(c.list.len(), 12 * 12 * 4 + 3);
+            c
+        };
+        let middle = |c: &Clusters, g: usize| {
+            let (mut sum, mut n) = ([0.0f32; 2], 0.0);
+            for (u, _) in units.iter().zip(&c.of).filter(|(_, of)| **of as usize == g) {
+                (sum, n) = ([sum[0] + u.pos[0], sum[1] + u.pos[1]], n + 1.0);
+            }
+            [sum[0] / n, sum[1] / n]
+        };
+        let moved = |c: &Clusters, far: bool| -> Vec<f32> {
+            let of = |g: &usize| (c.list[*g].pos[0] > 500.0) == far;
+            (0..c.list.len())
+                .filter(of)
+                .map(|g| apart(c.list[g].pos, middle(c, g)))
+                .collect()
+        };
+        // The least between two of the three on one spot.
+        let apart_far = |c: &Clusters| {
+            let far: Vec<[f32; 2]> = c.list.iter().filter(|g| g.pos[0] > 500.0).map(|g| g.pos).collect();
+            let pairs = (0..3).flat_map(|a| (a + 1..3).map(move |b| (a, b)));
+            pairs.map(|(a, b)| apart(far[a], far[b])).fold(f32::MAX, f32::min)
+        };
+        let (free, held) = (run(0), run(8));
+        // An icon moves once its place is most of an icon off ([`HOLD`]).
+        let free_moved = moved(&free, false).iter().filter(|d| **d > 3.0).count();
+        assert!(free_moved > 150, "{free_moved}");
+        assert!(apart_far(&free) > 7.0, "{}", apart_far(&free));
+        // All of the lattice but its rim.
+        let still = moved(&held, false).iter().filter(|d| **d == 0.0).count();
+        assert!(still >= 10 * 10 * 4, "{still}");
+        assert!(apart_far(&held) > 7.0, "{}", apart_far(&held));
+        assert_eq!(held.list.iter().filter(|c| c.crowded).count(), still);
+        // And they stay as the camera's most changes: none, then set again.
+        let mut c = held;
+        c.crowd = 0;
+        c.step(&units, 10.0, 1.0, Move::Stay, None, FLAT);
+        assert!(c.list.iter().all(|c| !c.crowded || c.nudge == [0.0; 2]));
+        c.clear();
+        assert_eq!(c.crowd, 0);
     }
 }

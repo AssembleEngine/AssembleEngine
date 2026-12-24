@@ -10,6 +10,9 @@
 //! * `icons.group`: 1 (default) groups, 0 an icon a unit.
 //! * `icons.spacing`: units group within this many icon widths (1: where their
 //!   icons would overlap).
+//! * `icons.crowd`: an icon with more than this many icons of its side's
+//!   other roles around it is left at its units' middle, not moved off them
+//!   (0, the default: every icon is moved off those it overlaps).
 //! * `icons.counts`: 1 writes a group's count under it.
 //! * `icons.fade_start`, `icons.fade_end`: a unit's icon fades in from where
 //!   the unit is `fade_start` times as wide on the screen as its icon (0.5)
@@ -69,6 +72,8 @@ pub struct Settings {
     pub size: f32,
     /// 0: no groups.
     pub spacing: f32,
+    /// [`Clusters::crowd`].
+    pub crowd: u32,
     pub counts: bool,
     pub hard: bool,
     pub steps: bool,
@@ -91,6 +96,7 @@ impl Settings {
                 true => env.setting_or("icons.spacing", 1.0f32).clamp(1.0, 8.0),
                 false => 0.0,
             },
+            crowd: env.setting_or("icons.crowd", 0u32).min(255),
             counts: on("icons.counts", 0),
             hard: on("icons.hard", 0),
             steps: on("icons.steps", 0),
@@ -339,7 +345,7 @@ impl Icons {
             heights,
             capacity,
             size,
-            groups: Clusters::default(),
+            groups: Clusters::new(settings.crowd),
             units: Vec::new(),
             own: Vec::new(),
             zoom: Zoom::new(settings.delay),
