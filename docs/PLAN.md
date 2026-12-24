@@ -16588,17 +16588,30 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
       and the GPU is idle while it prepares.
       Over the run the GPU stands idle 6.4 ms a tick (19%), all of it before the frame that
       takes a tick is submitted.
-    - Frames in flight (2026-12-24, after the HUD stopped reading R; one run of 62 s each, frames
-      after tick 300). Two in flight: 81.3 frames a second, 2.71 a tick; the frame that takes a
-      tick 21.1 ms (its wait 5.8, `prepare` 14.6, the HUD's step 1.24 of it where it was 3.1); the
-      GPU busy 28.8 ms of a tick. `--frames-in-flight 3` alone changes nothing (80.7 a second):
-      the wait is 0.00 and the swapchain's acquire takes its place (5.8 ms on that frame, 2.9 on
-      the others), because the swapchain has 3 images whatever the frames in flight
-      (`swapchain.rs`). With 5 images (a temporary edit) and three in flight: 91.4 frames a
-      second, 3.04 a tick, the GPU busy 32.7 ms of a tick; that frame still takes 21.3 ms (wait
-      5.3, `prepare` 15.2), and the frames between 5.9 at the mean where they took 7.1. Not
-      measured: the delay from a frame's start to its display, which a third queued frame adds
-      to, and two in flight with 5 images.
+    - Frames in flight (2026-12-24, after the HUD stopped reading R; one run of 62 s for each
+      number, frames after tick 300). The swapchain asks for an image for each frame in flight
+      and one on the display, 3 at the least (`swapchain::image_count`): it had 3 whatever the
+      frames in flight, so `--frames-in-flight 3` ran as two (80.7 frames a second against 81.3:
+      the slot's wait 0.00 ms, and the swapchain's acquire in its place, 5.8 ms on the frame that
+      takes a tick and 2.9 on the others). Two stay the default.
+
+      | | two in flight | three in flight |
+      |---|---|---|
+      | frames a second | 81.8 | 90.3 |
+      | frames a tick | 2.72 | 3.01 |
+      | the GPU busy, of a tick's 33.3 ms | 28.8 | 32.7 |
+      | the frame that takes a tick, ms | 21.1 (wait 5.9, `prepare` 14.4) | 21.2 (wait 5.5, `prepare` 14.9) |
+      | a frame between, mean ms | 7.1 | 6.0 |
+      | from a frame's work starting to its drawing done, ms: mean, 99th percentile | 22.8, 28.2 | 31.4, 37.6 |
+      | between two frames' drawings done, ms: 90th, 99th percentile | 15.8, 17.5 | 12.4, 13.4 |
+
+      Three in flight with 5 images give the same as with 4 (90.4 a second, delay 31.3 ms). The
+      last two rows are rebuilt from the log, not timed on the GPU: a frame's drawing ends where
+      the wait of the frame after the frames in flight ended (63% of the frames), or else after
+      its passes' times; its work starts after its wait and acquire, where the HUD's step takes
+      the input. With two in flight the HUD's step on the frame that takes a tick is 1.26 ms where
+      it was 3.1 before the HUD stopped reading R, and that frame's `prepare` 14.4 where it was
+      16.5 (other runs of the same battle).
     - The GPU takes 10.7 ms a frame, the passes' times added up (12.1 at the 90th percentile), the
       same on both kinds of frame: the terrain 2.6 (its main pass 1.37, its reflection 0.59, the
       rate fill, reshade and LOD 0.63), the particles 1.8 (the packets 1.26), the units 1.4 (their
@@ -16625,10 +16638,10 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
       `Feed::build` 2.4 ms, 1.6 of it the poses, which go over every posed unit each tick; the
       sort of the rows' keys in a read 0.5 ms; the beams 1.4 ms on every frame.
     - Render: the GPU stands idle while the frame that takes a tick prepares. Three frames in
-      flight with a swapchain image for each (5 in the trial) took the battle from 81 to 91
-      frames a second ("The whole frame" there); the swapchain's image count does not follow the
-      frames in flight yet, and the added display delay is not measured. The other way is to
-      prepare before the wait for the slot.
+      flight (`--frames-in-flight 3`) keep it busy, 90 frames a second where two give 82, for
+      8.6 ms more from a frame's work to its drawing ("The whole frame" there); two stay the
+      default. The other way, with no added delay, is to prepare before the wait for the slot;
+      which parts of `prepare` need the slot is not looked at.
     - Sim: installing a repair makes every tick over 33.3 ms: 17.8 ms, 12.6 of them `reassign_slots`
       over 119 commands. What in it to change needs a closer look than leaf samples.
     - Sim: ticks 30n are 7.8 ms longer in nav (the crowd map's rebuild, by the code).
