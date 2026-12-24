@@ -16567,6 +16567,22 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
       module (`WorldView::parent`, 0.13 ms, is a read's `parents`), so the parts above are a
       little short. That run's frame timers give the HUD's step 3.1 ms, 1.8 of it the module's
       entry.
+  - **The whole frame** (2026-12-24; the same battle once more, the window 3840x1600, temporary
+    timers, frames after tick 300). A tick's 33.3 ms hold one frame that takes it, 22.8 ms at the
+    mean, and 1.5 others of 6.9 ms (5.6 at the median): 76 frames a second.
+    - The frame that takes a tick: `prepare` 16.5 ms (the HUD's step 3.1, the scene 13.4), a wait
+      of 5.5 ms for the GPU to free a frame slot, recording the passes 0.39, the acquire, submit
+      and present 0.2 together. Another frame: `prepare` 3.9 ms (all of it the scene), the wait
+      2.3 at the mean (none at the median, 6.6 at the 90th percentile), recording 0.38.
+    - The GPU takes 10.7 ms a frame, the passes' times added up (12.1 at the 90th percentile), the
+      same on both kinds of frame: the terrain 2.6 (its main pass 1.37, its reflection 0.59, the
+      rate fill, reshade and LOD 0.63), the particles 1.8 (the packets 1.26), the units 1.4 (their
+      reflection 0.77), the water 1.0, the depth prepass 0.95, the sun mask 0.70, the shadows
+      0.65, the beams 0.43, exposure to encode 0.41, the icons 0.06. So the GPU is busy 27 of a
+      tick's 33.3 ms, and at 10.7 ms a frame it allows 93 frames a second: once the frame that
+      takes a tick is under that, the GPU sets the pace.
+    - Of the process's CPU in the recording, the sim's pool takes 5.4 cores, the render thread
+      0.70 and nav's workers 0.22.
 
 ## TODO (open, not a priority now)
 
