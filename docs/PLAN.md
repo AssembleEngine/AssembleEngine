@@ -16544,6 +16544,26 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
     frame halves and stays. At this distance every unit is an icon; `Icons::update` groups on every
     tick at any distance. (The grouping has since been cut to 4.2 ms: § M7 progress, Zoomed-out unit
     icons.)
+  - **That frame split** (2026-12-24, after the grouping's cut; the same battle and recording from
+    tick 618, one run, 359 such frames, with the scene's functions kept from inlining for it). The
+    module's two entries take 14.4 ms of the render thread on it: `Scene::update` 12.5 ms (2.6 on
+    the other frames) and the HUD's `ae_ui_update` 1.8 (none).
+    - `Icons::update` 4.8 ms (0.4 on the other frames): the grouping 4.1, reading the feed's rows
+      0.2, the draw order's sort 0.15.
+    - `Feed::build` 2.4 ms: the poses 1.6 (`Poser::pose`, 0.6 of it comparing and writing cells),
+      the rows' columns 0.7. `Feed::rows` 0.1.
+    - `feed::read` 1.4 ms, and 1.5 again under the HUD: on a new tick the HUD's step comes first,
+      finds its view a tick old and reads R (`view`); then the scene reads R again for the same
+      tick and sets the view again (`set_view` 0.15 each). In one read the sort of the rows' keys
+      is 0.5 ms and the bones' 0.1.
+    - The beams 1.8 ms, 1.4 of it on every frame (`Beams::update` 1.2 and 1.1, `Beams::advance`
+      0.6 and 0.3).
+    - The sounds 0.45 ms (the movers' hum 0.2, `sound::movers` 0.13), `Orders::update` 0.23,
+      `Wrecks::update` 0.17; the rest is what every frame does (`Fx::advance` 0.3,
+      `Particles::update`, `Units::update`, `Waves::update` 0.1 each).
+    - Outside the module's entries the thread spends 2.8 ms on that frame against 1.1 on the
+      others, 1.15 and 0.45 of it in libc with no caller recorded (the host has no frame
+      pointers). The frame timers give the HUD's step 3.1 ms, so about 1.3 of it is the host's.
 
 ## TODO (open, not a priority now)
 
@@ -16554,10 +16574,12 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
     the bots kiting took no measurable time (`docs/COMMANDS.md` § Kiting).
   - A 10,000-a-side battle (§ Unit commands, "Where a 10,000-a-side battle's time goes"), by what each
     would give; none is started:
-    - Render: the icons' grouping was 15.3 ms of the frame that takes a tick and is 4.2 (§ M7
-      progress, Zoomed-out unit icons). That frame's `prepare` is still about 17 ms against 3.5 on
-      the others: the scene 14 (the grouping 4.2, `feed::read` 1.4, `Beams::update` 1.2, the rest
-      not split), the HUD's step 3.0 (its own `feed::read` 1.4).
+    - Render: the icons' grouping was 15.3 ms of the frame that takes a tick and is 4.1, 2.2 with
+      `icons.crowd=8` (§ M7 progress, Zoomed-out unit icons). That frame's `prepare` is still about
+      17 ms against 3.5 on the others ("That frame split" there). By what is left: R read twice a
+      tick, once by the HUD and once by the scene (1.5 ms for the second); `Feed::build` 2.4 ms,
+      1.6 of it the poses, which go over every posed unit each tick; the sort of the rows' keys in
+      a read 0.5 ms; the beams 1.4 ms on every frame.
     - Sim: installing a repair makes every tick over 33.3 ms: 17.8 ms, 12.6 of them `reassign_slots`
       over 119 commands. What in it to change needs a closer look than leaf samples.
     - Sim: ticks 30n are 7.8 ms longer in nav (the crowd map's rebuild, by the code).
