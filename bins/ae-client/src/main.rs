@@ -473,7 +473,7 @@ impl Default for Options {
             present: PresentPolicy::Fifo,
             maximized: false,
             frames_in_flight: 2,
-            early: ae_render::thread::Early::Never,
+            early: ae_render::thread::Early::default(),
             capture: None,
             units: 10_000,
             workers: ae_threads::sim_threads(),

@@ -164,12 +164,12 @@ impl Default for HdrControl {
 /// what is left of the wait after the work.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Early {
-    /// None: the wait, then all of `prepare` (as before the choice).
-    #[default]
+    /// None: the wait, then all of `prepare`.
     Never,
     /// Those that find a new sim tick (the app's word for it), before the
     /// wait or during it: their work is long, so little of the wait is
     /// left after it.
+    #[default]
     NewTick,
     Always,
 }
@@ -403,7 +403,8 @@ fn render_main<A: RenderApp>(
         SwapchainOptions {
             present: config.present,
             hdr: hdr.request,
-            frames_in_flight: images_held(config.frames_in_flight, config.early),
+            frames_in_flight: config.frames_in_flight,
+            early: config.early != Early::Never,
         },
     )?;
     crate::startup::log("swapchain", since);
@@ -506,7 +507,8 @@ fn render_main<A: RenderApp>(
                 swapchain.set_options(SwapchainOptions {
                     present: swapchain.policy(),
                     hdr: hdr.request,
-                    frames_in_flight: images_held(config.frames_in_flight, config.early),
+                    frames_in_flight: config.frames_in_flight,
+                    early: config.early != Early::Never,
                 });
                 if !swapchain.recreate(&gpu, size)? {
                     if !stopped {
@@ -884,12 +886,6 @@ pub fn run_headless<A: RenderApp>(
 const EARLY_STEP: Duration = Duration::from_micros(250);
 const EARLY_WAIT: Duration = Duration::from_secs(1);
 
-/// The frames that hold a swapchain image at once: those in flight, and
-/// with early work the one being prepared.
-fn images_held(frames_in_flight: usize, early: Early) -> usize {
-    frames_in_flight + usize::from(early != Early::Never)
-}
-
 /// AE_RENDER_TRACE=1: print the baked plan and write `frame_graph.dot`
 /// (with average GPU pass times once they exist).
 fn dump_plan<R>(executor: &Executor<R>, times_ms: &[f32], print: bool) {
@@ -936,17 +932,14 @@ fn dump_plan<R>(executor: &Executor<R>, times_ms: &[f32], print: bool) {
 mod tests {
     use super::*;
 
-    /// Early work holds one image more than the frames in flight, and its
-    /// names are the command line's.
+    /// The names are the command line's, and the frames that take a tick
+    /// are the default.
     #[test]
-    fn early_work_holds_an_image_more() {
-        assert_eq!(images_held(2, Early::Never), 2);
-        assert_eq!(images_held(2, Early::NewTick), 3);
-        assert_eq!(images_held(3, Early::Always), 4);
+    fn the_early_frames_have_the_command_line_s_names() {
         assert_eq!(
             ["never", "tick", "always", "soon"].map(Early::parse),
             [Some(Early::Never), Some(Early::NewTick), Some(Early::Always), None]
         );
-        assert_eq!(Early::default(), Early::Never);
+        assert_eq!(Early::default(), Early::NewTick);
     }
 }
