@@ -101,6 +101,14 @@ pub trait RenderApp: Send + 'static {
     /// `prepare`. Used for budget rules.
     fn frame_stats(&mut self, _stats: &ExecutorStats) {}
 
+    /// The frame's work that needs no slot, before the wait for one
+    /// ([`GpuRenderConfig::early`]; a window's frames only, its image
+    /// already acquired, so `prepare` follows). An app that does some
+    /// leaves `prepare` the rest.
+    fn prepare_early(&mut self, _early: Early) -> Result<()> {
+        Ok(())
+    }
+
     /// Fill per-slot data (staging, instance data). `slot`'s previous
     /// submission has completed and its global set is idle: handles
     /// registered here, and slotted updates for `slot`, are flushed at the
@@ -148,9 +156,37 @@ impl Default for HdrControl {
     }
 }
 
+/// Which frames do their slot-free work ([`RenderApp::prepare_early`])
+/// before the wait for a frame slot. The wait is for the GPU to finish the
+/// frame `frames_in_flight` before; work done first overlaps it, so the GPU
+/// is given the next frame sooner, and the frame shows a state older by
+/// what is left of the wait after the work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Early {
+    /// None: the wait, then all of `prepare` (as before the choice).
+    #[default]
+    Never,
+    /// Those that find a new sim tick (the app's word for it): their work
+    /// is long, so little of the wait is left after it.
+    NewTick,
+    Always,
+}
+
+impl Early {
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "never" => Self::Never,
+            "tick" => Self::NewTick,
+            "always" => Self::Always,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct GpuRenderConfig {
     pub frames_in_flight: usize,
+    pub early: Early,
     pub present: PresentPolicy,
     /// Cap on frames per second (0 = present-paced only).
     pub max_fps: u32,
@@ -365,7 +401,7 @@ fn render_main<A: RenderApp>(
         SwapchainOptions {
             present: config.present,
             hdr: hdr.request,
-            frames_in_flight: config.frames_in_flight,
+            frames_in_flight: images_held(config.frames_in_flight, config.early),
         },
     )?;
     crate::startup::log("swapchain", since);
@@ -378,6 +414,16 @@ fn render_main<A: RenderApp>(
             ..ExecutorConfig::default()
         },
     )?;
+    // The image-available semaphores of frames with early work: one more
+    // than the frames in flight, taken in turn, so one comes round again
+    // only after the frame that waited on it has completed (the frame
+    // before the taker waited for that one's fence).
+    let mut acquired = Vec::new();
+    if config.early != Early::Never {
+        for _ in 0..=config.frames_in_flight {
+            acquired.push(unsafe { gpu.device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None) }?);
+        }
+    }
     let mut profiling = false;
     let mut window = ProfileWindow::default();
     let mut target = TargetInfo {
@@ -458,7 +504,7 @@ fn render_main<A: RenderApp>(
                 swapchain.set_options(SwapchainOptions {
                     present: swapchain.policy(),
                     hdr: hdr.request,
-                    frames_in_flight: config.frames_in_flight,
+                    frames_in_flight: images_held(config.frames_in_flight, config.early),
                 });
                 if !swapchain.recreate(&gpu, size)? {
                     if !stopped {
@@ -537,9 +583,18 @@ fn render_main<A: RenderApp>(
                 }
             }
             mark("first frame: graph baked", since);
-            let token = executor.begin_frame()?;
+            // With early work the image comes first: once the app has run
+            // its frame the frame is drawn, as nothing after can give it up.
+            // The slot's semaphore may still be waited on then, so these
+            // frames take theirs from a ring (`acquired`).
+            let early = config.early != Early::Never;
+            let token = if early { None } else { Some(executor.begin_frame()?) };
+            let available = match token {
+                Some(token) => executor.image_available(token),
+                None => acquired[stats.frames as usize % acquired.len()],
+            };
             let acquire_started = Instant::now();
-            let (image, suboptimal) = match swapchain.acquire(executor.image_available(token))? {
+            let (image, suboptimal) = match swapchain.acquire(available)? {
                 Acquired::Image { index, suboptimal } => (index, suboptimal),
                 Acquired::OutOfDate => {
                     dirty = true;
@@ -552,6 +607,13 @@ fn render_main<A: RenderApp>(
             };
             stats.acquire_ms = acquire_started.elapsed().as_secs_f32() * 1000.0;
             dirty |= suboptimal;
+            let token = match token {
+                Some(token) => token,
+                None => {
+                    app.prepare_early(config.early)?;
+                    executor.begin_frame()?
+                }
+            };
             app.frame_stats(&stats.executor);
             let since = Instant::now();
             app.prepare(executor.bindless_mut(), token.slot)?;
@@ -590,10 +652,7 @@ fn render_main<A: RenderApp>(
                 token,
                 app.recorder(),
                 &|resource| externals.get(resource.index()).copied().flatten(),
-                &[(
-                    executor_wait_semaphore(&executor, token),
-                    vk::PipelineStageFlags2::ALL_COMMANDS,
-                )],
+                &[(available, vk::PipelineStageFlags2::ALL_COMMANDS)],
                 &[swapchain.render_finished[image as usize]],
             )?;
             mark("first frame: execute", since);
@@ -665,6 +724,9 @@ fn render_main<A: RenderApp>(
     }
     drop(executor);
     app.destroy(&gpu);
+    for semaphore in acquired {
+        unsafe { gpu.device.destroy_semaphore(semaphore, None) };
+    }
     swapchain.destroy(&gpu);
     drop(gpu);
     result
@@ -805,8 +867,10 @@ pub fn run_headless<A: RenderApp>(
     headless.finish()
 }
 
-fn executor_wait_semaphore<R>(executor: &Executor<R>, token: crate::executor::FrameToken) -> vk::Semaphore {
-    executor.image_available(token)
+/// The frames that hold a swapchain image at once: those in flight, and
+/// with early work the one being prepared.
+fn images_held(frames_in_flight: usize, early: Early) -> usize {
+    frames_in_flight + usize::from(early != Early::Never)
 }
 
 /// AE_RENDER_TRACE=1: print the baked plan and write `frame_graph.dot`
@@ -848,5 +912,24 @@ fn dump_plan<R>(executor: &Executor<R>, times_ms: &[f32], print: bool) {
             pass.kind,
             accesses.join(", ")
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Early work holds one image more than the frames in flight, and its
+    /// names are the command line's.
+    #[test]
+    fn early_work_holds_an_image_more() {
+        assert_eq!(images_held(2, Early::Never), 2);
+        assert_eq!(images_held(2, Early::NewTick), 3);
+        assert_eq!(images_held(3, Early::Always), 4);
+        assert_eq!(
+            ["never", "tick", "always", "soon"].map(Early::parse),
+            [Some(Early::Never), Some(Early::NewTick), Some(Early::Always), None]
+        );
+        assert_eq!(Early::default(), Early::Never);
     }
 }

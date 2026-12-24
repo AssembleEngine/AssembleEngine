@@ -943,6 +943,12 @@ impl SceneWasm {
         self.store.data_mut().end_sounds(IDLE_FADE);
     }
 
+    /// Whether the render world holds a frame the module has not taken (a
+    /// new sim tick): its next `frame` does a tick's work.
+    pub fn world_pending(&self) -> bool {
+        self.store.data().world.as_ref().is_some_and(|l| l.reader.pending())
+    }
+
     /// The module trapped or hung: its voices fade out.
     fn failed(&mut self, error: anyhow::Error) -> anyhow::Error {
         self.store.data_mut().end_sounds(TRAP_FADE);

@@ -398,6 +398,10 @@ impl ModuleScene {
         &mut self.wasm
     }
 
+    pub fn wasm_ref(&self) -> &SceneWasm {
+        &self.wasm
+    }
+
     pub fn load(engine: &wasmtime::Engine, bytes: &[u8]) -> Result<Self> {
         Ok(Self::new(SceneWasm::load(engine, bytes)?))
     }
@@ -772,13 +776,15 @@ impl ModuleScene {
 
     /// Run the module's `frame` for a slot: write the indices if a bake
     /// changed them, copy the uploads, split the commands.
-    pub fn prepare(
-        &mut self,
-        gpu: &GpuDevice,
-        slot: usize,
-        mut data: FrameData,
-        engine: &dyn EngineInputs,
-    ) -> Result<()> {
+    pub fn prepare(&mut self, gpu: &GpuDevice, slot: usize, data: FrameData, engine: &dyn EngineInputs) -> Result<()> {
+        self.compute(data, engine)?;
+        self.commit(gpu, slot)
+    }
+
+    /// The first half of [`Self::prepare`], which needs no slot: the
+    /// module's `frame`, its commands split. Each is followed by one
+    /// [`Self::commit`]: a frame's uploads and commands come once.
+    pub fn compute(&mut self, mut data: FrameData, engine: &dyn EngineInputs) -> Result<()> {
         if self.indices_stale {
             self.write_indices(engine)?;
             self.indices_stale = false;
@@ -789,6 +795,14 @@ impl ModuleScene {
         }
         data.upload_copies = self.upload_copies as u32;
         self.frame = self.wasm.frame(&data)?;
+        let d = self.declared.as_ref().context("frame before a declaration")?;
+        self.ranges = replay::split(&self.frame.commands, d.infos.len())?;
+        Ok(())
+    }
+
+    /// The second half of [`Self::prepare`]: the frame's uploads into
+    /// `slot`'s buffers, whose last submission has completed.
+    pub fn commit(&mut self, gpu: &GpuDevice, slot: usize) -> Result<()> {
         let d = self.declared.as_ref().context("frame before a declaration")?;
         let mut idle = false;
         for (u, bytes) in &self.frame.uploads {
@@ -857,7 +871,6 @@ impl ModuleScene {
             staging.destroy(gpu);
             copied?;
         }
-        self.ranges = replay::split(&self.frame.commands, d.infos.len())?;
         Ok(())
     }
 

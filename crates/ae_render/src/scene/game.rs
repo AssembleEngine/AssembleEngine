@@ -268,27 +268,23 @@ impl EngineSide for GameInputs {
     fn prepare(
         &mut self,
         gpu: &Arc<GpuDevice>,
-        _bindless: &mut Bindless,
+        bindless: &mut Bindless,
         slot: usize,
         extent: vk::Extent2D,
     ) -> Result<FrameData> {
-        // Freeze the clocks at the frame the pause begins; afterwards the
-        // wall clock skips the paused interval, so resuming neither jumps
-        // nor replays it.
-        let paused = {
-            let view = self.view.lock().unwrap_or_else(|p| p.into_inner());
-            view.paused
-        };
-        let wall_now = Instant::now();
-        if paused {
-            self.paused_at.get_or_insert(wall_now);
-        } else if let Some(at) = self.paused_at.take() {
-            self.paused_for += wall_now.saturating_duration_since(at);
-        }
-        let frame_now = self.paused_at.unwrap_or(wall_now);
+        let data = self.frame_data(extent)?;
+        self.write_slot(gpu, bindless, slot)?;
+        Ok(data)
+    }
+
+    fn splits(&self) -> bool {
+        true
+    }
+
+    fn write_slot(&mut self, gpu: &Arc<GpuDevice>, _bindless: &mut Bindless, slot: usize) -> Result<()> {
         // begin_frame waited for this slot's fence. Other slots may
         // still sample the ground, ordered by the upload barriers.
-        self.ground_changed |= self.ground.stage_edits(gpu, &mut self.ground_uploads[slot])?;
+        self.ground.stage_taken(gpu, &mut self.ground_uploads[slot])?;
         if let Some(feed) = &self.vision
             && let Some(buffer) = self.vision_bufs.get_mut(slot)
         {
@@ -312,6 +308,26 @@ impl EngineSide for GameInputs {
                 None => {}
             }
         }
+        Ok(())
+    }
+
+    fn frame_data(&mut self, extent: vk::Extent2D) -> Result<FrameData> {
+        // Freeze the clocks at the frame the pause begins; afterwards the
+        // wall clock skips the paused interval, so resuming neither jumps
+        // nor replays it.
+        let paused = {
+            let view = self.view.lock().unwrap_or_else(|p| p.into_inner());
+            view.paused
+        };
+        let wall_now = Instant::now();
+        if paused {
+            self.paused_at.get_or_insert(wall_now);
+        } else if let Some(at) = self.paused_at.take() {
+            self.paused_for += wall_now.saturating_duration_since(at);
+        }
+        let frame_now = self.paused_at.unwrap_or(wall_now);
+        // What the pending ground edits change; `write_slot` stages them.
+        self.ground_changed |= self.ground.take_edits();
         let view = {
             let mut shared = self.view.lock().unwrap_or_else(|p| p.into_inner());
             let view = *shared;

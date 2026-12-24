@@ -6,7 +6,7 @@ use crate::bindless::Bindless;
 use crate::device::GpuDevice;
 use crate::executor::{Binding, PassContext, Recorder};
 use crate::module::DeclareTarget;
-use crate::thread::{RenderApp, TargetInfo};
+use crate::thread::{Early, RenderApp, TargetInfo};
 use ae_framegraph::{FrameGraph, ResourceId};
 use ae_render_abi::module::FrameData;
 use anyhow::{Context as _, Result};
@@ -55,6 +55,24 @@ pub trait EngineSide: EngineInputs + Send {
         slot: usize,
         extent: vk::Extent2D,
     ) -> Result<FrameData>;
+
+    /// Whether `prepare` comes in two halves: [`Self::frame_data`], which
+    /// needs no slot, and [`Self::write_slot`]. The app then may make the
+    /// frame's data before the slot is free (`RenderApp::prepare_early`).
+    fn splits(&self) -> bool {
+        false
+    }
+
+    /// The frame's data and nothing of a slot's (with [`Self::splits`]).
+    fn frame_data(&mut self, _extent: vk::Extent2D) -> Result<FrameData> {
+        anyhow::bail!("these inputs make a frame's data with its slot")
+    }
+
+    /// Refresh a slot's inputs for the frame [`Self::frame_data`] was last
+    /// called for (with [`Self::splits`]).
+    fn write_slot(&mut self, _gpu: &Arc<GpuDevice>, _bindless: &mut Bindless, _slot: usize) -> Result<()> {
+        Ok(())
+    }
 
     /// Give the inputs' global-set handles back while the registry lives on
     /// (a full retarget), before [`Self::destroy`].
@@ -214,6 +232,9 @@ pub struct SceneApp {
     /// The last error the module caused (it keeps its last good graph).
     pub status: Arc<Mutex<Option<String>>>,
     frames: u64,
+    /// `prepare_early` made this frame's data and ran the module's frame:
+    /// `prepare` has the slot's part left.
+    early: bool,
     /// The window's HDR settings and the `--display-gamut` override: a
     /// presenting app's output follows the swapchain's colour space.
     hdr: Option<Arc<Mutex<crate::encode::HdrSettings>>>,
@@ -245,6 +266,7 @@ impl SceneApp {
             reload: Arc::new(Mutex::new(None)),
             status: Arc::new(Mutex::new(None)),
             frames: 0,
+            early: false,
             hdr: None,
             display_gamut: None,
             content: None,
@@ -316,6 +338,18 @@ impl SceneApp {
 
     fn has_ui(&self) -> bool {
         self.make_step.is_some() || self.step.is_some()
+    }
+
+    /// The frame's data with the app's part: the camera and the LOD's pixel
+    /// scale follow the output, the module's own sizes the internal size
+    /// it declared for.
+    fn sized(&mut self, mut data: FrameData) -> FrameData {
+        let internal = self.tail.internal_extent(self.extent);
+        data.width = internal.width;
+        data.height = internal.height;
+        data.frame = self.frames;
+        self.frames += 1;
+        data
     }
 
     /// Run the client step (made here on its first run) and hand its UI
@@ -554,21 +588,44 @@ impl RenderApp for SceneApp {
         Ok(())
     }
 
+    fn prepare_early(&mut self, early: Early) -> Result<()> {
+        let tick = || self.scene.as_ref().is_some_and(|s| s.wasm_ref().world_pending());
+        let wanted = match early {
+            Early::Never => false,
+            Early::NewTick => tick(),
+            Early::Always => true,
+        };
+        if !wanted || !self.inputs.splits() || self.scene.is_none() {
+            return Ok(());
+        }
+        // As `prepare` begins, less what a slot takes.
+        self.run_step()?;
+        let data = self.inputs.frame_data(self.extent)?;
+        let data = self.sized(data);
+        let scene = self.scene.as_mut().context("no scene module")?;
+        scene.compute(data, self.inputs.as_ref())?;
+        self.early = true;
+        Ok(())
+    }
+
     fn prepare(&mut self, bindless: &mut Bindless, slot: usize) -> Result<()> {
         let gpu = self.gpu.clone().context("prepare before create")?;
+        if std::mem::take(&mut self.early) {
+            // `prepare_early` ran the step and the module's frame: the
+            // slot's part is left.
+            self.inputs.write_slot(&gpu, bindless, slot)?;
+            let scene = self.scene.as_mut().context("no scene module")?;
+            scene.commit(&gpu, slot)?;
+            self.tail.prepare(bindless, slot, self.extent)?;
+            return Ok(());
+        }
         // The client's input and UI first: the camera and the UI's state
         // are this frame's for the scene.
         self.run_step()?;
         // The engine side owns the clocks (time, dt): a readback steps them
         // by frames, a window by the wall clock.
-        // The camera and the LOD's pixel scale follow the output; the
-        // module's own sizes follow the internal size it declared for.
-        let mut data = self.inputs.prepare(&gpu, bindless, slot, self.extent)?;
-        let internal = self.tail.internal_extent(self.extent);
-        data.width = internal.width;
-        data.height = internal.height;
-        data.frame = self.frames;
-        self.frames += 1;
+        let data = self.inputs.prepare(&gpu, bindless, slot, self.extent)?;
+        let data = self.sized(data);
         let scene = self.scene.as_mut().context("no scene module")?;
         scene.prepare(&gpu, slot, data, self.inputs.as_ref())?;
         self.tail.prepare(bindless, slot, self.extent)?;

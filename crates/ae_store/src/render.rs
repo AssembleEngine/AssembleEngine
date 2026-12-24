@@ -601,6 +601,12 @@ impl Reader {
         *self.world.stamps[index].lock().unwrap()
     }
 
+    /// Whether a frame newer than R was published: the next
+    /// [`refresh`](Self::refresh) moves R to it.
+    pub fn pending(&self) -> bool {
+        self.world.roles.lock().unwrap().fresh
+    }
+
     /// R as the last [`refresh`](Self::refresh) left it (`None` before the
     /// first frame). Only the reader moves R, so it stays the same frame
     /// between refreshes, however many views are taken.

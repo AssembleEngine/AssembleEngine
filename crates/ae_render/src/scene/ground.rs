@@ -108,6 +108,8 @@ pub struct Ground {
     changed: Vec<[u32; 4]>,
     water: Option<WaterMask>,
     water_changed: bool,
+    /// The edits taken for a frame and not staged into its slot yet.
+    taken: Vec<TerrainUpdate>,
 }
 
 impl Ground {
@@ -122,6 +124,7 @@ impl Ground {
             changed: Vec::new(),
             water: None,
             water_changed: false,
+            taken: Vec::new(),
             source,
         }
     }
@@ -395,23 +398,16 @@ impl Ground {
         Ok(())
     }
 
-    /// Prepare all pending edits for the next frame, in tick order.
-    pub(super) fn stage_edits(&mut self, gpu: &GpuDevice, uploads: &mut upload::ImageUpdates) -> Result<bool> {
-        uploads.clear();
+    /// Take all pending edits for the next frame, in tick order: what they
+    /// change is known from here (the frame block's), and
+    /// [`Self::stage_taken`] stages them once the frame's slot is free.
+    /// Whether there were any.
+    pub(super) fn take_edits(&mut self) -> bool {
         let pending = std::mem::take(&mut self.edits.lock().unwrap_or_else(|p| p.into_inner()).pending);
         if pending.is_empty() {
-            return Ok(false);
+            return false;
         }
-        let started = std::time::Instant::now();
-        let images = self.images.as_ref().context("ground images not created")?;
         for update in &pending {
-            let materials: &[upload::Region] = if self.source.has_materials() {
-                &update.materials
-            } else {
-                &[]
-            };
-            uploads.push(&images.heights, &update.heights);
-            uploads.push(&images.materials, materials);
             if let Some(water) = &mut self.water {
                 for r in &update.heights {
                     self.water_changed |= water.update(r);
@@ -425,14 +421,37 @@ impl Ground {
             );
             self.range = update.range;
         }
-        uploads.stage(gpu)?;
         self.revision += pending.len() as u32;
+        self.taken.extend(pending);
+        true
+    }
+
+    /// Stage the edits [`Self::take_edits`] took into a slot's `uploads`
+    /// (the slot's last submission has completed).
+    pub(super) fn stage_taken(&mut self, gpu: &GpuDevice, uploads: &mut upload::ImageUpdates) -> Result<()> {
+        uploads.clear();
+        let pending = std::mem::take(&mut self.taken);
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let started = std::time::Instant::now();
+        let images = self.images.as_ref().context("ground images not created")?;
+        for update in &pending {
+            let materials: &[upload::Region] = if self.source.has_materials() {
+                &update.materials
+            } else {
+                &[]
+            };
+            uploads.push(&images.heights, &update.heights);
+            uploads.push(&images.materials, materials);
+        }
+        uploads.stage(gpu)?;
         let mut edits = self.edits.lock().unwrap_or_else(|p| p.into_inner());
         edits.applied += pending.len() as u32;
         edits.version = pending.last().map_or(edits.version, |u| u.version);
         edits.last_bytes = pending.iter().map(TerrainUpdate::bytes).sum();
         edits.last_ms = started.elapsed().as_secs_f32() * 1e3;
-        Ok(true)
+        Ok(())
     }
 
     pub fn destroy(&mut self, gpu: &GpuDevice) {
