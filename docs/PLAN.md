@@ -3367,13 +3367,15 @@ Decals (`cargo test -p ae_render --test gpu decals -- --ignored --nocapture`, `c
   - **The grouping's cost (2026-12-24, branch `commands`).** `Clusters::step` runs on the frame that
     takes a tick, whatever the camera's distance. In a 10,000-a-side battle of the bots seen from
     1,800 m (`ae-client --battle --units 10000`, the bases 1,465 m apart, maximized, mailbox, Ryzen 9
-    5900X and RTX 3060 Ti, the machine idle; a 12 s `perf` recording with wasmtime's perf map from
-    tick 607 and temporary frame timers, one run each) it took 13.4 ms of that frame and takes 4.1.
-    - The scene's part of that frame, at the median: 28.6 ms before and 14.2 after over ticks 450 to
-      599, 21.9 and 13.4 over ticks 1,050 to 1,199 (under 4,000 groups, where the icons are nudged
-      apart), 13.4 and 10.1 over ticks 300 to 449 (more groups, no nudge). The run showed 4,864
-      frames in 62 s against 3,620; after tick 300 its frames' 99th percentile was 26.5 ms against
-      37.3 and the longest 29.9 against 43.3.
+    5900X and RTX 3060 Ti, the machine idle) it took 15.3 ms of that frame and takes 4.2: the old
+    code and the new, one run each, a 12 s `perf` recording with wasmtime's perf map from tick 603
+    and 613, and temporary frame timers.
+    - The scene's part of that frame, at the median: 29.6 ms before and 14.4 after over ticks 450 to
+      599, 21.8 and 13.5 over ticks 1,050 to 1,199 (under 4,000 groups, where the icons are nudged
+      apart), 13.6 and 10.1 over ticks 300 to 449 (more groups, no nudge). The whole frame that takes
+      a tick went from 29.2 ms to 23.6 at the median and from 39.4 to 28.0 at the 99th percentile;
+      the others are 5.3 and 5.5 ms. The runs showed 3,558 and 4,857 frames in 62 s; after tick 300
+      the frames' 99th percentile was 37.7 ms and is 26.9, the longest 46.1 and 29.7.
     - What changed: a group's size factor comes from a table (it was a `log2` for every unit and
       pair); lengths are a root in place of a call of `hypot`; each group's middle is kept, not
       divided out for every unit and neighbour; a grid (`Grid`) counts its points into a table of
@@ -3382,18 +3384,24 @@ Decals (`cargo test -p ae_render --test gpu decals -- --ignored --nocapture`, `c
       cells and points out of reach are passed by on squared distances; a group that takes no other
       (nearly all) is found so without the scan in the cells' order; the nudge looks for an icon's
       pairs among the later icons only.
-    - The groups and the icons' places are the same, bit for bit. Checked by replaying two stretches
-      of that battle captured from the module (ticks 300 to 319 and 900 to 919, 16,600 to 19,400
-      units) through the old code and the new: as captured, with zooms out and in between, and with
-      `icons.spacing` 0 and 2, 160 steps. The old code ran with the module's `hypot`: the host's
-      rounds differently, which the new root does not. The replay is not kept.
+    - The groups and the icons' places are the same, bit for bit. Checked on the host by replaying
+      two stretches of that battle captured from the module (ticks 300 to 319 and 900 to 919, 16,600
+      to 19,400 units): as captured, with zooms out and in between, and with `icons.spacing` 0 and
+      2, 160 steps. The old code and the first rewrite (the table, the kept middles, the new grid)
+      gave the same with the host's `hypot`; that rewrite with a port of the module's `hypot`
+      (musl's, which rounds differently from the host's) at each call gave the same as every later
+      version with the root. The root is that `hypot`'s for 200 million lengths tried. The replay
+      is not kept.
     - On the host a step of the first stretch went from 2.9 ms to 0.75 and of the second from 11.5 to
       3.5; with icons 0.03 and 0.25 times as wide (a nearer camera) from 3.8–4.5 and 7.2–7.9 ms to
       1.8–2.2 and 2.0–2.3.
     - With its parts kept apart in a recording, of 3.8 ms: finding the nudge's pairs 1.35 ms
       (about 55,000 for 3,600 icons), pushing them apart 1.0 ms, the groups 1.4 ms.
+    - Not taken: the nudge's pairs in another order (one grid a side and role, smaller cells), 3.5 ms
+      to 2.7 a step on the host for the second stretch. The groups stayed the same, but in that
+      carpet a quarter of the icons stood more than a quarter of a width from where they stand now.
     - Tests: `grown_is_its_table`, `a_length_is_the_hypotenuse`, `a_grid_finds_what_its_cells_hold`,
-      `the_pairs_are_a_plain_search_s`.
+      `the_pairs_are_a_plain_search_s`, `the_merge_s_shortcut_changes_nothing`.
 - **Projection: unfolded over the ground** (replaced the first version's three projections, below).
   A point's offset from the centre is walked along the straight plan line from the centre to it
   (`unfold` in `terrain_decals.glsl`, 2026-12-17; the method it replaced is below):
@@ -16499,7 +16507,7 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
     also draws every unit as a model) the scene's part of that frame is 10.0 ms, its `prepare` 13.3 ms
     against 3.2 on the other frames, and the run shows 4,916 frames in 62 s against 3,620: the long
     frame halves and stays. At this distance every unit is an icon; `Icons::update` groups on every
-    tick at any distance. (The grouping has since been cut to 4.1 ms: § M7 progress, Zoomed-out unit
+    tick at any distance. (The grouping has since been cut to 4.2 ms: § M7 progress, Zoomed-out unit
     icons.)
 
 ## TODO (open, not a priority now)
@@ -16511,10 +16519,10 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
     the bots kiting took no measurable time (`docs/COMMANDS.md` § Kiting).
   - A 10,000-a-side battle (§ Unit commands, "Where a 10,000-a-side battle's time goes"), by what each
     would give; none is started:
-    - Render: the icons' grouping was 13.4 ms of the frame that takes a tick and is 4.1 (§ M7
+    - Render: the icons' grouping was 15.3 ms of the frame that takes a tick and is 4.2 (§ M7
       progress, Zoomed-out unit icons). That frame's `prepare` is still about 17 ms against 3.5 on
-      the others: the scene 14 (the grouping 4.1, `feed::read` 1.4, `Beams::update` 1.2, the rest
-      not split), the HUD's step 3.1 (its own `feed::read` 1.4).
+      the others: the scene 14 (the grouping 4.2, `feed::read` 1.4, `Beams::update` 1.2, the rest
+      not split), the HUD's step 3.0 (its own `feed::read` 1.4).
     - Sim: installing a repair makes every tick over 33.3 ms: 17.8 ms, 12.6 of them `reassign_slots`
       over 119 commands. What in it to change needs a closer look than leaf samples.
     - Sim: ticks 30n are 7.8 ms longer in nav (the crowd map's rebuild, by the code).
@@ -16541,7 +16549,7 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
     each side has seen.
   - When groups merge or split, the new icon fades in over 0.3 s while the models stay dropped.
   - The GPU suites with them on are not run. Of their frame cost only the grouping is measured:
-    4.1 ms on the frame that takes a tick at 10,000 a side. What would cut it further changes what
+    4.2 ms on the frame that takes a tick at 10,000 a side. What would cut it further changes what
     is drawn: no nudges in a carpet (15 pairs an icon there), the step on fewer ticks, or its parts
     on the frames between two ticks.
 
