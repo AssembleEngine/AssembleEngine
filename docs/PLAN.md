@@ -16612,6 +16612,38 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
       the input. With two in flight the HUD's step on the frame that takes a tick is 1.26 ms where
       it was 3.1 before the HUD stopped reading R, and that frame's `prepare` 14.4 where it was
       16.5 (other runs of the same battle).
+    - Preparing before the wait (2026-12-24, branch `prepare-early`; the same battle, mailbox,
+      two in flight, `icons.crowd=8`, one run of 62 s for each row, frames after tick 300).
+      `--prepare-early never|tick|always` (`thread::Early`; `tick` is the default) says which
+      frames do the work that needs no slot before the wait for one: the client's step, the
+      frame's data and the module's frame. With it a window's frame takes its swapchain image
+      first, with a semaphore from a ring of one more than the frames in flight, so nothing
+      after the app's work can give the frame up; then the early work; then the wait, the slot's
+      writes (the ground's edits staged, the fog's planes, the module's uploads, the tail) and
+      the passes. `tick` takes the frames that find a new tick in the render world
+      (`Reader::pending`), also one that comes while the frame waits: the wait is in steps of
+      0.25 ms (`Executor::slot_free`). An early frame holds an image while two are in flight,
+      so under mailbox the swapchain has one more (4); under FIFO it has not, since there the
+      images queue for the display.
+
+      | | never | tick | always |
+      |---|---|---|---|
+      | frames a second | 84.4 | 89.0 (90.9 as the default) | 91.2 |
+      | the GPU idle, ms a tick | 2.7 | 0.2 | 0.0 |
+      | the frame that takes a tick, ms | 19.9 (wait 6.1, `prepare` 13.2) | 15.2 (early 11.8, wait 2.3) | 13.8 (early 12.8) |
+      | a frame between, mean ms | 7.4 | 9.2 | 9.6 |
+      | from a frame's work starting to its drawing done, ms: mean, 99th percentile | 22.6, 27.4 | 24.0, 32.2 | 30.9, 35.7 |
+      | the same for the frame that takes a tick, and for the others, mean | 24.5, 21.5 | 27.5, 22.2 | 32.0, 30.3 |
+      | between two frames' drawings done, ms: 90th, 99th percentile | 14.2, 16.1 | 12.8, 13.8 | 12.2, 13.1 |
+
+      `always` is three frames in flight by another way: the frames between two ticks are made
+      faster than the GPU draws them, so their work done early only waits longer for its slot.
+      Without the steps in the wait `tick` gave 88.0 a second: half of the frames that take a
+      tick got it while they waited. The delays are rebuilt from the log as above, with the end
+      of a wait taken only where the wait was seen to end (61 to 66% of the frames). Under FIFO
+      on the 144 Hz display `tick` changes nothing (84.5 a second against 84.9, delay 22.3 ms
+      against 22.5): the swapchain's acquire waits where the slot's wait did. `never` here is
+      faster than the two in flight above (81.8) by the icons' `icons.crowd=8`.
     - The GPU takes 10.7 ms a frame, the passes' times added up (12.1 at the 90th percentile), the
       same on both kinds of frame: the terrain 2.6 (its main pass 1.37, its reflection 0.59, the
       rate fill, reshade and LOD 0.63), the particles 1.8 (the packets 1.26), the units 1.4 (their
@@ -16637,11 +16669,12 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
       R a second time each tick (1.65 ms, gone since, not timed again). By what is left:
       `Feed::build` 2.4 ms, 1.6 of it the poses, which go over every posed unit each tick; the
       sort of the rows' keys in a read 0.5 ms; the beams 1.4 ms on every frame.
-    - Render: the GPU stands idle while the frame that takes a tick prepares. Three frames in
-      flight (`--frames-in-flight 3`) keep it busy, 90 frames a second where two give 82, for
-      8.6 ms more from a frame's work to its drawing ("The whole frame" there); two stay the
-      default. The other way, with no added delay, is to prepare before the wait for the slot;
-      which parts of `prepare` need the slot is not looked at.
+    - Render: the GPU stood idle while the frame that takes a tick prepared. That frame now
+      prepares before the wait for its slot (`--prepare-early tick`, the default): 89 to 91
+      frames a second under mailbox where it was 84, for 1.4 ms more from a frame's work to its
+      drawing at the mean ("The whole frame" there). Under FIFO nothing changes: the image more
+      it needs would be one more in the queue to the display. Not measured: FIFO with that
+      image on a display faster than the frames; the three in flight with it.
     - Sim: installing a repair makes every tick over 33.3 ms: 17.8 ms, 12.6 of them `reassign_slots`
       over 119 commands. What in it to change needs a closer look than leaf samples.
     - Sim: ticks 30n are 7.8 ms longer in nav (the crowd map's rebuild, by the code).
