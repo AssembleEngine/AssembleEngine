@@ -7,7 +7,7 @@
 struct Item {
     vec4 a;      // a segment's ends (x, y, x, y); a marker's place, radius (pixels at 1080), shape
     vec4 color;
-    vec4 b;      // a segment's width (pixels at 1080), 1 if it fades from its start to its end
+    vec4 b;      // a segment's width (pixels at 1080), 1 if it fades from its start to its end; a marker's least radius in metres
 };
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Items { Item items[]; } ae_Items[];
 #define ITEM ae_Items[AE_BUF(1)].items[(ae_program.pad & 0xFFFFFFu) + gl_InstanceIndex]
@@ -15,7 +15,7 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Item
 layout(location = 0) out vec2 outAt;            // a segment's: across (-1..1), metres to its end; a marker's: from its middle, of its radius
 layout(location = 1) flat out vec4 outColor;
 layout(location = 2) flat out vec2 outShape;    // a segment's half width in pixels, -1 (even) or -2 (fading); a marker's radius in pixels, shape
-layout(location = 3) flat out vec2 outRibbon;   // a segment's ribbon's half width in pixels, its length in metres
+layout(location = 3) flat out vec2 outRibbon;   // a segment's ribbon's half width in pixels, its length in metres; a marker's time (s)
 
 float heightAt(vec2 p) {
     float ground = textureLod(AE_PROGRAM_IMAGE(0), (p / u.map.x + 0.5) * u.ground.zw, 0.0).r * u.ground.x + u.ground.y;
@@ -64,13 +64,15 @@ void main() {
             gl_Position = NOWHERE;
             return;
         }
-        float radius = max(it.a.z * u.screen.z, 2.5);
+        // The pixels a metre up the screen covers there.
+        float metre = length(vec3(u.viewProj[0][1], u.viewProj[1][1], u.viewProj[2][1])) * 0.5 * u.screen.y / clip.w;
+        float radius = max(max(it.a.z * u.screen.z, 2.5), it.b.x * metre);
         vec2 corner = vec2(gl_VertexIndex & 1, gl_VertexIndex >> 1) * 2.0 - 1.0;
         float reach = radius + 1.5;
         clip.xy += corner * reach * 2.0 / u.screen.xy * clip.w;
         gl_Position = clip;
         outAt = corner * reach / radius;
         outShape = vec2(radius, it.a.w);
-        outRibbon = vec2(0.0);
+        outRibbon = vec2(u.screen.w, 0.0);
     }
 }

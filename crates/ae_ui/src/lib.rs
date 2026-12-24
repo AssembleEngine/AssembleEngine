@@ -258,7 +258,11 @@ impl Context {
             Command::Show { document } => (2, document),
             Command::Hide { document } => (3, document),
             Command::Set { model, field, value } => return self.set(model, field, value),
-            Command::Claim { .. } | Command::Select { .. } | Command::Leave | Command::Rematch => {
+            Command::Claim { .. }
+            | Command::Select { .. }
+            | Command::Cursor { .. }
+            | Command::Leave
+            | Command::Rematch => {
                 bail!("not a document command; the client applies it")
             }
         };

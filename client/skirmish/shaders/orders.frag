@@ -30,6 +30,19 @@ void main() {
         rim = 1.0 - smoothstep(1.0, 1.0 + px, r);
         if (inShape.y < 0.5) {
             body = 1.0 - smoothstep(1.0 - 1.5 * px, 1.0 - 0.5 * px, r);
+        } else if (inShape.y > 1.5) {
+            // The attack pointer's cross-hair (tools/cursors/draw.py): a
+            // ring, a dot and four ticks that close in and open, 0.84 s a
+            // round.
+            float wave = 0.5 - 0.5 * cos(inRibbon.x * 6.2831853 / 0.84);
+            float w = max(0.065, 1.0 * px);
+            vec2 q = abs(inAt);
+            q = q.x > q.y ? q : q.yx;
+            float from = 0.50 - 0.18 * wave;
+            float ticks = length(vec2(q.x - clamp(q.x, from, from + 0.44), q.y));
+            float d = min(min(abs(r - 0.60), ticks), r) - w;
+            body = 1.0 - smoothstep(-0.5 * px, 0.5 * px, d);
+            rim = 1.0 - smoothstep(1.5 * px, 2.5 * px, d);
         } else {
             // A ring a fifth of its radius wide, its rim on both sides.
             float w = max(0.2, 2.5 * px);

@@ -7,11 +7,12 @@
 use crate::input::{self, Claims, Router, Unclaimed};
 use crate::sim::UiView;
 use ae_render::scene::ModuleUi;
-use ae_render::window::{Click, WindowEvents};
+use ae_render::window::{Click, CursorSheet, WindowEvents};
 use ae_ui::module::{Grounder, Projector};
 use ae_ui::{Button, Command, Context, Event, Frame, MAX_FILE_BYTES, MouseButton};
-use ae_ui_sdk::{Action, Player};
+use ae_ui_sdk::{Action, Cursor, Player};
 use anyhow::{Context as _, Result, ensure};
+use std::collections::HashMap;
 use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
@@ -184,6 +185,11 @@ pub struct Hud {
     /// The command records the module sent for the sim, each with the
     /// observer epoch it was made in: (epoch, stream, records).
     sent: Vec<(u64, u64, Vec<u8>)>,
+    /// The pointer image the module asked for, those read so far, and one
+    /// the window has yet to hear of.
+    cursor: Option<Cursor>,
+    cursors: HashMap<Cursor, Arc<CursorSheet>>,
+    new_cursor: Option<Option<Arc<CursorSheet>>>,
     /// The module said that the player leaves.
     leaves: bool,
     /// The module said that the player wants a rematch.
@@ -239,6 +245,9 @@ impl Hud {
             camera: None,
             selection: (0, Arc::from([])),
             sent: Vec::new(),
+            cursor: None,
+            cursors: HashMap::new(),
+            new_cursor: None,
             leaves: false,
             rematch: false,
             #[cfg(test)]
@@ -257,6 +266,39 @@ impl Hud {
     /// (observer epoch, stream, records).
     pub fn take_sent(&mut self) -> Vec<(u64, u64, Vec<u8>)> {
         std::mem::take(&mut self.sent)
+    }
+
+    /// The pointer image for the window, when it changed since the last call.
+    pub fn take_cursor(&mut self) -> Option<Option<Arc<CursorSheet>>> {
+        self.new_cursor.take()
+    }
+
+    /// Show the pointer as `cursor` from now on.
+    fn set_cursor(&mut self, cursor: Option<Cursor>) {
+        let sheet = cursor.as_ref().and_then(|c| {
+            if let Some(sheet) = self.cursors.get(c) {
+                return Some(sheet.clone());
+            }
+            match self.source.read(&c.image, MAX_FILE_BYTES) {
+                Ok(png) => {
+                    let sheet = Arc::new(CursorSheet {
+                        png,
+                        frames: c.frames,
+                        frame_ms: c.frame_ms,
+                        size: c.size,
+                        hot: c.hot,
+                    });
+                    self.cursors.insert(c.clone(), sheet.clone());
+                    Some(sheet)
+                }
+                Err(error) => {
+                    report("Game UI cursor could not be read", &error);
+                    None
+                }
+            }
+        });
+        self.cursor = cursor;
+        self.new_cursor = Some(sheet);
     }
 
     /// Whether the player left since the last call.
@@ -319,6 +361,10 @@ impl Hud {
     /// keep their values.
     fn reload(&mut self) -> Result<()> {
         self.sync_fonts();
+        self.cursors.clear();
+        if let Some(cursor) = self.cursor.take() {
+            self.set_cursor(Some(cursor));
+        }
         self.context.reload()?;
         self.dirty = true;
         Ok(())
@@ -360,6 +406,9 @@ impl Hud {
     fn stop(&mut self) {
         self.context.reset();
         self.started = None;
+        if self.cursor.is_some() {
+            self.set_cursor(None);
+        }
         // A restart ends the module's claims and its claimed presses.
         self.claims = Claims {
             generation: self.claims.generation + 1,
@@ -530,6 +579,10 @@ impl Hud {
                         self.choices.push(self.selection.clone());
                         continue;
                     }
+                    Command::Cursor { cursor } => {
+                        self.set_cursor(cursor);
+                        continue;
+                    }
                     Command::Leave => {
                         self.leaves = true;
                         continue;
@@ -550,7 +603,11 @@ impl Hud {
                         Command::Show { document } => (Action::Show, document),
                         Command::Hide { document } => (Action::Hide, document),
                         Command::Set { model, field, .. } => (Action::Set, format!("{model}.{field}")),
-                        Command::Claim { .. } | Command::Select { .. } | Command::Leave | Command::Rematch => {
+                        Command::Claim { .. }
+                        | Command::Select { .. }
+                        | Command::Cursor { .. }
+                        | Command::Leave
+                        | Command::Rematch => {
                             unreachable!("applied above")
                         }
                     };

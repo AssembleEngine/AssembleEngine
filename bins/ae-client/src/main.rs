@@ -2835,6 +2835,7 @@ fn run(o: Options) -> Result<ExitCode> {
                 }
                 play::Request::PrintProfile => {}
                 play::Request::TextInput(on) => window.set_text_input(on),
+                play::Request::Cursor(sheet) => window.set_cursor(sheet.as_ref()),
             }
         }
         let hdr_toggle_due = hdr_toggle_seconds.is_some_and(|_| started.elapsed().as_secs_f32() >= next_hdr_toggle);

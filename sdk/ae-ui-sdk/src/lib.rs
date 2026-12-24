@@ -19,9 +19,9 @@ pub use serde_json::{Value, json};
 /// world) and made `select`'s ids sim entity ids (`u64`); version 7 added
 /// the `players` event; version 8 the `leave` and `rematch` commands and
 /// a player's `rematch`; version 9 removed the `target` command (the
-/// module sends its orders itself, `guest::send`) and added `ground`. A
-/// module of another version is refused.
-pub const VERSION: u32 = 9;
+/// module sends its orders itself, `guest::send`) and added `ground`; version 10
+/// added the `cursor` command. A module of another version is refused.
+pub const VERSION: u32 = 10;
 pub const MAX_MODULE_BYTES: usize = 16 * 1024 * 1024;
 /// The largest event batch or command list, in encoded bytes.
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
@@ -110,6 +110,12 @@ pub enum Command {
     Select {
         ids: Vec<u64>,
     },
+    /// Show the pointer over the window as `cursor` (`None`: the system's),
+    /// until the next one. A module starts with the system's. An image that
+    /// cannot be read or shown leaves the system's, and the host logs why.
+    Cursor {
+        cursor: Option<Cursor>,
+    },
     /// The player leaves the game: the client closes, and a network game
     /// goes on without them.
     Leave,
@@ -164,6 +170,24 @@ impl Command {
             ids: ids.into_iter().collect(),
         }
     }
+}
+
+/// A pointer image, still or animated: the system draws it, so it follows
+/// the mouse with no lag whatever the frame rate.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cursor {
+    /// A PNG under the package's `ui/`: `frames` square frames side by
+    /// side. Frames larger than `size` keep it sharp on a scaled desktop.
+    pub image: String,
+    pub frames: u32,
+    /// How long each frame shows, ms.
+    pub frame_ms: u32,
+    /// Its side on the screen, in window units (pixels on a desktop that is
+    /// not scaled).
+    pub size: u32,
+    /// The point that clicks, from the top-left, in the same units.
+    pub hot: [u32; 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

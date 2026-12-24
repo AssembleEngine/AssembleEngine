@@ -15,7 +15,7 @@ use crate::input::Router;
 use crate::sim::{self, PlayersFeed, SimSpeed, UiInput, UiQueue, UiViewFeed};
 use ae_render::scene::{ClientStep, ModuleUi};
 use ae_render::terrain::view::{TerrainSource, TerrainView};
-use ae_render::window::{HeldKeys, WindowEvents, keys};
+use ae_render::window::{CursorSheet, HeldKeys, WindowEvents, keys};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -31,7 +31,7 @@ pub struct Input {
 }
 
 /// What a step asks of the window (main thread).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     Quit,
     /// The U key: HDR on or off.
@@ -45,6 +45,8 @@ pub enum Request {
     PrintProfile,
     /// A UI text field took or left the keyboard.
     TextInput(bool),
+    /// The game's pointer image (`None`: the system's).
+    Cursor(Option<Arc<CursorSheet>>),
 }
 
 /// The world's side of the client.
@@ -159,6 +161,9 @@ impl ClientStep for Play {
                         .map(|(epoch, stream, bytes)| UiInput::Send { stream, bytes, epoch }),
                 );
             }
+        }
+        if let Some(cursor) = self.hud.as_mut().and_then(Hud::take_cursor) {
+            self.request(Request::Cursor(cursor));
         }
         if events.typing != self.typing {
             self.typing = events.typing;
@@ -584,6 +589,18 @@ mod tests {
         });
         rig.step(held.into());
         assert_eq!(unit_commands(&rig.orders()), [(3, 41, fight, 0, 0)]);
+        // The attack key shows its pointer, the shot at the ground the
+        // system's again.
+        assert!(rig.requests.try_iter().next().is_none(), "the usual pointer so far");
+        rig.step(key(ae_ui_sdk::key::letter('a').unwrap(), 0).into());
+        let asked: Vec<_> = rig.requests.try_iter().collect();
+        let [Request::Cursor(Some(sheet))] = &asked[..] else {
+            panic!("no cursor: {} requests", asked.len());
+        };
+        let png = std::fs::read(ae_sim::build::repo_root().join("games/skirmish/content/ui/cursors/attack.png"))?;
+        assert!(sheet.png == png && sheet.frames > 1);
+        rig.step(click(Click::LEFT, (0.3, 0.6)).into());
+        assert_eq!(rig.requests.try_iter().collect::<Vec<_>>(), [Request::Cursor(None)]);
         Ok(())
     }
 }

@@ -20,7 +20,9 @@ use crate::feed::Shown as RowState;
 use crate::outcome::Outcome;
 use crate::{View, ViewRow, icons, vision};
 use ae_skirmish_components::command as sc;
-use ae_ui_sdk::{Command, Connection, Declaration, Event, Model, MouseButton, Player, Seat, Type, json, key, mods};
+use ae_ui_sdk::{
+    Command, Connection, Cursor, Declaration, Event, Model, MouseButton, Player, Seat, Type, json, key, mods,
+};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -103,6 +105,10 @@ struct State {
     /// The stance the player last gave each unit: fire state, holding its
     /// position.
     stances: BTreeMap<u64, (u32, bool)>,
+    /// A panel is under the pointer.
+    over_ui: bool,
+    /// The command the pointer shows, as the host last heard.
+    cursor: Option<u32>,
 }
 
 impl State {
@@ -246,6 +252,8 @@ fn update(events: Vec<Event>) -> Vec<Command> {
         for event in events {
             match event {
                 Event::Started => {
+                    // The host starts with the system's pointer.
+                    state.cursor = None;
                     state.intel_open = true;
                     // The selection box first: it draws below the panels.
                     commands.push(Command::open(SELECT));
@@ -291,7 +299,13 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                         None => {}
                     }
                 }
-                Event::Pointer { x, y, mods: held, .. } => {
+                Event::Pointer {
+                    x,
+                    y,
+                    over_ui,
+                    mods: held,
+                } => {
+                    state.over_ui = over_ui;
                     command::with(|i| {
                         i.shift = held & mods::SHIFT != 0;
                         i.moved(
@@ -449,7 +463,39 @@ fn update(events: Vec<Event>) -> Vec<Command> {
         }
         commands.extend(values(state, view.as_deref()));
         commands.extend(end(state, view.as_deref()));
+        // Last: whatever armed or disarmed a command is done.
+        let cursor = command::with(|i| i.cursor(state.over_ui));
+        if cursor != state.cursor {
+            state.cursor = cursor;
+            commands.push(Command::Cursor {
+                cursor: cursor.and_then(pointer),
+            });
+        }
         commands
+    })
+}
+
+/// The pointer image of command `kind` (drawn by `tools/cursors/draw.py`).
+fn pointer(kind: u32) -> Option<Cursor> {
+    let name = command_name(kind)?;
+    Some(Cursor {
+        image: format!("ui/cursors/{name}.png"),
+        frames: 12,
+        frame_ms: 70,
+        size: 48,
+        hot: [24, 24],
+    })
+}
+
+/// The name of a command that can be armed, in the markup and the files.
+fn command_name(kind: u32) -> Option<&'static str> {
+    Some(match kind {
+        sc::MOVE => "move",
+        sc::FIGHT => "fight",
+        sc::ATTACK => "attack",
+        sc::PATROL => "patrol",
+        sc::GUARD => "guard",
+        _ => return None,
     })
 }
 
@@ -810,14 +856,7 @@ fn values(state: &mut State, view: Option<&View>) -> Vec<Command> {
     if state.selected.is_empty() {
         command::with(|i| i.armed = None);
     }
-    let armed = match command::with(|i| i.armed) {
-        Some(sc::MOVE) => "move",
-        Some(sc::FIGHT) => "fight",
-        Some(sc::ATTACK) => "attack",
-        Some(sc::PATROL) => "patrol",
-        Some(sc::GUARD) => "guard",
-        _ => "",
-    };
+    let armed = command::with(|i| i.armed).and_then(command_name).unwrap_or_default();
     // The selection's fire state, when all share one.
     let now = stance(state);
     let fires: BTreeSet<u32> = state.selected.iter().map(|&u| now(u).0).collect();

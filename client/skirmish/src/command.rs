@@ -244,6 +244,12 @@ impl Intent {
         self.shift = false;
     }
 
+    /// The command the pointer shows: the one armed, while it is over the
+    /// world (`over_ui`: a panel is under it) or its press is held.
+    pub fn cursor(&self, over_ui: bool) -> Option<u32> {
+        self.armed.filter(|_| !over_ui || self.press.is_some())
+    }
+
     /// What is being drawn now, if anything.
     pub fn drawing(&self) -> Option<Drawing> {
         let p = self.press.as_ref().filter(|p| p.dragged)?;
@@ -651,6 +657,19 @@ mod tests {
         assert!(click(&mut i, Button::Left, [10.0, 10.0], 0).is_none());
         let guard = click(&mut i, Button::Left, [200.0, 200.0], 0).unwrap();
         assert_eq!((guard.kind, guard.target), (command::GUARD, Entity(7)));
+    }
+
+    #[test]
+    fn the_pointer_shows_the_armed_command_over_the_world() {
+        let mut i = Intent::default();
+        assert_eq!(i.cursor(false), None);
+        i.armed = Some(command::ATTACK);
+        assert_eq!((i.cursor(false), i.cursor(true)), (Some(command::ATTACK), None));
+        // An area drawn over a panel is still an attack.
+        i.press(Button::Left, [10.0, 10.0], &Flat);
+        assert_eq!(i.cursor(true), Some(command::ATTACK));
+        i.release(Button::Left, [10.0, 10.0], 0, &UNITS, &Flat);
+        assert_eq!(i.cursor(false), None, "given: the usual pointer");
     }
 
     #[test]

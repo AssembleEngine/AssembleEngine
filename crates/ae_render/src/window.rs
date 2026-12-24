@@ -3,10 +3,11 @@
 //! swapchain; the render thread does. Resize, minimize and close are
 //! reported as events for the caller to forward to the render thread.
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail, ensure};
 use ash::vk;
 use sdl3_sys::everything as sdl;
 use std::ffi::{CStr, CString, c_char};
+use std::sync::Arc;
 
 /// Creates the presentation surface for an instance. Implemented by the
 /// windowing layer, so the decision for SDL3 stays reversible.
@@ -201,6 +202,91 @@ unsafe fn set_window_icon(window: *mut sdl::SDL_Window) {
     }
 }
 
+/// A pointer image: a PNG of `frames` square frames side by side, each
+/// shown for `frame_ms`, `size` window units a side, clicking at `hot`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CursorSheet {
+    pub png: Vec<u8>,
+    pub frames: u32,
+    pub frame_ms: u32,
+    pub size: u32,
+    pub hot: [u32; 2],
+}
+
+/// The most frames of a [`CursorSheet`], and the largest side of one.
+const MAX_CURSOR_FRAMES: u32 = 64;
+const MAX_CURSOR_SIDE: u32 = 256;
+
+/// An SDL surface, destroyed when dropped.
+struct Surface(*mut sdl::SDL_Surface);
+
+impl Surface {
+    fn new(raw: *mut sdl::SDL_Surface) -> Result<Self> {
+        match raw.is_null() {
+            true => bail!("{}", sdl_error()),
+            false => Ok(Self(raw)),
+        }
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe { sdl::SDL_DestroySurface(self.0) };
+    }
+}
+
+/// `sheet`'s frames: each at its size in window units, with the image's own
+/// pixels as its alternate when those are more (a scaled desktop's).
+fn cursor_frames(sheet: &CursorSheet) -> Result<Vec<Surface>> {
+    let CursorSheet { frames, size, hot, .. } = *sheet;
+    ensure!((1..=MAX_CURSOR_FRAMES).contains(&frames), "{frames} frames");
+    ensure!((1..=MAX_CURSOR_SIDE).contains(&size), "a size of {size}");
+    ensure!(hot[0] < size && hot[1] < size, "a hot spot outside the image");
+    let image = unsafe {
+        let stream = sdl::SDL_IOFromConstMem(sheet.png.as_ptr().cast(), sheet.png.len());
+        ensure!(!stream.is_null(), "{}", sdl_error());
+        Surface::new(sdl::SDL_LoadPNG_IO(stream, true))?
+    };
+    let image = Surface::new(unsafe { sdl::SDL_ConvertSurface(image.0, sdl::SDL_PIXELFORMAT_ARGB8888) })?;
+    let (w, h) = unsafe { ((*image.0).w, (*image.0).h) };
+    ensure!(
+        w == h * frames as i32 && (1..=MAX_CURSOR_SIDE as i32).contains(&h),
+        "{w}x{h} pixels are not {frames} square frames of at most {MAX_CURSOR_SIDE}"
+    );
+    unsafe { sdl::SDL_SetSurfaceBlendMode(image.0, sdl::SDL_BLENDMODE_NONE) };
+    (0..frames as i32)
+        .map(|k| {
+            let own = Surface::new(unsafe { sdl::SDL_CreateSurface(h, h, sdl::SDL_PIXELFORMAT_ARGB8888) })?;
+            let from = sdl::SDL_Rect {
+                x: k * h,
+                y: 0,
+                w: h,
+                h,
+            };
+            ensure!(
+                unsafe { sdl::SDL_BlitSurface(image.0, &from, own.0, std::ptr::null()) },
+                "{}",
+                sdl_error()
+            );
+            if h == size as i32 {
+                return Ok(own);
+            }
+            let shown = Surface::new(unsafe {
+                sdl::SDL_ScaleSurface(own.0, size as i32, size as i32, sdl::SDL_SCALEMODE_LINEAR)
+            })?;
+            // (The surface keeps its own reference.)
+            if h > size as i32 {
+                ensure!(
+                    unsafe { sdl::SDL_AddSurfaceAlternateImage(shown.0, own.0) },
+                    "{}",
+                    sdl_error()
+                );
+            }
+            Ok(shown)
+        })
+        .collect()
+}
+
 /// The SDL video subsystem plus one Vulkan-capable window. Not `Send`: SDL
 /// requires window creation and event pumping on the main thread.
 pub struct SdlWindow {
@@ -209,6 +295,8 @@ pub struct SdlWindow {
     trace: bool,
     /// SDL text input is on.
     text_input: bool,
+    /// The pointer images made so far (null: one that failed).
+    cursors: Vec<(Arc<CursorSheet>, *mut sdl::SDL_Cursor)>,
     _not_send: std::marker::PhantomData<*mut ()>,
 }
 
@@ -235,6 +323,7 @@ impl SdlWindow {
                 window,
                 trace: std::env::var("AE_RENDER_TRACE_EVENTS").is_ok_and(|raw| raw.trim() == "1"),
                 text_input: false,
+                cursors: Vec::new(),
                 _not_send: std::marker::PhantomData,
             })
         }
@@ -329,6 +418,43 @@ impl SdlWindow {
             ground: down(sdl::SDL_SCANCODE_HOME),
             fast: down(sdl::SDL_SCANCODE_LSHIFT) || down(sdl::SDL_SCANCODE_RSHIFT),
         }
+    }
+
+    /// Show the pointer as `sheet` (`None`: the system's). One that cannot
+    /// be shown is reported once and leaves the system's.
+    pub fn set_cursor(&mut self, sheet: Option<&Arc<CursorSheet>>) {
+        let cursor = sheet.map_or(std::ptr::null_mut(), |sheet| self.cursor_of(sheet));
+        unsafe {
+            sdl::SDL_SetCursor(match cursor.is_null() {
+                true => sdl::SDL_GetDefaultCursor(),
+                false => cursor,
+            });
+        }
+    }
+
+    fn cursor_of(&mut self, sheet: &Arc<CursorSheet>) -> *mut sdl::SDL_Cursor {
+        if let Some((_, cursor)) = self.cursors.iter().find(|(made, _)| Arc::ptr_eq(made, sheet)) {
+            return *cursor;
+        }
+        let made = cursor_frames(sheet).and_then(|surfaces| {
+            let mut frames: Vec<_> = surfaces
+                .iter()
+                .map(|surface| sdl::SDL_CursorFrameInfo {
+                    surface: surface.0,
+                    duration: sheet.frame_ms.max(1),
+                })
+                .collect();
+            let [x, y] = sheet.hot.map(|v| v as i32);
+            let cursor = unsafe { sdl::SDL_CreateAnimatedCursor(frames.as_mut_ptr(), frames.len() as i32, x, y) };
+            ensure!(!cursor.is_null(), "{}", sdl_error());
+            Ok(cursor)
+        });
+        let cursor = made.unwrap_or_else(|error| {
+            eprintln!("cursor: {error:#}");
+            std::ptr::null_mut()
+        });
+        self.cursors.push((sheet.clone(), cursor));
+        cursor
     }
 
     /// Turn SDL text input (and an IME, where there is one) on or off. On
@@ -589,6 +715,58 @@ impl Drop for SdlWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A strip is cut into its frames, shown at their size with the
+    /// image's own pixels as the alternate; one that does not fit its
+    /// numbers is refused.
+    #[test]
+    fn a_cursor_strip_is_cut_into_frames() {
+        // Three frames of 8 pixels, each of one colour.
+        let colors = [[255u8, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 128]];
+        let image = image::RgbaImage::from_fn(24, 8, |x, _| image::Rgba(colors[x as usize / 8]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let sheet = CursorSheet {
+            png: png.into_inner(),
+            frames: 3,
+            frame_ms: 70,
+            size: 4,
+            hot: [2, 2],
+        };
+        let frames = cursor_frames(&sheet).unwrap();
+        assert_eq!(frames.len(), 3);
+        for (frame, color) in frames.iter().zip(colors) {
+            let mut count = 0;
+            let images = unsafe { sdl::SDL_GetSurfaceImages(frame.0, &mut count) };
+            let sides: Vec<i32> = (0..count as usize).map(|k| unsafe { (**images.add(k)).w }).collect();
+            unsafe { sdl::SDL_free(images.cast()) };
+            assert_eq!(sides, [4, 8]);
+            let mut c = [0u8; 4];
+            let [r, g, b, a] = &mut c;
+            assert!(unsafe { sdl::SDL_ReadSurfacePixel(frame.0, 1, 1, r, g, b, a) });
+            assert_eq!(c, color);
+        }
+        for bad in [
+            CursorSheet {
+                frames: 2,
+                ..sheet.clone()
+            },
+            CursorSheet {
+                frames: 0,
+                ..sheet.clone()
+            },
+            CursorSheet {
+                hot: [4, 0],
+                ..sheet.clone()
+            },
+            CursorSheet {
+                png: vec![1, 2, 3],
+                ..sheet.clone()
+            },
+        ] {
+            assert!(cursor_frames(&bad).is_err());
+        }
+    }
 
     #[test]
     fn sdl_keys_and_modifiers_map_to_rmlui_numbers() {

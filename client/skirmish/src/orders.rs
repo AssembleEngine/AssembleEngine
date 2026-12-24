@@ -1,8 +1,11 @@
 //! The orders drawn over the scene (`orders`): the command queues of the
 //! selected units (of every own unit while Shift is held), the line or area
 //! being drawn with the places a group will stand in, and a mark where an
-//! order was just given. Drawn on the display image after the icons, over
-//! everything, as commands are in Recoil's games.
+//! order was just given. What the own units are ordered to attack (a unit, a
+//! spot, an area) has a cross-hair on it that opens and closes, as the attack
+//! pointer does, until the order is done, whatever is selected. Drawn on the
+//! display image after the icons, over everything, as commands are in
+//! Recoil's games.
 //!
 //! One pipeline and one list of items: the segments, each a ribbon that
 //! follows the ground, cut into as many pieces as its length needs (one
@@ -19,7 +22,8 @@
 //!
 //! Settings:
 //! * `orders.demo`: 1 draws every own unit's queue, as Shift does, a third
-//!   of them (by place) as selected, and a line drawn ahead of those; 2
+//!   of them (by place) as selected, a line drawn ahead of those and a
+//!   cross-hair on every eighth enemy; 2
 //!   draws them with none selected (captures, benchmarks).
 
 use crate::command::{self, Drawing, Given};
@@ -61,11 +65,16 @@ const MARKS: usize = 16;
 /// Marker shapes (`orders.frag`).
 const DOT: f32 = 0.0;
 const RING: f32 = 1.0;
+const CROSS: f32 = 2.0;
+/// A target's cross-hair: its radius in pixels on a screen 1080 high at the
+/// least, and of a unit's body radius when that is more (seen from near).
+const TARGET: f32 = 17.0;
+const TARGET_BODY: f32 = 1.5;
 
 /// One segment (`a`: its ends' x, y; `b`: its width in pixels on a screen
 /// 1080 high) or marker (`a`: x, y, its radius in pixels on a screen 1080
-/// high, its shape), and its colour (premultiplied by its alpha in the
-/// shader).
+/// high, its shape; `b`: the metres its radius covers at the least), and its
+/// colour (premultiplied by its alpha in the shader).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Item {
@@ -294,6 +303,44 @@ pub struct Frame<'a> {
     pub selected: &'a [[f32; 2]],
     pub radius: f32,
     pub marks: &'a [(f32, Given)],
+    /// What the own units are ordered to attack: its place, its body's
+    /// radius (0: the ground), an area's radius.
+    pub targets: &'a [([f32; 2], f32, f32)],
+}
+
+/// What an attack order is for: a unit, or (`unit` 0) the ground at `at`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Goal {
+    unit: u64,
+    at: [f32; 2],
+    radius: f32,
+}
+
+/// The goals of the attack orders in `queues`, each once.
+fn goals<'a>(queues: impl Iterator<Item = &'a Queue>) -> Vec<Goal> {
+    let mut seen: HashSet<[i32; 4], Mixed> = HashSet::default();
+    let mut out = Vec::new();
+    for q in queues {
+        for k in 0..(q.len as usize).min(q.kind.len()) {
+            let kind = entry::kind(q.kind[k]);
+            if !matches!(kind, sc::ATTACK | sc::GROUND | sc::AREA) {
+                continue;
+            }
+            let at = [q.x[k], q.y[k]];
+            let (unit, id) = match kind {
+                sc::ATTACK => (q.units[k].0, [q.units[k].0 as i32, (q.units[k].0 >> 32) as i32, 0, 0]),
+                _ => {
+                    let [x, y, ..] = key(at, at);
+                    (0, [x, y, kind as i32, 0])
+                }
+            };
+            if seen.insert(id) {
+                let radius = entry::radius(q.kind[k]);
+                out.push(Goal { unit, at, radius });
+            }
+        }
+    }
+    out
 }
 
 /// A segment key: the ends to a quarter of a metre, so that the units of a
@@ -350,6 +397,11 @@ pub fn items(frame: &Frame<'_>, color: &dyn Fn(u32, f32) -> [f32; 4]) -> (Vec<It
             marks.push(marker(p, 11.0 - 5.0 * t, RING, c));
         }
     }
+    for &(at, body, _) in frame.targets {
+        let mut m = marker(at, TARGET, CROSS, color(sc::ATTACK, 0.95));
+        m.b[0] = TARGET_BODY * body;
+        marks.push(m);
+    }
     // The queues last, the selected units' first (a segment they share
     // with the others' is drawn wide): a frame over its capacity drops
     // what is drawn only for Shift first, the line being drawn never.
@@ -395,6 +447,12 @@ pub fn items(frame: &Frame<'_>, color: &dyn Fn(u32, f32) -> [f32; 4]) -> (Vec<It
     for n in nodes.iter().filter(|n| n.kind != 0) {
         point(&mut lines, n.kind, n.middle(), n.radius, look);
     }
+    // The areas under attack by units not drawn above.
+    for &(at, _, area) in frame.targets.iter().filter(|t| t.2 > 0.0) {
+        if points.insert(key(at, at)) {
+            circle(&mut lines, at, area, color(sc::AREA, 0.75 * look.1), THIN);
+        }
+    }
     (lines, marks)
 }
 
@@ -439,6 +497,10 @@ pub struct Orders {
     size: (u32, u32),
     /// The orders given, with when (`FrameData::time`).
     marks: Vec<(f32, Given)>,
+    /// What the own units are ordered to attack, and the tick and observer
+    /// it was read for (queues change with the ticks only).
+    goals: Vec<Goal>,
+    read: Option<(u64, u32)>,
     /// This frame's draws.
     drawn: Vec<Draw>,
 }
@@ -523,6 +585,8 @@ impl Orders {
             heights,
             size,
             marks: Vec::new(),
+            goals: Vec::new(),
+            read: None,
             drawn: Vec::new(),
         }
     }
@@ -541,7 +605,16 @@ impl Orders {
         self.marks.drain(..over);
         let marks: Vec<(f32, Given)> = self.marks.iter().map(|(at, g)| (f.time - at, g.clone())).collect();
 
-        if !shift && self.settings.demo == Demo::Off && drawing.is_none() && marks.is_empty() && !crate::any_selected()
+        if self.read != Some((feed.tick, feed.observer)) {
+            self.read = Some((feed.tick, feed.observer));
+            self.goals = own_goals();
+        }
+        if !shift
+            && self.settings.demo == Demo::Off
+            && drawing.is_none()
+            && marks.is_empty()
+            && self.goals.is_empty()
+            && !crate::any_selected()
         {
             self.drawn.clear();
             return;
@@ -563,7 +636,22 @@ impl Orders {
             next.set(k + 1);
             Some(at(k))
         };
+        let mut targets: Vec<([f32; 2], f32, f32)> = (self.goals.iter())
+            .map(|g| match feed.entities.binary_search(&g.unit) {
+                Ok(i) if g.unit != 0 => (at(i), f32::from_bits(feed.columns[ATTR_RADIUS][i]), 0.0),
+                _ => (g.at, 0.0, g.radius),
+            })
+            .collect();
         let demo = self.settings.demo;
+        if demo == Demo::Selection {
+            // A capture's: every eighth of the others' units under attack.
+            let others = (0..feed.entities.len()).filter(|&i| feed.shown[i] != Shown::Own);
+            targets.extend(
+                others
+                    .step_by(8)
+                    .map(|i| (at(i), f32::from_bits(feed.columns[ATTR_RADIUS][i]), 0.0)),
+            );
+        }
         let mut selected = Vec::new();
         let mut radius = 0.0f32;
         for (i, &e) in feed.entities.iter().enumerate() {
@@ -595,6 +683,7 @@ impl Orders {
             selected: &selected,
             radius,
             marks: &marks,
+            targets: &targets,
         };
         let linear = |v: f32| {
             if v <= 0.04045 {
@@ -641,6 +730,15 @@ impl Orders {
         table[1] = ix.storage_buffer(self.list);
         up.write_pod(self.table, 0, &table);
     }
+}
+
+/// The goals of the attack orders of the units whose queues the module sees.
+fn own_goals() -> Vec<Goal> {
+    use ae_sdk::Component;
+    let query = ae_render_sdk::world::Query::new(&[Queue::ID]);
+    let chunks: Vec<_> = query.chunks().into_iter().collect();
+    // SAFETY: the column holds this component (the sim's layout).
+    goals(chunks.iter().flat_map(|c| unsafe { c.column::<Queue>(0) }))
 }
 
 /// The queues to draw, from where `place` has each unit (one it does not
@@ -815,6 +913,41 @@ mod tests {
         let (new, old) = (at(0.0), at(0.5));
         assert_eq!((new.a[3], new.color[3]), (RING, 1.0));
         assert!(old.a[2] < new.a[2] && old.color[3] < 0.5);
+    }
+
+    #[test]
+    fn attack_orders_mark_their_targets_once() {
+        // Two units on one target, then a spot; a third on an area, then a
+        // move and a fight, which mark nothing.
+        // SAFETY: a queue is plain data; all zeros is a valid one.
+        let mut a: Queue = unsafe { std::mem::zeroed() };
+        a.len = 2;
+        a.kind[0] = entry::word(sc::ATTACK, 0.0);
+        a.units[0] = Entity(9);
+        a.kind[1] = entry::word(sc::GROUND, 0.0);
+        (a.x[1], a.y[1]) = (3.0, 4.0);
+        let mut b: Queue = unsafe { std::mem::zeroed() };
+        b.len = 3;
+        b.kind[0] = entry::word(sc::AREA, 40.0);
+        (b.x[0], b.y[0]) = (7.0, 8.0);
+        b.kind[1] = entry::word(sc::MOVE, 0.0);
+        b.kind[2] = entry::word(sc::FIGHT, 0.0);
+        let found = goals([&a, &a, &b].into_iter());
+        let ids: Vec<_> = found.iter().map(|g| (g.unit, g.radius)).collect();
+        assert_eq!(ids, [(9, 0.0), (0, 0.0), (0, 40.0)]);
+        // None selected: a cross-hair each, and the area's circle.
+        let targets = [([1.0, 2.0], 5.0, 0.0), ([3.0, 4.0], 0.0, 0.0), ([7.0, 8.0], 0.0, 40.0)];
+        let mut frame = Frame {
+            targets: &targets,
+            ..Frame::default()
+        };
+        let (lines, marks) = items(&frame, &plain);
+        assert_eq!((lines.len(), marks.len()), (CIRCLE, 3));
+        assert!(marks.iter().all(|m| m.a[3] == CROSS));
+        assert_eq!(marks[0].b[0], TARGET_BODY * 5.0, "around a unit's body");
+        // The area's unit selected: its circle is not drawn twice.
+        frame.ways.push([0.0, 0.0], [(sc::AREA, [7.0, 8.0], 40.0)]);
+        assert_eq!(items(&frame, &plain).0.len(), CIRCLE + 1);
     }
 
     #[test]
