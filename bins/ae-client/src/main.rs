@@ -112,7 +112,7 @@
 //! no query pool and records no query) times every pass and every draw and
 //! dispatch, with a pipeline-statistics query around each (`ProfileLevel::Draws`).
 //! The title then shows the GPU total (the sum of the passes' medians) and
-//! the three costliest passes, and P prints, after the camera line, the
+//! the three costliest passes, and Ctrl+P prints, after the camera line, the
 //! table of the last 2 s of frames (at most 240; it starts over at a rebake
 //! and at each F8): each pass (`pass/<name>`, as the bench names it),
 //! costliest first, with its median and max GPU time, its share of the
@@ -2504,7 +2504,9 @@ fn profile_header(
         }
     )];
     if present_mode.starts_with("FIFO") {
-        header.push("v-sync is on: FIFO lowers the GPU's clocks and inflates the pass times (V turns it off)".into());
+        header.push(
+            "v-sync is on: FIFO lowers the GPU's clocks and inflates the pass times (Ctrl+V turns it off)".into(),
+        );
     }
     header.push(
         "timestamps around every draw may make each finish before the next starts: times may run higher than the bench's pass/*"
@@ -2816,7 +2818,7 @@ fn run(o: Options) -> Result<ExitCode> {
                     println!(
                         "GPU profiling {}",
                         if profiling {
-                            "on: the title shows the GPU total and the 3 costliest passes, P prints every pass and shader"
+                            "on: the title shows the GPU total and the 3 costliest passes, Ctrl+P prints every pass and shader"
                         } else {
                             "off"
                         }

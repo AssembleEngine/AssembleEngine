@@ -34,13 +34,13 @@ pub struct Input {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     Quit,
-    /// The U key: HDR on or off.
+    /// Ctrl+U: HDR on or off.
     ToggleHdr,
-    /// The V key: vsync on or off.
+    /// Ctrl+V: vsync on or off.
     ToggleVsync,
     /// The F8 key: GPU profiling on or off.
     ToggleProfile,
-    /// The P key, after the camera line: the GPU profile's table (while
+    /// Ctrl+P, after the camera line: the GPU profile's table (while
     /// profiling).
     PrintProfile,
     /// A UI text field took or left the keyboard.
@@ -224,7 +224,7 @@ impl ClientStep for Play {
                     .and_then(|(x, y)| crate::ground_at(&view, &self.world.source, size, x, y));
                 match at {
                     Some(at) => explode_around(&mut view, &self.world.source, at, 1, seed),
-                    None => println!("X: the cursor is not over the map; no explosion"),
+                    None => println!("Ctrl+X: the cursor is not over the map; no explosion"),
                 }
             }
             if self.world.exercise && !self.world.sim_speed.paused() && self.last_boom.elapsed().as_secs_f32() >= 1.0 {
