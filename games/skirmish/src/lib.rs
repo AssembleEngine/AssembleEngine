@@ -426,6 +426,10 @@ pub const FLASH_OFFSET: f32 = 0.3;
 /// block its line of fire, metres: a point on the ground (or a target's
 /// aim point just above it) is not blocked by the ground there.
 pub const LOF_SLACK: f32 = 1.0;
+/// How near the ground it is told to shoot at ([`command::GROUND`]) a shot
+/// must meet the ground, a rock or the water to be let go, metres: along
+/// flat ground the least rise stops it short.
+pub const SPOT_SLACK: f32 = 8.0;
 /// How long a slot keeps a target its line of fire to is blocked, seconds,
 /// before it gives up on it (`Engage::patience`; twice that once it
 /// went for a place to shoot from), and how long it then leaves it alone and is wary
@@ -1072,9 +1076,10 @@ fn crossfade(anim: &Animator, l: &Layers, clip: u16, ms: u32) -> anim::Cmd {
 /// a pace that follows its ground speed, and idles while it stands. A body turning faster than
 /// [`RESOLVE_TURN`] carries the aim chain off its solve, so then a unit
 /// that has a target is asked to aim again: it answers (and fires) once
-/// its body has settled.
+/// its body has settled. One that backs off ([`state::BACK`]) faces its
+/// target and runs backwards.
 #[system(
-    read(Position, Body, Arms, Layers, Ground, Upright),
+    read(Position, Body, Arms, Layers, Ground, Upright, Queue),
     write(Orientation, Weapons, Callins),
     emits(AnimCmd),
     without(Dying)
@@ -1092,6 +1097,7 @@ fn face(run: &Run) {
         run.write::<Callins>(),
         run.entities(),
     );
+    let queues = run.read::<Queue>();
     let mut cache = NameCache::new();
     for i in run.rows() {
         let (p, b, o) = (positions[i], bodies[i], &mut orientations[i]);
@@ -1104,10 +1110,12 @@ fn face(run: &Run) {
         let speed2 = b.vx * b.vx + b.vy * b.vy;
         let mut turned = 0.0;
         let mut heading = untilted(*o);
-        if speed2 > STAND_BELOW * STAND_BELOW {
+        let to = (at[0] - p.x, at[2] - p.y);
+        let backs = aiming && queues[i].state == state::BACK && b.vx * to.0 + b.vy * to.1 < 0.0;
+        if speed2 > STAND_BELOW * STAND_BELOW && !backs {
             (heading, turned) = turn_toward(heading, b.vx, b.vy, TURN_RATE * DT);
         } else if aiming {
-            (heading, turned) = turn_toward(heading, at[0] - p.x, at[2] - p.y, TURN_RATE * DT);
+            (heading, turned) = turn_toward(heading, to.0, to.1, TURN_RATE * DT);
         }
         *o = stood(heading, &grounds[i], upright[i].u);
         let l = &layers[i];
@@ -1115,12 +1123,12 @@ fn face(run: &Run) {
         let anim = Animator::new(ids[i], run.tick());
         let (layer, clip) = gait(l);
         let running = clip == n.run;
-        let pace = ae_sdk::math::sqrt(speed2) * n.run_per_metre / b.radius;
+        let pace = ae_sdk::math::sqrt(speed2) * n.run_per_metre / b.radius * if backs { -1.0 } else { 1.0 };
         if !running && speed2 > RUN_FROM * RUN_FROM {
             crossfade(&anim, l, n.run, 200).speed(pace);
         } else if (running && speed2 < STAND_BELOW * STAND_BELOW) || clip == 0 {
             let _ = crossfade(&anim, l, n.survey, 300);
-        } else if running && (l.layer[layer].speed - pace).abs() > PACE_SLACK * pace {
+        } else if running && (l.layer[layer].speed - pace).abs() > PACE_SLACK * pace.abs() {
             anim.layer(layer).speed(pace);
         }
         if turned > RESOLVE_TURN && aiming {
@@ -1191,6 +1199,8 @@ fn raised(w: &Weapons) -> bool {
 /// posted; the last target lost posts [`LOST`]. The script aims slot 0: while
 /// that has no target, it is asked to point where the first other slot that has
 /// one is (that fires once the gun is up, [`raised`]).
+/// The ground its unit is told to shoot at ([`commands::told_ground`]) comes
+/// before any unit, for the slots it is in range of that can.
 /// The slot's target point ([`aim_point`]) is on the target's own axis at
 /// its chest's height, so inside its volume however it leans, or above the
 /// water where its chest is under it (taken again on those ticks and on any
@@ -1226,6 +1236,8 @@ fn acquire(run: &Run) {
         let (me, at, b, a) = (teams[i].ally, positions[i], bodies[i], &mut arms[i]);
         // The slots asked to aim, at a new target or in their turn.
         let mut asked = [false; ae_sdk::weapons::SLOTS];
+        // The ground it is told to shoot at, and what may.
+        let ground = commands::told_ground(&queues[i]).map(|(x, y)| (x, y, commands::ground_domain(x, y)));
         for s in 0..(a.count as usize).min(ae_sdk::weapons::SLOTS) {
             let w = data::weapon(a.weapon[s]);
             let r = data::reach_of(w, a.range[s]);
@@ -1240,6 +1252,7 @@ fn acquire(run: &Run) {
             let patience = data::ticks(engages[i].patience);
             if a.blocked_for(s, tick)
                 .is_some_and(|t| t >= 2 * patience.max(data::ticks(SETTLE)))
+                && a.target_kind[s] != target::POINT
             {
                 a.give_up(s, tick + data::ticks(GIVE_UP_FOR));
                 lose(a, s, &mut posts[i]);
@@ -1327,6 +1340,44 @@ fn acquire(run: &Run) {
                     }
                     continue;
                 }
+            }
+            if let Some((x, y, there)) = ground
+                && w.targets & there != 0
+                && (x - at.x) * (x - at.x) + (y - at.y) * (y - at.y) <= r * r
+            {
+                let was = a.point(s);
+                let new = a.target_kind[s] != target::POINT || (was[0], was[2]) != (x, y);
+                if !new && !(ids[i].0 + tick).is_multiple_of(AIM_EVERY) {
+                    continue;
+                }
+                // Where the ground was when it began, or is if that is higher:
+                // its shots dig, and the near lip of what they dug would stop
+                // a flat one meant for the bottom.
+                let up = ground_height(ids[i], w, x, y);
+                let up = match new {
+                    true => up.unwrap_or(0.0),
+                    false => up.map_or(was[1], |up| up.max(was[1])),
+                };
+                let to = [x, up, y];
+                a.set_point(s, to);
+                if new {
+                    a.arc[s] = arc::LOW;
+                    // What blocked its line to another says nothing of this.
+                    a.unblock(s);
+                }
+                let (l, o) = (&layers[i], &orientations[i]);
+                let from = bone_world(ids[i], l.model, aim_from, tick, &at, &b, o, &grounds[i]);
+                point_at(
+                    w,
+                    a.arc[s],
+                    s,
+                    sub3(to, from.pos),
+                    [0.0; 3],
+                    &mut weapons[i],
+                    &mut posts[i],
+                );
+                asked[s] = true;
+                continue;
             }
             let fits = |domain: u32| w.targets & domain != 0;
             let apart2 = |p: &Pick| (p.x - at.x) * (p.x - at.x) + (p.y - at.y) * (p.y - at.y);
@@ -1494,23 +1545,10 @@ fn acquire(run: &Run) {
             if !ask {
                 continue;
             }
+            let walks = w.flight.map_or([0.0; 3], |f| drift(run, p.entity, f.lead));
             let d = sub3(chest, from());
-            // A flying shot leaves where it will meet the target from.
-            let launch = w.flight.as_ref().and_then(|f| {
-                let high = takes_high(f, a.arc[s]);
-                departure(f, d, drift(run, p.entity, f.lead), high)
-            });
-            let w = &mut weapons[i];
-            w.ask(s, launch.map_or(d, |(_, l)| l.vel));
+            point_at(w, a.arc[s], s, d, walks, &mut weapons[i], &mut posts[i]);
             asked[s] = true;
-            if s == 0 {
-                posts[i].post(callin::AIM);
-            } else {
-                // The other slots turn on their own, like turrets (until
-                // weapons have arcs): aimed when asked, with no callin to
-                // wake the script.
-                w.set_aimed(s, w.asked[s]);
-            }
         }
         // With nothing for slot 0, the gun points at another's target.
         if a.count > 1 && a.target_kind[0] == target::NONE {
@@ -1522,6 +1560,45 @@ fn acquire(run: &Run) {
             }
         }
     }
+}
+
+/// Ask slot `s` to point its weapon `w` at a target `d` from where it aims
+/// from that moves with `drift`, by the arc `chosen`.
+fn point_at(
+    w: &data::WeaponDef,
+    chosen: u32,
+    s: usize,
+    d: [f32; 3],
+    drift: [f32; 3],
+    weapons: &mut Weapons,
+    posts: &mut Callins,
+) {
+    // A flying shot leaves where it will meet the target from.
+    let launch = (w.flight.as_ref()).and_then(|f| departure(f, d, drift, takes_high(f, chosen)));
+    weapons.ask(s, launch.map_or(d, |(_, l)| l.vel));
+    if s == 0 {
+        posts.post(callin::AIM);
+    } else {
+        // The other slots turn on their own, like turrets (until weapons
+        // have arcs): aimed when asked, with no callin to wake the script.
+        weapons.set_aimed(s, weapons.asked[s]);
+    }
+}
+
+/// The height a shot of `w` from `who` meets the ground at `(x, y)` at, as it
+/// is now: the water's surface, for a weapon the water stops. `None` off the
+/// map.
+fn ground_height(who: Entity, w: &data::WeaponDef, x: f32, y: f32) -> Option<f32> {
+    let down = Ray {
+        from: [x, SKY, y],
+        to: [x, -SKY, y],
+        skip: who,
+        flags: collide::GROUND | (w.collide & w.line() & collide::WATER),
+        ally: 0,
+    };
+    let mut hit = [RayHit::default()];
+    ae_sdk::spatial::rays(&[down], &mut hit);
+    (hit[0].kind != HIT_NONE).then_some(hit[0].point[1])
 }
 
 /// Whether the line of fire of weapon `w` to each of `picks` is clear, for a
@@ -1706,8 +1783,18 @@ impl Paths {
     }
 
     /// Why a shot along path `k` would not get there ([`blocks`]).
-    fn blocked(&self, run: &Run, k: usize, avoid: u32) -> Option<u32> {
+    /// For a shot at the ground (`spot`) what stops it within [`SPOT_SLACK`]
+    /// of the path's end does not.
+    fn blocked(&self, run: &Run, k: usize, avoid: u32, spot: bool) -> Option<u32> {
+        let there = |h: &RayHit| {
+            let end = self.of[k].map(|(at, n)| self.rays[at + n - 1].to);
+            end.is_some_and(|end| {
+                let d = sub3(h.point, end);
+                dot3(d, d) <= SPOT_SLACK * SPOT_SLACK
+            })
+        };
         match self.first(k) {
+            Some((_, h, _)) if spot && matches!(h.kind, HIT_GROUND | HIT_WATER | HIT_COVER) && there(h) => None,
             Some((ray, h, last)) => blocks(run, ray, h, last, avoid),
             None => Some(blocked::REACH),
         }
@@ -1965,6 +2052,7 @@ fn fire(run: &Run) {
                 muzzle,
                 physical,
                 at_shot,
+                spot: kind == target::POINT,
                 seen: x.point,
                 end: x.point,
                 avoid: w.avoid,
@@ -2006,7 +2094,7 @@ fn fire(run: &Run) {
             let from = f.muzzle.as_ref().expect("a physical shot has a muzzle").world;
             match f.medium {
                 Some(m) if flight::submerged(from) != (m == data::Medium::Water) => Some(blocked::WATER),
-                _ => lines.blocked(run, k, f.avoid),
+                _ => lines.blocked(run, k, f.avoid, f.spot),
             }
         })
         .collect();
@@ -2039,7 +2127,7 @@ fn fire(run: &Run) {
         }
         paths.cast();
         for (n, (k, f)) in lobs.into_iter().enumerate() {
-            if paths.blocked(run, n, f.avoid).is_none() {
+            if paths.blocked(run, n, f.avoid, f.spot).is_none() {
                 // Once the gun points that way (`acquire` asks for it).
                 let a = &mut arms[f.row];
                 a.arc[f.slot] = arc::HIGH;
@@ -2082,6 +2170,10 @@ fn fire(run: &Run) {
             _ if s == 0 && k.tried != 0 => 2 * data::ticks(g.patience),
             _ => data::ticks(g.patience),
         };
+        // The ground it is told to shoot at is `orders`' to give up on.
+        if waited >= patience && f.spot {
+            continue;
+        }
         if waited >= patience {
             a.give_up(s, tick + data::ticks(GIVE_UP_FOR));
             lose(a, s, &mut posts[i]);
@@ -2091,7 +2183,9 @@ fn fire(run: &Run) {
         let attacking = q.len > 0
             && g.mode != Engage::NONE
             && match entry::kind(q.kind[0]) {
-                command::FIGHT | command::PATROL => true,
+                command::FIGHT | command::PATROL => q.state != state::BACK,
+                command::GROUND => f.spot,
+                _ if q.state == state::BACK => false,
                 // Not for what it shoots at on its way.
                 _ => commands::told(q) == Some(a.target[0]),
             };
@@ -2117,6 +2211,7 @@ fn fire(run: &Run) {
                 rise: f.muzzle.as_ref().expect("a physical shot has a muzzle").rise,
                 range: f.range,
                 avoid: f.avoid,
+                spot: f.spot,
                 afloat: floats(run, ids[i]),
                 // From elsewhere every place is new.
                 tried: match dx * dx + dy * dy <= CELL_SIZE * CELL_SIZE {
@@ -2547,6 +2642,8 @@ struct Firing {
     physical: bool,
     /// At a shot, not a unit.
     at_shot: bool,
+    /// At the ground its unit is told to shoot at.
+    spot: bool,
     /// The weapon's `avoid` mask.
     avoid: u32,
     /// Its [`data::WeaponDef::line`].
@@ -2636,6 +2733,8 @@ struct Seeker {
     /// Its weapon's reach, metres, and what it avoids.
     range: f32,
     avoid: u32,
+    /// It shoots at the ground.
+    spot: bool,
     /// It stands on the water's surface, not on the bed
     /// ([`MovementClass::on_surface`]).
     afloat: bool,
@@ -2741,7 +2840,7 @@ fn find_spots(run: &Run, seekers: &[Seeker]) -> Vec<Option<(u32, [f32; 2])>> {
     let mut best: Vec<Option<(bool, f32, u32, [f32; 2])>> = vec![None; seekers.len()];
     for (k, &(n, p, bit)) in places.iter().enumerate() {
         let fallback = bit == FALLBACK;
-        if !fallback && lines.blocked(run, k, seekers[n].avoid).is_some() {
+        if !fallback && lines.blocked(run, k, seekers[n].avoid, seekers[n].spot).is_some() {
             continue;
         }
         let d = apart2(p, seekers[n].at);

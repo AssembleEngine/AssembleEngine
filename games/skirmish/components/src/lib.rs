@@ -569,7 +569,9 @@ pub struct Queue {
     /// How far from its enemy an attacking unit last arrived out of range
     /// (0: it did not).
     pub short: f32,
-    pub reserved: u32,
+    /// The tick before which it does not back off again ([`state::BACK`]):
+    /// it found no way back.
+    pub stands_until: u32,
 }
 
 pub const QUEUE: usize = 32;
@@ -617,6 +619,9 @@ pub mod state {
     pub const REJOIN: u32 = 6;
     /// Guarding, beside the unit it guards.
     pub const BESIDE: u32 = 7;
+    /// Attacking, on its way back from an enemy it outranges (its `Engage`
+    /// kites), facing it and shooting.
+    pub const BACK: u32 = 8;
 }
 
 /// Where a unit goes for a clear line of fire while its first slot is
@@ -688,15 +693,19 @@ pub mod command {
     /// Stay beside the own unit `target`, following it, and attack what
     /// attacks it; done when it is gone.
     pub const GUARD: u32 = 8;
+    /// Shoot at the ground at the point, in range of it, whoever is there;
+    /// with another command behind it for a few seconds, else until told
+    /// otherwise.
+    pub const GROUND: u32 = 9;
 
     /// Whether a queue headed by `kind` engages enemies on its own.
     pub const fn engages(kind: u32) -> bool {
-        matches!(kind, FIGHT | ATTACK | AREA | PATROL | GUARD)
+        matches!(kind, FIGHT | ATTACK | AREA | PATROL | GUARD | GROUND)
     }
 
-    /// Whether `kind` goes to a point (and may be a waypoint of a line).
+    /// Whether `kind` is for a point (and may be a waypoint of a line).
     pub const fn has_point(kind: u32) -> bool {
-        matches!(kind, MOVE | FIGHT | AREA | PATROL)
+        matches!(kind, MOVE | FIGHT | AREA | PATROL | GROUND)
     }
 }
 

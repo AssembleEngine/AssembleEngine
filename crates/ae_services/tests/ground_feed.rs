@@ -32,8 +32,9 @@ use std::sync::Arc;
 const UNITS: u64 = 200;
 const MAP_CELLS: i32 = 256;
 /// Past the factories' first units (they start a minute in), until one takes the index of
-/// a removed one that no wreck took.
-const TICKS: u64 = 2600;
+/// a removed one that no wreck took. No wreck comes in the last tick (it has the ground of the
+/// body it replaces until the next).
+const TICKS: u64 = 3500;
 /// The bases on a 500 m square inside the map: the two discs start within
 /// weapon range of each other.
 const PARAM: u64 = 500 << 24 | UNITS << 40;

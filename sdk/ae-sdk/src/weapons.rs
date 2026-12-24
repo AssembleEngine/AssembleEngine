@@ -841,8 +841,9 @@ impl Stance {
 /// How a unit keeps its distance from what it engages (`orders` reads it),
 /// from the [`UnitHooks::engage`] hook or a game system: [`Engage::HOLD_AT`]
 /// and [`Engage::CLOSE_TO`] stop within `a` metres, with enemies looked
-/// for out to `b`; [`Engage::KITE`] stays between `a` and `b`. All zeros:
-/// [`Engage::NONE`], it engages nothing on its way.
+/// for out to `b`; [`Engage::KITE`] does too, and backs off, shooting, from
+/// enemies that come near whose `reach` is less than its own `a`. All
+/// zeros: [`Engage::NONE`], it engages nothing on its way.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
 pub struct Engage {
@@ -855,6 +856,9 @@ pub struct Engage {
     /// How far from its place a unit with no orders may go for a clear
     /// line, metres (0: it does not move for one).
     pub leash: f32,
+    /// How far the farthest-reaching of its slots shoots, metres: what those
+    /// that kite it keep out of.
+    pub reach: f32,
 }
 
 impl Engage {

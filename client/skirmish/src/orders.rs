@@ -143,7 +143,7 @@ fn kind_color(kind: u32) -> [f32; 3] {
     match kind {
         sc::MOVE => [0.42, 0.95, 0.45],
         sc::FIGHT => [0.78, 0.48, 1.0],
-        sc::ATTACK | sc::AREA => [1.0, 0.36, 0.30],
+        sc::ATTACK | sc::AREA | sc::GROUND => [1.0, 0.36, 0.30],
         sc::PATROL => [0.40, 0.66, 1.0],
         sc::GUARD => [0.45, 0.92, 1.0],
         _ => [0.85, 0.85, 0.85],
@@ -603,7 +603,7 @@ impl Orders {
                 ((v + 0.055) / 1.055).powf(2.4)
             }
         };
-        let colors: Vec<[f32; 3]> = (0..=sc::GUARD)
+        let colors: Vec<[f32; 3]> = (0..=sc::GROUND)
             .map(|k| c.working.from_709(kind_color(k).map(linear)))
             .collect();
         let color = |kind: u32, alpha: f32| {

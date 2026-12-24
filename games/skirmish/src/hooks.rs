@@ -30,18 +30,22 @@ impl UnitHooks for Standard {
     /// Hold at 0.9 of slot 0's reach; attack-moves look for enemies out to
     /// [`ACQUIRE`] times it. A target out of the line of fire is kept for
     /// [`PATIENCE`] (`fire` doubles it while the unit is on its way to a
-    /// clear one); with no orders the unit goes up to [`LEASH`] for one.
+    /// clear one); with no orders the unit goes up to [`LEASH`] for one. All
+    /// kite: whom, their reaches say (`orders`).
     fn engage(&self, _ctx: Ctx, arms: &Arms) -> Engage {
         if arms.count == 0 {
             return Engage::default();
         }
         let range = data::reach(arms, 0);
         Engage {
-            mode: Engage::HOLD_AT,
+            mode: Engage::KITE,
             a: range * HOLD_WITHIN,
             b: range * ACQUIRE,
             patience: PATIENCE,
             leash: LEASH,
+            reach: (1..(arms.count as usize).min(ae_sdk::weapons::SLOTS))
+                .map(|s| data::reach(arms, s))
+                .fold(range, f32::max),
         }
     }
 

@@ -16,8 +16,8 @@ use crate::{
 };
 use crate::{MAX_ORDER_UNITS, ORDER_UNITS, PART, QUEUE};
 use ae_sdk::life::Dying;
-use ae_sdk::nav::{Body, CELL_SIZE, MoveOrder, NavMode, Position, Team, mode};
-use ae_sdk::weapons::{Arms, Attacked, Engage, Stance, blocked, target};
+use ae_sdk::nav::{Body, CELL_SIZE, MoveOrder, NavMode, Position, Team, mode, start_water};
+use ae_sdk::weapons::{Arms, Attacked, Engage, Stance, blocked, domain, target};
 use ae_sdk::{Entity, Run, emit, emit_all, system};
 
 /// No map reaches this far (metres): a command for a place beyond it, or
@@ -47,6 +47,19 @@ pub const GUARD_RECENT: f32 = 2.0;
 /// A single unit's drawn line becomes waypoints at least this far apart
 /// (metres).
 pub const ROUTE_STEP: f32 = 24.0;
+/// How long a unit in range shoots at the ground it is told to
+/// ([`command::GROUND`]) with another command behind it, seconds.
+pub const BARRAGE: f32 = 5.0;
+/// A unit that kites (`Engage::KITE`) backs off from an enemy it outranges
+/// that is nearer than the enemy's reach and this, metres, by at most
+/// [`KITE_STEP`] at a time and [`KITE_LEASH`] from where it stopped to
+/// shoot. A step back that takes longer than [`KITE_FOR`] seconds leads
+/// nowhere: it stands for [`KITE_REST`].
+pub const KITE_CLEAR: f32 = 8.0;
+pub const KITE_STEP: f32 = 48.0;
+pub const KITE_LEASH: f32 = 80.0;
+pub const KITE_FOR: f32 = 5.0;
+pub const KITE_REST: f32 = 4.0;
 
 /// Nav order groups of one tick: orders to the same point share a group
 /// (one flow field), whichever row range gives them (`orders` runs once a
@@ -90,12 +103,51 @@ pub fn told(q: &Queue) -> Option<Entity> {
     match entry::kind(q.kind[0]) {
         command::ATTACK => Some(q.units[0]),
         command::AREA | command::GUARD
-            if matches!(q.state, state::CHASE | state::HOLD | state::SEEK) && q.target != Entity(0) =>
+            if matches!(q.state, state::CHASE | state::HOLD | state::SEEK | state::BACK) && q.target != Entity(0) =>
         {
             Some(q.target)
         }
         _ => None,
     }
+}
+
+/// The ground a unit's queue has it shoot at now ([`command::GROUND`]).
+pub fn told_ground(q: &Queue) -> Option<(f32, f32)> {
+    (q.len > 0 && entry::kind(q.kind[0]) == command::GROUND).then(|| (q.x[0], q.y[0]))
+}
+
+/// What a weapon must pick (`ae_sdk::weapons::domain`) to shoot at the
+/// ground at a point: in water, anything there.
+pub(crate) fn ground_domain(x: f32, y: f32) -> u32 {
+    let cell = |v: f32| ae_sdk::math::floor(v / CELL_SIZE) as i32;
+    match start_water(cell(x), cell(y)) > 0 {
+        true => domain::DEFAULT,
+        false => domain::GROUND,
+    }
+}
+
+/// The first slot of `a` that can shoot at the ground at a point.
+fn ground_slot(a: &Arms, x: f32, y: f32) -> Option<usize> {
+    let there = ground_domain(x, y);
+    (0..(a.count as usize).min(ae_sdk::weapons::SLOTS)).find(|&s| data::weapon(a.weapon[s]).targets & there != 0)
+}
+
+/// Where a unit at `at` with the engagement `g` backs off to, if it is to:
+/// away from the enemy at `foe`, to where it still shoots at it. `None` when
+/// that leads nowhere, or further than [`KITE_LEASH`] from `from`.
+fn back_to(g: &Engage, at: (f32, f32), foe: (f32, f32), from: (f32, f32)) -> Option<(f32, f32)> {
+    let d = ae_sdk::math::sqrt(far2(at, foe));
+    let (ux, uy) = match d > 0.1 {
+        true => ((at.0 - foe.0) / d, (at.1 - foe.1) / d),
+        false => (1.0, 0.0),
+    };
+    // Nav may put it in the middle of a cell near there: within `a` all the
+    // same.
+    let step = (g.a - 0.75 * CELL_SIZE - d).min(KITE_STEP);
+    let to = (at.0 + ux * step, at.1 + uy * step);
+    let gains = step >= 0.5 * CELL_SIZE;
+    let strays = far2(to, from) > KITE_LEASH * KITE_LEASH && far2(to, from) > far2(at, from);
+    (gains && !strays).then_some(to)
 }
 
 /// Remove entry `k`; the head's state goes with the head, and the next
@@ -340,7 +392,7 @@ fn line_of(o: &Order, at: &[(u32, u32, u32, usize)], paths: &[OrderPath]) -> Opt
 ///   passed by, and while that slot is wary ([`Arms::wary`]) it stops only
 ///   for what the slot has taken. So it does on return fire, for its
 ///   attacker; told to hold its fire, or with [`Engage::NONE`], it engages
-///   nothing on its way; `KITE` is held as `HOLD_AT` for now. A patrol is a
+///   nothing on its way. A patrol is a
 ///   fight whose point goes to the back of the queue when reached;
 /// * an attack on a unit ([`command::ATTACK`]) goes after it, stops within
 ///   [`Engage`]'s distance (by the reach of the first slot that picks it)
@@ -355,6 +407,16 @@ fn line_of(o: &Order, at: &[(u32, u32, u32, usize)], paths: &[OrderPath]) -> Opt
 ///   attacks, as above, what hit that unit in the last [`GUARD_RECENT`]
 ///   seconds while it is within reach of it; it is over when the unit is
 ///   gone;
+/// * an attack on the ground ([`command::GROUND`]) goes within range of its
+///   point, stops, and shoots at it (`acquire` aims it): for [`BARRAGE`]
+///   with another command behind it, else until told otherwise. It is over
+///   when the unit cannot get there, or once its line of fire has been
+///   blocked for its [`Engage`]'s patience (by an ally: it waits);
+/// * whatever it attacks (but the ground), a unit that has stopped to shoot
+///   and kites ([`Engage::KITE`]) backs off from the nearest enemy that it
+///   outranges and that is about to reach it ([`KITE_CLEAR`], [`back_to`]),
+///   shooting, and stands again once it is there, or where it is when nav has
+///   no way there for it at once; never one that holds its position;
 /// * a unit `fire` found a place to shoot from for ([`Seek`]) goes there,
 ///   until its first slot is no longer blocked (its line cleared, its
 ///   target is gone or given up on) or it arrives, still blocked, and
@@ -375,7 +437,7 @@ fn line_of(o: &Order, at: &[(u32, u32, u32, usize)], paths: &[OrderPath]) -> Opt
     reads_events(UnitOrder, Seen),
     single(Match),
     emits(MoveOrder),
-    get(Position, Attacked),
+    get(Position, Attacked, Engage),
     without(Dying)
 )]
 pub fn orders(run: &Run) {
@@ -431,7 +493,7 @@ pub fn orders(run: &Run) {
                 Some((*p, s))
             };
             // (Before its commands: one may clear the state, not the walk.)
-            let walks = matches!(q.state, state::CHASE | state::SEEK | state::REJOIN);
+            let walks = matches!(q.state, state::CHASE | state::SEEK | state::REJOIN | state::BACK);
             let stop = |groups: &mut Groups| Some(MoveOrder::stop(e, groups.of(f32::NAN, 0.0)));
             let from = cmds.partition_point(|c| c.0 < e.0);
             // Where this tick's next order for the front goes.
@@ -473,11 +535,12 @@ pub fn orders(run: &Run) {
                 }
                 let unit = match c.kind {
                     command::ATTACK | command::GUARD => c.target,
-                    command::MOVE | command::FIGHT | command::AREA | command::PATROL => Entity(0),
+                    command::MOVE | command::FIGHT | command::AREA | command::PATROL | command::GROUND => Entity(0),
                     _ => continue,
                 };
                 // No such enemy, or none for its weapons: what it was doing.
                 if c.kind == command::ATTACK && foe(c.target).is_none()
+                    || c.kind == command::GROUND && ground_slot(&arms[i], c.x, c.y).is_none()
                     || c.kind == command::GUARD && (c.target == e || run.get_of::<Position>(c.target).is_none())
                 {
                     continue;
@@ -612,7 +675,8 @@ pub fn orders(run: &Run) {
             // The head reached, or passed close by with another point
             // behind it: the next command (a patrol's goes to the back).
             let head = entry::kind(q.kind[0]);
-            if command::has_point(head) && head != command::AREA && q.state == state::HEADING {
+            if command::has_point(head) && !matches!(head, command::AREA | command::GROUND) && q.state == state::HEADING
+            {
                 let reach = CUT.max(2.0 * bodies[i].radius);
                 let next = q.len > 1 && command::has_point(entry::kind(q.kind[1]));
                 let close = next && far2(at, (q.x[0], q.y[0])) <= reach * reach;
@@ -631,6 +695,48 @@ pub fn orders(run: &Run) {
             let (word, hx, hy) = (q.kind[0], q.x[0], q.y[0]);
             let kind = entry::kind(word);
             let checks = resumed || q.state == state::IDLE || (e.0 + tick).is_multiple_of(8);
+            // It keeps out of reach of what it outranges.
+            let kites = g.mode == Engage::KITE && stances[i].flags & Stance::HOLD_POSITION == 0;
+            if q.state == state::BACK || q.state == state::HOLD && kites && checks && kind != command::GROUND {
+                let backs = q.state == state::BACK;
+                let late = tick >= q.since + data::ticks(KITE_FOR);
+                // (Or none yet: nav gives most a route at once, or has more to
+                // plan than it can, which others need more than this.)
+                let no_way = tick > q.since + 2 && matches!(modes[i].mode, mode::UNREACHABLE | mode::WAITING);
+                let arrived = there(q.since) || far2(at, (q.ox, q.oy)) <= CELL_SIZE * CELL_SIZE;
+                if backs && (no_way || late && !arrived) {
+                    q.stands_until = (tick + data::ticks(KITE_REST)) as u32;
+                }
+                // The nearest it outranges, and how far off it is safe.
+                let safe = |p: &Seen| {
+                    let reach = run.get_of::<Engage>(p.entity).map_or(0.0, |e| e.reach);
+                    (reach > 0.0 && reach + KITE_CLEAR < g.a).then_some(reach + KITE_CLEAR)
+                };
+                let threat = match kites && tick >= q.stands_until as u64 && (checks || arrived) {
+                    true => near.nearest_enemy(ally, at.0, at.1, g.a, |p| safe(p).is_none()),
+                    false => None,
+                };
+                let to = threat.and_then(|(d2, p)| {
+                    let near_it = safe(&p).is_some_and(|s| d2 < s * s);
+                    near_it
+                        .then(|| back_to(&g, at, (p.x, p.y), (q.from_x, q.from_y)))
+                        .flatten()
+                });
+                let goes = |to: (f32, f32)| !backs || arrived || far2(to, (q.ox, q.oy)) > KITE_STEP * KITE_STEP;
+                if let Some((x, y)) = to.filter(|&to| goes(to)) {
+                    (q.state, q.since, q.ox, q.oy) = (state::BACK, tick, x, y);
+                    order = Some(MoveOrder::place(e, x, y, groups.of_places(ally)));
+                    break 'unit;
+                }
+                if backs {
+                    let on = kites && !arrived && !late && (threat.is_some() || !checks);
+                    if on && !no_way {
+                        break 'unit;
+                    }
+                    (q.state, q.since) = (state::HOLD, tick);
+                    order = stop(&mut groups);
+                }
+            }
             // The enemy it attacks this tick, if its head is to attack one.
             let attack: Option<Entity> = match kind {
                 command::ATTACK => Some(q.units[0]),
@@ -698,11 +804,23 @@ pub fn orders(run: &Run) {
                 }
                 _ => None,
             };
-            if let Some(t) = attack {
-                let Some((p, s)) = foe(t) else {
+            // It (none: the ground), where it is, and the slot for it.
+            let prey: Option<(Entity, f32, f32, usize)> = match attack {
+                Some(t) => match foe(t) {
+                    Some((p, s)) => Some((t, p.x, p.y, s)),
                     // (Gone: the next tick's to see.)
-                    break 'unit;
-                };
+                    None => break 'unit,
+                },
+                None if kind == command::GROUND => match ground_slot(&arms[i], hx, hy) {
+                    Some(s) => Some((Entity(0), hx, hy, s)),
+                    None => {
+                        pop(q, b);
+                        break 'unit;
+                    }
+                },
+                None => None,
+            };
+            if let Some((t, px, py, s)) = prey {
                 // A new one (an area's or a guard's next): from the start.
                 if q.target != t && kind != command::ATTACK {
                     (q.state, q.short) = (state::IDLE, 0.0);
@@ -715,12 +833,20 @@ pub fn orders(run: &Run) {
                     0 => g.a,
                     _ => HOLD_WITHIN * data::reach(a, s),
                 };
-                let d2 = far2((p.x, p.y), at);
-                let hidden = a.gave_up_on(s, p.entity, tick) && stances[i].flags & Stance::HOLD_POSITION == 0;
+                let d2 = far2((px, py), at);
+                let hidden = a.gave_up_on(s, t, tick) && stances[i].flags & Stance::HOLD_POSITION == 0;
                 if d2 <= within * within && !hidden {
                     if q.state != state::HOLD {
-                        (q.state, q.target, q.since) = (state::HOLD, p.entity, tick);
+                        (q.state, q.target, q.since) = (state::HOLD, t, tick);
+                        (q.from_x, q.from_y) = at;
                         order = stop(&mut groups);
+                    } else if kind == command::GROUND {
+                        let patience = data::ticks(g.patience) * if seeks[i].tried != 0 { 2 } else { 1 };
+                        let stuck =
+                            a.blocked[s] != blocked::ALLY && a.blocked_for(s, tick).is_some_and(|t| t >= patience);
+                        if stuck || q.len > 1 && tick >= q.since + data::ticks(BARRAGE) {
+                            pop(q, b);
+                        }
                     }
                     break 'unit;
                 }
@@ -737,7 +863,7 @@ pub fn orders(run: &Run) {
                 }
                 // It follows where the enemy goes, the closer once it is there.
                 let far = if stands { CELL_SIZE } else { 32.0 };
-                let moved = far2((p.x, p.y), (q.ox, q.oy)) > far * far;
+                let moved = far2((px, py), (q.ox, q.oy)) > far * far;
                 // It arrived and is still out of range: its place in a large
                 // group was, or no way leads nearer. It goes again from here,
                 // and is done when that got it no nearer.
@@ -753,8 +879,8 @@ pub fn orders(run: &Run) {
                     q.short = 0.0;
                 }
                 if q.state != state::CHASE || moved || short {
-                    (q.state, q.target, q.since, q.ox, q.oy) = (state::CHASE, p.entity, tick, p.x, p.y);
-                    order = Some(MoveOrder::move_to(e, p.x, p.y, groups.of(p.x, p.y)));
+                    (q.state, q.target, q.since, q.ox, q.oy) = (state::CHASE, t, tick, px, py);
+                    order = Some(MoveOrder::move_to(e, px, py, groups.of(px, py)));
                 }
                 break 'unit;
             }
@@ -803,10 +929,11 @@ pub fn orders(run: &Run) {
                         }
                     }
                     _ if matches!(q.state, state::HOLD | state::CHASE) => {
-                        // Done with it: back to the way if it strayed, then on.
+                        // Done with it: back to the way if it strayed, then on
+                        // (from behind where it left it: on, it comes by there).
                         q.target = Entity(0);
                         let (near_on, t) = nearest_on(way.0, way.1, at);
-                        if far2(near_on, at) > REJOIN * REJOIN {
+                        if t > 0.0 && far2(near_on, at) > REJOIN * REJOIN {
                             let (dx, dy) = (way.1.0 - way.0.0, way.1.1 - way.0.1);
                             let len = ae_sdk::math::sqrt(dx * dx + dy * dy);
                             let ahead = match len > 0.0 {
@@ -815,7 +942,7 @@ pub fn orders(run: &Run) {
                             };
                             let (x, y) = (way.0.0 + dx * ahead, way.0.1 + dy * ahead);
                             (q.state, q.since, q.ox, q.oy) = (state::REJOIN, tick, x, y);
-                            order = Some(MoveOrder::move_to(e, x, y, groups.of(x, y)));
+                            order = Some(MoveOrder::place(e, x, y, groups.of_places(ally)));
                         } else {
                             q.state = state::IDLE;
                         }

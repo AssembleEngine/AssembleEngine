@@ -20,6 +20,7 @@
             <button id="hold-position" data-class-selected="holding" data-event-click="hold_position()">Hold position · H</button>
         </div>
         <p class="hint">Right: move, attack, guard · drag: line · Shift: queue · Space: first</p>
+        <p class="hint">Attack: a unit or the ground · drag: an area</p>
     </div>
 </body>
 </rml>

@@ -1070,7 +1070,7 @@ fn at_the_golden(winner: u32, at: u64, d: u128, parts: &Parts) -> Result<()> {
         parts_table(parts)
     );
     ensure!(
-        (winner, at, d) == (1, 34791, 0x6c43_f8a6_8c46_640b_9b88_1975_93bd_ccf5),
+        (winner, at, d) == (0, 21132, 0xf74f_7fd7_bbc4_c992_842d_3fa5_680e_7bc4),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     Ok(())
@@ -1081,60 +1081,60 @@ type Parts = Vec<(String, u128, u64)>;
 
 /// The golden bot match's digest parts, in digest order.
 const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
-    ("Stance", 0xc69f62415539ad8215bea9a178368e33, 120),
-    ("Arms", 0x638e5796536ea88f6061af5dbde3df0d, 120),
-    ("Fx", 0xfcfc3630fe3d759cd43d36f27a69cc7b, 14),
-    ("BoneId", 0x42fb40114309737bf599882abee8fce0, 16),
-    ("NavAgent", 0x2689407e2d311a07d96db93b40cf234b, 120),
-    ("Attacked", 0xc26d4d3bd08962202dacde87aa39fcc7, 122),
-    ("NavMode", 0x2900c64f3678106b04664e3ab6414e5a, 120),
-    ("Team", 0x27f1106a7901a512d33c6be39d357f74, 122),
-    ("BoneAnim", 0x58eb24ec8c5d898d427e16e4c2dd37eb, 16),
-    ("Orientation", 0x4bdd8c8432c557392e11b291ffa7c317, 120),
-    ("Look", 0x9a1e04867a9f6cfc4fbb297c39e13950, 122),
-    ("Seek", 0x3958f59bfb4b529120d15c9a0c1382c7, 120),
-    ("Volume", 0x1d7d080f6c747a9ed37b8a6452d0f0df, 122),
-    ("Weapons", 0xc9edf23caec7975058f14b274a856950, 120),
-    ("ShotLook", 0x8f6e6ff171a8e1e6eaff2e91b53084ac, 11),
+    ("Stance", 0x58e45ba4554c966b273ad45964e22460, 107),
+    ("Arms", 0x985d633fc9c436ad4fea8002ab50a9b2, 107),
+    ("Fx", 0x06f9b128ef50fae66313a28d7526a43f, 6),
+    ("BoneId", 0x7c869a30e497459e7e05d697f9571a22, 3),
+    ("NavAgent", 0x203c195c332b30a21dcd9dd3b0daaa5b, 107),
+    ("Attacked", 0xb57a9805f41c2a0934a88a6bc518d8b2, 109),
+    ("NavMode", 0xbb03708563a3a5573325ee4001286fd2, 107),
+    ("Team", 0xa8f2c57a0d5ea4b628991d7b68eb30f6, 109),
+    ("BoneAnim", 0x7664d607ceaad9b97d1c9bc743f43e91, 3),
+    ("Orientation", 0x9e9368806c1095e3fb701f228274b308, 107),
+    ("Look", 0x05cb6e54042cca19da6fcfb62e58f41f, 109),
+    ("Seek", 0xf5c4f6bf44931f59a380cfd0795937bd, 107),
+    ("Volume", 0x8bdc75f6d562e3425b519bc9eb052ae0, 109),
+    ("Weapons", 0x2fd26696d9f855839ddac66423378c9b, 107),
+    ("ShotLook", 0x2d8635de628c33d2e0e7c3d76f491190, 7),
     ("Cover", 0x00000000000000000000000000000000, 0),
-    ("Obstacle", 0x797384cb942a1cddd309dee99f061811, 20),
-    ("Shot", 0x0dee1e815e79671f3f31d4de345b075e, 11),
+    ("Obstacle", 0x0157c93da122675f3583922ee6a466cd, 17),
+    ("Shot", 0x2c1d55e9e5cddc71ec5c63849086a908, 7),
     ("Felled", 0x00000000000000000000000000000000, 0),
-    ("Upright", 0x5ca3264fbe3a71ef951a01757505324c, 120),
-    ("FxSlots", 0x70ff08323fa2a495438faf1dd9f7aa76, 147),
-    ("Script", 0x97060829983a0db69ec94630d5644e84, 149),
-    ("Wreck", 0xd264a49ebe54558eb503a4d47831f639, 27),
-    ("Ground", 0x14f0a3ca4936f2cf3e2e7d5f7cb9b5e8, 149),
+    ("Upright", 0xb4bbde6eada6593dbe335ff1bf581b84, 107),
+    ("FxSlots", 0x18e30c32c1f2f35a68754b9b8b083556, 125),
+    ("Script", 0x5cbd7eeefe7df54e1fd04d171acad248, 127),
+    ("Wreck", 0xc080c0d55d287f47effaf91660208bdb, 18),
+    ("Ground", 0xd258c5bebcaf319ec81f66075009dc00, 127),
     ("Beam", 0x00000000000000000000000000000000, 0),
     ("Stand", 0x00000000000000000000000000000000, 0),
     ("Prop", 0x00000000000000000000000000000000, 0),
-    ("Callins", 0xb39c9f0707aaa6c4564d8728a8733b5c, 149),
-    ("Death", 0x155dc09524d65d7b5a5244f8d06a36f3, 122),
-    ("Health", 0x7ff2f213ba606ff887cd9357cfba6bbe, 148),
+    ("Callins", 0x4f026a5f3efd930cb17501e92bdc47ab, 127),
+    ("Death", 0xa76883b176c42e03b6cd0de2faaadd63, 109),
+    ("Health", 0x2b67dbd33b27aa1fbbab3a7c191553c7, 127),
     ("BeamLine", 0x00000000000000000000000000000000, 0),
-    ("Position", 0xd618abd8d92705d23bb6f975f6b50c50, 149),
-    ("Remains", 0x160c57bac6335b53e458ce80cc3d89df, 122),
+    ("Position", 0x4306ee263f6243f45bdabf65a378c1c0, 127),
+    ("Remains", 0x3a6a3b22a059da92736878dae301bb03, 109),
     ("Goal", 0x00000000000000000000000000000000, 0),
-    ("Queue", 0xe848a6998470f4565a1e6b0b7af83b68, 120),
-    ("Factory", 0xcd3bb1d40d5f1e1fdf47ee6aab6b3b38, 2),
-    ("Sensor", 0x4c140f01bf96875056cc6ac05c571fc1, 122),
-    ("Expires", 0x47234a0e9fd1721c5730eb1772ea9f2b, 3),
-    ("Layers", 0x8e79172aa05dc60b2e0f75751774f4ce, 120),
-    ("Def", 0x0561be795e95787ccdd4221d937b47d5, 122),
-    ("Engage", 0x9a2513d249f3e33f7d96a31b802109ab, 120),
-    ("Dying", 0x8a087bf918cdf780252f8afa5b56da34, 1),
-    ("Loadout", 0x471f3a8c854633189febfd91c38aad12, 120),
-    ("Blow", 0x85437f46169eef392eface4906561adf, 1),
-    ("Armor", 0xf6bfa4de3b84af686f10701363ed8772, 122),
-    ("Body", 0xc359343ad5b4d1eca9087a885e4b7286, 122),
-    ("ShotMotion", 0x5320639241d643eca625577dba02b147, 11),
-    ("Visibility", 0x407ea32f344fe031889181f5711c3f78, 1),
-    ("Match", 0x927219c7b25cea6e4a94cb6d9b79c556, 1),
-    ("(hierarchy)", 0x94cc685df681effb5cc80ad536fa9277, 16),
-    ("(events)", 0xc549e972028f996ccb011f7fd7807eca, 1),
-    ("(host catalog_spawn)", 0x304b707f8d496073e6315e4fc3ee9ee8, 5),
-    ("(host ground)", 0x043217ae32e3881dbaf0b3595f489cb1, 6),
-    ("(host nav)", 0x94c732433ae14fc4ffa95b5192258c8e, 8),
+    ("Queue", 0x0f6d3c6dc16b0dd67f99c510445c06ee, 107),
+    ("Factory", 0x43f7737bbc6aa1a2edc6f07c49c4df6d, 2),
+    ("Sensor", 0x69f649e1f3ce34f8f5a0888a24cfdd6c, 109),
+    ("Expires", 0xf99be373e4a7abc934824f80a0901192, 4),
+    ("Layers", 0x14fe2ea60fc0f77715a26e60a5d5985b, 107),
+    ("Def", 0xb212dab4cafed26d8ae84aebbffe1979, 109),
+    ("Engage", 0xa29a25975079f441dfd89f5fd0cbba53, 107),
+    ("Dying", 0x23cfae75ae7624ec0ac9c0c9fb6cf442, 1),
+    ("Loadout", 0x48b269eaf4f3e646211ecd9f8901505f, 107),
+    ("Blow", 0x1fde0fb49719dd2681b8099e26c83897, 1),
+    ("Armor", 0x60438de47674e73337a733932253ccfb, 109),
+    ("Body", 0x96b7c539555f2252900a96062e3a4854, 109),
+    ("ShotMotion", 0xc17109ade4d5c5d676ef5a23adbdf7f5, 7),
+    ("Visibility", 0xff850361738f1f36b7c3a141f2424739, 1),
+    ("Match", 0x9361734d161b051e7716b34be27d0559, 1),
+    ("(hierarchy)", 0x4a1b56be6f5230d54deeace80692d220, 3),
+    ("(events)", 0x92982e9c3f52cf0f4eea6624910eb602, 3),
+    ("(host catalog_spawn)", 0xcf36282c57f29a886c9cc7b22dcc3578, 5),
+    ("(host ground)", 0x8476e1fbf5442b0f8d4aa3c05370d9d3, 6),
+    ("(host nav)", 0x9c7e3e73c961a154cfc0789fa9dda497, 8),
 ];
 
 /// One line for each part of `parts` that differs from `pinned`, by
@@ -2299,7 +2299,12 @@ fn a_unit_walked_over_as_it_died_leaves_its_wreck_crushed() -> Result<()> {
         let mut sent = false;
         fight_with(game, Spot::Level(0.0, 0.0), &who, false, 300, &mut |f| {
             if f.ticks.is_empty() {
-                return vec![Order::Target(0, 1, false)];
+                // It holds its position, or it would back off from what it
+                // outranges.
+                return vec![
+                    Order::Stance(0, Stance::AT_WILL, Stance::HOLD_POSITION),
+                    Order::Target(0, 1, false),
+                ];
             }
             if sent || f.ticks.last().is_none_or(|t| t[1].health > 0) {
                 return Vec::new();
@@ -4364,6 +4369,201 @@ fn a_fight_keeps_to_its_way() -> Result<()> {
         apart(f.last(0).at, [m[0] + 120.0, m[1]]) < 6.0,
         "it went on to its point"
     );
+    Ok(())
+}
+
+/// Told to shoot at the ground a unit goes within range of the point, stops
+/// and shoots at it, whoever stands elsewhere and whatever its stance: a
+/// shell hurts the enemy it lands by and digs. With another command behind
+/// it, it goes on after a while. The same at 4 workers.
+#[test]
+fn a_unit_shoots_at_the_ground_it_is_told_to() -> Result<()> {
+    let who = [
+        Fighter::new("big_fox_gun", 0, (-140.0, 0.0)).passive(),
+        // By the point, and nearer the shooter.
+        Fighter::new("fox_gun", 1, (93.0, 0.0)).passive(),
+        Fighter::new("gunner_gun", 1, (30.0, 90.0)).passive(),
+    ];
+    let run = |workers: usize| {
+        let game = Game {
+            workers,
+            ..Game::new()?
+        };
+        fight_with(
+            game,
+            Spot::Level(0.0, 0.0),
+            &who,
+            false,
+            900,
+            &mut |seen| match seen.ticks.len() {
+                0 => vec![
+                    Order::Give(vec![0], spec(ae_bot::GROUND, 0, (90.0, 0.0)), Vec::new()),
+                    Order::Give(
+                        vec![0],
+                        spec(ae_bot::MOVE, ae_bot::options::APPEND, (-140.0, 40.0)),
+                        Vec::new(),
+                    ),
+                ],
+                _ => Vec::new(),
+            },
+        )
+    };
+    let f = run(1)?;
+    let m = f.middle;
+    let shots = f.shots(0);
+    let at = |k: usize| apart(f.ticks[k][0].at, [m[0] + 90.0, m[1]]);
+    println!(
+        "{} shots from {:?} m; hurt {:?}; dug {} m; ends {:?}",
+        shots.len(),
+        shots.iter().map(|s| at(s.0)).collect::<Vec<_>>(),
+        f.hurts(1),
+        f.dug,
+        f.last(0).at
+    );
+    ensure!(shots.len() >= 3 && shots.iter().all(|s| at(s.0) <= 220.0));
+    ensure!(
+        shots.iter().all(|s| f.ticks[s.0][0].arms.target[0].0 == 0),
+        "at the ground, at nobody"
+    );
+    ensure!(
+        !f.hurts(1).is_empty() && f.hurts(2).is_empty(),
+        "the blast hurts who is by it"
+    );
+    ensure!(f.dug > 0.1, "the shells dig: {} m", f.dug);
+    ensure!(
+        f.last(0).queue.0 == 0 && apart(f.last(0).at, [m[0] - 140.0, m[1] + 40.0]) < 6.0,
+        "then it goes on"
+    );
+    let f4 = run(4)?;
+    ensure!(f.ticks == f4.ticks, "1 and 4 workers differ");
+    Ok(())
+}
+
+/// Every kind of unit can shoot at the ground, and goes on until it is told
+/// otherwise; stopped, it has no target.
+#[test]
+fn every_gun_shoots_at_the_ground_until_told_to_stop() -> Result<()> {
+    let guns = ["fox_gun", "gunner_gun", "big_fox_gun", "marsh_fox_gun"];
+    let who: Vec<Fighter> = (guns.iter().enumerate())
+        .map(|(k, w)| Fighter::new(w, 0, (-100.0, -30.0 + 20.0 * k as f32)).passive())
+        .collect();
+    let f = fight_with(
+        Game::new()?,
+        Spot::Level(0.0, 0.0),
+        &who,
+        false,
+        700,
+        &mut |seen| match seen.ticks.len() {
+            0 => vec![Order::Give(
+                (0..4).collect(),
+                spec(ae_bot::GROUND, 0, (40.0, 0.0)),
+                Vec::new(),
+            )],
+            600 => vec![Order::Give(
+                (0..4).collect(),
+                spec(ae_bot::STOP, 0, (0.0, 0.0)),
+                Vec::new(),
+            )],
+            _ => Vec::new(),
+        },
+    )?;
+    for (k, gun) in guns.iter().enumerate() {
+        let shots = f.shots(k);
+        let late = shots.iter().filter(|s| (400..600).contains(&s.0)).count();
+        let beam = f.ticks[500][k].arms.beam_on(0, f.ticks.len() as u64);
+        println!("{gun}: {} shots, {late} late, beam {beam}", shots.len());
+        ensure!(late > 0, "{gun} goes on: {shots:?}");
+        ensure!(f.ticks[599][k].arms.target_kind[0] == ae_sdk::weapons::target::POINT);
+        ensure!(
+            f.last(k).arms.target_kind[0] == ae_sdk::weapons::target::NONE,
+            "{gun} stops"
+        );
+        ensure!(f.last(k).queue.0 == 0);
+    }
+    Ok(())
+}
+
+/// A big fox that attacks a fox keeps out of its reach: as the fox closes in
+/// it backs off, shooting, and no further than its leash; one that holds its
+/// position stands. A fox, which outranges nobody, does not back off.
+#[test]
+fn a_unit_backs_off_from_what_it_outranges() -> Result<()> {
+    let run = |rooted: bool, workers: usize| {
+        let big = Fighter::new("big_fox_gun", 0, (60.0, 0.0));
+        let who = [
+            if rooted { big.rooted() } else { big },
+            Fighter::new("fox_gun", 1, (-140.0, 0.0)).passive(),
+        ];
+        let game = Game {
+            workers,
+            ..Game::with_weapons("kite", |w| {
+                w["weapons"]["big_fox_gun"]["damage"] = serde_json::json!(4);
+                w["weapons"]["big_fox_mg"]["range"] = serde_json::json!(0.0);
+            })?
+        };
+        fight_with(
+            game,
+            Spot::Level(0.0, 0.0),
+            &who,
+            false,
+            700,
+            &mut |seen| match seen.ticks.len() {
+                0 => vec![Order::Target(0, 1, false)],
+                // It comes nearer, slowly: a bit at a time.
+                100 => vec![Order::Move(1, (-90.0, 0.0))],
+                250 => vec![Order::Move(1, (-60.0, 0.0))],
+                _ => Vec::new(),
+            },
+        )
+    };
+    let f = run(false, 1)?;
+    let gap = |f: &Fight, k: usize| apart(f.ticks[k][0].at, f.ticks[k][1].at);
+    let gaps: Vec<f32> = (0..700).step_by(50).map(|k| gap(&f, k)).collect();
+    let backs: Vec<usize> = (0..700).filter(|&k| f.ticks[k][0].queue.1 == 8).collect();
+    let shot = f.shots(0).iter().filter(|s| f.ticks[s.0][0].queue.1 == 8).count();
+    println!(
+        "gaps {gaps:?}; backing {} ticks, {shot} shots meanwhile; strayed {}",
+        backs.len(),
+        f.strayed(0, 699)
+    );
+    ensure!(!backs.is_empty() && shot > 0, "it backs off, shooting");
+    ensure!(gap(&f, 240) > 165.0, "out of the fox's reach again: {} m", gap(&f, 240));
+    ensure!(f.strayed(0, 699) < 95.0, "on its leash: {} m", f.strayed(0, 699));
+    let held = run(true, 1)?;
+    ensure!(
+        held.strayed(0, 699) < 1.0 && gap(&held, 699) < 130.0,
+        "holding its position it stands"
+    );
+    let f4 = run(false, 4)?;
+    ensure!(f.ticks == f4.ticks, "1 and 4 workers differ");
+    Ok(())
+}
+
+/// A fighting unit backs off too, and goes on to its point once the enemy is
+/// dead.
+#[test]
+fn a_fight_backs_off_and_goes_on() -> Result<()> {
+    let who = [
+        Fighter::new("gunner_gun", 0, (120.0, 0.0)),
+        Fighter::new("fox_gun", 1, (-100.0, 0.0)).passive(),
+    ];
+    let f = fight_with(
+        Game::new()?,
+        Spot::Level(0.0, 0.0),
+        &who,
+        false,
+        1500,
+        &mut |seen| match seen.ticks.len() {
+            0 => vec![Order::Attack(0, (-120.0, 0.0)), Order::Move(1, (40.0, 0.0))],
+            _ => Vec::new(),
+        },
+    )?;
+    let m = f.middle;
+    let dead = f.when(1, |x| x.health == 0);
+    let backs = (0..f.ticks.len()).filter(|&k| f.ticks[k][0].queue.1 == 8).count();
+    println!("dead {dead:?}, backing {backs} ticks, ends {:?}", f.last(0).at);
+    ensure!(backs > 0 && dead.is_some());
+    ensure!(apart(f.last(0).at, [m[0] - 120.0, m[1]]) < 6.0, "on to its point");
     Ok(())
 }
 

@@ -137,9 +137,6 @@ pub const SAMPLE: f32 = 8.0;
 pub const MAX_DRAWN: usize = 512;
 /// A drawn line shorter than this (metres) is a click where it ends.
 pub const MIN_LINE: f32 = 8.0;
-/// An attack clicked on the ground attacks the enemies within this of the
-/// point (metres).
-pub const AREA_CLICK: f32 = 40.0;
 
 /// The mouse buttons orders are given with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,7 +180,8 @@ pub struct Given {
 /// The right button gives the smart order (an enemy: attack it; an own unit:
 /// guard it; the ground: move, with Ctrl fight) and draws a line when
 /// dragged; with a command armed the left gives it (a drag draws its line,
-/// an attack's drag its area) and the right disarms it. Shift queues (and
+/// an attack's drag its area, an attack's click on the ground has the ground
+/// shot at) and the right disarms it. Shift queues (and
 /// keeps the command armed; a second Shift-click on a queued point removes
 /// it), Space puts the order before what the units do now.
 #[derive(Default)]
@@ -443,22 +441,16 @@ impl Intent {
                         Under::Ground(at) => Some(at),
                         _ => world.ground(px),
                     };
-                    at.map(|[x, y]| match kind {
-                        command::ATTACK => Spec {
-                            kind: command::AREA,
-                            x,
-                            y,
-                            radius: AREA_CLICK,
-                            ..Spec::default()
+                    at.map(|[x, y]| Spec {
+                        kind: match kind {
+                            command::ATTACK => command::GROUND,
+                            _ => kind,
                         },
+                        x,
+                        y,
                         // A second Shift-click on a queued point takes it off.
-                        _ => Spec {
-                            kind,
-                            x,
-                            y,
-                            options: if shift { options::TOGGLE } else { 0 },
-                            ..Spec::default()
-                        },
+                        options: if shift { options::TOGGLE } else { 0 },
+                        ..Spec::default()
                     })
                 }
             };
@@ -477,7 +469,7 @@ impl Intent {
         self.seq = self.seq.wrapping_add(1);
         let points = match (line.is_empty(), spec.kind) {
             (false, _) => thin(line, formation::MAX_POINTS),
-            (true, command::MOVE | command::FIGHT | command::PATROL | command::AREA) => vec![[spec.x, spec.y]],
+            (true, kind) if command::has_point(kind) => vec![[spec.x, spec.y]],
             _ => Vec::new(),
         };
         if !points.is_empty() {
@@ -646,7 +638,7 @@ mod tests {
         assert_eq!((one.kind, one.target), (command::ATTACK, Entity(42)));
         assert_eq!(i.armed, Some(command::ATTACK), "Shift keeps it armed");
         let ground = click(&mut i, Button::Left, [10.0, 10.0], 0).unwrap();
-        assert_eq!((ground.kind, ground.radius), (command::AREA, AREA_CLICK));
+        assert_eq!((ground.kind, ground.x, ground.y), (command::GROUND, 10.0, 10.0));
         i.key(letter('p'), true, 0, &UNITS, &free);
         let patrol = drag(&mut i, Button::Left, [0.0, 0.0], [100.0, 0.0], 0).unwrap().order[0];
         assert_eq!((patrol.kind, patrol.options), (command::PATROL, options::LINE));

@@ -43,6 +43,8 @@ pub const AREA: u32 = 6;
 pub const PATROL: u32 = 7;
 /// Stays beside an own unit and attacks what attacks it.
 pub const GUARD: u32 = 8;
+/// Shoots at the ground at a point.
+pub const GROUND: u32 = 9;
 const NEW: u32 = 0;
 
 /// `games/skirmish`'s order options.
