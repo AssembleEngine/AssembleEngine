@@ -684,7 +684,7 @@ them to stay in sync.
 ```
 
 In the window, F8 turns `Executor::set_profile(ProfileLevel::Draws)` on and off (off: no query
-pools), and P prints the last 2 s of frames per pass and per shader (`ae_render::profile`). A
+pools), and Ctrl+P prints the last 2 s of frames per pass and per shader (`ae_render::profile`). A
 pass's time starts after its barriers.
 
 `ae_profile` is thin macros over Tracy, compiled to nothing without the `tracy` feature: tick

@@ -370,7 +370,7 @@ under water is the seabed. With the volume on, F (or a right-drag up) tilts the 
 horizontal, down to 4 m above the seabed. Over water the wheel zooms in to 5 m from the
 orbit point instead of 20 m, so zooming in carries the camera down to the seabed. Page Up raises
 the orbit point off the seabed and up through the water, Page Down lowers it, and Home
-returns it to the ground; P prints the camera with that height. Looking down, the wheel lowers
+returns it to the ground; Ctrl+P prints the camera with that height. Looking down, the wheel lowers
 a raised orbit point too, once it is at the closest distance: zooming in goes on down to the
 ground, which the point then follows. To look up at the surface
 from below, raise the orbit point above the water and tilt down. The optional sixth
