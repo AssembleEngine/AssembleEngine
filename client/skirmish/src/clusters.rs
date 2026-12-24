@@ -39,7 +39,8 @@ const SLIDE: f32 = 1.5;
 /// many icon widths away.
 const HOLD: f32 = 0.7;
 /// A crowded icon ([`Clusters::crowd`]) is one again of those moved once no
-/// more than this part of the others that made it crowded are around it.
+/// more than this part of the others that made it crowded are around it;
+/// and no icon is crowded once this part of [`Clusters::few`] are left.
 const THIN: f32 = 0.75;
 /// In a [`Grid`]'s word of an icon: its role, and whether it is crowded.
 const ROLE: u32 = 0xff;
@@ -543,6 +544,12 @@ pub struct Clusters {
     /// crowded: it stays at its units' middle, and those that are not move
     /// off it. 0: none is.
     pub crowd: u32,
+    /// With no more icons than this none is crowded: so few are all moved
+    /// off one another.
+    pub few: u32,
+    /// There were more than [`Self::few`] icons, and are not yet few again
+    /// ([`THIN`]): some may be crowded.
+    many: bool,
     /// Every group is gone through for those it takes, with no shortcut.
     #[cfg(test)]
     plain: bool,
@@ -557,19 +564,17 @@ pub enum Move {
 }
 
 impl Clusters {
-    /// No groups yet, and [`Self::crowd`].
-    pub fn new(crowd: u32) -> Self {
+    /// No groups yet, with [`Self::crowd`] and [`Self::few`].
+    pub fn new(crowd: u32, few: u32) -> Self {
         Self {
             crowd,
+            few,
             ..Self::default()
         }
     }
 
     pub fn clear(&mut self) {
-        *self = Self {
-            crowd: self.crowd,
-            ..Self::default()
-        };
+        *self = Self::new(self.crowd, self.few);
     }
 
     /// The groups of `units`, a single light icon `icon` metres wide on the
@@ -866,7 +871,16 @@ impl Clusters {
                 .map(|c| icon * c.role.scale() * grown(c.count))
                 .collect();
             let mut grids = sides(&self.list, &base, icon);
-            let crowded = self.crowd > 0 && crowd(&mut self.list, &mut grids, &base, &width, icon, self.crowd);
+            let few = if self.many {
+                self.few as f32 * THIN
+            } else {
+                self.few as f32
+            };
+            self.many = self.crowd > 0 && n as f32 > few;
+            if !self.many {
+                self.list.iter_mut().for_each(|c| c.crowded = false);
+            }
+            let crowded = self.many && crowd(&mut self.list, &mut grids, &base, &width, icon, self.crowd);
             for (p, c) in push.iter_mut().zip(&self.list) {
                 if c.crowded {
                     *p = [0.0; 2];
@@ -1828,11 +1842,8 @@ mod tests {
     #[test]
     fn a_crowd_s_icons_stay_and_a_few_are_still_nudged() {
         let units = lattice();
-        let run = |crowd: u32| {
-            let mut c = Clusters {
-                crowd,
-                ..Default::default()
-            };
+        let run = |crowd: u32, few: u32| {
+            let mut c = Clusters::new(crowd, few);
             for _ in 0..40 {
                 c.step(&units, 10.0, 1.0, Move::Stay, None, FLAT);
             }
@@ -1859,7 +1870,7 @@ mod tests {
             let pairs = (0..3).flat_map(|a| (a + 1..3).map(move |b| (a, b)));
             pairs.map(|(a, b)| apart(far[a], far[b])).fold(f32::MAX, f32::min)
         };
-        let (free, held) = (run(0), run(8));
+        let (free, held) = (run(0, 0), run(8, 0));
         // An icon moves once its place is most of an icon off ([`HOLD`]).
         let free_moved = moved(&free, false).iter().filter(|d| **d > 3.0).count();
         assert!(free_moved > 150, "{free_moved}");
@@ -1869,12 +1880,19 @@ mod tests {
         assert!(still >= 10 * 10 * 4, "{still}");
         assert!(apart_far(&held) > 7.0, "{}", apart_far(&held));
         assert_eq!(held.list.iter().filter(|c| c.crowded).count(), still);
-        // And they stay as the camera's most changes: none, then set again.
+        // With no more icons than the few, none is crowded: as with no most.
+        let places = |c: &Clusters| c.list.iter().map(|g| (g.pos, g.nudge, g.crowded)).collect::<Vec<_>>();
+        assert_eq!(places(&run(8, 579)), places(&free));
+        assert_ne!(places(&run(8, 578)), places(&free));
+        // Once many, they are until three quarters of the few are left.
         let mut c = held;
-        c.crowd = 0;
-        c.step(&units, 10.0, 1.0, Move::Stay, None, FLAT);
-        assert!(c.list.iter().all(|c| !c.crowded || c.nudge == [0.0; 2]));
+        for (few, many) in [(700, true), (771, true), (772, false), (700, false), (578, true)] {
+            c.few = few;
+            c.step(&units, 10.0, 1.0, Move::Stay, None, FLAT);
+            assert_eq!(c.list.iter().any(|g| g.crowded), many, "{few}");
+            assert!(c.list.iter().all(|g| !g.crowded || g.nudge == [0.0; 2]));
+        }
         c.clear();
-        assert_eq!(c.crowd, 0);
+        assert_eq!((c.crowd, c.few, c.many), (8, 578, false));
     }
 }
