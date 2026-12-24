@@ -12,7 +12,7 @@
 //!   icons would overlap).
 //! * `icons.crowd`: an icon with more than this many icons of its side's
 //!   other roles around it is left at its units' middle, not moved off them
-//!   (0, the default: every icon is moved off those it overlaps).
+//!   (8; 0: every icon is moved off those it overlaps).
 //! * `icons.few`: with no more icons than this in all, `icons.crowd` leaves
 //!   none in place (1000).
 //! * `icons.counts`: 1 writes a group's count under it.
@@ -99,7 +99,7 @@ impl Settings {
                 true => env.setting_or("icons.spacing", 1.0f32).clamp(1.0, 8.0),
                 false => 0.0,
             },
-            crowd: env.setting_or("icons.crowd", 0u32).min(255),
+            crowd: env.setting_or("icons.crowd", 8u32).min(255),
             few: env.setting_or("icons.few", 1000u32),
             counts: on("icons.counts", 0),
             hard: on("icons.hard", 0),
