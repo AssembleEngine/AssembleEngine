@@ -3402,6 +3402,33 @@ Decals (`cargo test -p ae_render --test gpu decals -- --ignored --nocapture`, `c
       carpet a quarter of the icons stood more than a quarter of a width from where they stand now.
     - Tests: `grown_is_its_table`, `a_length_is_the_hypotenuse`, `a_grid_finds_what_its_cells_hold`,
       `the_pairs_are_a_plain_search_s`, `the_merge_s_shortcut_changes_nothing`.
+  - **Crowded icons stay in place (2026-12-24, branch `commands`; off by default).** The last part
+    of a step moves the icons of one side's different roles off one another (the nudge: each at
+    most its own width, four rounds, a building never). With `icons.crowd=N` an icon with more than
+    N icons of its side's other roles around it (within two and a half single icons of its edge) is
+    crowded: it stays at its units' middle and is not looked at for pairs, and an icon that is not
+    crowded moves off it as off a building. It stays crowded until three quarters of N are left
+    around it. With no more than `icons.few` icons in all (1000) none is crowded, and once there
+    were more, until three quarters of that are left. 0, the default, is the nudge as it was: the
+    160 replayed steps of the cost's check above give the same bits.
+    - Why the count of all icons too: each role of a mixed army has its own layer of icons about a
+      width apart, so an icon inside one has about 30 of other roles around it at every camera
+      distance and army size. In the replayed battle 3,510 of 3,596 icons were crowded at N = 8, and
+      so were most of a 400-a-side battle's 300, which reads better with every icon moved (the
+      captures at `icons.few=0`).
+    - Measured as the cost above (the same battle, camera, machine and recording, from tick 620;
+      two runs each, `icons.crowd` 0 and 8): `Clusters::step` 4.07 and 4.05 ms on the frame that
+      takes a tick against 2.18 and 2.14; the scene's update 12.9 and 12.8 ms against 10.8 and 10.8;
+      that frame's median 23.6 and 23.7 ms against 22.2 and 21.8, its 99th percentile 27.6 and 28.2
+      against 26.9 and 26.0. On the host a step of the replay's second stretch went from 3.4 ms to
+      1.1 (0.75 with no nudge at all); the pairs from about 55,000 to under 500.
+    - What it looks like at 10,000 a side from 1,800 m: an army keeps its outline (the front is a
+      line, where the nudged icons spill up to a width into the gap between the armies), and its
+      icons overlap more, the heavier roles' on top.
+    - Above 4,000 icons the nudges are left as they were, as before.
+    - Tests: `an_icon_is_crowded_by_its_side_s_other_roles`,
+      `a_crowd_s_icons_stay_and_a_few_are_still_nudged`, and `the_pairs_are_a_plain_search_s` with a
+      third of the icons crowded.
 - **Projection: unfolded over the ground** (replaced the first version's three projections, below).
   A point's offset from the centre is walked along the straight plan line from the centre to it
   (`unfold` in `terrain_decals.glsl`, 2026-12-17; the method it replaced is below):
@@ -16549,9 +16576,9 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
     each side has seen.
   - When groups merge or split, the new icon fades in over 0.3 s while the models stay dropped.
   - The GPU suites with them on are not run. Of their frame cost only the grouping is measured:
-    4.2 ms on the frame that takes a tick at 10,000 a side. What would cut it further changes what
-    is drawn: no nudges in a carpet (15 pairs an icon there), the step on fewer ticks, or its parts
-    on the frames between two ticks.
+    4.1 ms on the frame that takes a tick at 10,000 a side, 2.2 with `icons.crowd=8`. That is off
+    by default until its look is chosen (and its N and `icons.few`). What else would cut it changes
+    what is drawn: the step on fewer ticks, or its parts on the frames between two ticks.
 
 - **The golden bot match can stalemate** (§ Wrecks cook off): on one trajectory the attackers came strung out and died at a belt
   of wrecks before the defenders' base until the cap, both factories whole.

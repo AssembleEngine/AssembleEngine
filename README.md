@@ -477,6 +477,7 @@ cargo run --release -p ae-client -- --battle --unit-min-pixels 0         # units
 cargo run --release -p ae-client -- --battle --set icons.size=22 --set icons.counts=1   # larger icons, each group's count under it (default 16 px at 1080 high)
 cargo run --release -p ae-client -- --battle --set icons.fade_start=1 --set icons.fade_end=0.6   # icons fade in from a unit as wide as its icon; the unit gives way at 0.6 (defaults 0.5, 0.3)
 cargo run --release -p ae-client -- --battle --set icons.spacing=2 --set icons.delay=0.3   # groups twice as far apart, changed 0.3 s after a zoom (icons.group=0: an icon a unit; icons.steps=1: at each step)
+cargo run --release -p ae-client -- --battle --units 10000 --set icons.crowd=8   # an icon with more than 8 of its side's other roles around it stays in place, not moved off them (default 0: all are moved; icons.few=1000: none stays with no more icons than that)
 cargo run --release -p ae-client -- --battle --set icons=0               # no icons: every unit drawn at every distance
 cargo run --release -p ae-client -- --battle --ticks 0 --capture-seconds 8 --capture-zoom 3000,zoom --capture zoom.ppm   # every frame of a zoom out to 3 km and back, into zoom/
 cargo run --release -p ae-client -- --battle --units 300 --ticks 2300 --camera 3140,2084,120,0.6,0.35 --capture-seconds 2 --capture mechs.ppm   # the mechs running, aiming their arms and firing, close up
