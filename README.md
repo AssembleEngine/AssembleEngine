@@ -478,7 +478,7 @@ cargo run --release -p ae-client -- --battle --set icons.size=22 --set icons.cou
 cargo run --release -p ae-client -- --battle --set icons.fade_start=1 --set icons.fade_end=0.6   # icons fade in from a unit as wide as its icon; the unit gives way at 0.6 (defaults 0.5, 0.3)
 cargo run --release -p ae-client -- --battle --set icons.spacing=2 --set icons.delay=0.3   # groups twice as far apart, changed 0.3 s after a zoom (icons.group=0: an icon a unit; icons.steps=1: at each step)
 cargo run --release -p ae-client -- --battle --units 10000 --set icons.crowd=0   # every icon is moved off those of its side's other roles it overlaps (default 8: one with more than 8 of them around it stays in place; icons.few=1000: none stays with no more icons than that)
-cargo run --release -p ae-client -- --battle --units 10000 --mailbox --prepare-early never   # every frame waits for its slot before it prepares (default tick: a frame that takes a new sim tick prepares first; always: every frame)
+cargo run --release -p ae-client -- --battle --units 10000 --prepare-early never   # every frame waits for its slot before it prepares, and the swapchain has an image fewer (default tick: a frame that takes a new sim tick prepares first; always: every frame)
 cargo run --release -p ae-client -- --battle --set icons=0               # no icons: every unit drawn at every distance
 cargo run --release -p ae-client -- --battle --ticks 0 --capture-seconds 8 --capture-zoom 3000,zoom --capture zoom.ppm   # every frame of a zoom out to 3 km and back, into zoom/
 cargo run --release -p ae-client -- --battle --units 300 --ticks 2300 --camera 3140,2084,120,0.6,0.35 --capture-seconds 2 --capture mechs.ppm   # the mechs running, aiming their arms and firing, close up

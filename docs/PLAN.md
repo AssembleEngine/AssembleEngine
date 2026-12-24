@@ -16623,8 +16623,7 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
       the passes. `tick` takes the frames that find a new tick in the render world
       (`Reader::pending`), also one that comes while the frame waits: the wait is in steps of
       0.25 ms (`Executor::slot_free`). An early frame holds an image while two are in flight,
-      so under mailbox the swapchain has one more (4). Under FIFO, where the images queue for
-      the display, it has not, and the frames keep the order they had. An acquire that times
+      so the swapchain has one more (4), under mailbox and under FIFO. An acquire that times
       out with the image taken first goes to the slot's wait, which reports a hung GPU.
 
       | | never | tick | always |
@@ -16644,14 +16643,15 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
       of a wait taken only where the wait was seen to end (61 to 66% of the frames). Under FIFO
       on the 144 Hz display, with the image taken first and no image more, `tick` gave 84.5 a
       second against `never`'s 84.9: the swapchain's acquire waited where the slot's wait did.
-      So FIFO keeps the old order. With the image more under FIFO as well (a temporary switch,
-      two runs each, the same display): 90.7 and 89.8 a second against 85.1 and 85.0 in the old
+      With the image more under FIFO as well (then a temporary switch, now as built; two runs
+      each, the same display): 90.7 and 89.8 a second against 85.1 and 85.0 in the old
       order, the GPU idle 0.2 and 0.3 ms a tick against 2.7 and 2.6, a frame's work to its
       drawing done 23.4 and 23.5 ms at the mean against 22.4 and 22.5 (30.7 and 30.8 at the 99th
       percentile against 27.2 and 27.4), the acquire 0.01 ms. That is mailbox's gain, on a
       display that refreshes faster than the frames come; what waits in the queue to the
       display is not in these numbers, and a display slower than the frames is not measured
-      (there the image more is one more frame queued). `never` here is faster than the two in
+      (there the image more is one more frame queued; `--prepare-early never` has the 3 images
+      and the order as before). `never` here is faster than the two in
       flight above (81.8) by the icons' `icons.crowd=8`. Tests: `terrain_edits_reach_the_heightfield_prepared_early`
       (every frame early, the edits and the pictures as in the usual order); a window's order
       has no test, and ran under the validation layer with no message.
@@ -16684,11 +16684,11 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
       prepares before the wait for its slot (`--prepare-early tick`, the default): 89 to 91
       frames a second under mailbox where it was 84, for 1.4 ms more from a frame's work to its
       drawing at the mean and 4.8 at the 99th percentile (32.2 ms) ("The whole frame" there).
-      Under FIFO, the client's default, the frames keep their order and nothing changes: the
-      image more it needs would be one more in the queue to the display. With that image FIFO
-      gained as mailbox does on a 144 Hz display (90 frames a second against 85); it is not
-      built in, since on a display slower than the frames it would show each frame a refresh
-      later, and that case is not measured. Not measured either: the three in flight with it.
+      Under FIFO, the client's default, it gains the same on a 144 Hz display (90 frames a
+      second against 85). It asks the swapchain for an image more: on a display slower than
+      the frames that should be a frame more in the queue to the display, each picture a
+      refresh later. That case is not measured, and nothing takes the image away there yet
+      (`--prepare-early never` does by hand). Not measured either: the three in flight with it.
     - Sim: installing a repair makes every tick over 33.3 ms: 17.8 ms, 12.6 of them `reassign_slots`
       over 119 commands. What in it to change needs a closer look than leaf samples.
     - Sim: ticks 30n are 7.8 ms longer in nav (the crowd map's rebuild, by the code).
