@@ -14,7 +14,7 @@
 //!
 //! `at` is where a unit's body lies when its death has played, from where it stood
 //! (ahead, and to its right): the wreck is there, its model's middle over its
-//! `Position`. Only a def's first wreck is moved so.
+//! `Position` (where the unit stood when that is off the map). Only a def's first wreck is moved so.
 //!
 //! `radius` wide about a line of `half` ahead and behind (0), it is that high for
 //! what hits it, and in units' way unless `way` is false. Its strength
@@ -34,7 +34,7 @@ use crate::wreck_scripts::SINKS_MS;
 use crate::{FxSlots, Health, Prop, Remains, Wreck, data};
 use ae_sdk::abi::name_id;
 use ae_sdk::aim::Orientation;
-use ae_sdk::nav::{Crushed, Ground, Obstacle, Position};
+use ae_sdk::nav::{ANY_DEPTH, CELL_SIZE, Crushed, Ground, MovementClass, Obstacle, Position};
 use ae_sdk::script::{Callins, Script, callin};
 use ae_sdk::spatial::{Cover, VOLUME_ELLIPSOID};
 use ae_sdk::weapons::{Explosion, Reach};
@@ -221,15 +221,35 @@ pub struct Place {
     pub lean: f32,
 }
 
-/// Where the wreck of a body at `at` comes to lie, `r` wide and turned by `turn`.
+/// Where the wreck of a body at `at` comes to lie, `r` wide and turned by
+/// `turn`: beside it, as it fell, or where it stood when that is off the map
+/// (nothing may stand there) or in a cliff.
 pub fn lies(remains: &Remains, at: Position, r: f32, turn: [f32; 2]) -> Position {
     let off = kind(remains.wreck).at;
     let off = about_up(turn).to_world([off[0] * r, 0.0, off[1] * r]);
-    Position {
+    let to = Position {
         x: at.x + off[0],
         y: at.y + off[2],
+    };
+    let cell = |v: f32| ae_sdk::math::floor(v / CELL_SIZE) as i32;
+    match ANYWHERE.fits(cell(to.x), cell(to.y)) {
+        true => to,
+        false => at,
     }
 }
+
+/// What may stand in any open cell of the map ([`MovementClass::fits`]).
+const ANYWHERE: MovementClass = MovementClass {
+    name: "",
+    clearance_cells: 0,
+    max_slope: i16::MAX as u32,
+    radius: 0.0,
+    speed: 0.0,
+    min_depth: 0,
+    max_depth: ANY_DEPTH,
+    hover: false,
+    crush: 0,
+};
 
 /// How a body leaves its wreck ([`leave`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

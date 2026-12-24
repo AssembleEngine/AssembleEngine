@@ -2177,6 +2177,31 @@ fn a_dead_unit_gives_way_to_its_wreck() -> Result<()> {
     Ok(())
 }
 
+/// A wreck that would come to lie off the map lies where its unit stood: one
+/// that died at the edge, falling over it, stopped the simulation
+/// (`nav_obstacles` takes nothing off the map).
+#[test]
+fn a_wreck_never_lies_off_the_map() -> Result<()> {
+    let who = [
+        Fighter::new("big_fox_gun", 0, (-30.0, 0.0)),
+        Fighter::new("fox_gun", 1, (30.0, 0.0)).passive(),
+    ];
+    // Further off than any map is wide, whichever way it falls.
+    let wrecks = serde_json::json!({ "version": 1, "wrecks": { "leela": {
+        "health": 60, "lasts_ms": 4000, "at": [2000.0, 0.0], "radius": 1.0, "height": 0.5,
+    }}});
+    let game = Game::of_rays()?.leaving(Some(("leela", wrecks)))?;
+    let f = fight(game, Spot::Level(0.0, 0.0), &who, true, 300)?;
+    let k = f.there.iter().position(|t| !t[1]).expect("it dies");
+    let (_, &(w, at)) = f.wrecks[k].iter().next().expect("it leaves a wreck");
+    ensure!(
+        at == f.last(1).at,
+        "{w:?} at {at:?}, the unit was at {:?}",
+        f.last(1).at
+    );
+    Ok(())
+}
+
 /// A wreck is in units' way: a scout goes round a heavy unit's, and none that
 /// stood beside the unit as it died is pushed. A heavy unit walks over it, and
 /// it is gone.
