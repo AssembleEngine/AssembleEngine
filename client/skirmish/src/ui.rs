@@ -109,6 +109,11 @@ struct State {
     over_ui: bool,
     /// The command the pointer shows, as the host last heard.
     cursor: Option<u32>,
+    /// Where the pointer last was.
+    pointer: Option<[f32; 2]>,
+    /// What the enemy under the pointer was last looked for with: where the
+    /// pointer rests (`None`: nowhere an order could go) and the view's tick.
+    hovered: (Option<[f32; 2]>, u64),
 }
 
 impl State {
@@ -306,6 +311,7 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                     mods: held,
                 } => {
                     state.over_ui = over_ui;
+                    state.pointer = Some([x, y]);
                     command::with(|i| {
                         i.shift = held & mods::SHIFT != 0;
                         i.moved(
@@ -464,6 +470,24 @@ fn update(events: Vec<Event>) -> Vec<Command> {
         commands.extend(values(state, view.as_deref()));
         commands.extend(end(state, view.as_deref()));
         // Last: whatever armed or disarmed a command is done.
+        // The enemy under the pointer, for the smart order's attack: looked
+        // for again when the pointer moved or the view is a new tick's (it
+        // goes over every enemy), and only where an order could go.
+        let rests = state.pointer.filter(|_| {
+            !state.over_ui
+                && state.press.is_none()
+                && !state.selected.is_empty()
+                && command::with(|i| i.armed.is_none())
+        });
+        let hovered = (rests, view.as_ref().map_or(0, |v| v.tick));
+        if hovered != state.hovered {
+            state.hovered = hovered;
+            let ask = Asker {
+                view: view.as_deref(),
+                selected: &state.selected,
+            };
+            command::with(|i| i.hover(rests, &ask));
+        }
         let cursor = command::with(|i| i.cursor(state.over_ui));
         if cursor != state.cursor {
             state.cursor = cursor;

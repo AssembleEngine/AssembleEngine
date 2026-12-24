@@ -183,7 +183,9 @@ pub struct Given {
 /// an attack's drag its area, an attack's click on the ground has the ground
 /// shot at) and the right disarms it. Shift queues (and
 /// keeps the command armed; a second Shift-click on a queued point removes
-/// it), Space puts the order before what the units do now.
+/// it), Space puts the order before what the units do now. With nothing
+/// armed, the pointer over an enemy shows the attack the right button would
+/// give.
 #[derive(Default)]
 pub struct Intent {
     pub armed: Option<u32>,
@@ -195,6 +197,9 @@ pub struct Intent {
     seq: u32,
     /// Orders given since the scene last took them.
     pub given: Vec<Given>,
+    /// The pointer is over an enemy the right button would have attacked
+    /// ([`Self::hover`]).
+    over_enemy: bool,
 }
 
 fn far(a: [f32; 2], b: [f32; 2]) -> f32 {
@@ -235,19 +240,33 @@ impl Intent {
         }
     }
 
+    /// Where the pointer rests (`None`: nowhere an order could go: over a
+    /// panel, with no unit picked, while units are being picked): whether
+    /// an enemy is under it.
+    pub fn hover(&mut self, px: Option<[f32; 2]>, world: &dyn Ask) {
+        self.over_enemy = px.is_some_and(|px| matches!(world.under(px), Under::Enemy(_)));
+    }
+
     /// The press is lost (focus, an observer change).
     pub fn cancel(&mut self) {
         self.press = None;
         self.armed = None;
+        self.over_enemy = false;
         // Their keys' releases may never come.
         self.front = false;
         self.shift = false;
     }
 
     /// The command the pointer shows: the one armed, while it is over the
-    /// world (`over_ui`: a panel is under it) or its press is held.
+    /// world (`over_ui`: a panel is under it) or its press is held; with
+    /// none armed, the attack of the smart order over an enemy, until a
+    /// drag draws a line.
     pub fn cursor(&self, over_ui: bool) -> Option<u32> {
-        self.armed.filter(|_| !over_ui || self.press.is_some())
+        if self.armed.is_some() {
+            return self.armed.filter(|_| !over_ui || self.press.is_some());
+        }
+        let drawing = self.press.as_ref().is_some_and(|p| p.dragged);
+        (self.over_enemy && !over_ui && !drawing).then_some(command::ATTACK)
     }
 
     /// What is being drawn now, if anything.
@@ -670,6 +689,31 @@ mod tests {
         assert_eq!(i.cursor(true), Some(command::ATTACK));
         i.release(Button::Left, [10.0, 10.0], 0, &UNITS, &Flat);
         assert_eq!(i.cursor(false), None, "given: the usual pointer");
+    }
+
+    #[test]
+    fn the_pointer_shows_the_attack_over_an_enemy() {
+        let mut i = Intent::default();
+        i.hover(Some([100.0, 100.0]), &Flat);
+        assert_eq!((i.cursor(false), i.cursor(true)), (Some(command::ATTACK), None));
+        // An own unit, the ground and nowhere show the usual pointer.
+        for px in [Some([200.0, 200.0]), Some([10.0, 10.0]), None] {
+            i.hover(px, &Flat);
+            assert_eq!(i.cursor(false), None, "{px:?}");
+        }
+        // A command armed shows itself, over an enemy too.
+        i.hover(Some([100.0, 100.0]), &Flat);
+        i.armed = Some(command::MOVE);
+        assert_eq!(i.cursor(false), Some(command::MOVE));
+        i.armed = None;
+        // The right button held on it still shows the attack; dragged away
+        // it draws a line.
+        i.press(Button::Right, [100.0, 100.0], &Flat);
+        assert_eq!(i.cursor(false), Some(command::ATTACK));
+        i.moved([140.0, 100.0], &Flat);
+        assert_eq!(i.cursor(false), None);
+        i.cancel();
+        assert_eq!(i.cursor(false), None, "the focus lost");
     }
 
     #[test]
