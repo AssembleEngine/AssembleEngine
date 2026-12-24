@@ -3363,7 +3363,37 @@ Decals (`cargo test -p ae_render --test gpu decals -- --ignored --nocapture`, `c
     over `--capture-seconds`.
   - Checked: the module's host tests (the groups held while units stand and march, nothing drawn
     jumps in a fight as the camera zooms, the fade, the list, the click), the render graph's
-    goldens (the icons' pass added). Not measured: the icons' frame cost.
+    goldens (the icons' pass added).
+  - **The grouping's cost (2026-12-24, branch `commands`).** `Clusters::step` runs on the frame that
+    takes a tick, whatever the camera's distance. In a 10,000-a-side battle of the bots seen from
+    1,800 m (`ae-client --battle --units 10000`, the bases 1,465 m apart, maximized, mailbox, Ryzen 9
+    5900X and RTX 3060 Ti, the machine idle; a 12 s `perf` recording with wasmtime's perf map from
+    tick 607 and temporary frame timers, one run each) it took 13.4 ms of that frame and takes 4.1.
+    - The scene's part of that frame, at the median: 28.6 ms before and 14.2 after over ticks 450 to
+      599, 21.9 and 13.4 over ticks 1,050 to 1,199 (under 4,000 groups, where the icons are nudged
+      apart), 13.4 and 10.1 over ticks 300 to 449 (more groups, no nudge). The run showed 4,864
+      frames in 62 s against 3,620; after tick 300 its frames' 99th percentile was 26.5 ms against
+      37.3 and the longest 29.9 against 43.3.
+    - What changed: a group's size factor comes from a table (it was a `log2` for every unit and
+      pair); lengths are a root in place of a call of `hypot`; each group's middle is kept, not
+      divided out for every unit and neighbour; a grid (`Grid`) counts its points into a table of
+      cells, numbered through a hash map only over a place too wide for one, where it was a hash map
+      of vectors, and there is one a side and role for the groups and one a side for the nudge;
+      cells and points out of reach are passed by on squared distances; a group that takes no other
+      (nearly all) is found so without the scan in the cells' order; the nudge looks for an icon's
+      pairs among the later icons only.
+    - The groups and the icons' places are the same, bit for bit. Checked by replaying two stretches
+      of that battle captured from the module (ticks 300 to 319 and 900 to 919, 16,600 to 19,400
+      units) through the old code and the new: as captured, with zooms out and in between, and with
+      `icons.spacing` 0 and 2, 160 steps. The old code ran with the module's `hypot`: the host's
+      rounds differently, which the new root does not. The replay is not kept.
+    - On the host a step of the first stretch went from 2.9 ms to 0.75 and of the second from 11.5 to
+      3.5; with icons 0.03 and 0.25 times as wide (a nearer camera) from 3.8–4.5 and 7.2–7.9 ms to
+      1.8–2.2 and 2.0–2.3.
+    - With its parts kept apart in a recording, of 3.8 ms: finding the nudge's pairs 1.35 ms
+      (about 55,000 for 3,600 icons), pushing them apart 1.0 ms, the groups 1.4 ms.
+    - Tests: `grown_is_its_table`, `a_length_is_the_hypotenuse`, `a_grid_finds_what_its_cells_hold`,
+      `the_pairs_are_a_plain_search_s`.
 - **Projection: unfolded over the ground** (replaced the first version's three projections, below).
   A point's offset from the centre is walked along the straight plan line from the centre to it
   (`unfold` in `terrain_decals.glsl`, 2026-12-17; the method it replaced is below):
@@ -16469,7 +16499,8 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
     also draws every unit as a model) the scene's part of that frame is 10.0 ms, its `prepare` 13.3 ms
     against 3.2 on the other frames, and the run shows 4,916 frames in 62 s against 3,620: the long
     frame halves and stays. At this distance every unit is an icon; `Icons::update` groups on every
-    tick at any distance.
+    tick at any distance. (The grouping has since been cut to 4.1 ms: § M7 progress, Zoomed-out unit
+    icons.)
 
 ## TODO (open, not a priority now)
 
@@ -16480,12 +16511,10 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
     the bots kiting took no measurable time (`docs/COMMANDS.md` § Kiting).
   - A 10,000-a-side battle (§ Unit commands, "Where a 10,000-a-side battle's time goes"), by what each
     would give; none is started:
-    - Render: the icons' grouping is 11 to 13 ms of the frame that takes a tick. It could compare
-      squared distances and keep each group's size factor (`log2` and `hypot` are 6.2 ms of it), or
-      run on fewer ticks; skipping it where no icon shows helps only a near camera, which was not
-      measured.
-    - Render: the feed is read twice on that frame (1.3 and 1.4 ms); the scene's other 3.9 ms is not
-      split. Without the icons the frame is still 13 ms of `prepare`.
+    - Render: the icons' grouping was 13.4 ms of the frame that takes a tick and is 4.1 (§ M7
+      progress, Zoomed-out unit icons). That frame's `prepare` is still about 17 ms against 3.5 on
+      the others: the scene 14 (the grouping 4.1, `feed::read` 1.4, `Beams::update` 1.2, the rest
+      not split), the HUD's step 3.1 (its own `feed::read` 1.4).
     - Sim: installing a repair makes every tick over 33.3 ms: 17.8 ms, 12.6 of them `reassign_slots`
       over 119 commands. What in it to change needs a closer look than leaf samples.
     - Sim: ticks 30n are 7.8 ms longer in nav (the crowd map's rebuild, by the code).
@@ -16511,7 +16540,10 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
   - A radar contact has no icon of its type: that needs a rule in `view.rs` and a memory of what
     each side has seen.
   - When groups merge or split, the new icon fades in over 0.3 s while the models stay dropped.
-  - Their frame cost, and the GPU suites with them on, are not measured.
+  - The GPU suites with them on are not run. Of their frame cost only the grouping is measured:
+    4.1 ms on the frame that takes a tick at 10,000 a side. What would cut it further changes what
+    is drawn: no nudges in a carpet (15 pairs an icon there), the step on fewer ticks, or its parts
+    on the frames between two ticks.
 
 - **The golden bot match can stalemate** (§ Wrecks cook off): on one trajectory the attackers came strung out and died at a belt
   of wrecks before the defenders' base until the cap, both factories whole.

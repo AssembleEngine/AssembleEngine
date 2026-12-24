@@ -205,9 +205,9 @@ no orders, and not while it holds its position (H), which is how a player turns 
   Kiting costs nothing measurable here: 76 to 241 units were stepping back at a time (sampled every 200
   ticks). The branch's tick is about 1.8 ms longer than master's, 1.0 of it nav and 0.7 the stream. Frame
   times differ more between two runs of one version than between versions. The longest frames, 20 to 30 ms
-  of the render thread's CPU once a tick, are the ones that take a new tick: over half of each is the
-  grouping of the zoomed-out icons (`docs/PLAN.md` § Unit commands has the tick's and the frame's
-  parts). No longer battle was timed.
+  of the render thread's CPU once a tick, are the ones that take a new tick: over half of each was the
+  grouping of the zoomed-out icons, since cut from 13.4 ms to 4.1 (`docs/PLAN.md` § Unit commands has
+  the tick's and the frame's parts). No longer battle was timed.
 
 ## The engine side
 
