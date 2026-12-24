@@ -204,16 +204,16 @@ pub struct SwapchainOptions {
     /// ([`image_count`]).
     pub frames_in_flight: usize,
     /// A frame takes its image before it prepares (`thread::Early`), so it
-    /// holds one while the frames in flight hold theirs: one image more,
-    /// under mailbox only. Under FIFO the images are the queue to the
-    /// display, and one more would show every frame a refresh later.
+    /// holds one while the frames in flight hold theirs: one image more.
+    /// Under FIFO the images are also the queue to the display: where the
+    /// display is slower than the frames, one more is a frame more queued.
     pub early: bool,
 }
 
-/// The frames that hold an image at once under `mode`: those in flight,
-/// and under mailbox the one that prepares early.
-fn images_held(options: &SwapchainOptions, mode: vk::PresentModeKHR) -> usize {
-    options.frames_in_flight + usize::from(options.early && mode == vk::PresentModeKHR::MAILBOX)
+/// The frames that hold an image at once: those in flight, and the one
+/// that prepares early.
+fn images_held(options: &SwapchainOptions) -> usize {
+    options.frames_in_flight + usize::from(options.early)
 }
 
 /// The images to ask a surface for (`min` and `max` its bounds, `max` 0:
@@ -316,7 +316,7 @@ impl Swapchain {
             PresentPolicy::Mailbox if modes.contains(&vk::PresentModeKHR::MAILBOX) => vk::PresentModeKHR::MAILBOX,
             _ => vk::PresentModeKHR::FIFO,
         };
-        let held = images_held(&self.options, present_mode);
+        let held = images_held(&self.options);
         let image_count = image_count(capabilities.min_image_count, capabilities.max_image_count, held);
         let old = self.handle;
         let info = vk::SwapchainCreateInfoKHR::default()
@@ -501,19 +501,18 @@ pub fn color_range() -> vk::ImageSubresourceRange {
 mod tests {
     use super::*;
 
-    /// A frame that prepares early holds an image more under mailbox, and
-    /// none more under FIFO, where the images queue for the display.
+    /// A frame that prepares early holds an image more.
     #[test]
-    fn early_work_holds_an_image_more_under_mailbox() {
+    fn early_work_holds_an_image_more() {
         let options = |early| SwapchainOptions {
-            present: PresentPolicy::Mailbox,
+            present: PresentPolicy::Fifo,
             hdr: HdrRequest::Off,
             frames_in_flight: 2,
             early,
         };
-        assert_eq!(images_held(&options(false), vk::PresentModeKHR::MAILBOX), 2);
-        assert_eq!(images_held(&options(true), vk::PresentModeKHR::MAILBOX), 3);
-        assert_eq!(images_held(&options(true), vk::PresentModeKHR::FIFO), 2);
+        assert_eq!(images_held(&options(false)), 2);
+        assert_eq!(images_held(&options(true)), 3);
+        assert_eq!(image_count(2, 8, images_held(&options(true))), 4);
     }
 
     /// Two frames in flight keep the 3 images they had; each frame more

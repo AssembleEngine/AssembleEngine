@@ -591,10 +591,7 @@ fn render_main<A: RenderApp>(
             // its frame the frame is drawn, as nothing after can give it up.
             // The slot's semaphore may still be waited on then, so these
             // frames take theirs from a ring (`acquired`).
-            // Under mailbox only: under FIFO the swapchain has no image
-            // more for it, and the acquire would wait where the slot's
-            // wait does.
-            let early = config.early != Early::Never && swapchain.present_mode == vk::PresentModeKHR::MAILBOX;
+            let early = config.early != Early::Never;
             let token = if early { None } else { Some(executor.begin_frame()?) };
             let available = match token {
                 Some(token) => executor.image_available(token),
