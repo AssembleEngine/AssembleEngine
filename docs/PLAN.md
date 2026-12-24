@@ -3411,17 +3411,25 @@ Decals (`cargo test -p ae_render --test gpu decals -- --ignored --nocapture`, `c
     around it. With no more than `icons.few` icons in all (1000) none is crowded, and once there
     were more, until three quarters of that are left. 0, the default, is the nudge as it was: the
     160 replayed steps of the cost's check above give the same bits.
-    - Why the count of all icons too: each role of a mixed army has its own layer of icons about a
-      width apart, so an icon inside one has about 30 of other roles around it at every camera
-      distance and army size. In the replayed battle 3,510 of 3,596 icons were crowded at N = 8, and
-      so were most of a 400-a-side battle's 300, which reads better with every icon moved (the
-      captures at `icons.few=0`).
+    - Why the count of all icons too: each role of a mixed army has its own layer of icons, so the
+      number around an icon does not fall as the camera goes out and the groups grow. In the
+      replay, with no gate, there were 55,811 pairs for 3,596 icons, 40,459 for 2,374, 20,694 for
+      1,506, 8,053 for 540 and 4,727 for 389 (24 to 34 icons around each); at N = 8 with no count
+      rule 3,510 of 3,596 icons were crowded, 2,371 of 2,374, 538 of 540 and 386 of 389. So N alone
+      is all or nothing for a mixed army of any size: it tells apart only icons away from one (the
+      test's three on one spot), and wider groups (at `icons.spacing=2`, 807 of 1,465). A capture
+      of a 400-a-side battle at N = 8 and `icons.few=0` showed its icons in clumps; with every icon
+      moved, as it is under 1,000 icons, the roles can be told apart.
     - Measured as the cost above (the same battle, camera, machine and recording, from tick 620;
       two runs each, `icons.crowd` 0 and 8): `Clusters::step` 4.07 and 4.05 ms on the frame that
       takes a tick against 2.18 and 2.14; the scene's update 12.9 and 12.8 ms against 10.8 and 10.8;
       that frame's median 23.6 and 23.7 ms against 22.2 and 21.8, its 99th percentile 27.6 and 28.2
-      against 26.9 and 26.0. On the host a step of the replay's second stretch went from 3.4 ms to
-      1.1 (0.75 with no nudge at all); the pairs from about 55,000 to under 500.
+      against 26.9 and 26.0. The runs showed 4,887 and 4,812 frames in 62 s against 4,828 and
+      5,023. On the host a step of the replay's second stretch went from 3.4 ms to 1.07, and is
+      0.64 with no nudge at all (a cutoff by the count alone): counting what is around each icon
+      costs 0.43 ms of it. The pairs went from about 55,000 to under 500, the icons moved from
+      about 2,000 to 5.
+    - A zoom out to under 750 icons moves every icon of the carpet again.
     - What it looks like at 10,000 a side from 1,800 m: an army keeps its outline (the front is a
       line, where the nudged icons spill up to a width into the gap between the armies), and its
       icons overlap more, the heavier roles' on top.
