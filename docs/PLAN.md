@@ -16411,14 +16411,12 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
   assignment takes a twelfth of the instructions (a quarter for 1,000 units), and the lines drawn
   only for Shift are bundled by 16 m squares. Measured on 2026-12-24: nav 4.2–4.3 ms a tick, the
   order's tick 27–29 ms, and with Shift held over 10,000 own units with queues (none selected) 0.4–0.5 ms
-  of GPU and 1.2 ms of render CPU a frame. Nav's worst tick, the one after the order's, is 25–27 ms.
+  of GPU and 1.2 ms of render CPU a frame. Nav's worst tick is 24–27 ms, and to one
+  point too (108–109 ms before `generate_slots` walked only the rings' own cells).
 
 ## TODO (open, not a priority now)
 
 - **Unit commands** (§ Unit commands):
-  - Time a move of 20,000 units to one point again (`line_move_nav_cost` with `AE_LINE_COST=point`, in a
-    window the user gives): nav took 64–66 ms on the first tick after the order and 108–109 ms on the
-    41st before `generate_slots` was made cheaper.
   - Attack ground (`acquire`, the scripts' aim and `fire` need a point target), wait, speed
     matching (nav has no per-unit wanted speed), kiting (`Engage::KITE` is held as `HOLD_AT`).
   - A segment with an end behind the camera loses its pieces there (`orders.vert`).

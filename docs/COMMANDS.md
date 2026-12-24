@@ -127,10 +127,11 @@ Times (`line_move_nav_cost`, release, 8 workers, medians over the 450 ticks afte
 | The order's tick, 1,000 | 39–48 ms | 22–23 ms | 16–19 ms |
 
 Single ticks are longer. Nav plans the command on the tick after the order's, and again when terrain
-under it changes. For the 20,000 its worst tick is that first one, 25–27 ms; to one point the first
-took 64–66 ms and the worst, the 41st, 108–109 ms, before the search for the units' places around the
-point (`generate_slots`) walked only the rings' own cells, and only on the map (190 M instructions
-over the run in place of 5,199 M, with the same results; not timed again since). A line's first tick took 122–129 ms until the search
+under it changes. For the 20,000 its worst ticks are 24–27 ms, for a line and for one
+point alike (the whole tick's worst 42–46 ms). To one point the first took 64–66 ms and the 41st
+108–109 ms before the search for the units' places around the point (`generate_slots`) walked only the
+rings' own cells, and only on the map (190 M instructions over the run in place of 5,199 M, with the
+same results). A line's first tick took 122–129 ms until the search
 for a cell for the 4,269 of a side's 10,000 units whose places are on ground they cannot use was made
 cheaper (579 M instructions over the run in place of 4,420 M, with the same results).
 
