@@ -17,6 +17,7 @@
 
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::OnceLock;
 
 /// The camera's distance between two levels.
 #[cfg(test)]
@@ -125,7 +126,14 @@ pub struct Axes {
 
 /// The size of a group of `count`, of a single unit's: twice at 256.
 pub fn grown(count: u32) -> f32 {
-    1.0 + ((count.max(1) as f32).log2() / 8.0).min(1.0)
+    sizes()[count.min(256) as usize]
+}
+
+/// [`grown`] of each count to 256, where it stops growing: the steps ask
+/// for it of every unit and pair of groups.
+fn sizes() -> &'static [f32; 257] {
+    static SIZES: OnceLock<[f32; 257]> = OnceLock::new();
+    SIZES.get_or_init(|| std::array::from_fn(|count| 1.0 + ((count.max(1) as f32).log2() / 8.0).min(1.0)))
 }
 
 /// The level of a camera `distance` metres away, coming from `last`: it
@@ -224,17 +232,48 @@ impl Hasher for CellHash {
     }
 }
 
-/// Points by square cells.
+/// Something of each cell that holds any.
+type ByCell<T> = HashMap<(i32, i32), T, BuildHasherDefault<CellHash>>;
+
+/// A point of a [`Grid`]: what it is, a word about it and where.
+#[derive(Clone, Copy, Default)]
+struct Entry {
+    item: u32,
+    word: u32,
+    pos: [f32; 2],
+}
+
+/// How a [`Grid`] numbers its cells.
+enum Cells {
+    /// Row by row from `first`, `cols` to a row.
+    Table { first: (i32, i32), cols: i64, rows: i64 },
+    /// As they came: over a place too wide for a table.
+    Sparse(ByCell<u32>),
+}
+
+/// Points by square cells: those of a cell in the order they were added.
 struct Grid {
     cell: f32,
-    cells: HashMap<(i32, i32), Vec<u32>, BuildHasherDefault<CellHash>>,
+    /// By cell after [`Self::sort`], and their cells before it.
+    entries: Vec<Entry>,
+    keys: Vec<(i32, i32)>,
+    cells: Cells,
+    /// Where each cell's points start in `entries`, by the cell's number,
+    /// and the last one's end.
+    starts: Vec<u32>,
+    /// Those added after the sort.
+    late: ByCell<Vec<(u32, [f32; 2])>>,
 }
 
 impl Grid {
     fn new(cell: f32) -> Self {
         Self {
             cell,
-            cells: HashMap::default(),
+            entries: Vec::new(),
+            keys: Vec::new(),
+            cells: Cells::Sparse(HashMap::default()),
+            starts: vec![0],
+            late: HashMap::default(),
         }
     }
 
@@ -242,29 +281,242 @@ impl Grid {
         ((p[0] / self.cell).floor() as i32, (p[1] / self.cell).floor() as i32)
     }
 
-    fn add(&mut self, p: [f32; 2], i: u32) {
-        self.cells.entry(self.key(p)).or_default().push(i);
+    /// One more point, before the sort.
+    fn add(&mut self, p: [f32; 2], item: u32, word: u32) {
+        self.keys.push(self.key(p));
+        self.entries.push(Entry { item, word, pos: p });
     }
 
-    /// Everything within a cell's side of `p`, and more.
-    fn near(&self, p: [f32; 2]) -> impl Iterator<Item = u32> + '_ {
-        let (x, y) = self.key(p);
-        (-1..=1)
-            .flat_map(move |dy| (-1..=1).map(move |dx| (x + dx, y + dy)))
-            .filter_map(|k| self.cells.get(&k))
-            .flatten()
-            .copied()
+    /// The points added are all, but for [`Self::add_late`]'s.
+    fn sort(&mut self) {
+        let Some(&(x, y)) = self.keys.first() else {
+            return;
+        };
+        let (mut x, mut y) = ([x; 2], [y; 2]);
+        for k in &self.keys {
+            x = [x[0].min(k.0), x[1].max(k.0)];
+            y = [y[0].min(k.1), y[1].max(k.1)];
+        }
+        let (cols, rows) = (x[1] as i64 - x[0] as i64 + 1, y[1] as i64 - y[0] as i64 + 1);
+        // A table no more than a few cells a point.
+        let table = cols * rows <= (8 * self.keys.len() as i64).max(1 << 12);
+        let (ids, cells): (Vec<u32>, usize) = if table {
+            self.cells = Cells::Table {
+                first: (x[0], y[0]),
+                cols,
+                rows,
+            };
+            let id = |k: &(i32, i32)| ((k.1 as i64 - y[0] as i64) * cols + (k.0 as i64 - x[0] as i64)) as u32;
+            (self.keys.iter().map(id).collect(), (cols * rows) as usize)
+        } else {
+            let mut seen = ByCell::default();
+            let ids = self
+                .keys
+                .iter()
+                .map(|k| {
+                    let next = seen.len() as u32;
+                    *seen.entry(*k).or_insert(next)
+                })
+                .collect();
+            let cells = seen.len();
+            self.cells = Cells::Sparse(seen);
+            (ids, cells)
+        };
+        // Counted into their cells, in the order they came.
+        let mut next = vec![0u32; cells + 1];
+        for &id in &ids {
+            next[id as usize + 1] += 1;
+        }
+        for k in 1..next.len() {
+            next[k] += next[k - 1];
+        }
+        self.starts.clone_from(&next);
+        let mut sorted = vec![Entry::default(); self.entries.len()];
+        for (e, &id) in self.entries.iter().zip(&ids) {
+            sorted[next[id as usize] as usize] = *e;
+            next[id as usize] += 1;
+        }
+        self.entries = sorted;
     }
+
+    /// One more point after the sort: after its cell's others.
+    fn add_late(&mut self, p: [f32; 2], item: u32) {
+        self.late.entry(self.key(p)).or_default().push((item, p));
+    }
+
+    /// The number of the cell (`x`, `y`), if any point is sorted into it
+    /// or it is of the table.
+    #[inline]
+    fn id(&self, x: i64, y: i64) -> Option<usize> {
+        match &self.cells {
+            Cells::Table { first, cols, rows } => {
+                let (c, r) = (x - first.0 as i64, y - first.1 as i64);
+                (c >= 0 && c < *cols && r >= 0 && r < *rows).then(|| (r * cols + c) as usize)
+            }
+            Cells::Sparse(ids) => {
+                let key = (i32::try_from(x).ok()?, i32::try_from(y).ok()?);
+                ids.get(&key).map(|&id| id as usize)
+            }
+        }
+    }
+
+    /// The numbers of the cells around `p` that may hold a point within
+    /// `reach` of it, no more than a cell's side: rows first.
+    #[inline]
+    fn reached(&self, p: [f32; 2], reach: f32, mut each: impl FnMut(usize)) {
+        let (x, y) = self.key(p);
+        // How far `p` is from a neighbouring cell on one axis, less what
+        // the cells' edges may be off by.
+        let gap = |at: f32, cell: i32, d: i64| {
+            let slack = self.cell * 1e-3 + at.abs() * 1e-5;
+            match d {
+                -1 => at - cell as f32 * self.cell - slack,
+                1 => (cell as f32 + 1.0) * self.cell - at - slack,
+                _ => 0.0,
+            }
+            .max(0.0)
+        };
+        let most = reach * reach * 1.001;
+        for dy in -1..=1 {
+            let gy = gap(p[1], y, dy);
+            for dx in -1..=1 {
+                let gx = gap(p[0], x, dx);
+                if gx * gx + gy * gy <= most
+                    && let Some(id) = self.id(x as i64 + dx, y as i64 + dy)
+                {
+                    each(id);
+                }
+            }
+        }
+    }
+
+    /// The points sorted into cell `id`.
+    #[inline]
+    fn cell(&self, id: usize) -> &[Entry] {
+        &self.entries[self.starts[id] as usize..self.starts[id + 1] as usize]
+    }
+
+    /// Those of `run` to `keep` within `reach` of `p`, and some a little
+    /// further (the rest is measured by who asks), after the first `n` of
+    /// `found`: how many it holds then.
+    #[inline]
+    fn sift(
+        run: &[Entry],
+        p: [f32; 2],
+        reach: f32,
+        keep: impl Fn(&Entry) -> bool,
+        found: &mut Vec<Entry>,
+        mut n: usize,
+    ) -> usize {
+        let most = reach * reach * 1.001;
+        if found.len() < n + run.len() {
+            found.resize(n + run.len(), Entry::default());
+        }
+        // Each is written and kept or not, with no branch: which are near
+        // is not to be guessed.
+        for e in run {
+            found[n] = *e;
+            let (dx, dy) = (e.pos[0] - p[0], e.pos[1] - p[1]);
+            n = std::hint::select_unpredictable((dx * dx + dy * dy <= most) & keep(e), n + 1, n);
+        }
+        n
+    }
+
+    /// Those within `reach` of `p`, no more than a cell's side, and some a
+    /// little further: how many, at the start of `found`, by cell, rows
+    /// first. With nothing added late.
+    fn within(&self, p: [f32; 2], reach: f32, found: &mut Vec<Entry>) -> usize {
+        debug_assert!(self.late.is_empty() && reach <= self.cell * 1.0001);
+        let mut n = 0;
+        self.reached(p, reach, |id| {
+            n = Self::sift(self.cell(id), p, reach, |_| true, found, n)
+        });
+        n
+    }
+
+    /// Everything within a cell's side of `p`, and more, each with its
+    /// place: by cell, rows first.
+    fn near(&self, p: [f32; 2], mut each: impl FnMut(u32, [f32; 2])) {
+        let (x, y) = (self.key(p).0 as i64, self.key(p).1 as i64);
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                if let Some(id) = self.id(x + dx, y + dy) {
+                    for e in self.cell(id) {
+                        each(e.item, e.pos);
+                    }
+                }
+                if !self.late.is_empty()
+                    && let (Ok(x), Ok(y)) = (i32::try_from(x + dx), i32::try_from(y + dy))
+                    && let Some(late) = self.late.get(&(x, y))
+                {
+                    for &(item, pos) in late {
+                        each(item, pos);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The length of (`x`, `y`): `f32::hypot`'s in the module, bit for bit, for
+/// lengths a map has (1e-18 to 1e18 m), with no call.
+fn length(x: f32, y: f32) -> f32 {
+    ((x as f64 * x as f64 + y as f64 * y as f64) as f32).sqrt()
+}
+
+/// A [`Grid`] for each kind of group (a side's, or a side's of one role):
+/// what a group looks for is of one kind.
+struct Grids<K> {
+    cell: f32,
+    kinds: Vec<K>,
+    grids: Vec<Grid>,
+}
+
+impl<K: Copy + PartialEq> Grids<K> {
+    fn new(cell: f32) -> Self {
+        Self {
+            cell,
+            kinds: Vec::new(),
+            grids: Vec::new(),
+        }
+    }
+
+    /// The grid of `kind`, made if it has none.
+    fn of(&mut self, kind: K) -> &mut Grid {
+        let k = self.kinds.iter().position(|k| *k == kind).unwrap_or_else(|| {
+            self.kinds.push(kind);
+            self.grids.push(Grid::new(self.cell));
+            self.kinds.len() - 1
+        });
+        &mut self.grids[k]
+    }
+
+    fn get(&self, kind: K) -> Option<&Grid> {
+        self.kinds.iter().position(|k| *k == kind).map(|k| &self.grids[k])
+    }
+
+    fn sort(&mut self) {
+        for g in &mut self.grids {
+            g.sort();
+        }
+    }
+}
+
+/// Whether `a` and `b` are surely `reach` apart or more, by a test with no
+/// root: those it lets through are measured ([`apart`]).
+fn beyond(a: [f32; 2], b: [f32; 2], reach: f32) -> bool {
+    let (x, y) = (a[0] - b[0], a[1] - b[1]);
+    x * x + y * y > reach * reach * 1.001
 }
 
 /// `v`, no longer than `most`.
 fn at_most(v: [f32; 2], most: f32) -> [f32; 2] {
-    let l = v[0].hypot(v[1]);
+    let l = length(v[0], v[1]);
     if l > most { v.map(|x| x * most / l) } else { v }
 }
 
 fn apart(a: [f32; 2], b: [f32; 2]) -> f32 {
-    (a[0] - b[0]).hypot(a[1] - b[1])
+    length(a[0] - b[0], a[1] - b[1])
 }
 
 #[derive(Default)]
@@ -276,6 +528,8 @@ pub struct Clusters {
     entities: Vec<u64>,
     /// Units that changed groups, and groups merged, in the last step.
     pub changes: u32,
+    /// The pairs of icons the last step nudged apart: about as many again.
+    pairs: usize,
 }
 
 /// Which way the camera's level went.
@@ -315,57 +569,75 @@ impl Clusters {
         }
         let was = of.clone();
         let mut sums = Sums::of(units, &of, old.len());
+        let sizes = sizes();
+        let grown = |count: u32| sizes[count.min(256) as usize];
         // The most a unit is from the middle of the group it joins.
         let join = |role: Role, count: u32| wide * role.scale() * (1.0 + grown(count)) * 0.5;
         // Units out of reach leave; so does everyone with no groups.
+        let mut left = false;
         for (u, of) in units.iter().zip(&mut of) {
             if *of == NONE {
                 continue;
             }
             let c = *of as usize;
+            if sums.count[c] < 2 {
+                continue;
+            }
             let alone = u.role == Role::Building || !group;
-            let far = apart(u.pos, sums.mean(c)) > APART * join(u.role, sums.count[c]);
-            if sums.count[c] > 1 && (far || alone) {
+            if alone || apart(u.pos, sums.mean[c]) > APART * join(u.role, sums.count[c]) {
                 *of = NONE;
+                left = true;
             }
         }
-        sums = Sums::of(units, &of, old.len());
+        if left {
+            sums = Sums::of(units, &of, old.len());
+        }
         // Each group's origin: on the way in, units join only groups that
         // came out of their own.
         let mut origin: Vec<u32> = (0..old.len() as u32).collect();
         let mut kind: Vec<(u32, Role)> = old.iter().map(|c| (c.side, c.role)).collect();
-        let mut grid = Grid::new(wide * 2.0 * Role::Building.scale());
-        for c in 0..old.len() {
-            if sums.count[c] > 0 {
-                grid.add(sums.mean(c), c as u32);
-            }
-        }
+        // The grids of the groups are made for the first unit that looks.
+        let mut grids: Option<Grids<(u32, Role)>> = None;
         for (i, u) in units.iter().enumerate() {
             if of[i] != NONE {
                 continue;
             }
+            let grids = grids.get_or_insert_with(|| {
+                let mut grids = Grids::new(wide * 2.0 * Role::Building.scale());
+                for c in 0..old.len() {
+                    if sums.count[c] > 0 {
+                        grids.of(kind[c]).add(sums.mean[c], c as u32, 0);
+                    }
+                }
+                grids.sort();
+                grids
+            });
             let alone = u.role == Role::Building || !group;
-            let near = if alone { None } else { Some(grid.near(u.pos)) };
-            let best = near
-                .into_iter()
-                .flatten()
-                .filter(|&c| kind[c as usize] == (u.side, u.role))
-                .filter(|&c| zoom != Move::In || origin[c as usize] == was[i])
-                .map(|c| (apart(u.pos, sums.mean(c as usize)), c))
-                .filter(|&(d, c)| d < join(u.role, sums.count[c as usize]))
-                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            let mut best: Option<(f32, u32)> = None;
+            if !alone && let Some(grid) = grids.get((u.side, u.role)) {
+                grid.near(u.pos, |c, _| {
+                    if zoom == Move::In && origin[c as usize] != was[i] {
+                        return;
+                    }
+                    let d = apart(u.pos, sums.mean[c as usize]);
+                    let nearer = |b: (f32, u32)| d.total_cmp(&b.0).then(c.cmp(&b.1)).is_lt();
+                    if d < join(u.role, sums.count[c as usize]) && best.is_none_or(nearer) {
+                        best = Some((d, c));
+                    }
+                });
+            }
             let c = match best {
                 Some((_, c)) => c,
                 None => {
                     let c = sums.push();
                     origin.push(was[i]);
                     kind.push((u.side, u.role));
-                    grid.add(u.pos, c);
+                    grids.of((u.side, u.role)).add_late(u.pos, c);
                     c
                 }
             };
             of[i] = c;
-            sums.add(c as usize, u);
+            sums.join(c as usize, u);
             self.changes += u32::from(was[i] != NONE);
         }
         // Groups whose icons overlap merge, the larger taking the smaller.
@@ -375,27 +647,59 @@ impl Clusters {
                 .filter(|&c| sums.count[c as usize] > 0 && kind[c as usize].1 != Role::Building)
                 .collect();
             order.sort_by_key(|&c| (std::cmp::Reverse(sums.count[c as usize]), c));
-            let mut grid = Grid::new(wide * 2.0 * Role::Heavy.scale());
+            let mut grids: Grids<(u32, Role)> = Grids::new(wide * 2.0 * Role::Heavy.scale());
             for &c in &order {
-                grid.add(sums.mean(c as usize), c);
+                grids.of(kind[c as usize]).add(sums.mean[c as usize], c, 0);
             }
+            grids.sort();
+            // How far `a` takes a group of `b` units.
+            let reach = |sums: &Sums, a: usize, b: u32| {
+                let touch = wide * kind[a].1.scale() * (grown(sums.count[a]) + grown(b)) * 0.5;
+                if zoom == Move::Stay { TOUCH * touch } else { touch }
+            };
+            // Whether `a` takes `b` as they are.
+            let takes = |sums: &Sums, into: &[u32], a: usize, b: usize| {
+                b != a
+                    && into[b] == b as u32
+                    && kind[a] == kind[b]
+                    && sums.count[b] <= sums.count[a]
+                    && apart(sums.mean[a], sums.mean[b]) < reach(sums, a, sums.count[b])
+            };
+            // The groups that took another in: no longer where the grid
+            // has them.
+            let mut grew: Vec<u32> = Vec::new();
+            let mut found = Vec::new();
             for &a in &order {
                 if into[a as usize] != a {
                     continue;
                 }
-                let (a, at) = (a as usize, sums.mean(a as usize));
-                for b in grid.near(at) {
+                let (a, at) = (a as usize, sums.mean[a as usize]);
+                let Some(grid) = grids.get(kind[a]) else {
+                    continue;
+                };
+                // Most take none. It takes none larger than itself, so none
+                // further than one its own size is: the rest are not
+                // measured, but for the few that grew (past a few, as in a
+                // zoom out, every group is gone through).
+                let n = grid.within(at, reach(&sums, a, sums.count[a]), &mut found);
+                let any = grew.len() > 16
+                    || found[..n].iter().any(|e| takes(&sums, &into, a, e.item as usize))
+                    || grew.iter().any(|&b| takes(&sums, &into, a, b as usize));
+                if !any {
+                    continue;
+                }
+                // The others it reaches as it grows, in the cells' order.
+                let before = self.changes;
+                grid.near(at, |b, _| {
                     let b = b as usize;
-                    if b == a || into[b] != b as u32 || kind[a] != kind[b] || sums.count[b] > sums.count[a] {
-                        continue;
-                    }
-                    let touch = wide * kind[a].1.scale() * (grown(sums.count[a]) + grown(sums.count[b])) * 0.5;
-                    let reach = if zoom == Move::Stay { TOUCH * touch } else { touch };
-                    if apart(sums.mean(a), sums.mean(b)) < reach {
+                    if takes(&sums, &into, a, b) {
                         into[b] = a as u32;
                         sums.merge(b, a);
                         self.changes += 1;
                     }
+                });
+                if self.changes != before {
+                    grew.push(a as u32);
                 }
             }
         }
@@ -415,7 +719,7 @@ impl Clusters {
                 && let Some(o) = old.get(origin[c] as usize)
             {
                 let nearest = &mut heir[origin[c] as usize];
-                let d = apart(sums.mean(c), drawn(o));
+                let d = apart(sums.mean[c], drawn(o));
                 if d < nearest.0 {
                     *nearest = (d, c as u32);
                 }
@@ -428,7 +732,7 @@ impl Clusters {
                 continue;
             }
             place[c] = self.list.len() as u32;
-            let (pos, prev) = (sums.mean(c), sums.mean_prev(c));
+            let (pos, prev) = (sums.mean[c], sums.mean_prev(c));
             // It is drawn on from where it (or what it came out of) was.
             let from = old.get(origin[c] as usize);
             let (nudge, want, mut speed) = from.map_or(Default::default(), |o| (o.nudge, o.want, o.speed));
@@ -446,7 +750,7 @@ impl Clusters {
                     speed = [0.0; 2];
                 }
                 // A jump, not a slide (another map's place).
-                if offset[0].hypot(offset[1]) > 8.0 * wide {
+                if length(offset[0], offset[1]) > 8.0 * wide {
                     (offset, speed, alpha) = ([0.0; 2], [0.0; 2], 0.0);
                 }
             }
@@ -461,7 +765,7 @@ impl Clusters {
                 want,
                 offset,
                 speed,
-                size: from.map_or(grown(sums.count[c]), |o| o.size),
+                size: from.map_or_else(|| grown(sums.count[c]), |o| o.size),
                 alpha,
                 id: 0,
             });
@@ -522,60 +826,14 @@ impl Clusters {
             let world = |s: [f32; 2]| [0, 1].map(|k| s[0] * r[k] + s[1] / up * u[k]);
             let base: Vec<[f32; 2]> = self.list.iter().map(|c| flat(c.pos)).collect();
             let mut push: Vec<[f32; 2]> = self.list.iter().map(|c| flat(c.want).map(|v| v * 0.95)).collect();
-            let width = |c: &Cluster| icon * c.role.scale() * grown(c.count);
-            let mut grid = Grid::new(icon * 4.0 * Role::Building.scale());
-            for (i, &p) in base.iter().enumerate() {
-                grid.add(p, i as u32);
-            }
-            let mut pairs = Vec::new();
-            for (i, a) in self.list.iter().enumerate() {
-                for j in grid.near(base[i]).filter(|&j| j as usize > i) {
-                    let b = &self.list[j as usize];
-                    if a.side == b.side && a.role != b.role {
-                        let want = 0.5 * (width(a) + width(b));
-                        if apart(base[i], base[j as usize]) < want + 2.0 * icon {
-                            pairs.push((i, j as usize, want));
-                        }
-                    }
-                }
-            }
-            for _ in 0..4 {
-                for &(i, j, want) in &pairs {
-                    let at = |k: usize| [base[k][0] + push[k][0], base[k][1] + push[k][1]];
-                    let (a, b) = (at(i), at(j));
-                    let d = apart(a, b);
-                    if d >= want {
-                        continue;
-                    }
-                    let way = match d > 1e-3 * icon {
-                        true => [(b[0] - a[0]) / d, (b[1] - a[1]) / d],
-                        // On one spot: side by side, by role.
-                        false => [
-                            if self.list[i].role < self.list[j].role {
-                                1.0
-                            } else {
-                                -1.0
-                            },
-                            0.0,
-                        ],
-                    };
-                    // A building stands still.
-                    let share = |k: usize| f32::from(self.list[k].role != Role::Building);
-                    let (si, sj) = (share(i), share(j));
-                    let by = 0.6 * (want - d) / (si + sj).max(1.0);
-                    for k in 0..2 {
-                        push[i][k] -= way[k] * by * si;
-                        push[j][k] += way[k] * by * sj;
-                    }
-                }
-                for (p, c) in push.iter_mut().zip(&self.list) {
-                    let most = icon * c.role.scale() * grown(c.count);
-                    let l = p[0].hypot(p[1]);
-                    if l > most {
-                        *p = p.map(|v| v * most / l);
-                    }
-                }
-            }
+            let width: Vec<f32> = self
+                .list
+                .iter()
+                .map(|c| icon * c.role.scale() * grown(c.count))
+                .collect();
+            let pairs = pairs(&self.list, &base, &width, icon, self.pairs);
+            self.pairs = pairs.len();
+            spread(&self.list, &base, &mut push, &width, &pairs, icon);
             for ((n, p), c) in nudge.iter_mut().zip(&push).zip(&mut self.list) {
                 c.want = world(*p);
                 if apart(flat(*n), *p) > HOLD * icon {
@@ -626,12 +884,102 @@ impl Clusters {
     }
 }
 
+/// The icons of one side's different roles that may overlap: two within
+/// their widths' mean (the third of a pair) and two single icons. In the
+/// icons' order, each one's by the cells of four buildings' icons around it.
+/// `about`: how many to expect.
+fn pairs(list: &[Cluster], base: &[[f32; 2]], width: &[f32], icon: f32, about: usize) -> Vec<(u32, u32, f32)> {
+    let widest = width.iter().copied().fold(0.0, f32::max);
+    let mut grids: Grids<u32> = Grids::new(icon * 4.0 * Role::Building.scale());
+    for (i, (&p, c)) in base.iter().zip(list).enumerate() {
+        grids.of(c.side).add(p, i as u32, c.role as u32);
+    }
+    grids.sort();
+    // In each cell, the first of the icons not yet gone through: an icon's
+    // pairs are with later ones, so each pair is met once.
+    let mut rest: Vec<Vec<u32>> = grids.grids.iter().map(|g| g.starts.clone()).collect();
+    let mut pairs = Vec::with_capacity(about + about / 8);
+    for (i, a) in list.iter().enumerate() {
+        let Some(k) = grids.kinds.iter().position(|side| *side == a.side) else {
+            continue;
+        };
+        let (grid, rest) = (&grids.grids[k], &mut rest[k]);
+        let (x, y) = grid.key(base[i]);
+        if let Some(own) = grid.id(x as i64, y as i64) {
+            rest[own] += 1;
+        }
+        // None is a pair from further than this: most are passed by
+        // unmeasured.
+        let reach = 0.5 * (width[i] + widest) + 2.0 * icon;
+        let (most, role, p) = (reach * reach * 1.001, a.role as u32, base[i]);
+        grid.reached(p, reach, |id| {
+            for e in &grid.entries[rest[id] as usize..grid.starts[id + 1] as usize] {
+                let (dx, dy) = (e.pos[0] - p[0], e.pos[1] - p[1]);
+                if (dx * dx + dy * dy <= most) & (e.word != role) {
+                    let want = 0.5 * (width[i] + width[e.item as usize]);
+                    if apart(p, e.pos) < want + 2.0 * icon {
+                        pairs.push((i as u32, e.item, want));
+                    }
+                }
+            }
+        });
+    }
+    pairs
+}
+
+/// Pushes the icons of `pairs` apart, each from `base` by its `push`, at
+/// most its width: four rounds.
+fn spread(
+    list: &[Cluster],
+    base: &[[f32; 2]],
+    push: &mut [[f32; 2]],
+    width: &[f32],
+    pairs: &[(u32, u32, f32)],
+    icon: f32,
+) {
+    // A building stands still.
+    let share: Vec<f32> = list.iter().map(|c| f32::from(c.role != Role::Building)).collect();
+    for _ in 0..4 {
+        for &(i, j, want) in pairs {
+            let (i, j) = (i as usize, j as usize);
+            let at = |k: usize| [base[k][0] + push[k][0], base[k][1] + push[k][1]];
+            let (a, b) = (at(i), at(j));
+            if beyond(a, b, want) {
+                continue;
+            }
+            let d = apart(a, b);
+            if d >= want {
+                continue;
+            }
+            let way = match d > 1e-3 * icon {
+                true => [(b[0] - a[0]) / d, (b[1] - a[1]) / d],
+                // On one spot: side by side, by role.
+                false => [if list[i].role < list[j].role { 1.0 } else { -1.0 }, 0.0],
+            };
+            let (si, sj) = (share[i], share[j]);
+            let by = 0.6 * (want - d) / (si + sj).max(1.0);
+            for k in 0..2 {
+                push[i][k] -= way[k] * by * si;
+                push[j][k] += way[k] * by * sj;
+            }
+        }
+        for (p, &most) in push.iter_mut().zip(width) {
+            let l = length(p[0], p[1]);
+            if l > most {
+                *p = p.map(|v| v * most / l);
+            }
+        }
+    }
+}
+
 /// The groups' totals.
 struct Sums {
     count: Vec<u32>,
     pos: Vec<[f64; 2]>,
     prev: Vec<[f64; 2]>,
     radius: Vec<f32>,
+    /// Each group's middle, kept as its totals change.
+    mean: Vec<[f32; 2]>,
 }
 
 impl Sums {
@@ -641,9 +989,13 @@ impl Sums {
             pos: vec![[0.0; 2]; groups],
             prev: vec![[0.0; 2]; groups],
             radius: vec![0.0; groups],
+            mean: vec![[0.0; 2]; groups],
         };
         for (u, &c) in units.iter().zip(of).filter(|(_, c)| **c != NONE) {
             s.add(c as usize, u);
+        }
+        for c in 0..groups {
+            s.middle(c);
         }
         s
     }
@@ -653,7 +1005,18 @@ impl Sums {
         self.pos.push([0.0; 2]);
         self.prev.push([0.0; 2]);
         self.radius.push(0.0);
+        self.mean.push([0.0; 2]);
         self.count.len() as u32 - 1
+    }
+
+    /// One more unit in a group whose middle is asked for.
+    fn join(&mut self, c: usize, u: &Unit) {
+        self.add(c, u);
+        self.middle(c);
+    }
+
+    fn middle(&mut self, c: usize) {
+        self.mean[c] = self.pos[c].map(|v| (v / self.count[c].max(1) as f64) as f32);
     }
 
     fn add(&mut self, c: usize, u: &Unit) {
@@ -672,10 +1035,8 @@ impl Sums {
             self.prev[to][k] += self.prev[from][k];
         }
         self.radius[to] = self.radius[to].max(self.radius[from]);
-    }
-
-    fn mean(&self, c: usize) -> [f32; 2] {
-        self.pos[c].map(|v| (v / self.count[c].max(1) as f64) as f32)
+        self.middle(from);
+        self.middle(to);
     }
 
     fn mean_prev(&self, c: usize) -> [f32; 2] {
@@ -961,5 +1322,176 @@ mod tests {
         assert_eq!(level(edge * 1.01, Some(l - 1)), l - 1);
         assert_eq!(level(edge * 0.99, Some(l)), l);
         assert_eq!(level(edge * 1.2, Some(l - 1)), l);
+    }
+
+    /// A random number source of the tests' own.
+    fn random(seed: u64) -> impl FnMut() -> u64 {
+        let mut r = seed;
+        move || {
+            r ^= r << 13;
+            r ^= r >> 7;
+            r ^= r << 17;
+            r
+        }
+    }
+
+    #[test]
+    fn grown_is_its_table() {
+        for count in (0..2000).chain([4096, 100_000, u32::MAX]) {
+            let plain = 1.0 + ((count.max(1) as f32).log2() / 8.0).min(1.0);
+            assert_eq!(grown(count).to_bits(), plain.to_bits(), "{count}");
+        }
+        assert_eq!((grown(0), grown(1), grown(256), grown(257)), (1.0, 1.0, 2.0, 2.0));
+    }
+
+    #[test]
+    fn a_length_is_the_hypotenuse() {
+        let mut next = random(0x9e37_79b9_7f4a_7c15);
+        for k in 0..200_000 {
+            let (a, b) = (next(), next());
+            let (x, y) = match k % 3 {
+                0 => (
+                    (a % 16_000_000) as f32 / 1000.0 - 8000.0,
+                    (b % 16_000_000) as f32 / 1000.0 - 8000.0,
+                ),
+                1 => ((a % 2_000_000) as f32 / 1e6 - 1.0, (b % 2_000_000) as f32 / 1e4 - 100.0),
+                _ => (
+                    (a % 1000) as f32 * 0.5,
+                    if b % 3 == 0 { 0.0 } else { (b % 1000) as f32 * 1e-12 },
+                ),
+            };
+            // The host's `hypot` and the module's round differently: one
+            // step of the last digit at most.
+            let (l, h) = (length(x, y), x.hypot(y));
+            assert!((l.to_bits() as i64 - h.to_bits() as i64).abs() <= 1, "{x} {y}: {l} {h}");
+        }
+    }
+
+    /// `n` points over a square `wide` metres a side, some on one spot.
+    fn scattered(n: usize, wide: f32, seed: u64) -> Vec<[f32; 2]> {
+        let mut next = random(seed);
+        let mut at = |_| (next() % 1_000_000) as f32 / 1e6 * wide - wide * 0.3;
+        let mut points: Vec<[f32; 2]> = (0..n).map(|_| [at(0), at(1)]).collect();
+        for k in (0..n).step_by(17) {
+            points[k] = points[k / 2];
+        }
+        points
+    }
+
+    /// A grid gives what its cells hold, in the cells' order and each
+    /// cell's in the order added, as a table and over a place too wide for
+    /// one, with points added late.
+    #[test]
+    fn a_grid_finds_what_its_cells_hold() {
+        for (wide, table) in [(900.0, true), (4.0e6, false)] {
+            let points = scattered(3000, wide, 7);
+            let (sorted, late) = points.split_at(2600);
+            let mut grid = Grid::new(37.0);
+            let mut plain: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+            for (i, &p) in sorted.iter().enumerate() {
+                grid.add(p, i as u32, i as u32 % 5);
+            }
+            grid.sort();
+            assert_eq!(matches!(grid.cells, Cells::Table { .. }), table);
+            // Before any is added late: what is within a reach.
+            for (i, &p) in points.iter().enumerate().step_by(7) {
+                let reach = 37.0 * (i % 10 + 1) as f32 / 10.0;
+                let mut found = Vec::new();
+                let n = grid.within(p, reach, &mut found);
+                let found: Vec<u32> = found[..n].iter().map(|e| e.item).collect();
+                let near: Vec<u32> = {
+                    let mut all = Vec::new();
+                    grid.near(p, |item, _| all.push(item));
+                    all
+                };
+                // Those found are of the cells around, in their order.
+                let mut rest = near.iter();
+                assert!(found.iter().all(|f| rest.any(|n| n == f)), "{i}");
+                for &j in &near {
+                    let d = apart(p, sorted[j as usize]);
+                    assert!(d > reach || found.contains(&j), "{i} misses {j} at {d} of {reach}");
+                }
+                assert!(found.iter().all(|&j| apart(p, sorted[j as usize]) <= reach * 1.01));
+            }
+            for (i, &p) in points.iter().enumerate() {
+                if i >= sorted.len() {
+                    grid.add_late(p, i as u32);
+                }
+                plain.entry(grid.key(p)).or_default().push(i as u32);
+            }
+            assert_eq!(late.len(), 400);
+            for &p in points.iter().step_by(5) {
+                let (x, y) = grid.key(p);
+                let want: Vec<u32> = (-1..=1)
+                    .flat_map(|dy| (-1..=1).map(move |dx| (x + dx, y + dy)))
+                    .filter_map(|k| plain.get(&k))
+                    .flatten()
+                    .copied()
+                    .collect();
+                let mut got = Vec::new();
+                grid.near(p, |item, at| {
+                    assert_eq!(at, points[item as usize]);
+                    got.push(item);
+                });
+                assert_eq!(got, want);
+            }
+        }
+    }
+
+    /// The pairs to nudge apart are those a plain search of every icon
+    /// around finds, in its order: the nudges depend on it.
+    #[test]
+    fn the_pairs_are_a_plain_search_s() {
+        let icon = 9.0;
+        let roles = [Role::Light, Role::Gunner, Role::Amphibious, Role::Heavy, Role::Building];
+        for (n, wide) in [(1500, 700.0), (400, 3.0e6), (60, 40.0)] {
+            let mut next = random(n as u64);
+            // In clumps: over the widest place few would be pairs.
+            let clumps = scattered(n / 20, wide, 3);
+            let base: Vec<[f32; 2]> = scattered(n, 60.0, 5)
+                .iter()
+                .enumerate()
+                .map(|(i, p)| [p[0] + clumps[i % clumps.len()][0], p[1] + clumps[i % clumps.len()][1]])
+                .collect();
+            let list: Vec<Cluster> = (0..n)
+                .map(|_| Cluster {
+                    side: (next() % 3) as u32,
+                    role: roles[(next() % 5) as usize],
+                    count: 1 + (next() % 40) as u32,
+                    pos: [0.0; 2],
+                    prev: [0.0; 2],
+                    radius: 1.0,
+                    nudge: [0.0; 2],
+                    want: [0.0; 2],
+                    offset: [0.0; 2],
+                    speed: [0.0; 2],
+                    size: 1.0,
+                    alpha: 1.0,
+                    id: 0,
+                })
+                .collect();
+            let width: Vec<f32> = list.iter().map(|c| icon * c.role.scale() * grown(c.count)).collect();
+            let cell = icon * 4.0 * Role::Building.scale();
+            let key = |p: [f32; 2]| ((p[0] / cell).floor() as i32, (p[1] / cell).floor() as i32);
+            let mut cells: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+            for (i, &p) in base.iter().enumerate() {
+                cells.entry(key(p)).or_default().push(i);
+            }
+            let mut want = Vec::new();
+            for (i, a) in list.iter().enumerate() {
+                let (x, y) = key(base[i]);
+                for k in (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (x + dx, y + dy))) {
+                    for &j in cells.get(&k).into_iter().flatten().filter(|&&j| j > i) {
+                        let b = &list[j];
+                        let apart_at = 0.5 * (width[i] + width[j]);
+                        if a.side == b.side && a.role != b.role && apart(base[i], base[j]) < apart_at + 2.0 * icon {
+                            want.push((i as u32, j as u32, apart_at));
+                        }
+                    }
+                }
+            }
+            assert!(want.len() > n, "{n}: {} pairs", want.len());
+            assert_eq!(pairs(&list, &base, &width, icon, 0), want, "{n}");
+        }
     }
 }
