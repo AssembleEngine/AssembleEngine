@@ -16416,8 +16416,9 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
 ## TODO (open, not a priority now)
 
 - **Unit commands** (§ Unit commands):
-  - A move of 20,000 units to one point stalls nav for single ticks (64–66 ms on the first after the
-    order, 108–109 ms on the 41st).
+  - Time a move of 20,000 units to one point again (`line_move_nav_cost` with `AE_LINE_COST=point`, in a
+    window the user gives): nav took 64–66 ms on the first tick after the order and 108–109 ms on the
+    41st before `generate_slots` was made cheaper.
   - Attack ground (`acquire`, the scripts' aim and `fire` need a point target), wait, speed
     matching (nav has no per-unit wanted speed), kiting (`Engage::KITE` is held as `HOLD_AT`).
   - A segment with an end behind the camera loses its pieces there (`orders.vert`).
