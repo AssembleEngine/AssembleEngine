@@ -196,7 +196,10 @@ no orders, and not while it holds its position (H), which is how a player turns 
 
 Nothing in the engine names a game command.
 
-- `ae-ui-sdk` (`VERSION` 9): `guest::send(stream, bytes)` queues command records for the sim
+- `ae-ui-sdk` (`VERSION` 10): `Command::Cursor` shows the pointer as a PNG strip of the package's
+  `ui/` (its frames, their time, its size and hot spot), or as the system's. SDL makes it a system
+  cursor (`SdlWindow::set_cursor`), so it follows the mouse with no lag; where the platform cannot
+  animate one, its first frame shows. `guest::send(stream, bytes)` queues command records for the sim
   (`stream` a component id) with the epoch they were made in; `guest::ground(pixels)` gives the ground
   point under each screen point (the client's ray march on the HUD's camera), or none.
 - The client (`bins/ae-client/src/sim.rs`) checks that the stream is a command stream and the records
@@ -215,6 +218,10 @@ Nothing in the engine names a game command.
   the ground gives `GROUND` and a drag draws an `AREA`'s circle. A right click disarms.
 - **Keys** (BAR's): A attack, F fight, M move, P patrol, G guard arm a command; S stops; H toggles
   hold position. Shift queues (and keeps the command armed); Space held puts the order first.
+- **Pointer.** While a command is armed the pointer over the world is that command's, animated (12
+  frames, 0.84 s a round), in the command's colour: move, fight, attack, patrol, guard. Over a panel
+  it is the system's, except during a drag. The images are `ui/cursors/*.png`, written by
+  `tools/cursors/draw.py` (`--look reticle`, the one in use, `pointer` or `badge`).
 - **Command card** (`ui/commands.rml`, bottom middle, while units are selected): the commands, the
   fire states and hold position. Stance orders keep each unit's other half: units that end up alike
   share one order. The module keeps the stances it gave (the sim's `Stance` does not reach it).
@@ -231,8 +238,13 @@ Nothing in the engine names a game command.
   line, from their middle to the commands', and those commands a marker (a unit alone has its exact
   way). Segments follow the ground in 2, 8 or 32 pieces by length. A frame holds 32,768 items: the line being drawn and the marks first, then
   the selected units' queues, then the rest.
-  - `orders.demo=1` draws every own unit's queue, a third of them (by place) as selected, and a line
-    drawn ahead of those; `orders.demo=2` draws them with none selected (captures, benchmarks).
+  - **Targets.** Every unit, spot and area the own units are ordered to attack (`ATTACK`, `GROUND`,
+    `AREA`, queued ones too) has a red cross-hair on it that opens and closes like the attack pointer,
+    until no unit has the order any more, whatever is selected; an area also its circle. On a unit it
+    follows the unit, and seen from near it is as large as the unit's body. Targets units pick
+    themselves (fight, patrol, guard, idle) have none. The queues are read for it once a tick.
+  - `orders.demo=1` draws every own unit's queue, a third of them (by place) as selected, a line
+    drawn ahead of those and a cross-hair on every eighth enemy; `orders.demo=2` draws them with none selected (captures, benchmarks).
   - Measured on 2026-12-24 (`ae-client --bench battle-mech --bench-vision`, RTX 3060 Ti, three runs
     of each, alternated), 10,000 own units with queues at tick 300:
 

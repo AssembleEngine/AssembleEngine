@@ -16422,6 +16422,10 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
   - Found by it: a wreck lies up to 5 m from where its unit stood, so a unit that died at the map's edge left
     one off the map, and `nav_obstacles` stopped the simulation. Such a wreck now lies where the unit
     stood (`a_wreck_never_lies_off_the_map`).
+- **Command pointers and target cross-hairs** (2026-12-24, `docs/COMMANDS.md` § The client module).
+  An armed command shows as an animated system cursor (`Command::Cursor`, `ae-ui-sdk` version 10), and
+  what the own units are ordered to attack has an animated cross-hair on it until the order is done.
+  The pointer does not yet show what a right click would do (attack over an enemy).
 
 ## TODO (open, not a priority now)
 
