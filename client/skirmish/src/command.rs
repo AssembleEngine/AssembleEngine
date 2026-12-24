@@ -120,6 +120,11 @@ pub enum Under {
 pub trait Ask {
     fn under(&self, px: [f32; 2]) -> Under;
     fn ground(&self, px: [f32; 2]) -> Option<[f32; 2]>;
+    /// Whether [`Self::under`] is an enemy there (the pointer's question,
+    /// asked far more often than an order's: it need not look further).
+    fn enemy(&self, px: [f32; 2]) -> bool {
+        matches!(self.under(px), Under::Enemy(_))
+    }
 }
 
 /// `ae_sdk::weapons::Stance`'s fire states and its hold-position flag (the
@@ -244,7 +249,7 @@ impl Intent {
     /// panel, with no unit picked, while units are being picked): whether
     /// an enemy is under it.
     pub fn hover(&mut self, px: Option<[f32; 2]>, world: &dyn Ask) {
-        self.over_enemy = px.is_some_and(|px| matches!(world.under(px), Under::Enemy(_)));
+        self.over_enemy = px.is_some_and(|px| world.enemy(px));
     }
 
     /// The press is lost (focus, an observer change).

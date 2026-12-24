@@ -599,6 +599,11 @@ impl command::Ask for Asker<'_> {
         let [x, _, y] = ae_ui_sdk::guest::ground(&[px]).first().copied().flatten()?;
         Some([x, y])
     }
+
+    fn enemy(&self, [x, y]: [f32; 2]) -> bool {
+        self.view
+            .is_some_and(|view| enemy_at(view, self.selected, x, y).is_some())
+    }
 }
 
 /// The own unit at pixel (`x`, `y`): the one whose volume its ray meets

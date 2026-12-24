@@ -1449,6 +1449,19 @@ pub(crate) mod tests {
             other => panic!("one command record: {other:?}"),
         }
 
+        // With 7 selected the pointer over the enemy 13 is the attack's
+        // (what the right button gives there), and the system's again over
+        // the ground.
+        hud.take_cursor();
+        send(&mut hud, &mut router, vec![moved(at(510.0, 305.0))]);
+        let shown = hud.take_cursor().context("the pointer changed over the enemy")?;
+        assert!(shown.is_some_and(|sheet| sheet.frames == 12 && !sheet.png.is_empty()));
+        send(&mut hud, &mut router, vec![moved(at(100.0, 380.0))]);
+        assert!(
+            matches!(hud.take_cursor(), Some(None)),
+            "the usual pointer over the ground"
+        );
+
         // An observer change mid-press: the module drops its selection
         // and the press, whose release picks nothing; it still claims the
         // left button, and its next pick is made in the new epoch.
