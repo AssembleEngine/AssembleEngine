@@ -4,7 +4,8 @@ colour texture, made from the texture's colours.
 
     python3 -I tools/team_mask.py IN.glb OUT.glb [SURFACE...]
 
-The texels of the SURFACEs (`metal_map.py`'s names; "green paint" by default)
+The texels of the SURFACEs (`metal_map.py`'s names; "green paint" by default;
+of "marking", the white paint, only the broad plates, not letters and stripes)
 take alpha 1 and become a neutral grey with their shading, the others keep
 their colour and take alpha 0. The material is named `ae.class_colour`: the
 renderer multiplies its base colour by the unit's side's colour, by as much as
@@ -19,7 +20,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -28,6 +29,26 @@ from metal_map import SURFACES, classify, read_glb, write_glb  # noqa: E402
 CLASS_COLOUR = "ae.class_colour"
 # The masked texels' median grey, linear.
 GREY = 0.62
+
+
+def broad(of):
+    """The areas of the mask `of`, each whole, that are somewhere at least a
+    20th of the texture wide, over their rust and lines."""
+    small = Image.fromarray(of.astype(np.uint8) * 255).reduce(of.shape[0] // 512)
+    area = small.point(lambda v: 255 * (v > 127))
+    grow, shrink = ImageFilter.MaxFilter(3), ImageFilter.MinFilter(3)
+    core = area.filter(grow).filter(grow).filter(shrink).filter(shrink)
+    for _ in range(12):
+        core = core.filter(shrink)
+    area, core = np.asarray(area) > 0, np.asarray(core) > 0
+    core &= area
+    while True:
+        wider = (np.asarray(Image.fromarray(core).convert("L").filter(ImageFilter.MaxFilter(5))) > 0) & area
+        if (wider == core).all():
+            break
+        core = wider
+    whole = Image.fromarray(core).convert("L").filter(grow).resize(of.shape[::-1], Image.Resampling.NEAREST)
+    return of & (np.asarray(whole) > 0)
 
 
 def main():
@@ -54,6 +75,10 @@ def main():
     mask = np.zeros(kinds.shape, bool)
     for name in surfaces:
         of = kinds == list(SURFACES).index(name)
+        if name == "orange paint":  # not the pale rust, which is greyer
+            of &= rgb.max(-1) - rgb.min(-1).astype(np.int16) > 0.65 * rgb.max(-1)
+        if name == "marking":
+            of = broad(of)
         if not of.any():
             sys.exit(f"team_mask: the texture has no {name}")
         grey[of] *= GREY / np.median(grey[of])

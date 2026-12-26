@@ -13,7 +13,7 @@ licence.
 
 Each is the `.glb` Quaternius published on Poly Pizza (the URLs are in `LICENSE.md`), with only
 the animations the game plays kept and renamed by `tools/glb_clips.py` (the buffer repacked
-without the rest; meshes, skins, nodes and materials as published). The game's `Shoot` is the
+without the rest; meshes, skins, nodes and materials as published, but for the part below). The game's `Shoot` is the
 monster's punch:
 
 ```sh
@@ -21,6 +21,16 @@ for m in alien demon orc frog; do
     python3 -I tools/glb_clips.py downloads/$m.glb assets/models/quaternius/monsters/$m.glb \
         'Idle=CharacterArmature|Idle' 'Run=CharacterArmature|Run' \
         'Shoot=CharacterArmature|Punch' 'Death=CharacterArmature|Death'
+done
+```
+
+Then part of each one's skin was given the material that shows its side's colour (`docs/models.md`):
+
+```sh
+for m in alien:Alien demon:Demon orc:Orc frog:Frog; do
+    f=assets/models/quaternius/monsters/${m%:*}.glb
+    python3 -I tools/team_parts.py $f $f ${m#*:}_Main \
+        Torso Abdomen Hips Body Neck Shoulder UpperArm UpperLeg
 done
 ```
 

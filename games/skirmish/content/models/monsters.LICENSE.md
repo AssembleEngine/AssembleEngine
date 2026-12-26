@@ -12,7 +12,7 @@ https://creativecommons.org/publicdomain/zero/1.0/
 [SPDX license identifier: "CC0-1.0"]
 
 Each kept its `Idle`, `Run`, `Punch` (as `Shoot`) and `Death` animations (`tools/glb_clips.py`)
-in `assets/models/quaternius/monsters/`, then was converted standing in `Idle` with a given
+in `assets/models/quaternius/monsters/` and was given a team-coloured part (`tools/team_parts.py`), then was converted standing in `Idle` with a given
 footprint (that directory's `README.md` has each one's):
 
 ```sh

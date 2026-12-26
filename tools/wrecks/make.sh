@@ -47,8 +47,10 @@ for m in leela stan george; do wreck $m robot 0.5 $m wrecks/$m --centre $pieces 
 wreck mike robot 0.5 mike wrecks/mike --centre $pieces $breaks
 wreck mike robot 1 wrecks/mike wrecks/mike_heap $(living mike) $pieces
 # A creature's corpse does not burst (data/wrecks.json: its script is "still").
-for m in alien frog demon orc; do wreck $m creature 0.5 $m wrecks/$m --centre $pieces; done
-wreck orc creature 1 orc wrecks/orc_heap --centre $pieces
+# Its team-coloured part is skin like the rest, which blood can stain.
+skin="--set team_colour=false"
+for m in alien frog demon orc; do wreck $m creature 0.5 $m wrecks/$m --centre $pieces $skin; done
+wreck orc creature 1 orc wrecks/orc_heap --centre $pieces $skin
 
 # The factories: burnt out, then a heap.
 wreck station metal_building 0.5 station wrecks/station $pieces $breaks
