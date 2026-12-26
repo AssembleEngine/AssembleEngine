@@ -38,7 +38,7 @@ finish() {
 pids=
 while read -r sha file start end louder url names; do
   case $sha in '#'* | '') continue ;; esac
-  # SET/MOOD/NAME.ogg comes from WORK_DIR/SET_MOOD_NAME.mp3.
+  # GENRE/ARTIST/MOOD/NAME.ogg comes from WORK_DIR/GENRE_ARTIST_MOOD_NAME.mp3.
   source=$work/$(echo "${file%.ogg}" | tr / _).${url##*.}
   mkdir -p "$out/$(dirname "$file")"
   [ -f "$source" ] || curl -sfL -A music-fetch "$url" -o "$source"

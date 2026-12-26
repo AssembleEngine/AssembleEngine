@@ -171,6 +171,11 @@ pub trait AudioSink: Send {
     fn tags(&self, _track: u32) -> Option<[String; 2]> {
         None
     }
+    /// The user's volume of a bus or of `MASTER`, from 0 to 1.
+    fn volume(&self, _bus: u32) -> f32 {
+        1.0
+    }
+    fn set_volume(&self, _bus: u32, _volume: f32) {}
     /// One batch of commands, in order (already checked to decode).
     fn submit(&mut self, batch: &[abi::audio::Command]);
     /// Append the handles that ended since the last call.
@@ -753,6 +758,22 @@ fn link_audio(linker: &mut Linker<ModuleHost>) -> Result<()> {
                 guest::write_guest(&host.memory, out, text.as_bytes()).map_err(trap)?;
             }
             Ok(text.len() as u32)
+        },
+    )?;
+    linker.func_wrap(
+        AUDIO_MODULE,
+        "volume",
+        |caller: Caller<'_, ModuleHost>, bus: u32| -> f32 {
+            caller.data().audio.as_ref().map_or(1.0, |a| a.volume(bus))
+        },
+    )?;
+    linker.func_wrap(
+        AUDIO_MODULE,
+        "set_volume",
+        |caller: Caller<'_, ModuleHost>, bus: u32, volume: f32| {
+            if let Some(a) = &caller.data().audio {
+                a.set_volume(bus, volume);
+            }
         },
     )?;
     linker.func_wrap(

@@ -1610,6 +1610,8 @@ pub(crate) mod tests {
     struct Heard {
         paths: Vec<String>,
         plays: Vec<ae_render_abi::module::audio::Play>,
+        /// The user's volumes the module set, by bus (`MASTER` last).
+        volumes: [Option<f32>; 4],
     }
 
     /// A sink that records instead of playing.
@@ -1635,6 +1637,13 @@ pub(crate) mod tests {
         }
         fn track(&self) -> u32 {
             0
+        }
+        /// At 0.8 until the module sets it.
+        fn volume(&self, bus: u32) -> f32 {
+            self.0.lock().unwrap().volumes[bus as usize].unwrap_or(0.8)
+        }
+        fn set_volume(&self, bus: u32, volume: f32) {
+            self.0.lock().unwrap().volumes[bus as usize] = Some(volume);
         }
         fn submit(&mut self, batch: &[ae_render_abi::module::audio::Command]) {
             for c in batch {
@@ -1722,8 +1731,8 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    /// The HUD's Music button opens the content's sets of music and the
-    /// moods, and each is chosen by its button.
+    /// The HUD's Music dropdown lists the content's sets of music by their
+    /// paths and closes on the one clicked.
     #[test]
     #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
     fn skirmishs_music_is_chosen_in_the_hud() -> Result<()> {
@@ -1739,34 +1748,112 @@ pub(crate) mod tests {
             Ok(())
         };
         hud.update([1280, 720], None, None);
-        assert!(click(&mut hud, HUD, "music-metal").is_err(), "the lists begin closed");
-        press(&mut hud, "music")?;
-        let mut choices: Vec<_> = (["electronic", "industrial", "metal"].iter())
+        assert!(click(&mut hud, HUD, "music-metal").is_err(), "the list begins closed");
+        let sets = [
+            "electronic",
+            "electronic/alexander_nakarada",
+            "electronic/boxcat_games",
+            "electronic/holiznacc0",
+            "electronic/john_bartmann",
+            "electronic/kevin_macleod",
+            "electronic/komiku",
+            "industrial/teknoaxe",
+            "metal",
+            "metal/alexander_nakarada",
+            "metal/david_j_barrios",
+            "metal/tri_tachyon",
+        ];
+        let mut choices: Vec<_> = (sets.iter())
             .map(|name| serde_json::json!({"dir": format!("audio/music/{name}"), "name": name}))
             .collect();
         choices.push(serde_json::json!({"dir": "off", "name": "off"}));
         assert_eq!(value(&hud, "music_choices"), Value::Array(choices));
-        for choice in ["metal", "industrial", "electronic"] {
+        for choice in sets {
+            press(&mut hud, "music")?;
+            assert_eq!(value(&hud, "music_open"), true);
             press(&mut hud, &format!("music-{choice}"))?;
             assert_eq!(value(&hud, "music"), format!("audio/music/{choice}"));
             assert_eq!(value(&hud, "music_name"), choice);
-            // The next track's button, below the open lists, changes neither.
+            assert_eq!(value(&hud, "music_open"), false);
+            // What the list lay over takes clicks again.
             press(&mut hud, "next-track")?;
             assert_eq!(value(&hud, "music_name"), choice);
         }
-        for mood in ["calm", "battle", "victory", "defeat", "auto"] {
-            press(&mut hud, &format!("mood-{mood}"))?;
-            assert_eq!(value(&hud, "mood"), mood);
-        }
         // No scene runs here, so no playlist was sent: no track of it is named.
         assert_eq!((value(&hud, "track"), value(&hud, "track_by")), ("".into(), "".into()));
-        press(&mut hud, "music-off")?;
-        assert_eq!(value(&hud, "music"), "off");
-        for id in ["next-track", "mood-calm"] {
-            assert!(press(&mut hud, id).is_err(), "no {id} without music");
-        }
+        let levers = |hud: &mut Rig| {
+            Ok::<_, anyhow::Error>(hud.context.element_rect(HUD, "volume-general").context("no lever")?[1])
+        };
+        let below = levers(&mut hud)?;
         press(&mut hud, "music")?;
-        assert_eq!(value(&hud, "music_open"), false);
+        press(&mut hud, "music-off")?;
+        hud.update([1280, 720], None, None);
+        assert_eq!(value(&hud, "music"), "off");
+        // The track and its button are gone: what is below them moved up.
+        assert!(levers(&mut hud)? < below - 40.0, "nothing to skip without music");
+        // The button closes the list too, with nothing chosen.
+        for open in [true, false] {
+            press(&mut hud, "music")?;
+            assert_eq!(value(&hud, "music_open"), open);
+        }
+        assert_eq!(value(&hud, "music"), "off");
+        Ok(())
+    }
+
+    /// The HUD's levers begin at the volumes the client has, follow a drag, and
+    /// set each its own volume, silently.
+    #[test]
+    #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
+    fn skirmishs_volume_levers_set_the_users_volumes() -> Result<()> {
+        use ae_render_abi::module::audio::{BUS_MUSIC, BUS_UI, BUS_WORLD, MASTER};
+        let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        let source = Source::from_source_game("skirmish").context("Skirmish has no source UI")?;
+        let (mut hud, heard) = hearing(&source)?;
+        for _ in 0..3 {
+            hud.update([1280, 720], None, None);
+        }
+        let levers = [("general", MASTER), ("battle", BUS_WORLD), ("music", BUS_MUSIC)];
+        for (name, _) in levers {
+            assert_eq!(value(&hud, &format!("volume_{name}")), 80, "{name}");
+        }
+        for (k, (name, bus)) in levers.into_iter().enumerate() {
+            let id = format!("volume-{name}");
+            let [x, y, w, h] = hud.context.element_rect(HUD, &id).context("no lever")?;
+            assert!(w > 80.0 && h > 8.0, "{name}: {w}x{h}");
+            let mut router = Router::default();
+            let at = |hud: &Rig, part: f32| fraction(hud, [x + w * part, y + h / 2.0]);
+            // A press on the track moves the bar there, and a drag from it on.
+            let middle = at(&hud, 0.5);
+            send(&mut hud, &mut router, vec![motion(middle)]);
+            send(&mut hud, &mut router, vec![press(Click::LEFT, true, middle)]);
+            hud.update([1280, 720], None, None);
+            assert_eq!(value(&hud, &format!("volume_{name}")), 50, "{name}: a press");
+            let mut last = 50;
+            for part in [0.4, 0.3, 0.2, 0.1, -0.5] {
+                let to = at(&hud, part);
+                send(&mut hud, &mut router, vec![motion(to)]);
+                hud.update([1280, 720], None, None);
+                let now = value(&hud, &format!("volume_{name}")).as_i64().context("a number")?;
+                assert!(now < last, "{name}: {last} to {now}");
+                last = now;
+            }
+            assert_eq!(last, 0, "{name}: dragged past its end");
+            let to = at(&hud, 0.5);
+            send(&mut hud, &mut router, vec![motion(to), press(Click::LEFT, false, to)]);
+            for _ in 0..3 {
+                hud.update([1280, 720], None, None);
+            }
+            let set = heard.lock().unwrap().volumes[bus as usize].context("no volume set")?;
+            assert!((set - 0.5).abs() < 0.02, "{name}: {set}");
+            assert_eq!(value(&hud, &format!("volume_{name}")), (set * 100.0).round() as i64);
+            // The levers below it stand where they stood.
+            for (below, _) in &levers[k + 1..] {
+                assert_eq!(value(&hud, &format!("volume_{below}")), 80, "{below}");
+            }
+        }
+        let heard = heard.lock().unwrap();
+        assert_eq!(heard.volumes[BUS_UI as usize], None);
+        assert!(heard.plays.is_empty(), "a lever does not click");
         Ok(())
     }
 

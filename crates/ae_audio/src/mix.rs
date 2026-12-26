@@ -36,9 +36,10 @@
 //! so a reload's two instances do not share a pause: a voice is multiplied
 //! by its instance's bus gain, and a voice on a paused bus stands still
 //! once the pause has faded in (a stopped one ends at once). The buses are
-//! then summed with the user's volumes and the master gain
-//! ([`Audio::set_volume`](crate::Audio::set_volume)), limited and
-//! soft-clipped ([`limit`](crate::limit)).
+//! then summed, limited and soft-clipped ([`limit`](crate::limit)), at the
+//! user's volumes and the master volume
+//! ([`Audio::set_volume`](crate::Audio::set_volume)), which come after the
+//! limiter's gain on the effects.
 //!
 //! The pool holds [`VOICES`] voices that play, plus [`SPARE`] that only
 //! fade out (stopped, replaced, stolen). A `Play` with the voice limit
@@ -331,6 +332,20 @@ impl Hub {
             starved: AtomicU64::new(0),
             timing: Recorder::new(),
         }
+    }
+
+    /// The user's volume of `bus`, or of `abi::MASTER` (`Audio::set_volume`).
+    pub fn set_volume(&self, bus: u32, volume: f32) {
+        if let Some(v) = self.volumes.get(bus as usize)
+            && volume.is_finite()
+        {
+            v.store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    pub fn volume(&self, bus: u32) -> f32 {
+        let v = self.volumes.get(bus as usize);
+        v.map_or(1.0, |v| f32::from_bits(v.load(Ordering::Relaxed)))
     }
 
     /// Free the links the audio thread retired (off the audio thread).
@@ -754,6 +769,8 @@ pub struct Mixer {
     decks: Vec<Deck>,
     /// A deck's frame.
     music: Vec<f32>,
+    /// What the effects reach at the user's full volume ([`Limiter::process`]).
+    full: Vec<f32>,
     /// Ended handles no link had room for, by generation.
     pending: Vec<(u64, u32)>,
     /// Per bus, a stereo frame.
@@ -817,6 +834,7 @@ impl Mixer {
             voices: (0..POOL).map(|_| Voice::default()).collect(),
             decks: Vec::with_capacity(DECKS),
             music: vec![0.0; FRAME * 2],
+            full: vec![0.0; FRAME * 2],
             pending: Vec::with_capacity(POOL),
             buses: vec![0.0; BUSES * FRAME * 2],
             curves: vec![1.0; (INSTS * BUSES + 1) * FRAME],
@@ -1008,37 +1026,51 @@ impl Mixer {
         self.mix_music();
         self.hub.voices.store(self.live as u64, Ordering::Relaxed);
         self.hub.limit.store(self.limit as u64, Ordering::Relaxed);
-        // The user's volumes and the master, ramped across the frame from
-        // where the last frame ended.
+        // The user's volumes, ramped across the frame from where the last
+        // frame ended: the effects' and the master's after the limiter, so
+        // half the volume is half as loud however full the mix is.
         let to: [f32; BUSES + 1] = std::array::from_fn(|i| {
             let v = f32::from_bits(self.hub.volumes[i].load(Ordering::Relaxed));
             if v.is_finite() { v.clamp(0.0, 1.0) } else { 1.0 }
         });
         let from = std::mem::replace(&mut self.volumes, to);
-        self.frame.fill(0.0);
-        self.music.fill(0.0);
-        for (b, bus) in self.buses.as_chunks::<{ FRAME * 2 }>().0.iter().enumerate() {
-            let (f, t) = (from[b] * from[BUSES], to[b] * to[BUSES]);
-            // The music apart: the limiter turns the effects down, not it.
-            let sum = if b == MUSIC { &mut self.music } else { &mut self.frame };
-            for (i, (out, s)) in sum
-                .as_chunks_mut::<2>()
-                .0
-                .iter_mut()
-                .zip(bus.as_chunks::<2>().0)
-                .enumerate()
-            {
-                let g = if f == t {
+        let ramp = |b: usize| {
+            let (f, t) = (from[b], to[b]);
+            move |i: usize| {
+                if f == t {
                     f
                 } else {
                     f + (t - f) * ((i + 1) as f32 / FRAME as f32)
-                };
+                }
+            }
+        };
+        self.frame.fill(0.0);
+        self.full.fill(0.0);
+        self.music.fill(0.0);
+        for (b, bus) in self.buses.as_chunks::<{ FRAME * 2 }>().0.iter().enumerate() {
+            let volume = ramp(b);
+            let bus = bus.as_chunks::<2>().0.iter().enumerate();
+            // The music apart: the limiter turns the effects down, not it.
+            if b == MUSIC {
+                for (out, (i, s)) in self.music.as_chunks_mut::<2>().0.iter_mut().zip(bus) {
+                    let g = volume(i);
+                    out[0] += s[0] * g;
+                    out[1] += s[1] * g;
+                }
+                continue;
+            }
+            let outs = self.frame.as_chunks_mut::<2>().0.iter_mut();
+            let fulls = self.full.as_chunks_mut::<2>().0.iter_mut();
+            for ((out, full), (i, s)) in outs.zip(fulls).zip(bus) {
+                let g = volume(i);
                 out[0] += s[0] * g;
                 out[1] += s[1] * g;
+                full[0] += s[0].abs();
+                full[1] += s[1].abs();
             }
         }
         if self.limiting {
-            self.limiter.process(&mut self.frame, &self.music);
+            self.limiter.process(&mut self.frame, &self.full, &self.music);
         } else {
             // The sink refuses non-finite gains; a NaN that gets here
             // anyway is silenced, not handed to the device.
@@ -1046,6 +1078,12 @@ impl Mixer {
                 let x = *s + m;
                 *s = if x.is_finite() { x.clamp(-1.0, 1.0) } else { 0.0 };
             }
+        }
+        let master = ramp(BUSES);
+        for (i, s) in self.frame.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let g = master(i);
+            s[0] *= g;
+            s[1] *= g;
         }
     }
 

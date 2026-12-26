@@ -512,7 +512,7 @@ fn the_buses_and_the_users_volume_reach_the_music_and_a_pause_holds_it() {
     sink.submit(&[pause(0)]);
     let on = render(&mut mixer, 2);
     assert_eq!(at(on[2 * FRAME - 1]), 5 * FRAME as i32 - 1, "from where it stood");
-    audio.set_volume(Some(BUS_MUSIC), 0.0);
+    audio.set_volume(BUS_MUSIC, 0.0);
     render(&mut mixer, 1);
     assert!(render(&mut mixer, 2).iter().all(|&s| s == 0.0), "the user's volume");
 }

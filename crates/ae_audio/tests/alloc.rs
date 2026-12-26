@@ -184,8 +184,8 @@ fn the_mixer_allocates_nothing_over_a_thousand_frames_with_200_voices() {
         // and it rises again after a second under budget.
         step.store(if frame % 150 == 140 { 6000 } else { 1000 }, Ordering::Relaxed);
         if frame % 100 == 50 {
-            audio.set_volume(Some(abi::BUS_WORLD), 0.5 + (frame % 200) as f32 / 400.0);
-            audio.set_volume(None, 0.9);
+            audio.set_volume(abi::BUS_WORLD, 0.5 + (frame % 200) as f32 / 400.0);
+            audio.set_volume(abi::MASTER, 0.9);
         }
         let a = frame as f32 * 0.01;
         let mut batch = vec![Command::Listener(Listener {

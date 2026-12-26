@@ -82,8 +82,8 @@ pub struct Config {
     /// `audio.debug`: a line of the sounds' culling every 2 s to the log.
     pub audio_debug: bool,
     /// The music's set at the start (`audio.music`: its directory in the
-    /// content, as `audio/music/metal`, or `off`); the default of
-    /// `audio/music.json` when unset. The HUD's Music list changes it.
+    /// content, as `metal/alexander_nakarada`, or `off`); the default of
+    /// `audio/music.json` when unset. The HUD's Music dropdown changes it.
     pub music: Option<String>,
     pub relief: crate::decals::ReliefSettings,
     /// The tone: the scene's EV100, the sun's and the sky's lux, the

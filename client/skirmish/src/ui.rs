@@ -19,6 +19,7 @@ use crate::command::{self, Button, Intent};
 use crate::feed::Shown as RowState;
 use crate::outcome::Outcome;
 use crate::{View, ViewRow, icons, vision};
+use ae_render_sdk::audio;
 use ae_skirmish_components::command as sc;
 use ae_ui_sdk::{
     Command, Connection, Cursor, Declaration, Event, Model, MouseButton, Player, Seat, Type, json, key, mods,
@@ -92,7 +93,7 @@ struct State {
     /// Where the left button went down, and where the pointer is now.
     press: Option<([f32; 2], [f32; 2])>,
     selected: BTreeSet<u64>,
-    /// The HUD's lists of music and moods are open.
+    /// The HUD's Music dropdown is open.
     music_open: bool,
     /// The players panel is open.
     players_open: bool,
@@ -166,9 +167,11 @@ fn init() -> Declaration {
         ("music_open", Type::Bool),
         ("music_name", Type::String),
         ("music_choices", Type::list(choice)),
-        ("mood", Type::String),
         ("track", Type::String),
         ("track_by", Type::String),
+        ("volume_general", Type::Int),
+        ("volume_battle", Type::Int),
+        ("volume_music", Type::Int),
         ("dragging", Type::Bool),
         ("box_left", Type::Int),
         ("box_top", Type::Int),
@@ -203,8 +206,8 @@ fn init() -> Declaration {
                 "set_fog_look",
                 "toggle_music",
                 "set_music",
-                "set_mood",
                 "next_track",
+                "volume",
                 "beams",
                 "beam_layer",
                 "burst_part",
@@ -228,6 +231,17 @@ fn toggle_intel(state: &mut State, commands: &mut Vec<Command>) {
     } else {
         Command::hide(INTEL)
     });
+}
+
+/// The bus a volume lever of the HUD (its name in the markup) sets: all that
+/// is heard, or the world's sounds, or the music.
+fn volume_bus(lever: &str) -> Option<u32> {
+    Some(match lever {
+        "general" => audio::MASTER,
+        "battle" => audio::BUS_WORLD,
+        "music" => audio::BUS_MUSIC,
+        _ => return None,
+    })
 }
 
 fn name(seat: Seat) -> String {
@@ -412,7 +426,14 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                         give(&records);
                     }
                 }
-                // A HUD button was pressed: every markup event is one.
+                // A volume lever moved, or was put where its volume is.
+                Event::Ui { name, args, .. } if name == "volume" => {
+                    let bus = args.first().and_then(|a| a.as_str()).and_then(volume_bus);
+                    if let (Some(bus), Some(percent)) = (bus, args.get(1).and_then(|v| v.as_f64())) {
+                        audio::set_volume(bus, percent as f32 / 100.0);
+                    }
+                }
+                // A HUD button was pressed: every other markup event is one.
                 Event::Ui { name, args, .. } => {
                     crate::sound::hud("click");
                     let units: Vec<u64> = state.selected.iter().copied().collect();
@@ -464,14 +485,15 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                             let step = args.first().and_then(|step| step.as_i64()).unwrap_or(0);
                             state.page = state.page.saturating_add_signed(step as isize);
                         }
-                        "toggle_music" => state.music_open = !state.music_open,
-                        "set_music" | "set_mood" => {
-                            let choice = args.first().and_then(|a| a.as_str()).unwrap_or_default();
-                            if name == "set_music" {
-                                crate::music::choose(choice);
-                            } else {
-                                crate::music::hold(choice);
+                        "toggle_music" => {
+                            state.music_open = !state.music_open;
+                            if state.music_open {
+                                crate::music::renew();
                             }
+                        }
+                        "set_music" => {
+                            crate::music::choose(args.first().and_then(|a| a.as_str()).unwrap_or_default());
+                            state.music_open = false;
                         }
                         "next_track" => crate::music::skip(),
                         "set_fog_look" => {
@@ -856,15 +878,18 @@ fn values(state: &mut State, view: Option<&View>) -> Vec<Command> {
         .map(|[dir, name]| json!({"dir": dir, "name": name}))
         .collect();
     let [title, by] = crate::music::track().unwrap_or_default();
+    let percent = |bus| json!((audio::volume(bus) * 100.0).round() as i64);
     let mut commands = vec![
         set("fog_look", json!(vision::choice().key())),
         set("music", json!(music)),
         set("music_name", json!(music_name)),
         set("music_open", json!(state.music_open)),
         set("music_choices", json!(choices)),
-        set("mood", json!(crate::music::held())),
         set("track", json!(title)),
         set("track_by", json!(by)),
+        set("volume_general", percent(audio::MASTER)),
+        set("volume_battle", percent(audio::BUS_WORLD)),
+        set("volume_music", percent(audio::BUS_MUSIC)),
         set("dragging", json!(drag.is_some())),
         set("box_left", json!(left)),
         set("box_top", json!(top)),

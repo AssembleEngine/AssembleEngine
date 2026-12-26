@@ -69,13 +69,48 @@ p {
     font-weight: bold;
     margin: 1px 0 5px;
 }
-/* The music's sets, and under them its moods. */
-#music-lists .tabs { margin-top: 4px; }
-#music-lists .choice { display: inline-block; }
-#music-lists button {
+/* The music's dropdown: its list lies over what is below it, and past the
+   panel's end. */
+#hud { overflow: visible; }
+#music-sets { position: relative; }
+#music-sets .arrow {
+    float: right;
+    font-size: 10px;
+    line-height: 18px;
+    color: #8aa0ab;
+}
+#music-sets button {
+    margin-top: 0;
+    font-size: 14px;
+    white-space: nowrap;
+}
+#music-sets .list {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    max-height: 55vh;
+    overflow: hidden auto;
+    background-color: #101b24;
+    border: 1px #73cfca;
+    border-radius: 3px;
+    z-index: 1;
+}
+#music-sets .list button {
+    padding: 2px 8px;
     font-size: 13px;
-    padding: 3px 5px;
-    margin-right: 3px;
+    background-color: transparent;
+    border-width: 0;
+    border-radius: 0;
+}
+#music-sets .list button:hover { background-color: #365b6e; }
+#music-sets .list button.selected { background-color: #2f5868; }
+#music-sets scrollbarvertical { width: 8px; }
+#music-sets scrollbarvertical sliderbar {
+    width: 8px;
+    min-height: 20px;
+    background-color: #426173;
+    border-radius: 3px;
 }
 /* The track heard and its author: the lines stay while there is none for a
    moment. */
@@ -89,6 +124,49 @@ p {
 #track-by {
     margin: 0;
     color: #8aa0ab;
+}
+/* The volume levers. They take no focus: the arrow keys are the world's. */
+.volume {
+    display: flex;
+    align-items: center;
+    height: 18px;
+    margin-top: 5px;
+    font-size: 13px;
+    color: #c1d5df;
+}
+.volume span { width: 54px; }
+.volume .percent {
+    width: 40px;
+    text-align: right;
+    color: #8aa0ab;
+}
+input.range {
+    display: block;
+    flex: 1;
+    height: 14px;
+    focus: none;
+}
+input.range slidertrack {
+    height: 4px;
+    margin: 5px 0;
+    background-color: #263c49;
+    border-radius: 2px;
+}
+input.range sliderprogress {
+    height: 4px;
+    background-color: #73cfca;
+    border-radius: 2px;
+}
+input.range sliderbar {
+    width: 10px;
+    height: 14px;
+    background-color: #c1d5df;
+    border-radius: 3px;
+}
+input.range sliderbar:hover, input.range sliderbar:active { background-color: #f1fbfa; }
+input.range sliderarrowdec, input.range sliderarrowinc {
+    width: 0;
+    height: 0;
 }
 button {
     display: block;

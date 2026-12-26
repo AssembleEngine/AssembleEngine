@@ -1,17 +1,20 @@
-//! The music's files. A set of music is a directory of the content
-//! (`audio/music/metal`) with a directory of tracks for each mood (`calm`,
-//! `battle`, `victory`, `defeat`); what the sets share is in the table
-//! `audio/music.json`. `music.rs` plays by them and
+//! The music's files. A track is in a directory of its mood (`calm`,
+//! `battle`, `victory`, `defeat`), in one of its artist, in one of its style:
+//! `audio/music/metal/alexander_nakarada/calm`. A set of music is any directory above
+//! the moods' with all the tracks under it: the artist's
+//! (`audio/music/metal/alexander_nakarada`) and the style's (`audio/music/metal`). What
+//! the sets share is in the table `audio/music.json`. `music.rs` plays by them and
 //! `docs/sound-for-designers.md` explains them. `ae-tool music` includes this
 //! file too, so it refuses exactly what the client does: only `serde` and
 //! `std` here.
 
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 /// The music table's path in the content.
 pub const TABLE: &str = "audio/music.json";
 
-/// The directory whose directories are the sets the player is offered.
+/// The directory with the sets the player is offered.
 pub const SETS: &str = "audio/music";
 
 /// What the music is about. Each has a pool of tracks in every set.
@@ -26,7 +29,7 @@ pub enum Mood {
 pub const MOODS: [Mood; 4] = [Mood::Calm, Mood::Battle, Mood::Victory, Mood::Defeat];
 
 impl Mood {
-    /// Its name in the table, and its directory's in a set.
+    /// Its name in the table, and its directories'.
     pub fn name(self) -> &'static str {
         ["calm", "battle", "victory", "defeat"][self as usize]
     }
@@ -68,11 +71,9 @@ pub struct Table {
     /// The directory of the set played unless the player chose another (one
     /// of `sets`).
     pub default: String,
-    /// The tracks of the moods a set has none for.
-    fallback: PerMood<Vec<String>>,
     pub battle: Battle,
     pub moods: PerMood<Playing>,
-    /// By name.
+    /// By path.
     pub sets: Vec<Set>,
 }
 
@@ -81,8 +82,8 @@ pub struct Table {
 pub struct Set {
     /// `audio/music/metal`.
     pub dir: String,
-    /// The files of each mood's tracks (`audio/...`). A pool plays shuffled,
-    /// over and over.
+    /// The files of each mood's tracks (`audio/...`): a mood the directory has
+    /// none for has all of the set's. A pool plays shuffled, over and over.
     pub pools: PerMood<Vec<String>>,
 }
 
@@ -91,7 +92,6 @@ pub struct Set {
 #[serde(deny_unknown_fields)]
 struct File {
     default: String,
-    fallback: String,
     #[serde(default)]
     battle: Battle,
     moods: PerMood<Playing>,
@@ -140,7 +140,8 @@ pub struct Playing {
 }
 
 /// The content's directory `dir` as its files' paths have it: no `.`, `..` or
-/// `/` at its end (`None`: it is not one under `audio/`).
+/// `/` at its end, and one outside `audio/` is in [`SETS`], as the HUD names
+/// it (`None`: it is no directory of the content's sounds).
 fn tidy(dir: &str) -> Option<String> {
     let mut parts: Vec<&str> = Vec::new();
     for part in dir.split('/') {
@@ -152,7 +153,48 @@ fn tidy(dir: &str) -> Option<String> {
             _ => parts.push(part),
         }
     }
-    (parts.len() > 1 && parts[0] == "audio").then(|| parts.join("/"))
+    match parts[..] {
+        [] | ["audio"] => None,
+        ["audio", ..] => Some(parts.join("/")),
+        _ => Some(format!("{SETS}/{}", parts.join("/"))),
+    }
+}
+
+/// The mood of the track at `place` under some directory, the first of the
+/// directories on its way with a mood's name, and the way to that one:
+/// `metal/alexander_nakarada` of `metal/alexander_nakarada/calm/a.ogg`.
+fn mood(place: &str) -> Option<(&str, Mood)> {
+    let (dirs, _) = place.rsplit_once('/')?;
+    let mut at = 0;
+    for dir in dirs.split('/') {
+        if let Some(mood) = MOODS.into_iter().find(|m| m.name() == dir) {
+            return Some((place[..at].trim_end_matches('/'), mood));
+        }
+        at += dir.len() + 1;
+    }
+    None
+}
+
+/// The directories in [`SETS`] that are sets, by path: each above a mood's.
+/// One whose tracks are all in one set inside it is left out: they would
+/// sound the same.
+fn sets(list: impl Fn(&str) -> Vec<String>) -> Vec<String> {
+    let mut tracks = BTreeMap::<String, usize>::new();
+    for file in list(SETS).iter().filter(|f| plays(f)) {
+        let place = file.strip_prefix(SETS).and_then(|f| f.strip_prefix('/'));
+        let Some((way, _)) = place.and_then(mood).filter(|(way, _)| !way.is_empty()) else {
+            continue;
+        };
+        let ends = way.match_indices('/').map(|(at, _)| at).chain([way.len()]);
+        for end in ends {
+            *tracks.entry(format!("{SETS}/{}", &way[..end])).or_default() += 1;
+        }
+    }
+    let inside = |dir: &str, of: &str| dir.strip_prefix(of).is_some_and(|d| d.starts_with('/'));
+    (tracks.iter())
+        .filter(|(dir, n)| !tracks.iter().any(|(d, m)| m == *n && inside(d, dir)))
+        .map(|(dir, _)| dir.clone())
+        .collect()
 }
 
 /// A file the engine plays, by its name.
@@ -163,28 +205,39 @@ pub fn plays(file: &str) -> bool {
 
 impl Set {
     /// The set in the content's directory `dir`; `list` gives the files under
-    /// one. A mood without tracks has an empty pool.
+    /// one.
     fn load(dir: &str, list: impl Fn(&str) -> Vec<String>) -> Result<Self, String> {
         let dir = tidy(dir).ok_or_else(|| format!("{dir:?} is not a directory under the content's audio/"))?;
         let mut pools = PerMood::<Vec<String>>::default();
         for file in list(&dir) {
             let place = file.strip_prefix(&dir).and_then(|f| f.strip_prefix('/'));
-            let mood = place.and_then(|f| f.split_once('/')).map_or("", |(mood, _)| mood);
-            if let Some(mood) = MOODS.into_iter().find(|m| m.name() == mood)
+            if let Some((_, mood)) = place.and_then(mood)
                 && plays(&file)
             {
                 pools.of_mut(mood).push(file);
             }
         }
         if MOODS.iter().all(|m| pools.of(*m).is_empty()) {
-            return Err(format!("no tracks in {dir}/calm, battle, victory or defeat"));
+            return Err(format!(
+                "no calm, battle, victory or defeat directory with tracks in {dir}"
+            ));
+        }
+        // What the player chose is what they hear: no other set's tracks.
+        let all: Vec<String> = MOODS.iter().flat_map(|m| pools.of(*m).clone()).collect();
+        for mood in MOODS {
+            let pool = pools.of_mut(mood);
+            if pool.is_empty() {
+                pool.clone_from(&all);
+            }
         }
         Ok(Self { dir, pools })
     }
 
-    /// What the HUD calls it: its directory's own name.
+    /// What the HUD calls it: its path in [`SETS`] (`metal/alexander_nakarada`), or in
+    /// the content if it is elsewhere.
     pub fn name(&self) -> &str {
-        self.dir.rsplit('/').next().unwrap_or(&self.dir)
+        let place = self.dir.strip_prefix(SETS).and_then(|d| d.strip_prefix('/'));
+        place.unwrap_or(&self.dir)
     }
 }
 
@@ -213,29 +266,13 @@ impl Table {
                 return Err(format!("{TABLE}: {name}: its level is not a number"));
             }
         }
-        let fallback = Set::load(&t.fallback, &list).map_err(|e| format!("{TABLE}: the fallback: {e}"))?;
-        if let Some(mood) = MOODS.into_iter().find(|m| fallback.pools.of(*m).is_empty()) {
-            let dir = &fallback.dir;
-            return Err(format!(
-                "{TABLE}: the fallback, {dir}, has no tracks in {}/",
-                mood.name()
-            ));
-        }
-        // A directory in SETS with a track in it, at whatever depth.
-        let mut dirs: Vec<String> = (list(SETS).iter())
-            .filter(|f| plays(f))
-            .filter_map(|f| f.strip_prefix(SETS)?.strip_prefix('/')?.split_once('/'))
-            .map(|(name, _)| format!("{SETS}/{name}"))
-            .collect();
-        dirs.dedup();
         let mut table = Self {
             default: t.default,
-            fallback: fallback.pools,
             battle: t.battle,
             moods: t.moods,
             sets: Vec::new(),
         };
-        for dir in dirs {
+        for dir in sets(&list) {
             table.add(&dir, &list)?;
         }
         table.default = (table.add(&table.default.clone(), &list)).map_err(|e| format!("{TABLE}: the default: {e}"))?;
@@ -243,16 +280,9 @@ impl Table {
     }
 
     /// The set in `dir` joins the table, unless it is there already; its
-    /// directory as [`Set::dir`] has it. A mood it has no tracks for gets the
-    /// fallback's.
+    /// directory as [`Set::dir`] has it.
     pub fn add(&mut self, dir: &str, list: impl Fn(&str) -> Vec<String>) -> Result<String, String> {
-        let mut set = Set::load(dir, list)?;
-        for mood in MOODS {
-            let pool = set.pools.of_mut(mood);
-            if pool.is_empty() {
-                pool.clone_from(self.fallback.of(mood));
-            }
-        }
+        let set = Set::load(dir, list)?;
         let dir = set.dir.clone();
         if self.set(&dir).is_none() {
             self.sets.push(set);

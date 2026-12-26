@@ -4,16 +4,17 @@ use std::collections::BTreeSet;
 const CONTENT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content/");
 
 /// A test's content: `electronic` (its defeat missing) and `metal`, a track
-/// a mood, and `polka` elsewhere.
-const FILES: [&str; 12] = [
+/// a mood, `metal`'s calm and battle of two artists, and `polka` elsewhere.
+const FILES: [&str; 13] = [
     "audio/music/LICENSE.md",
     "audio/music/electronic/battle/a.ogg",
     "audio/music/electronic/calm/a.ogg",
     "audio/music/electronic/calm/cover.png",
     "audio/music/electronic/victory/a.ogg",
     "audio/music/metal/a.ogg",
-    "audio/music/metal/battle/a.ogg",
-    "audio/music/metal/calm/a.ogg",
+    "audio/music/metal/anvil/calm/a.ogg",
+    "audio/music/metal/zinc/battle/a.ogg",
+    "audio/music/metal/zinc/calm/a.ogg",
     "audio/music/metal/defeat/a.ogg",
     "audio/music/metal/victory/a.ogg",
     "audio/polka/calm/a.WAV",
@@ -28,7 +29,7 @@ fn list(dir: &str) -> Vec<String> {
 fn read(path: &str) -> Option<Vec<u8>> {
     let mood = |out: f32| format!(r#"{{"level": -6, "fade_out": {out}, "fade_in": 1, "crossfade": 4}}"#);
     let text = format!(
-        r#"{{"default": "audio/music/metal", "fallback": "audio/music/metal",
+        r#"{{"default": "audio/music/metal",
             "battle": {{"enter": 2, "leave": 0.5, "hold": 10, "over": 4}},
             "moods": {{"calm": {}, "battle": {}, "victory": {}, "defeat": {}}}}}"#,
         mood(4.0),
@@ -99,14 +100,18 @@ impl Rig {
 fn the_music_follows_the_fighting_and_a_lull_does_not_flip_it() {
     let mut r = Rig::new(None);
     r.run(5.0, 0.0, None);
-    assert_eq!(r.take(), ["audio/music/metal/calm/a.ogg"], "once, from the first frame");
+    assert_eq!(
+        r.take(),
+        ["audio/music/metal/anvil/calm/a.ogg"],
+        "once, from the first frame"
+    );
     // A few stray shots are no battle.
     r.run(60.0, 1.0, None);
     assert!(r.take().is_empty());
     r.run(10.0, 5.0, None);
     assert_eq!(
         r.sent,
-        [("audio/music/metal/battle/a.ogg".into(), 1.5)],
+        [("audio/music/metal/zinc/battle/a.ogg".into(), 1.5)],
         "with the battle's fades"
     );
     r.take();
@@ -118,7 +123,7 @@ fn the_music_follows_the_fighting_and_a_lull_does_not_flip_it() {
     assert_eq!(r.director.mood(), Mood::Battle);
     // It is over.
     r.run(30.0, 0.0, None);
-    assert_eq!(r.take(), ["audio/music/metal/calm/a.ogg"]);
+    assert_eq!(r.take(), ["audio/music/metal/anvil/calm/a.ogg"]);
 }
 
 #[test]
@@ -148,7 +153,7 @@ fn the_matchs_end_has_its_own_music_until_the_next_match() {
         assert_eq!(r.take(), [format!("audio/music/metal/{music}/a.ogg")], "{outcome:?}");
         // The rematch begins calm: the last match's battle is forgotten.
         r.run(5.0, 0.0, None);
-        assert_eq!(r.take(), ["audio/music/metal/calm/a.ogg"], "{outcome:?}");
+        assert_eq!(r.take(), ["audio/music/metal/anvil/calm/a.ogg"], "{outcome:?}");
     }
 }
 
@@ -169,7 +174,7 @@ fn the_player_chooses_a_set_or_no_music() {
     let calm = |p: &str| format!("audio/music/{p}/calm/a.ogg");
     assert_eq!(
         r.take(),
-        [calm("electronic"), calm("metal"), OFF.into(), calm("electronic")]
+        [calm("electronic"), calm("metal/anvil"), OFF.into(), calm("electronic")]
     );
     // Off: the mood changes in silence, and is right when it comes on.
     let mut r = Rig::new(Some(OFF));
@@ -180,63 +185,115 @@ fn the_player_chooses_a_set_or_no_music() {
     assert_eq!(r.take(), ["audio/music/electronic/battle/a.ogg"]);
 }
 
-/// The directories in `audio/music` are the sets offered; any other with
-/// tracks for a mood is one too.
+fn names(d: &Director) -> Vec<String> {
+    d.sets().iter().map(|s| s.name().to_owned()).collect()
+}
+
+/// Each directory in `audio/music` above a mood's is a set, by its path; any
+/// other with tracks for a mood is one too.
 #[test]
 fn a_directory_with_tracks_is_a_set() {
-    let names = |d: &Director| d.sets().iter().map(|s| s.name().to_owned()).collect::<Vec<_>>();
+    let offered = ["electronic", "metal", "metal/anvil", "metal/zinc", "audio/polka"];
     let mut r = Rig::new(Some("audio/polka/"));
-    assert_eq!(names(&r.director), ["electronic", "metal", "polka"]);
+    assert_eq!(names(&r.director), offered);
     r.run(0.1, 0.0, None);
     assert_eq!(r.take(), ["audio/polka/calm/a.WAV"]);
-    // The moods it has no tracks for are the fallback's.
+    // It has tracks for no other mood: they play on in a battle, and Next
+    // track stays in them.
     r.run(5.0, 9.0, None);
-    assert_eq!(r.take(), ["audio/music/metal/battle/a.ogg"]);
-    // Only the tracks, and only those in a mood's directory.
-    let set = r.director.table.set("audio/music/electronic").unwrap();
-    assert_eq!(set.pools.calm, ["audio/music/electronic/calm/a.ogg"]);
-    assert_eq!(set.pools.defeat, ["audio/music/metal/defeat/a.ogg"]);
-    // As a shell completes it: the one there, not a second.
-    for dir in ["./audio/music/metal/", "audio/polka"] {
+    assert!(r.take().is_empty());
+    assert_eq!(r.director.mood(), Mood::Battle);
+    r.director.skip();
+    r.run(1.0, 9.0, None);
+    assert_eq!((r.take(), r.nexts), (vec!["audio/polka/calm/a.WAV".into()], 1));
+    // Only the tracks, and only those in a mood's directory; those of all
+    // the directories inside it.
+    let pools = |name: &str| &r.director.table.set(&format!("{SETS}/{name}")).unwrap().pools;
+    assert_eq!(pools("electronic").calm, ["audio/music/electronic/calm/a.ogg"]);
+    let own = ["calm", "battle", "victory"].map(|m| format!("audio/music/electronic/{m}/a.ogg"));
+    assert_eq!(pools("electronic").defeat, own, "all of its own");
+    let calm = |artist: &str| format!("audio/music/metal/{artist}/calm/a.ogg");
+    assert_eq!(pools("metal").calm, [calm("anvil"), calm("zinc")]);
+    assert_eq!(pools("metal/zinc").calm, [calm("zinc")]);
+    // As a shell completes it, or as the HUD names it: the one there, not a
+    // second.
+    for (dir, name) in [
+        ("./audio/music/metal/", "metal"),
+        ("metal/zinc", "metal/zinc"),
+        ("audio/polka", "audio/polka"),
+    ] {
         r.director.choose(dir, list);
-        assert_eq!(names(&r.director).len(), 3);
+        assert_eq!(r.director.set().unwrap().name(), name);
+        assert_eq!(names(&r.director), offered);
     }
     // No tracks there, or not of the content's sounds: what played plays on.
-    for dir in ["metal", "audio/waltz", "audio", "../audio/music/metal", "models", ""] {
+    for dir in ["polka", "audio/waltz", "audio", "../audio/music/metal", "models", ""] {
         r.director.choose(dir, list);
         assert_eq!(r.director.set().unwrap().dir, "audio/polka", "{dir}");
     }
 }
 
+/// An artist chosen is the only one heard, whatever the mood; and a directory
+/// with one set inside it is not offered beside it.
 #[test]
-fn a_track_without_a_title_goes_by_its_files_name() {
-    assert_eq!(file_name("audio/music/metal/calm/further_away.ogg"), "further away");
-}
+fn a_set_plays_no_tracks_but_its_own() {
+    let mut files: Vec<String> = FILES.iter().map(|f| f.to_string()).collect();
+    files.extend(
+        [
+            "electronic/ohm/victory/a.ogg",
+            "dub/one/calm/a.ogg",
+            "dub/one/calm/b.ogg",
+        ]
+        .map(|f| format!("{SETS}/{f}")),
+    );
+    files.sort();
+    let under = |dir: &str| -> Vec<String> {
+        let of = format!("{dir}/");
+        files.iter().filter(|f| f.starts_with(&of)).cloned().collect()
+    };
+    let t = Table::load(read, under).unwrap();
+    let found: Vec<&str> = t.sets.iter().map(Set::name).collect();
+    assert_eq!(
+        found,
+        [
+            "dub/one",
+            "electronic",
+            "electronic/ohm",
+            "metal",
+            "metal/anvil",
+            "metal/zinc"
+        ]
+    );
+    let ohm = &t.set("audio/music/electronic/ohm").unwrap().pools;
+    assert_eq!(ohm.victory, ["audio/music/electronic/ohm/victory/a.ogg"]);
+    assert!(MOODS.iter().all(|m| ohm.of(*m) == &ohm.victory));
+    for set in &t.sets {
+        let own = |f: &String| f.starts_with(&format!("{}/", set.dir));
+        assert!(MOODS.iter().all(|m| set.pools.of(*m).iter().all(own)), "{}", set.dir);
+    }
 
-/// A mood held to listen to it plays in any set; the match's is followed
-/// meanwhile, and is right when it is let go.
-#[test]
-fn a_mood_held_plays_whatever_the_match_does() {
-    let mut r = Rig::new(None);
+    // The dropdown opens and finds them: what plays plays on.
+    let mut r = Rig::new(Some("audio/polka"));
     r.run(1.0, 0.0, None);
     r.take();
-    r.director.hold(Some(Mood::Victory));
+    r.director.renew(t.clone(), under);
+    assert!(names(&r.director).contains(&"electronic/ohm".to_owned()));
+    assert_eq!(r.director.set().unwrap().name(), "audio/polka");
     r.run(1.0, 0.0, None);
-    r.run(5.0, 9.0, None);
+    assert!(r.take().is_empty());
+    assert_eq!(r.director.track(0), Some("audio/polka/calm/a.WAV"));
+    // The set that plays is gone: all stays.
+    r.director.choose("electronic/ohm", under);
+    r.director.renew(table(), list);
+    assert_eq!(r.director.set().unwrap().name(), "electronic/ohm");
+}
+
+#[test]
+fn a_track_without_a_title_goes_by_its_files_name() {
     assert_eq!(
-        r.take(),
-        ["audio/music/metal/victory/a.ogg"],
-        "once, and no battle music"
+        file_name("audio/music/metal/alexander_nakarada/calm/scorched_fields.ogg"),
+        "scorched fields"
     );
-    r.director.skip();
-    r.director.choose("audio/music/electronic", list);
-    r.run(1.0, 9.0, Some(Outcome::Defeat));
-    assert_eq!(r.take(), ["audio/music/electronic/victory/a.ogg"]);
-    r.run(5.0, 9.0, None);
-    r.director.hold(None);
-    r.run(1.0, 9.0, None);
-    assert_eq!(r.take(), ["audio/music/electronic/battle/a.ogg"]);
-    assert_eq!(r.director.mood(), Mood::Battle);
 }
 
 /// The Next track button stays in the pool that plays, and the fighting
@@ -247,21 +304,21 @@ fn the_next_track_is_of_the_same_mood_and_the_fighting_still_counts() {
     r.run(1.0, 0.0, None);
     r.director.skip();
     r.run(1.0, 0.0, None);
-    let calm = "audio/music/metal/calm/a.ogg".to_owned();
+    let calm = "audio/music/metal/anvil/calm/a.ogg".to_owned();
     assert_eq!(r.sent, [(calm.clone(), 4.0), (calm.clone(), NEXT_FADES[0])]);
     assert_eq!(r.nexts, 1);
     r.take();
     r.run(5.0, 9.0, None);
     r.director.skip();
     r.run(1.0, 9.0, None);
-    assert_eq!(r.take(), ["audio/music/metal/battle/a.ogg"; 2]);
+    assert_eq!(r.take(), ["audio/music/metal/zinc/battle/a.ogg"; 2]);
     assert_eq!(r.nexts, 2);
     // The place the engine gives is one in the pool sent.
-    assert_eq!(r.director.track(0), Some("audio/music/metal/battle/a.ogg"));
+    assert_eq!(r.director.track(0), Some("audio/music/metal/zinc/battle/a.ogg"));
     assert!(r.director.track(1).is_none());
     r.run(40.0, 0.0, None);
     assert_eq!(r.take(), [calm]);
-    assert_eq!(r.director.track(0), Some("audio/music/metal/calm/a.ogg"));
+    assert_eq!(r.director.track(0), Some("audio/music/metal/anvil/calm/a.ogg"));
     // Along with another set: that one's track, once.
     r.director.skip();
     r.director.choose("audio/music/electronic", list);
@@ -309,11 +366,7 @@ fn a_bad_table_is_refused_with_its_mistake() {
     refused(&|v| v["default"] = "polka".into(), "polka");
     refused(
         &|v| v["default"] = "audio/music/polka".into(),
-        "no tracks in audio/music/polka/calm",
-    );
-    refused(
-        &|v| v["fallback"] = "audio/music/industrial".into(),
-        "no tracks in battle/",
+        "with tracks in audio/music/polka",
     );
     refused(&|v| v["battle"]["leave"] = 100.into(), "leave");
     refused(&|v| v["moods"]["calm"]["fade_in"] = 60.into(), "calm");
@@ -328,8 +381,10 @@ fn a_bad_table_is_refused_with_its_mistake() {
 #[test]
 fn the_contents_music_is_all_in_a_set_and_licensed() {
     let t = Table::load(|path| std::fs::read(format!("{CONTENT}{path}")).ok(), listed).unwrap();
-    let names: Vec<&str> = t.sets.iter().map(Set::name).collect();
-    assert_eq!(names, ["electronic", "industrial", "metal"]);
+    for file in t.sets.iter().flat_map(|s| &s.pools.calm) {
+        // GENRE/ARTIST/MOOD/NAME.
+        assert_eq!(file.strip_prefix(SETS).unwrap().split('/').count(), 5, "{file}");
+    }
     let licence = std::fs::read_to_string(format!("{CONTENT}{SETS}/LICENSE.md")).unwrap();
     let played: BTreeSet<&String> = (t.sets.iter())
         .flat_map(|s| MOODS.iter().flat_map(|m| s.pools.of(*m)))

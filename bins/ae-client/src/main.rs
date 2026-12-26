@@ -405,8 +405,9 @@ struct Options {
     /// (`audio.debug`).
     audio_debug: bool,
     /// `--music DIR|off`: a set's directory in the content
-    /// (`audio/music/metal`), the module's `audio.music` (`None`: the
-    /// game's default).
+    /// (`audio/music/metal/alexander_nakarada`, or as the HUD names it,
+    /// `metal/alexander_nakarada`), the module's `audio.music` (`None`: the game's
+    /// default).
     music: Option<String>,
     /// `--volume-world`, `--volume-ui`, `--volume-music` and `--volume`
     /// (the master), from 0 to 1.
@@ -634,7 +635,7 @@ fn parse() -> Result<Options> {
                 let dir = value("--music", &mut args)?;
                 anyhow::ensure!(
                     !dir.is_empty() && !dir.contains(['\n', '\r']),
-                    "--music takes a set's directory in the content, as audio/music/metal, or off"
+                    "--music takes a set's directory in audio/music, as metal/alexander_nakarada, or off"
                 );
                 o.music = Some(dir);
             }

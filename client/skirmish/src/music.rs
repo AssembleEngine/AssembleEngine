@@ -2,14 +2,13 @@
 //! The engine streams the tracks and does the fades (`ae-render-sdk`'s
 //! `audio::playlist`).
 //!
-//! A set of music is a directory of the content (`audio/music/metal`) with a
-//! pool of tracks for each [`Mood`], a directory each; `audio/music.json` has
-//! what they share ([`Table`]). The player picks the set or none (`--music
-//! DIR`, `audio.music`; the HUD's Music list). A track's title and author are
+//! A set of music is a directory of the content (`audio/music/metal/alexander_nakarada`,
+//! `audio/music/metal`) with a pool of tracks for each [`Mood`];
+//! `audio/music.json` has what they share ([`Table`]). The player picks the
+//! set or none (`--music DIR`, `audio.music`; the HUD's Music dropdown). A track's title and author are
 //! its file's tags.
 //!
-//! The mood ([`Director::step`]), unless the player holds one
-//! ([`Director::hold`]):
+//! The mood ([`Director::step`]):
 //!
 //! - once the match ended for the observer, `Victory` or `Defeat`, for as
 //!   long as the view says so (a rematch ends it); a spectator hears
@@ -52,8 +51,6 @@ pub struct Change {
     pub next: bool,
 }
 
-/// The HUD's name for no mood held: the match's.
-pub const AUTO: &str = "auto";
 /// The fade of the music the player turns off (seconds).
 pub const OFF_FADE: f32 = 0.5;
 /// The fades to the next track, when the player asks for it (seconds: out
@@ -66,8 +63,6 @@ pub struct Director {
     /// The set's directory (`None`: no music).
     set: Option<String>,
     mood: Mood,
-    /// The mood played whatever `mood` is.
-    held: Option<Mood>,
     /// The weighed effects of the last seconds, fading over
     /// `Battle::over`.
     activity: f32,
@@ -76,6 +71,8 @@ pub struct Director {
     quiet: f32,
     /// What was sent last: the set and the mood.
     playing: Option<(String, Mood)>,
+    /// The files of the playlist sent last.
+    sent: Vec<String>,
     /// The player asked for the next track.
     skip: bool,
 }
@@ -87,11 +84,11 @@ impl Director {
             set: Some(table.default.clone()),
             table,
             mood: Mood::Calm,
-            held: None,
             activity: 0.0,
             fighting: false,
             quiet: 0.0,
             playing: None,
+            sent: Vec::new(),
             skip: false,
         }
     }
@@ -118,6 +115,15 @@ impl Director {
         }
     }
 
+    /// Take over `table`, the content read again: what plays plays on, and a
+    /// pool that changed is taken when it begins next. Nothing changes if the
+    /// set chosen is gone.
+    pub fn renew(&mut self, mut table: Table, list: impl Fn(&str) -> Vec<String>) {
+        if self.set.as_ref().is_none_or(|dir| table.add(dir, list).is_ok()) {
+            self.table = table;
+        }
+    }
+
     /// The set playing (`None`: no music).
     pub fn set(&self) -> Option<&Set> {
         self.table.set(self.set.as_deref()?)
@@ -127,12 +133,6 @@ impl Director {
         &self.table.sets
     }
 
-    /// Play this mood's pool whatever happens in the match, to hear it
-    /// (`None`: the match's mood again).
-    pub fn hold(&mut self, mood: Option<Mood>) {
-        self.held = mood;
-    }
-
     /// The next track of the pool that plays (none: nothing).
     pub fn skip(&mut self) {
         self.skip = true;
@@ -140,13 +140,12 @@ impl Director {
 
     /// The file of the track at `at` of the pool sent last.
     pub fn track(&self, at: usize) -> Option<&str> {
-        let (set, mood) = self.playing.as_ref()?;
-        self.table.set(set)?.pools.of(*mood).get(at).map(String::as_str)
+        self.sent.get(at).map(String::as_str)
     }
 
     /// The mood that plays.
     pub fn mood(&self) -> Mood {
-        self.held.unwrap_or(self.mood)
+        self.mood
     }
 
     /// Weighed effects a second now.
@@ -178,13 +177,22 @@ impl Director {
             (None, true) => Mood::Battle,
             (None, false) => Mood::Calm,
         };
-        let want = self.set.clone().map(|s| (s, self.mood()));
-        // A change of mood or set begins another track anyway.
-        let next = std::mem::take(&mut self.skip) && want.is_some() && want == self.playing;
-        if want == self.playing && !next {
+        let want = self.set.clone().map(|s| (s, self.mood));
+        // A mood that plays the same tracks as the last one does not begin them
+        // again; a change of pool begins another track anyway.
+        let same = want == self.playing
+            || match (&want, &self.playing) {
+                (Some((set, mood)), Some((last, _))) if set == last => {
+                    (self.table.set(set)).is_some_and(|s| *s.pools.of(*mood) == self.sent)
+                }
+                _ => false,
+            };
+        let next = std::mem::take(&mut self.skip) && want.is_some() && same;
+        self.playing = want;
+        if same && !next {
             return None;
         }
-        self.playing = want;
+        self.sent.clear();
         let playing = self.playing.as_ref().and_then(|(s, m)| Some((self.table.set(s)?, m)));
         let Some((set, mood)) = playing else {
             return Some(Change {
@@ -195,8 +203,9 @@ impl Director {
             });
         };
         let playing = self.table.moods.of(*mood);
+        self.sent.clone_from(set.pools.of(*mood));
         let list = Playlist {
-            tracks: (set.pools.of(*mood).iter())
+            tracks: (self.sent.iter())
                 .map(|file| audio::Track {
                     path: file.clone(),
                     gain: gain(playing.level),
@@ -300,7 +309,7 @@ pub fn track() -> Option<[String; 2]> {
     with(|d| d.track(at).map(|file| [file_name(file), by])).flatten()
 }
 
-/// `audio/music/metal/calm/further_away.ogg`: `further away`.
+/// `audio/music/metal/alexander_nakarada/calm/scorched_fields.ogg`: `scorched fields`.
 fn file_name(file: &str) -> String {
     let name = file.rsplit('/').next().unwrap_or(file);
     name.rsplit_once('.').map_or(name, |(name, _)| name).replace('_', " ")
@@ -311,7 +320,16 @@ pub fn set() -> [String; 2] {
     with(|d| d.set().map(entry)).flatten().unwrap_or_else(off)
 }
 
-/// What the HUD's Music list offers, as [`set`] gives it: the sets, then
+/// Look for the content's sets again: the HUD's Music dropdown opens, and one
+/// put there since the start is offered too.
+pub fn renew() {
+    with(|d| match Table::load(content::read, content::list) {
+        Ok(table) => d.renew(table, content::list),
+        Err(e) => eprintln!("{e}: the music stays as it was"),
+    });
+}
+
+/// What the HUD's Music dropdown offers, as [`set`] gives it: the sets, then
 /// [`OFF`].
 pub fn choices() -> Vec<[String; 2]> {
     let mut all: Vec<_> = with(|d| d.sets().iter().map(entry).collect()).unwrap_or_default();
@@ -327,20 +345,9 @@ fn off() -> [String; 2] {
     [OFF.into(), OFF.into()]
 }
 
-/// The HUD's Music list: [`Director::choose`].
+/// The HUD's Music dropdown: [`Director::choose`].
 pub fn choose(dir: &str) {
     with(|d| d.choose(dir, content::list));
-}
-
-/// The mood the player holds, or [`AUTO`].
-pub fn held() -> &'static str {
-    with(|d| d.held).flatten().map_or(AUTO, Mood::name)
-}
-
-/// The HUD's mood list: a mood's name, or [`AUTO`] ([`Director::hold`]).
-pub fn hold(mood: &str) {
-    let mood = MOODS.into_iter().find(|m| m.name() == mood);
-    with(|d| d.hold(mood));
 }
 
 /// The HUD's Next track button: [`Director::skip`].

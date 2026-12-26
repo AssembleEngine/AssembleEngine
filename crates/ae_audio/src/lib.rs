@@ -20,9 +20,8 @@
 //! embedded HRIR set on headphones ([`binaural`]), panned on speakers
 //! ([`Audio::set_speakers`]); the rest through a first-order ambisonic
 //! field ([`field`]). Voices take a pitch and gain fades; each instance's
-//! buses a gain, a fade and a pause; the user's volumes and a master gain
-//! ([`Audio::set_volume`]) go on top, then a look-ahead limiter
-//! ([`limit`]). A `Play` past the voice limit steals the voice with the
+//! buses a gain, a fade and a pause; then come a look-ahead limiter
+//! ([`limit`]) and the user's volumes ([`Audio::set_volume`]). A `Play` past the voice limit steals the voice with the
 //! lowest priority times audibility, and the device's mixer lowers the
 //! limit when frames run over budget ([`Mixer::set_clock`]).
 //!
@@ -131,19 +130,11 @@ impl Audio {
         self.hub.speakers.store(speakers, Ordering::Relaxed);
     }
 
-    /// The user's volume of `bus` (`abi::BUS_*`), or with `None` the
-    /// master volume, from 0 to 1 (clamped; not finite: ignored); ramped
+    /// The user's volume of `bus` (`abi::BUS_*`, or `abi::MASTER`: of all
+    /// that is heard), from 0 to 1 (clamped; not finite: ignored); ramped
     /// across the next frame.
-    pub fn set_volume(&self, bus: Option<u32>, volume: f32) {
-        if !volume.is_finite() {
-            return;
-        }
-        let i = match bus {
-            Some(b) if (b as usize) < BUSES => b as usize,
-            Some(_) => return,
-            None => BUSES,
-        };
-        self.hub.volumes[i].store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    pub fn set_volume(&self, bus: u32, volume: f32) {
+        self.hub.set_volume(bus, volume);
     }
 }
 
@@ -200,6 +191,16 @@ impl Instance {
     /// still being decoded). It lags by a tenth of a second at most.
     pub fn track(&self) -> u32 {
         self.heard.get().map_or(MISSING, |(track, _)| track)
+    }
+
+    /// [`Audio::set_volume`]: every instance's, and it outlives them.
+    pub fn set_volume(&self, bus: u32, volume: f32) {
+        self.hub.set_volume(bus, volume);
+    }
+
+    /// The user's volume of `bus` (1 for one that is not there).
+    pub fn volume(&self, bus: u32) -> f32 {
+        self.hub.volume(bus)
     }
 
     /// The tags of `track`, the one [`Instance::track`] gives (`None`:

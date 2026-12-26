@@ -7,7 +7,7 @@
 //! [`MISSING`] and every `Play`'s handle ends at once.
 
 pub use ae_render_abi::module::audio::{
-    BUS_MUSIC, BUS_UI, BUS_WORLD, Bus, Command, FLAT, Gain, LOOP, Listener, MISSING, Move, Music, Pitch, Play,
+    BUS_MUSIC, BUS_UI, BUS_WORLD, Bus, Command, FLAT, Gain, LOOP, Listener, MASTER, MISSING, Move, Music, Pitch, Play,
     Playlist, REPEAT, SHUFFLE, Stop, Track, distance_gain,
 };
 
@@ -48,6 +48,17 @@ pub fn tags(track: usize) -> Option<[String; 2]> {
     let text = String::from_utf8(text).ok()?;
     let (title, artist) = text.split_once('\n')?;
     Some([title.into(), artist.into()])
+}
+
+/// The user's volume of `bus`, or of [`MASTER`], from 0 to 1.
+pub fn volume(bus: u32) -> f32 {
+    unsafe { host::volume(bus) }
+}
+
+/// Set the user's volume of `bus`, or of [`MASTER`]: for the player's own
+/// controls. A fade or a balance of the game's is [`Batch::bus`].
+pub fn set_volume(bus: u32, volume: f32) {
+    unsafe { host::set_volume(bus, volume) }
 }
 
 /// One frame's commands, sent in order by [`Batch::submit`].
@@ -153,6 +164,8 @@ mod host {
         pub fn playlist(ptr: u32, len: u32) -> u32;
         pub fn track() -> u32;
         pub fn tags(track: u32, out: u32, cap: u32) -> u32;
+        pub fn volume(bus: u32) -> f32;
+        pub fn set_volume(bus: u32, volume: f32);
         pub fn submit(ptr: u32, len: u32);
         pub fn ended(out: u32, cap: u32) -> u32;
     }
@@ -181,6 +194,10 @@ mod host {
     pub unsafe fn tags(_: u32, _: u32, _: u32) -> u32 {
         MISSING
     }
+    pub unsafe fn volume(_: u32) -> f32 {
+        1.0
+    }
+    pub unsafe fn set_volume(_: u32, _: f32) {}
     pub unsafe fn submit(_: u32, _: u32) {}
     pub unsafe fn ended(_: u32, _: u32) -> u32 {
         0

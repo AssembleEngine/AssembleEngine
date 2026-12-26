@@ -245,7 +245,7 @@ pub const SHADOW_CASCADES: u32 = 3;
 /// Version 9 added the sound imports ([`audio`]), version 10 `ae_world`'s
 /// `single` (the render world's singletons), version 11 doubled the declare
 /// input area, version 12 added music ([`audio::Playlist`],
-/// [`audio::Music`]).
+/// [`audio::Music`]) and the user's volumes ([`audio::MASTER`]).
 pub const CONTRACT_VERSION: u32 = 12;
 pub const DECLARE_AREA_BYTES: usize = 8192;
 pub const SETTINGS_OFFSET: usize = 64;
@@ -546,6 +546,8 @@ pub mod channel {
 /// | `playlist` | `(ptr, len) -> u32` | the id of the playlist [`audio::Playlist::encode`]d there, for [`audio::Music`]; the same playlist is the same id, and nothing is read or decoded until it plays; [`audio::MISSING`] without sound or for a track outside `audio/`; a malformed one traps |
 /// | `track` | `() -> u32` | which track of the playlist chosen last is heard, by its place in it (in a crossfade, the one fading in; up to 0.1 s late); [`audio::MISSING`]: none, not yet, or without sound |
 /// | `tags` | `(track, out, cap) -> u32` | the title and the artist in the file's tags (Vorbis comments, WAV's `INFO`) of `track`, the one `track()` gives: `title\nartist` (UTF-8), either empty where the file has none; its length, and itself at `out` when it fits in `cap`; [`audio::MISSING`] once another is heard |
+/// | `volume` | `(bus) -> f32` | the user's volume of a bus, or of [`audio::MASTER`], from 0 to 1; 1 without sound |
+/// | `set_volume` | `(bus, volume)` | the same, set (clamped; one not finite, or a bus that is not there, is ignored). It is the client's, not the instance's: it outlives a reload, and the `--volume` flags give its start. It comes after the limiter, unlike a [`audio::Bus`]'s gain, so half of it is half as loud however full the mix is |
 /// | `ended` | `(out, cap) -> u32` | the voice handles that ended since the last call that took them (played out, stopped, or dropped: the sound not ready, no free voice, the queue full); writes them as `u32`s at `out` and takes them when they fit in `cap`, else only returns the count (`cap` 0 probes) |
 ///
 /// A `Play` whose sound is not ready starts nothing and its handle is in
@@ -568,6 +570,8 @@ pub mod audio {
     pub const BUS_UI: u32 = 1;
     pub const BUS_MUSIC: u32 = 2;
     pub const BUSES: u32 = 3;
+    /// Beside the buses, for the `volume` imports: all that is heard.
+    pub const MASTER: u32 = BUSES;
     /// [`Play::flags`]: the sound repeats until stopped.
     pub const LOOP: u32 = 1 << 0;
     /// [`Play::flags`]: no position (UI, music): mixed straight into its

@@ -9,12 +9,12 @@
 use ae_audio::timing::{Count, Timing};
 use ae_audio::{Audio, Device, Instance, MISSING, Reader, Stats};
 use ae_render::module::{AudioOut, AudioSink};
-use ae_render_abi::module::audio::{BUS_MUSIC, BUS_UI, BUS_WORLD, Command, Playlist};
+use ae_render_abi::module::audio::{BUS_MUSIC, BUS_UI, BUS_WORLD, Command, MASTER, Playlist};
 use anyhow::Context;
 use std::sync::Arc;
 
 /// The user's volumes (`--volume`, `--volume-world`, `--volume-ui`,
-/// `--volume-music`), from 0 to 1.
+/// `--volume-music`) at the start, from 0 to 1; the game's HUD may change them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Volumes {
     pub master: f32,
@@ -98,10 +98,10 @@ impl Sound {
     pub fn open(reader: Reader, speakers: bool, volumes: Volumes) -> anyhow::Result<Self> {
         let (audio, mixer) = Audio::new(reader);
         audio.set_speakers(speakers);
-        audio.set_volume(None, volumes.master);
-        audio.set_volume(Some(BUS_WORLD), volumes.world);
-        audio.set_volume(Some(BUS_UI), volumes.ui);
-        audio.set_volume(Some(BUS_MUSIC), volumes.music);
+        audio.set_volume(MASTER, volumes.master);
+        audio.set_volume(BUS_WORLD, volumes.world);
+        audio.set_volume(BUS_UI, volumes.ui);
+        audio.set_volume(BUS_MUSIC, volumes.music);
         let device = Device::open(mixer)?;
         Ok(Self {
             _device: device,
@@ -164,6 +164,14 @@ impl AudioSink for Sink {
     fn tags(&self, track: u32) -> Option<[String; 2]> {
         let tags = self.0.tags(track)?;
         Some([tags.title.clone(), tags.artist.clone()])
+    }
+
+    fn volume(&self, bus: u32) -> f32 {
+        self.0.volume(bus)
+    }
+
+    fn set_volume(&self, bus: u32, volume: f32) {
+        self.0.set_volume(bus, volume);
     }
 
     fn submit(&mut self, batch: &[Command]) {

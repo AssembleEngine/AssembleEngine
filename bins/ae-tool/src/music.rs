@@ -1,5 +1,6 @@
 //! `ae-tool music`: check Skirmish's music (`audio/music.json` and the sets,
-//! the directories in `audio/music`) and list each set's pools.
+//! the directories in `audio/music`) and list each set's pools
+//! (all of a set's tracks for a mood it has none for).
 //!
 //! They are read by the client module's own parser
 //! (`client/skirmish/src/music_table.rs`), so what the client would refuse
@@ -15,7 +16,7 @@ mod music_table;
 use ae_vfs::Vfs;
 use anyhow::{Result, anyhow, bail, ensure};
 use music_table::{MOODS, SETS, Table, plays};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 /// The content read without a DIR (run from the workspace's root).
 const CONTENT: &str = "games/skirmish/content";
@@ -42,7 +43,8 @@ fn comments(bytes: &[u8]) -> Option<Vec<String>> {
 /// The pools' lines, and what is wrong with the tracks.
 fn lines(table: &Table, vfs: &Vfs) -> Result<(Vec<String>, Vec<String>)> {
     let (mut out, mut wrong) = (Vec::new(), Vec::new());
-    let mut played = BTreeSet::new();
+    // Each track's names and size: several sets have it.
+    let mut played = BTreeMap::<&String, (String, f64)>::new();
     for set in &table.sets {
         let mark = if set.dir == table.default { " (the default)" } else { "" };
         out.push(format!("{}{mark}", set.dir));
@@ -50,24 +52,24 @@ fn lines(table: &Table, vfs: &Vfs) -> Result<(Vec<String>, Vec<String>)> {
             let level = table.moods.of(mood).level;
             for (k, file) in set.pools.of(mood).iter().enumerate() {
                 let head = if k == 0 { mood.name() } else { "" };
-                let bytes = vfs.read(file)?;
-                let comments = comments(&bytes).unwrap_or_default();
-                let tag = |name: &str| {
-                    let mut all = comments.iter().filter_map(|c| c.split_once('='));
-                    all.find(|(n, v)| n.eq_ignore_ascii_case(name) && !v.is_empty())
-                        .map(|(_, v)| v.to_owned())
-                };
-                let names = match (tag("title"), tag("artist")) {
-                    (Some(title), Some(by)) => format!("{title} · {by}"),
-                    _ => {
-                        if played.insert(file.clone()) {
+                if !played.contains_key(file) {
+                    let bytes = vfs.read(file)?;
+                    let comments = comments(&bytes).unwrap_or_default();
+                    let tag = |name: &str| {
+                        let mut all = comments.iter().filter_map(|c| c.split_once('='));
+                        all.find(|(n, v)| n.eq_ignore_ascii_case(name) && !v.is_empty())
+                            .map(|(_, v)| v)
+                    };
+                    let names = match (tag("title"), tag("artist")) {
+                        (Some(title), Some(by)) => format!("{title} · {by}"),
+                        _ => {
                             wrong.push(format!("{file}: its tags lack a title or an artist"));
+                            "?".into()
                         }
-                        "?".into()
-                    }
-                };
-                played.insert(file.clone());
-                let size = bytes.len() as f64 / 1e6;
+                    };
+                    played.insert(file, (names, bytes.len() as f64 / 1e6));
+                }
+                let (names, size) = &played[file];
                 out.push(format!(
                     "  {head:<8} {level:>5.1} dB  {size:>4.1} MB  {file}  ({names})"
                 ));
@@ -75,7 +77,7 @@ fn lines(table: &Table, vfs: &Vfs) -> Result<(Vec<String>, Vec<String>)> {
         }
     }
     for file in vfs.under(SETS)? {
-        if plays(&file) && !played.contains(&file) {
+        if plays(&file) && !played.contains_key(&file) {
             wrong.push(format!("{file}: in no mood's directory, so it never plays"));
         }
     }
@@ -117,7 +119,7 @@ mod tests {
         assert_eq!(wrong, [""; 0]);
         assert!(out.iter().any(|l| l.contains("(the default)")));
         assert!(out.iter().any(|l| l.trim_start().starts_with("victory")));
-        assert!(out.iter().any(|l| l.contains("(Omega 7 · Alexander Nakarada)")));
+        assert!(out.iter().any(|l| l.contains("(Armageddon · Alexander Nakarada)")));
 
         // A mod's: one beside the moods, and one with no tags.
         let dir = std::env::temp_dir().join(format!("ae-tool-music-{}", std::process::id()));

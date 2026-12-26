@@ -1,6 +1,5 @@
 {
   "default": "audio/music/electronic",
-  "fallback": "audio/music/metal",
   "battle": {
     "enter": 1.5,
     "leave": 0.4,

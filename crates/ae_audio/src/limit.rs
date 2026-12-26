@@ -7,6 +7,11 @@
 //! the room the music leaves under the ceiling, and the music is only held
 //! to [`MUSIC_CEILING`], so that there is always room.
 //!
+//! The user's volumes of the effects come after their limiting: the gain is
+//! found from the effects at full volume (`full`) and applied to them as
+//! turned down. Before it, half the volume of a battle that is over the
+//! ceiling twice would be no quieter.
+//!
 //! Each stereo sample's target gain is `room / peak` (1 when the peak is
 //! under the room). The gain applied is the minimum of the targets over
 //! the last [`AHEAD`] samples (a hold), released upward exponentially
@@ -113,11 +118,15 @@ impl Limiter {
         }
     }
 
-    /// The interleaved stereo effects in `frame` and the `music`, limited
-    /// and summed into `frame` (they come out [`DELAY`] samples late).
-    pub fn process(&mut self, frame: &mut [f32], music: &[f32]) {
-        for (s, m) in frame.as_chunks_mut::<2>().0.iter_mut().zip(music.as_chunks::<2>().0) {
+    /// The interleaved stereo effects in `frame`, at the user's volumes, and
+    /// the `music`, limited and summed into `frame` (they come out [`DELAY`]
+    /// samples late). `full` is what the effects reach at full volume, at
+    /// least `frame`'s magnitudes: each sample's buses' magnitudes, summed.
+    pub fn process(&mut self, frame: &mut [f32], full: &[f32], music: &[f32]) {
+        let others = full.as_chunks::<2>().0.iter().zip(music.as_chunks::<2>().0);
+        for (s, (full, m)) in frame.as_chunks_mut::<2>().0.iter_mut().zip(others) {
             let x = [finite(s[0]), finite(s[1])];
+            let full = [finite(full[0]), finite(full[1])];
             let m = [finite(m[0]), finite(m[1])];
             let peak = m[0].abs().max(m[1].abs());
             let music_target = if peak > MUSIC_CEILING {
@@ -126,13 +135,13 @@ impl Limiter {
                 1.0
             };
             let mut target = 1.0f32;
-            for (x, m) in x.into_iter().zip(m) {
+            for ((x, full), m) in x.into_iter().zip(full).zip(m) {
                 // The music pushing the same way takes its part. Pushing the
                 // other way it is not counted on: its gain may lower it.
                 let taken = if x * m > 0.0 { m.abs().min(MUSIC_CEILING) } else { 0.0 };
                 let room = CEILING - taken;
-                if x.abs() > room {
-                    target = target.min(room / x.abs());
+                if full > room {
+                    target = target.min(room / full);
                 }
             }
             self.effects[self.at] = x;

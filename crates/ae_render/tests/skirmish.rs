@@ -2264,7 +2264,7 @@ fn the_scene_plays_the_calm_music_of_its_set() {
     let source = Arc::new(TerrainSource::corners(heightmap, info));
     let log = Arc::new(Mutex::new(SoundLog::default()));
     let mut app = App::new(source).with_audio(Arc::new(RecordedSound(log.clone())));
-    app.settings = "audio.music=audio/music/metal\n".into();
+    app.settings = "audio.music=metal/alexander_nakarada\n".into();
     let mut headless = Headless::new(&gpu, &mut app, target(160, 120), config()).unwrap();
     headless.frames(&mut app, 3).unwrap();
     app.view().lock().unwrap().paused = true;
@@ -2275,7 +2275,7 @@ fn the_scene_plays_the_calm_music_of_its_set() {
     RenderApp::destroy(&mut app, &gpu);
 
     let log = log.lock().unwrap();
-    let calm = (content().list)("audio/music/metal/calm");
+    let calm = (content().list)("audio/music/metal/alexander_nakarada/calm");
     assert!(calm.len() > 1, "{calm:?}");
     let asked: Vec<Vec<&str>> = (log.playlists.iter())
         .map(|l| l.tracks.iter().map(|t| t.path.as_str()).collect())
