@@ -12564,7 +12564,8 @@ Built:
   - The user's volume of each bus and the master volume (`Audio::set_volume`, 0 to 1) apply to the
     summed buses, ramped across a frame when they change.
 - **The limiter** (`crates/ae_audio/src/limit.rs`, new). Each stereo sample's target gain is
-  ceiling / peak, with the ceiling at −1 dBFS (0.8913).
+  ceiling / peak, with the ceiling at −1 dBFS (0.8913). (Since 2026-12-25 the music has a gain of its own:
+  § Music.)
   - The gain is held at the minimum target over the last 96 samples (2 ms), released upward
     exponentially (100 ms time constant), then averaged over 96 samples (the attack). It is
     applied to the sample 95 samples back (`DELAY`), and also capped at that sample's own target.
@@ -13652,8 +13653,8 @@ estimate from those 2: once in about 15 minutes with all 64 nearest voices playi
 
 ### Not in this design
 
-- Music: streaming `.ogg` from a decode thread through a ring buffer, seeking for loops,
-  crossfades.
+- Loop points inside a file (an intro, then a part that repeats): a playlist repeats whole tracks
+  (§ Music).
 - Geometry: terrain occlusion, reflections, reverb, pathing.
 - Doppler, source directivity, personal HRTFs (SOFA files).
 - Fields of order 2 or higher.
@@ -13765,6 +13766,89 @@ Not measured: **radar records.** None came in `--battle` or `--battle2`, for obs
 effect that reached the client was in sight. The caps (64 a tick, 64 held) rest on no data. Nor were
 dropouts at the device (no count of them was taken, and nobody listened: the runs were at volume
 0), a slower CPU, or the movement hum's ranking on its own.
+
+## Music (2026-12-25, built)
+
+The engine plays playlists; the game says which one, and when. `ae_audio::music` is the engine's half,
+`client/skirmish/src/music.rs` Skirmish's.
+
+### The engine: playlists
+
+Four additions to the `ae_audio` imports (render contract version 12), and `ae_content::list(dir, ..)`, the paths of
+the content files under a directory:
+
+| | What it does |
+|---|---|
+| `playlist(ptr, len) -> u32` | The id of a `Playlist`: tracks (a file and a gain each), a crossfade (at most 15 s), `REPEAT`, `SHUFFLE`. The same playlist is the same id; nothing is read until it plays. |
+| `Music { playlist, fade_out, fade_in, next }` (a command) | What the music is from now on (`MISSING`: none). What played fades out while the new playlist fades in. The one already playing plays on, so a module may send its choice at any time; with `next` it goes on to its next track. |
+| `track() -> u32` | Which track of the playlist chosen last is heard, by its place in it (in a crossfade, the one fading in); `MISSING`: none, or not yet. |
+| `tags(track, out, cap) -> u32` | The title and the artist in the tags of the track heard (Vorbis comments, or WAV's `INFO`). The music thread reads them as it opens the file, so a module need not load a track to name it. |
+
+- **Streaming.** The thread `audio-music` decodes each track as it plays: the file's compressed bytes are
+  held, its samples never as a whole. A playing playlist holds 2 s of samples in a lock-free ring (0.75 MB)
+  and the length of its crossfade decoded ahead. A whole 4-minute track decoded, as the effects are, would be
+  92 MB. Files at other rates are resampled in blocks as they play, to the same samples as at load.
+- **A track's end** fades into the next at constant power, or meets it with no gap at crossfade 0. The end is
+  found by decoding ahead, so it needs no length in the file.
+- **A change of playlist** happens in the mixer, not in the ring, so it is heard as soon as the new
+  playlist's first 0.1 s is decoded and not after the 2 s held.
+- **Its own channel.** A playlist plays as a deck beside the voices: it takes no voice, is never stolen and
+  is not touched by the voice limit under load. It plays on the `MUSIC` bus, so that bus's gain, its pause and
+  `--volume-music` apply.
+- **The effects never turn it down.** The limiter at the end of the mix has a gain for the music and another
+  for everything else. Loud effects are fitted into the room the music leaves under −1 dBFS; the music is only
+  held to −4 dBFS itself, which leaves the effects room at any level (Skirmish's tracks peak under −5 dBFS). With
+  one gain for both, as it was at first, each explosion past the ceiling lowered the music for about 0.1 s.
+- **An order goes on.** A playlist chosen again starts at the track after the last it played, so a second
+  battle does not begin with the first one's track. A shuffle deals all tracks before it repeats one, and
+  never plays one twice in a row.
+- **The next track** (`next`) is the one after the track heard. The thread opens a track up to its crossfade and
+  2 s before it is heard; one not heard alone yet is given back, so it is not skipped, and a playlist of two
+  does not begin the same track again. The track left opens no other while it fades out.
+- **The track heard** is not the one being decoded: the thread notes the mix frame each track begins in and says
+  which one the mixer has reached, up to 0.1 s late. Each `Music` command starts with none, so the place of a
+  track in the playlist before is never taken for one in the new.
+- **Nothing to restore.** While the frames are stopped (the window minimized) the music stands still, and it
+  goes on with the module's next batch. A reloaded module's old music fades out over 50 ms and the new
+  instance starts its own.
+- **A track that is missing or does not decode** is reported once and left out.
+- **If the thread falls behind,** the music is silent and `Stats::starved` counts the mix frames.
+
+Not built: loop points inside a file; stems (layers of one track faded with the fighting); changes on the
+beat; ducking the music under the effects.
+
+### Skirmish: moods and sets
+
+A set of music is a directory of the content (`audio/music/electronic`, `industrial` and `metal`) with a directory
+of tracks for each mood: `calm`, `battle`, `victory` and `defeat`. No file lists them: the module finds the sets and
+their tracks with `ae_content::list`, and a track's title and author are its file's tags. A mood a set has no tracks
+for plays the fallback set's (`industrial` has calm tracks only; the fallback is metal). `audio/music.json` has what
+the sets share: the default, the fallback, each mood's level and fades, and when it is a battle. `--music DIR|off`
+sets the first one, by its path in the content (`audio/music/metal`, as `--scars` takes its directory); one outside
+`audio/music` joins the HUD's list.
+
+The HUD's Music button opens two rows of buttons: the sets and off, and the moods. `auto` follows the match; a mood
+chosen there plays whatever the match does, so every pool can be heard without a battle or a match's end, and the
+button names it (`Music: metal, victory`). The Next track button goes on in the pool that plays (0.5 s out, 0.2 s
+in); in `auto` the fighting changes the mood as before. Above it are the title and author of the track heard; one
+with no title in its tags goes by its file's name.
+
+- **The match's end** comes first: `Match` through `outcome.rs`, as the HUD's end panel reads it. A spectator
+  hears the winner's victory; a draw, in which both sides lost everything, is a defeat. A rematch is calm again.
+- **A battle** is counted from the `fx` records the observer has (in sight or on radar), wherever the camera
+  is, each by its level in the sound table, as the din counts them: 1.5 a second over 4 s begins it, under
+  0.4 for 15 s ends it.
+- The debug pause stops the world's sounds and not the music.
+
+The tracks: 26 recordings under CC0 or CC BY, three or four calm, three or four battle, two victory and two
+defeat a set (`industrial` has calm tracks only and shares metal's others), 83 minutes and 78 MB as Ogg Vorbis
+at 48 kHz. `audio/music/LICENSE.md` has each one's source, licence and credit, and the release packs it;
+`tools/music/build.sh` rebuilds them from their sources. Three battle tracks lose a quiet opening of 6 to 23
+s, which would play just as the shooting starts.
+
+The levels, the thresholds and the choice of tracks are first guesses. The user heard the metal set and
+found its calm tracks weak; four by TeknoAXE replace them, and four more are the calm pool of `industrial`. The
+user has not judged those eight yet.
 
 ## Weapons design (2026-12-12, agreed; all five stages built)
 

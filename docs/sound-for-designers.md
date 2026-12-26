@@ -124,3 +124,62 @@ And these keep a big battle clear and cheap to mix. Change them if it sounds clu
   one louder sound, at most `raise` times louder.
 - `limits.threshold`: sounds that would be heard fainter than this (dB) are not started.
 - `priority`: which sounds give way first if the mixer runs out of voices.
+
+## Music
+
+The music is in `games/skirmish/content/audio/music`, a directory for each set (a style of music), and in it one
+for each mood:
+
+```
+audio/music.json                   what all sets share: levels, fades, when it is a battle
+audio/music/LICENSE.md             each track's author and licence
+audio/music/metal/calm/*.ogg       the metal set's calm tracks
+audio/music/metal/battle/*.ogg     ... and so on: victory/, defeat/
+```
+
+The game finds the sets and the tracks by looking in the directories. This lists what it finds, and names a
+mistake in `audio/music.json` (the game then plays no music), a track that never plays and one without a name:
+
+```sh
+cargo run -p ae-tool -- music
+```
+
+**To add a track,** put an Ogg Vorbis file, 48 kHz stereo, in a set's `calm/`, `battle/`, `victory/` or `defeat/`.
+A mood's tracks play shuffled, over and over. The HUD shows the title and the artist in the file's tags, or else
+the file's name; `ffmpeg -i in.ogg -c copy -metadata title="..." -metadata artist="..." out.ogg` writes them. Add
+its author and licence to `audio/music/LICENSE.md`: a test fails without the entry or the tags.
+`tools/music/build.sh` made the ones there, all brought to the same loudness.
+
+**To add a set,** make a directory in `audio/music`: the HUD's Music button lists it by its name. A mood it has no
+tracks for plays the `fallback` set's (`industrial` has calm tracks only, and metal's for the rest). `default` in
+`audio/music.json` is the set a new player hears. `--music` starts with another, by its path in the content, and
+takes a directory that is elsewhere under `audio/` too:
+
+```sh
+cargo run --release -p ae-client -- --music audio/music/metal
+```
+
+**To listen to the tracks** in the game, open the Music list, choose a set, and under it the pool: `calm`,
+`battle`, `victory` or `defeat` plays that one whatever happens in the match, and `auto` follows the match again.
+Next track goes on in the pool that plays, and the HUD names the track.
+
+**When it is a battle** (`battle` in `audio/music.json`). The game counts the shots, hits and explosions the player sees or has on
+radar, anywhere on the map: the camera does not matter. Louder effects count for more, by their `level` in
+`sounds.json`: an explosion at 0 dB is 1, a shot at −8 dB is 0.4.
+
+| Number | Meaning |
+|---|---|
+| `enter` | The battle music begins at this many a second. |
+| `leave`, `hold` | It ends after `hold` seconds with fewer than `leave` a second. |
+| `over` | The count is an average over about this many seconds: higher reacts more slowly. |
+
+**How each mood plays** (`moods`, there too); the fades are in seconds, at most 15:
+
+- `level`: its tracks' level in dB (0 is the files as they are);
+- `fade_out`: how long the music before takes to go when this mood begins;
+- `fade_in`: how long this mood's first track takes to come in, at the same time;
+- `crossfade`: how long the end of one track and the start of the next overlap.
+
+To hear why the music changes, run the client with `--audio-debug`: each change is a line with the set, the
+mood and the count at that moment. `--volume-music` sets how loud the music is against the rest. Loud
+effects never lower the music: when the mix is full, the effects are turned down to fit beside it.
