@@ -2126,6 +2126,12 @@ until 2026-12-16):
   driven from the relay's and the client's own loops over one non-blocking UDP socket. Packets are
   1,200 bytes at most. TLS 1.3 encrypts everything (ring's crypto; no post-quantum key exchange).
   Cubic with a window of at least 64 KB, as random loss alone would take it below what a game sends.
+- **Goodbye** (2026-12-26, protocol `ae-lockstep/7`): whoever closes a connection says the code and the
+  reason on a QUIC stream of their own, which repeats them until the other side has acknowledged them, for
+  10 s at most. QUIC's own close is sent once and never acknowledged: of 2,048 clients refused at 30 ms +
+  20 ms jitter and 5% loss each way, 29 heard "reset by peer" and not why (seen in CI on Windows). A client
+  that leaves stays until the relay has heard it, 1 s at most; the relay stays 5 s at most at its end.
+  Tests: `ae_net`'s `a_goodbye_*` (loss in both directions, an outage of 1.5 s, a peer that is gone).
 - **Who is who:** the relay makes a certificate and one secret token per player each run, and prints
   an invite for each (`--connect ADDR --invite INVITE`): the certificate's SHA-256 and the token. A
   client talks to that relay or to none, and the token decides its player; whoever has an invite
@@ -2281,7 +2287,7 @@ until 2026-12-16):
   - `ae-ui-sdk` version 8: `Command::Leave` (the client closes, as with Escape; there is no menu),
     `Command::Rematch` and `Player::rematch`.
   - The relay runs no sim, so it cannot tell that a match is over: a rematch is what every player asks for
-    (`Packet::Rematch`; protocol `ae-lockstep/6`), all of them connected. It closes every connection with
+    (`Packet::Rematch`), all of them connected. It closes every connection with
     `REMATCH` and goes back to its lobby with the same invites. The new game has connections of its own, so a
     late repeat of an old bundle cannot reach it. Games are numbered, and a client that was cut off during the
     change is told to begin again when it comes back. If no player comes for 75 s the relay ends.
