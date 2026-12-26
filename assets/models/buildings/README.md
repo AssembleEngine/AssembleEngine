@@ -11,7 +11,8 @@ The sources of the two models Skirmish draws its factories with
 Both originals are CC0 (`LICENSE.md`). Each is a `.blend` with one mesh and one flat 1024² colour
 map. `tools/blender/buildings.py` keeps the mesh and its UVs, centres it on its footprint, makes
 its edges over 30 degrees hard and paints new textures: base colour and normal map (1024²),
-metallic-roughness and emission (512²). The station is also scaled by 0.8, to keep it under 4 units,
+metallic-roughness and emission (512²). The base colour's alpha is the mask of the side's colour, on
+the station's arch and the altar's pillars, which are grey (`docs/models.md`). The station is also scaled by 0.8, to keep it under 4 units,
 where half-float positions get coarser; the game sizes a model by its footprint. It was run with Blender 5.3 on the downloaded files:
 
 ```sh

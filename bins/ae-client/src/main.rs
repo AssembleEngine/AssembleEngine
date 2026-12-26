@@ -1439,6 +1439,10 @@ fn units_setup(s: &sim::SimOptions, link: Arc<RenderLink>, min_pixels: f32) -> R
 /// The most wrecks of units drawn at once, of all models together.
 const WRECK_ROWS: u32 = 2048;
 
+/// What the side's colour burns to on a wreck (linear): its paint is a light
+/// grey in the texture (`ae.class_colour`; the props have none).
+const BURNT: [f32; 3] = [0.12; 3];
+
 /// What stands still, as classes after the units': a class and a model for
 /// each kind of the map's props, then for each of its decor; then, by name,
 /// those for what is left of a prop of each of those kinds
@@ -1463,7 +1467,7 @@ fn add_still(
         (model.fetch_textures(|f| vfs.read(f))).with_context(|| file.clone())?;
         models.resize(classes.len(), None);
         classes.push(UnitClass {
-            color: [1.0; 3],
+            color: BURNT,
             gamut: ae_render::colorspace::Gamut::Bt709,
             floats: false,
         });

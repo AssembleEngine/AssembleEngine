@@ -11,7 +11,8 @@
 # original's colours say what each texel is (frame, ring, arm, carving, ...),
 # and the place on the model under the texel says where seams, stripes and
 # runes go. Out come a base colour, a normal map (the seams' relief),
-# a metallic-roughness and an emissive map.
+# a metallic-roughness and an emissive map. The base colour's alpha says where
+# the building shows its side's colour (docs/models.md): it is grey there.
 import math
 import os
 import sys
@@ -24,8 +25,12 @@ from mathutils import Matrix
 kind, blend, png, out = sys.argv[sys.argv.index("--") + 1 :][:4]
 look = (sys.argv[sys.argv.index("--") + 5 :] or ["a"])[0]
 SIZE = 1024
+# The base colour (sRGB) under the side's colour: 0.62 linear, as the mechs'
+# (tools/team_mask.py).
+TEAM = 0.81
 
-# Paints: base colour (sRGB 0..1), metalness, roughness.
+# Paints: base colour (sRGB 0..1), metalness, roughness. The arch's (`frame`)
+# colour is the side's: only its finish counts.
 STATION = {
     # Teal paint and grey plates, as the mechs are painted.
     "a": dict(frame=((0.20, 0.36, 0.34), 0.45, 0.42), ring=((0.30, 0.32, 0.33), 0.6, 0.45), arm=((0.62, 0.65, 0.66), 0.6, 0.35), trim=((0.85, 0.42, 0.10), 0.15, 0.45), glow=(0.15, 1.0, 0.65)),
@@ -147,6 +152,7 @@ def station(rgb, hit, pos, nor):
     metal, rough = np.zeros(top.shape), np.full(top.shape, 0.6)
     for on, name in ((np.ones_like(red), "ring"), (purple, "frame"), (arm, "arm")):
         base[on], metal[on], rough[on] = c[name]
+    base[purple] = TEAM
     # The original's painted shade, kept as a little occlusion.
     for on in (purple, arm, ~(purple | arm | red | green)):
         if (on & hit).any():
@@ -176,6 +182,8 @@ def station(rgb, hit, pos, nor):
     outer = np.interp(ang, (bins[:-1] + bins[1:]) / 2, reach)
     edge = floor & flat & (rad > outer - 0.30) & (rad < outer + 1)
     stripe = ((ang * 24 / math.pi + (rad - outer) * 2) % 1.0) < 0.5
+    # The side's colour: the arch between its bands, where the paint holds.
+    team = (frame & ~band).astype(float)
     for on in (band, edge & stripe):
         base[on], metal[on], rough[on] = c["trim"]
     base[edge & ~stripe] = (0.06, 0.06, 0.065)
@@ -183,9 +191,11 @@ def station(rgb, hit, pos, nor):
     n = 0.6 * noise(pos, 3.0, 1) + 0.4 * noise(pos, 9.0, 2)
     worn = np.clip((n - 0.60) * 9, 0, 1) * ~(red | green)
     base = mix(base, (0.36, 0.34, 0.32), worn * 0.55)
+    team *= 1 - worn
     rough = np.clip(rough + worn * 0.2 + (noise(pos, 6.0, 3) - 0.5) * 0.12, 0.2, 0.95)
     dust = np.clip(0.55 - z, 0, 0.55) / 0.55 * floor * (0.4 + 0.6 * noise(pos, 4.0, 4))
     base = mix(base, (0.50, 0.30, 0.19), dust * 0.6)
+    team *= 1 - dust
     metal = metal * (1 - 0.8 * dust)
     base *= (1 - 0.72 * seams)[..., None]
     # Lights: the plate units are put together on, the tool's tip, a ring of
@@ -199,7 +209,8 @@ def station(rgb, hit, pos, nor):
     lit = green | red | lamp
     base[lit] = np.maximum(glow[lit] * 0.5, 0.05)
     metal[lit], rough[lit] = 0.0, 0.5
-    return base, metal, rough, glow, -seams, 3.0
+    team[lit] = 0.0
+    return base, team, metal, rough, glow, -seams, 3.0
 
 
 def altar(rgb, hit, pos, nor):
@@ -214,6 +225,9 @@ def altar(rgb, hit, pos, nor):
     floor = flat & (np.abs(z - 2.0) < 0.12)
     base[floor] = c["floor"]
     base = mix(base, c["light"], light * 0.8)
+    # The side's colour: the pillars.
+    team = ((z > 2.75) & ~flat).astype(float)
+    base[team > 0] = TEAM
     n = 0.5 * noise(pos, 0.9, 1) + 0.3 * noise(pos, 2.7, 2) + 0.2 * noise(pos, 8.0, 3)
     base *= (0.72 + 0.56 * n)[..., None]
     base *= np.clip(0.55 + 0.45 * top / mid, 0.5, 1.1)[..., None]
@@ -248,7 +262,7 @@ def altar(rgb, hit, pos, nor):
     base *= (1 - 0.6 * np.maximum(seams, fire))[..., None]
     metal = np.zeros(top.shape)
     rough = np.clip(0.62 + (n - 0.5) * 0.5, 0.3, 0.95)
-    return base, metal, rough, glow, -np.maximum(seams, runes) + 0.5 * n, 2.5
+    return base, team, metal, rough, glow, -np.maximum(seams, runes) + 0.5 * n, 2.5
 
 
 def normals(height, strength):
@@ -264,11 +278,11 @@ def half(a):
     return (a[::2, ::2] + a[1::2, ::2] + a[::2, 1::2] + a[1::2, 1::2]) / 4
 
 
-def image(name, a, colour):
+def image(name, a, colour, alpha=None):
     h, w = a.shape[:2]
-    i = bpy.data.images.new(name, w, h, alpha=False)
+    i = bpy.data.images.new(name, w, h, alpha=alpha is not None)
     i.colorspace_settings.name = "sRGB" if colour else "Non-Color"
-    i.pixels.foreach_set(np.dstack([np.clip(a, 0, 1), np.ones((h, w))]).astype(np.float32).ravel())
+    i.pixels.foreach_set(np.dstack([np.clip(a, 0, 1), np.ones((h, w)) if alpha is None else alpha]).astype(np.float32).ravel())
     i.filepath_raw = os.path.join(tempfile.mkdtemp(), name + ".png")
     i.file_format = "PNG"
     i.save()
@@ -281,13 +295,13 @@ w, h = src.size
 assert (w, h) == (SIZE, SIZE), (w, h)
 rgb = np.array(src.pixels[:], np.float64).reshape(h, w, 4)[..., :3]
 hit, pos, nor = raster(o.data)
-base, metal, rough, glow, height, strength = {"station": station, "altar": altar}[kind](rgb, hit, pos, nor)
+base, team, metal, rough, glow, height, strength = {"station": station, "altar": altar}[kind](rgb, hit, pos, nor)
 relief = normals(height, strength)
 relief[~hit] = (0.5, 0.5, 1.0)
 mr = np.stack([np.ones_like(metal), rough, metal], -1)
-spread(hit, base, mr, glow, relief)
+spread(hit, base, team, mr, glow, relief)
 
-m = bpy.data.materials.new(kind)
+m = bpy.data.materials.new("ae.class_colour")
 m.use_nodes = True
 t = m.node_tree
 p = next(n for n in t.nodes if n.type == "BSDF_PRINCIPLED")
@@ -299,7 +313,7 @@ def texture(i):
     return n.outputs["Color"]
 
 
-t.links.new(texture(image("base", base, True)), p.inputs["Base Color"])
+t.links.new(texture(image("base", base, True, team)), p.inputs["Base Color"])
 s = t.nodes.new("ShaderNodeSeparateColor")
 t.links.new(texture(image("metallic_roughness", half(mr), False)), s.inputs["Color"])
 t.links.new(s.outputs["Green"], p.inputs["Roughness"])
