@@ -349,11 +349,16 @@ stale runs cancelled:
 
 - `Format`: `tools/fmt.sh --check`, the check the hook runs.
 - `Clippy`: `cargo clippy --locked --workspace --all-targets -- -D warnings`.
-- `Test`: `cargo test --locked --workspace` on `ubuntu-26.04` (x86-64), `ubuntu-26.04-arm`,
-  `windows-latest` (x86-64) and `macos-latest` (aarch64), with `fail-fast: false`, so the pinned
-  digests and the nav goldens are compared across platforms. The `#[ignore]`d GPU tests are skipped:
-  no hosted runner has a Vulkan device. The `#[ignore]`d model conversion tests run as a step of
-  their own (`cargo test --locked -p ae_gltf --test content -- --ignored`).
+- `Test`: `cargo test --locked --workspace` on `ubuntu-26.04` (x86-64), `ubuntu-26.04-arm` and
+  `windows-latest` (x86-64), with `fail-fast: false`, so the pinned digests and the nav goldens are
+  compared across platforms. The `#[ignore]`d GPU tests are skipped: no hosted runner has a Vulkan
+  device. The `#[ignore]`d model conversion tests run as a step of their own
+  (`cargo test --locked -p ae_gltf --test content -- --ignored`).
+
+`.github/workflows/ci-macos.yml` runs the same test job on `macos-latest` (aarch64), on the same
+events. It is a workflow of its own because a release needs CI to pass, and GitHub often has no macOS
+machine free: the job is then cancelled after 15 minutes. Its result blocks nothing, and no release
+archive is for macOS.
 
 The Linux jobs install `glslc`, `libfontconfig1-dev` and `libsdl3-dev` from apt (26.04 is the first
 Ubuntu that packages SDL3); macOS uses `brew install sdl3 shaderc`; Windows takes `glslc` from the

@@ -17454,7 +17454,9 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
     shaders) and `libfontconfig1-dev` (`ae_text` → `parley/system` → `yeslogic-fontconfig-sys`
     probes it with `pkg_config`), but not SDL3: clippy never links.
   - `Test`: `cargo test --locked --workspace` on Linux x86-64 (`ubuntu-26.04`), Linux aarch64
-    (`ubuntu-26.04-arm`), Windows x86-64 and macOS arm64, `fail-fast: false`. The
+    (`ubuntu-26.04-arm`) and Windows x86-64, `fail-fast: false`, and on macOS arm64 in a workflow
+    of its own since 2026-12-26 (`ci-macos.yml`): from 2026-12-22 on GitHub gave that job no
+    machine and cancelled it after 15 minutes, which failed the run a release needs. The
     `#[ignore]`d GPU tests are skipped, so this is every CPU test, the pinned `ae_sim` digests
     included. Each job installs `glslc` and SDL3 — apt `libsdl3-dev` on 26.04, which is the
     first Ubuntu that packages it; `brew install sdl3 shaderc`; the official MSVC zip wired in
