@@ -13,6 +13,24 @@
         <p data-if="feed" id="selected">{{selected}} selected</p>
         <p data-if="!feed">Observer feed unavailable</p>
         <button id="toggle-intel" data-event-click="toggle_intel()">{{intel_open ? 'Hide intelligence' : 'Show intelligence'}}</button>
+        <button id="music" data-event-click="toggle_music()">Music: {{music_name}}{{mood == 'auto' ? '' : ', ' + mood}}</button>
+        <div id="music-lists" data-if="music_open">
+            <div class="tabs">
+                <!-- Bindings go on a child, as in intel.rml. -->
+                <div class="choice" data-for="choice : music_choices"><button data-attr-id="'music-' + choice.name" data-class-selected="music == choice.dir" data-event-click="set_music(choice.dir)">{{choice.name}}</button></div>
+            </div>
+            <!-- What plays: by the match (auto), or one kind to listen to. -->
+            <div class="tabs" data-if="music != 'off'">
+                <button id="mood-auto" data-class-selected="mood == 'auto'" data-event-click="set_mood('auto')">auto</button>
+                <button id="mood-calm" data-class-selected="mood == 'calm'" data-event-click="set_mood('calm')">calm</button>
+                <button id="mood-battle" data-class-selected="mood == 'battle'" data-event-click="set_mood('battle')">battle</button>
+                <button id="mood-victory" data-class-selected="mood == 'victory'" data-event-click="set_mood('victory')">victory</button>
+                <button id="mood-defeat" data-class-selected="mood == 'defeat'" data-event-click="set_mood('defeat')">defeat</button>
+            </div>
+        </div>
+        <p id="track" data-if="music != 'off'">{{track}}</p>
+        <p id="track-by" data-if="music != 'off'">{{track_by}}</p>
+        <button id="next-track" data-if="music != 'off'" data-event-click="next_track()">Next track</button>
     </div>
 </body>
 </rml>

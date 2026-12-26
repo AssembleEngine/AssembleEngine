@@ -157,12 +157,26 @@ pub trait AudioSink: Send {
     fn ready(&self, id: u32) -> u32;
     /// Seconds (0 until ready).
     fn length(&self, id: u32) -> f32;
+    /// The id of a playlist for the `Music` command, or `MISSING`; a sink
+    /// without music has none.
+    fn playlist(&self, _list: &abi::audio::Playlist) -> u32 {
+        abi::audio::MISSING
+    }
+    /// Which track of the instance's playlist is heard, or `MISSING`.
+    fn track(&self) -> u32 {
+        abi::audio::MISSING
+    }
+    /// The title and the artist in the tags of the track heard, empty where
+    /// it has none; `None` once `track` is not the one heard.
+    fn tags(&self, _track: u32) -> Option<[String; 2]> {
+        None
+    }
     /// One batch of commands, in order (already checked to decode).
     fn submit(&mut self, batch: &[abi::audio::Command]);
     /// Append the handles that ended since the last call.
     fn ended(&mut self, out: &mut Vec<u32>);
     /// Fade out every voice of the instance (its module trapped, or its
-    /// frames stopped).
+    /// frames stopped); its music stands still until its next batch.
     fn end_all(&mut self, fade: f32);
 }
 
@@ -191,7 +205,7 @@ struct ModuleHost {
     /// module holds, with the bytes `read` hands over.
     channels: Channels,
     turn: Option<(Arc<Channel>, Vec<u8>)>,
-    /// The content's files (`ae_content::read`); `None`: none.
+    /// The content's files (`ae_content`); `None`: none.
     content: Option<Content>,
     /// The instance's sound (`ae_audio`); `None`: none, and every `Play`
     /// ends at once.
@@ -570,6 +584,7 @@ fn link_model(linker: &mut Linker<ModuleHost>) -> Result<()> {
 /// | `ae_channel::commit(ptr, len)` | the new shared buffer; ends the turn |
 /// | `ae_channel::release()` | ends the turn, the buffer unchanged |
 /// | `ae_content::read(path, len, out, cap) -> u32` | the content file's size, or `MISSING`; its bytes at `out` when they fit in `cap` |
+/// | `ae_content::list(dir, len, out, cap) -> u32` | the paths of the files under a content directory, a line each, as `read` gives a file |
 ///
 /// A turn not committed when the call returns (or traps) ends with the
 /// buffer unchanged.
@@ -637,13 +652,36 @@ fn link_channels(linker: &mut Linker<ModuleHost>) -> Result<()> {
             let run = || -> Result<u32> {
                 let path = guest::read_guest(&host.memory, path, len as usize)?;
                 let path = std::str::from_utf8(&path)?;
-                let Some(bytes) = host.content.as_ref().and_then(|c| c(path)) else {
+                let Some(bytes) = host.content.as_ref().and_then(|c| (c.read)(path)) else {
                     return Ok(MISSING);
                 };
                 if bytes.len() <= cap as usize {
                     guest::write_guest(&host.memory, out, &bytes)?;
                 }
                 Ok(bytes.len() as u32)
+            };
+            run().map_err(trap)
+        },
+    )?;
+    linker.func_wrap(
+        CONTENT_MODULE,
+        "list",
+        |caller: Caller<'_, ModuleHost>, dir: u32, len: u32, out: u32, cap: u32| -> wasmtime::Result<u32> {
+            let host = caller.data();
+            let run = || -> Result<u32> {
+                let dir = guest::read_guest(&host.memory, dir, len as usize)?;
+                let dir = std::str::from_utf8(&dir)?;
+                let Some(content) = &host.content else {
+                    return Ok(MISSING);
+                };
+                let mut files = (content.list)(dir);
+                // A line each: a path with a line break in it has none.
+                files.retain(|f| !f.contains('\n'));
+                let files = files.join("\n");
+                if files.len() <= cap as usize {
+                    guest::write_guest(&host.memory, out, files.as_bytes())?;
+                }
+                Ok(files.len() as u32)
             };
             run().map_err(trap)
         },
@@ -681,6 +719,41 @@ fn link_audio(linker: &mut Linker<ModuleHost>) -> Result<()> {
         AUDIO_MODULE,
         "length",
         |caller: Caller<'_, ModuleHost>, id: u32| -> f32 { caller.data().audio.as_ref().map_or(0.0, |a| a.length(id)) },
+    )?;
+    linker.func_wrap(
+        AUDIO_MODULE,
+        "playlist",
+        |caller: Caller<'_, ModuleHost>, ptr: u32, len: u32| -> wasmtime::Result<u32> {
+            let host = caller.data();
+            let run = || -> Result<u32> {
+                ensure!(
+                    len as usize <= MAX_BATCH_BYTES,
+                    "a playlist of {len} bytes (at most {MAX_BATCH_BYTES})"
+                );
+                let bytes = guest::read_guest(&host.memory, ptr, len as usize)?;
+                let list = wire::Playlist::decode(&bytes).map_err(anyhow::Error::msg)?;
+                Ok(host.audio.as_ref().map_or(MISSING, |a| a.playlist(&list)))
+            };
+            run().map_err(trap)
+        },
+    )?;
+    linker.func_wrap(AUDIO_MODULE, "track", |caller: Caller<'_, ModuleHost>| -> u32 {
+        caller.data().audio.as_ref().map_or(MISSING, |a| a.track())
+    })?;
+    linker.func_wrap(
+        AUDIO_MODULE,
+        "tags",
+        |caller: Caller<'_, ModuleHost>, track: u32, out: u32, cap: u32| -> wasmtime::Result<u32> {
+            let host = caller.data();
+            let Some(tags) = host.audio.as_ref().and_then(|a| a.tags(track)) else {
+                return Ok(MISSING);
+            };
+            let text = tags.join("\n");
+            if text.len() <= cap as usize {
+                guest::write_guest(&host.memory, out, text.as_bytes()).map_err(trap)?;
+            }
+            Ok(text.len() as u32)
+        },
     )?;
     linker.func_wrap(
         AUDIO_MODULE,
@@ -924,7 +997,7 @@ impl SceneWasm {
         self.store.data_mut().channels = channels;
     }
 
-    /// The content files the module reads (`ae_content::read`).
+    /// The content files the module reads (`ae_content`).
     pub fn set_content(&mut self, content: Option<Content>) {
         self.store.data_mut().content = content;
     }
@@ -937,7 +1010,8 @@ impl SceneWasm {
 
     /// Fade out every voice the module started, over [`IDLE_FADE`]: its
     /// frames stopped (the window minimized), so nothing would move or end
-    /// them (a loop would play on). The engine reports them ended, as any
+    /// them (a loop would play on). Its music stands still and goes on
+    /// with the module's next batch. The engine reports them ended, as any
     /// voice that ends, at the module's next frame.
     pub fn end_sounds(&mut self) {
         self.store.data_mut().end_sounds(IDLE_FADE);

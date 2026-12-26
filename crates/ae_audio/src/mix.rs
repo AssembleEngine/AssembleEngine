@@ -48,11 +48,20 @@
 //! device sets), a frame that took more than half its period lowers the
 //! limit and steals down to it; a second of frames under budget raises it
 //! again. Mixing a frame allocates and frees nothing (`tests/alloc.rs`).
+//!
+//! Music is no voice: each playlist playing is a deck ([`Deck`]), a ring
+//! the music thread fills ([`music`](crate::music)), copied into the
+//! `MUSIC` bus a frame at a time. A deck counts against no limit and is
+//! never stolen. On a change the old deck fades out while the new one fades
+//! in, at constant power; a paused `MUSIC` bus holds the decks where they
+//! are, and so does the end of an instance's frames ([`Op::EndAll`]) until
+//! its next command.
 
 use crate::binaural::{self, Binaural};
 use crate::decode::Sound;
 use crate::field::{self, Field};
 use crate::limit::Limiter;
+use crate::music::{Cue, Popped, Ring};
 use crate::space::{self, Head, Reach, V3};
 use crate::timing::{Load, Recorder};
 use crate::{BUSES, FRAME, RATE, VOICES};
@@ -74,10 +83,20 @@ const RISE: usize = (START_RISE * RATE as f32) as usize;
 const _: () = assert!(RISE <= FRAME);
 /// A bus's pause and resume fade over at least this long.
 pub const PAUSE_FADE: f32 = 0.005;
+/// The decks: each instance's music, and what fades out under it.
+pub const DECKS: usize = 8;
+/// A deck fades at least this long (a mix frame), so it does not click.
+const DECK_FADE: f32 = FRAME as f32 / RATE as f32;
+/// Music held by [`Op::EndAll`] comes back over this long.
+const HOLD_FADE: f32 = 0.5;
+/// Changes of music that may wait for the mixer.
+const CUES: usize = 64;
 /// Pool places beyond [`VOICES`] for voices that only fade out.
 pub const SPARE: usize = 64;
 /// The pool.
 pub const POOL: usize = VOICES + SPARE;
+/// The bus the decks play on.
+const MUSIC: usize = ae_render_abi::module::audio::BUS_MUSIC as usize;
 /// The voice limit under load goes no lower.
 pub const MIN_LIMIT: usize = 32;
 /// What a second under budget raises the limit by.
@@ -148,7 +167,8 @@ pub(crate) enum Op {
         fade: f32,
         paused: bool,
     },
-    /// Every voice of the instance (a trap).
+    /// Every voice of the instance (a trap, or its frames stopped); its
+    /// music is held until its next command.
     EndAll {
         fade: f32,
     },
@@ -218,6 +238,8 @@ pub struct Stats {
     /// `Stop`s, `Gain`s and `Pitch`es a sink dropped: the queue stayed
     /// full and its carry was full too (`Carry` in `lib.rs`).
     pub unsent: u64,
+    /// Frames the music thread had no samples ready for (silence).
+    pub starved: u64,
 }
 
 /// The `hrtf` processor, its slots and the field's speakers' histories,
@@ -263,6 +285,8 @@ struct Slot {
 pub(crate) struct Hub {
     pub links: ArrayQueue<Arc<Link>>,
     pub retired: ArrayQueue<Arc<Link>>,
+    /// The music thread's changes.
+    pub music: ArrayQueue<Cue>,
     /// The loader's `hrtf` processor, handed over once.
     pub spatial: ArrayQueue<Box<Spatial>>,
     /// Pan positioned voices (speakers) rather than `hrtf` (headphones).
@@ -280,6 +304,7 @@ pub(crate) struct Hub {
     pub panics: AtomicU64,
     pub lost: AtomicU64,
     pub unsent: AtomicU64,
+    pub starved: AtomicU64,
     /// The frames' times (with a clock).
     pub timing: Recorder,
 }
@@ -289,6 +314,7 @@ impl Hub {
         Self {
             links: ArrayQueue::new(LINKS),
             retired: ArrayQueue::new(LINKS),
+            music: ArrayQueue::new(CUES),
             spatial: ArrayQueue::new(1),
             speakers: AtomicBool::new(false),
             volumes: std::array::from_fn(|_| AtomicU32::new(1.0f32.to_bits())),
@@ -302,6 +328,7 @@ impl Hub {
             panics: AtomicU64::new(0),
             lost: AtomicU64::new(0),
             unsent: AtomicU64::new(0),
+            starved: AtomicU64::new(0),
             timing: Recorder::new(),
         }
     }
@@ -329,6 +356,7 @@ impl Hub {
             panics: self.panics.load(Ordering::Relaxed),
             lost: self.lost.load(Ordering::Relaxed),
             unsent: self.unsent.load(Ordering::Relaxed),
+            starved: self.starved.load(Ordering::Relaxed),
         }
     }
 }
@@ -656,12 +684,47 @@ impl BusState {
     }
 }
 
+/// A playlist playing: its ring, and where its fade is.
+struct Deck {
+    generation: u64,
+    ring: Arc<Ring>,
+    /// 0 silent to 1 whole, and what it moves by each frame (below 0: the
+    /// deck goes once it is silent).
+    level: f32,
+    step: f32,
+}
+
+impl Deck {
+    /// [`Deck::level`]'s change a frame for a fade of `seconds`.
+    fn step(seconds: f32) -> f32 {
+        DECK_FADE / seconds.max(DECK_FADE)
+    }
+
+    /// Fade out over `seconds` (sooner if it already fades faster).
+    fn release(&mut self, seconds: f32) {
+        // At level 0 (it had not begun to fade in) it still goes.
+        self.step = self.step.min(-Self::step(seconds) * self.level.max(f32::EPSILON));
+    }
+
+    fn released(&self) -> bool {
+        self.step < 0.0
+    }
+
+    /// The gain at the level: a quarter sine, so one deck fading out as
+    /// another fades in keeps their power.
+    fn gain(&self) -> f32 {
+        (self.level * std::f32::consts::FRAC_PI_2).sin()
+    }
+}
+
 /// What the mixer keeps per module instance: its listener and its buses.
 #[derive(Clone, Copy)]
 struct Inst {
     generation: u64,
     head: Head,
     buses: [BusState; BUSES],
+    /// The engine's own pause of its music ([`Op::EndAll`]).
+    hold: BusState,
 }
 
 impl Inst {
@@ -670,6 +733,7 @@ impl Inst {
             generation,
             head: Head::default(),
             buses: [BusState::default(); BUSES],
+            hold: BusState::default(),
         }
     }
 }
@@ -687,6 +751,9 @@ pub struct Mixer {
     /// Each instance's listener and buses.
     insts: Vec<Inst>,
     voices: Vec<Voice>,
+    decks: Vec<Deck>,
+    /// A deck's frame.
+    music: Vec<f32>,
     /// Ended handles no link had room for, by generation.
     pending: Vec<(u64, u32)>,
     /// Per bus, a stereo frame.
@@ -696,6 +763,8 @@ pub struct Mixer {
     curves: Vec<f32>,
     /// Each instance's bus was standing still (paused) at the frame's start.
     frozen: [[bool; BUSES]; INSTS],
+    /// Each instance's [`Inst::hold`] at the frame's start and end.
+    holds: [(f32, f32); INSTS],
     /// The user's volumes and the master volume the last frame ended on.
     volumes: [f32; BUSES + 1],
     /// The FIFO: one mixed frame and how much of it was handed out.
@@ -746,10 +815,13 @@ impl Mixer {
             links: Vec::with_capacity(LINKS),
             insts: Vec::with_capacity(INSTS),
             voices: (0..POOL).map(|_| Voice::default()).collect(),
+            decks: Vec::with_capacity(DECKS),
+            music: vec![0.0; FRAME * 2],
             pending: Vec::with_capacity(POOL),
             buses: vec![0.0; BUSES * FRAME * 2],
             curves: vec![1.0; (INSTS * BUSES + 1) * FRAME],
             frozen: [[false; BUSES]; INSTS],
+            holds: [(1.0, 1.0); INSTS],
             volumes: [1.0; BUSES + 1],
             frame: vec![0.0; FRAME * 2],
             read: FRAME * 2,
@@ -899,10 +971,22 @@ impl Mixer {
         self.flush_pending();
         for k in 0..self.links.len() {
             let link = Arc::clone(&self.links[k]);
+            // The fade of an `EndAll` with no command after it.
+            let mut hold = None;
             while let Some(op) = link.commands.pop() {
+                hold = Some(match op {
+                    Op::EndAll { fade } => Some(fade),
+                    _ => None,
+                });
                 self.apply(link.generation, op);
             }
+            if let Some(hold) = hold
+                && let Some(i) = self.insts.iter_mut().find(|i| i.generation == link.generation)
+            {
+                i.hold.set(1.0, hold.unwrap_or(HOLD_FADE), hold.is_some());
+            }
         }
+        self.take_music();
         self.bus_curves();
         self.buses.fill(0.0);
         for k in 0..self.voices.len() {
@@ -921,6 +1005,7 @@ impl Mixer {
             }
         }
         self.mix_positioned();
+        self.mix_music();
         self.hub.voices.store(self.live as u64, Ordering::Relaxed);
         self.hub.limit.store(self.limit as u64, Ordering::Relaxed);
         // The user's volumes and the master, ramped across the frame from
@@ -931,10 +1016,12 @@ impl Mixer {
         });
         let from = std::mem::replace(&mut self.volumes, to);
         self.frame.fill(0.0);
+        self.music.fill(0.0);
         for (b, bus) in self.buses.as_chunks::<{ FRAME * 2 }>().0.iter().enumerate() {
             let (f, t) = (from[b] * from[BUSES], to[b] * to[BUSES]);
-            for (i, (out, s)) in self
-                .frame
+            // The music apart: the limiter turns the effects down, not it.
+            let sum = if b == MUSIC { &mut self.music } else { &mut self.frame };
+            for (i, (out, s)) in sum
                 .as_chunks_mut::<2>()
                 .0
                 .iter_mut()
@@ -951,12 +1038,13 @@ impl Mixer {
             }
         }
         if self.limiting {
-            self.limiter.process(&mut self.frame);
+            self.limiter.process(&mut self.frame, &self.music);
         } else {
             // The sink refuses non-finite gains; a NaN that gets here
             // anyway is silenced, not handed to the device.
-            for s in &mut self.frame {
-                *s = if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 };
+            for (s, m) in self.frame.iter_mut().zip(&self.music) {
+                let x = *s + m;
+                *s = if x.is_finite() { x.clamp(-1.0, 1.0) } else { 0.0 };
             }
         }
     }
@@ -970,6 +1058,9 @@ impl Mixer {
                 let lane = i * BUSES + b;
                 bus.curve(&mut self.curves[lane * FRAME..(lane + 1) * FRAME]);
             }
+            let from = inst.hold.level();
+            inst.hold.curve(&mut self.music);
+            self.holds[i] = (from, inst.hold.level());
         }
         for v in &mut self.voices {
             if v.generation != 0 {
@@ -980,6 +1071,101 @@ impl Mixer {
                     .map_or(ONES, |i| i * BUSES + v.bus);
             }
         }
+    }
+
+    /// The music thread's changes: what the instance played fades out, the
+    /// new deck in.
+    fn take_music(&mut self) {
+        while let Some(cue) = self.hub.music.pop() {
+            for d in &mut self.decks {
+                if d.generation == cue.generation {
+                    d.release(cue.fade_out);
+                }
+            }
+            // An instance that is gone plays nothing new.
+            let alive = self.links.iter().any(|l| l.generation == cue.generation);
+            let Some(ring) = cue.ring.filter(|_| alive) else {
+                continue;
+            };
+            if self.decks.len() == DECKS {
+                // The one nearest its end makes room.
+                let k = (0..DECKS).min_by(|&a, &b| {
+                    let key = |k: usize| (!self.decks[k].released(), self.decks[k].level);
+                    let (a, b) = (key(a), key(b));
+                    a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+                });
+                self.decks.swap_remove(k.unwrap_or(0));
+            }
+            let step = Deck::step(cue.fade_in);
+            self.decks.push(Deck {
+                generation: cue.generation,
+                ring,
+                level: if step < 1.0 { 0.0 } else { 1.0 },
+                step,
+            });
+        }
+    }
+
+    /// The decks' next frame into the `MUSIC` bus. A ring let go of here is
+    /// still the music thread's, which frees it.
+    fn mix_music(&mut self) {
+        for k in (0..self.decks.len()).rev() {
+            let d = &mut self.decks[k];
+            let inst = self.insts.iter_mut().position(|i| i.generation == d.generation);
+            let (mut hold, mut lane) = ((1.0, 1.0), ONES);
+            if let Some(i) = inst {
+                hold = self.holds[i];
+                lane = i * BUSES + MUSIC;
+                if self.frozen[i][MUSIC] || hold == (0.0, 0.0) {
+                    // It stands still; one on its way out would never go.
+                    if d.released() {
+                        self.decks.swap_remove(k);
+                    }
+                    continue;
+                }
+            }
+            let played = d.ring.pop(&mut self.music);
+            if played == Popped::Ended || (played == Popped::Starved && d.released()) {
+                self.decks.swap_remove(k);
+                continue;
+            }
+            if played == Popped::Starved {
+                self.hub.starved.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+            let from = d.gain() * hold.0;
+            d.level = (d.level + d.step).clamp(0.0, 1.0);
+            let to = d.gain() * hold.1;
+            let curve = &self.curves[lane * FRAME..(lane + 1) * FRAME];
+            let bus = &mut self.buses[MUSIC * FRAME * 2..(MUSIC + 1) * FRAME * 2];
+            let samples = self.music.as_chunks::<2>().0;
+            for (i, ((out, s), c)) in bus
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .zip(samples)
+                .zip(curve)
+                .enumerate()
+            {
+                let g = c * (from + (to - from) * ((i + 1) as f32 / FRAME as f32));
+                out[0] += s[0] * g;
+                out[1] += s[1] * g;
+            }
+            if d.released() && d.level <= 0.0 {
+                self.decks.swap_remove(k);
+            }
+        }
+    }
+
+    /// Every deck has a frame ready or is played out.
+    #[cfg(test)]
+    pub(crate) fn music_waits(&self) -> bool {
+        self.decks.iter().all(|d| d.ring.waiting() > 0 || d.ring.done())
+    }
+
+    /// The decks playing (fading ones included).
+    pub fn decks(&self) -> usize {
+        self.decks.len()
     }
 
     /// Voice `k`'s bus stands still (paused, the pause faded in).
@@ -1014,6 +1200,11 @@ impl Mixer {
                     self.live -= (was && !v.live()) as usize;
                 }
             }
+            for d in &mut self.decks {
+                if d.generation == generation {
+                    d.release(CLOSE_FADE);
+                }
+            }
             let link = self.links.swap_remove(k);
             if let Err(link) = self.hub.retired.push(link) {
                 // Retired next frame; its voices already fade.
@@ -1022,9 +1213,11 @@ impl Mixer {
         }
         // A retired instance's listener and buses stay while its voices
         // fade out.
-        let (links, voices) = (&self.links, &self.voices);
+        let (links, voices, decks) = (&self.links, &self.voices, &self.decks);
         self.insts.retain(|i| {
-            links.iter().any(|l| l.generation == i.generation) || voices.iter().any(|v| v.generation == i.generation)
+            links.iter().any(|l| l.generation == i.generation)
+                || voices.iter().any(|v| v.generation == i.generation)
+                || decks.iter().any(|d| d.generation == i.generation)
         });
     }
 

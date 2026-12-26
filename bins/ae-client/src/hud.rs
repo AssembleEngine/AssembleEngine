@@ -1633,6 +1633,9 @@ pub(crate) mod tests {
         fn length(&self, _: u32) -> f32 {
             0.03
         }
+        fn track(&self) -> u32 {
+            0
+        }
         fn submit(&mut self, batch: &[ae_render_abi::module::audio::Command]) {
             for c in batch {
                 if let ae_render_abi::module::audio::Command::Play(p) = c {
@@ -1650,8 +1653,13 @@ pub(crate) mod tests {
         let heard = std::sync::Arc::new(std::sync::Mutex::new(Heard::default()));
         let mut hud = Rig::new(source, false)?;
         let content = ae_sim::build::repo_root().join("games/skirmish/content");
-        hud.wasm
-            .set_content(Some(Arc::new(move |path: &str| std::fs::read(content.join(path)).ok())));
+        let mut vfs = ae_vfs::Vfs::new();
+        vfs.mount(content)?;
+        let files = vfs.clone();
+        hud.wasm.set_content(Some(ae_store::channel::Content {
+            read: Arc::new(move |path| vfs.read(path).ok()),
+            list: Arc::new(move |dir| files.under(dir).unwrap_or_default()),
+        }));
         hud.wasm.set_audio(Some(Box::new(Ear(heard.clone()))));
         Ok((hud, heard))
     }
@@ -1711,6 +1719,54 @@ pub(crate) mod tests {
         // A click on the world is not a button.
         assert!(!click_at(&mut hud, [400.0, 400.0]));
         assert!(heard.lock().unwrap().plays.is_empty());
+        Ok(())
+    }
+
+    /// The HUD's Music button opens the content's sets of music and the
+    /// moods, and each is chosen by its button.
+    #[test]
+    #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
+    fn skirmishs_music_is_chosen_in_the_hud() -> Result<()> {
+        let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        let source = Source::from_source_game("skirmish").context("Skirmish has no source UI")?;
+        let (mut hud, _) = hearing(&source)?;
+        let press = |hud: &mut Rig, id: &str| -> Result<()> {
+            // Twice: an element shown by the first is laid out by the second.
+            hud.update([1280, 720], None, None);
+            hud.update([1280, 720], None, None);
+            click(hud, HUD, id)?;
+            hud.update([1280, 720], None, None);
+            Ok(())
+        };
+        hud.update([1280, 720], None, None);
+        assert!(click(&mut hud, HUD, "music-metal").is_err(), "the lists begin closed");
+        press(&mut hud, "music")?;
+        let mut choices: Vec<_> = (["electronic", "industrial", "metal"].iter())
+            .map(|name| serde_json::json!({"dir": format!("audio/music/{name}"), "name": name}))
+            .collect();
+        choices.push(serde_json::json!({"dir": "off", "name": "off"}));
+        assert_eq!(value(&hud, "music_choices"), Value::Array(choices));
+        for choice in ["metal", "industrial", "electronic"] {
+            press(&mut hud, &format!("music-{choice}"))?;
+            assert_eq!(value(&hud, "music"), format!("audio/music/{choice}"));
+            assert_eq!(value(&hud, "music_name"), choice);
+            // The next track's button, below the open lists, changes neither.
+            press(&mut hud, "next-track")?;
+            assert_eq!(value(&hud, "music_name"), choice);
+        }
+        for mood in ["calm", "battle", "victory", "defeat", "auto"] {
+            press(&mut hud, &format!("mood-{mood}"))?;
+            assert_eq!(value(&hud, "mood"), mood);
+        }
+        // No scene runs here, so no playlist was sent: no track of it is named.
+        assert_eq!((value(&hud, "track"), value(&hud, "track_by")), ("".into(), "".into()));
+        press(&mut hud, "music-off")?;
+        assert_eq!(value(&hud, "music"), "off");
+        for id in ["next-track", "mood-calm"] {
+            assert!(press(&mut hud, id).is_err(), "no {id} without music");
+        }
+        press(&mut hud, "music")?;
+        assert_eq!(value(&hud, "music_open"), false);
         Ok(())
     }
 

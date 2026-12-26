@@ -857,17 +857,41 @@ fn a_slow_frame_with_few_voices_leaves_the_limit() {
 }
 
 #[test]
+fn the_effects_and_music_past_its_ceiling_sum_to_the_ceiling_at_most() {
+    use crate::limit::{Limiter, MUSIC_CEILING};
+    let loud = |seed: usize, by: f32| -> Vec<f32> {
+        (0..200 * FRAME)
+            .map(|i| {
+                // Bursts, so the gains fall and come back.
+                let on = !(i / (seed * 1000)).is_multiple_of(3);
+                let x = ((i * 7919 * seed) % 20_011) as f32 / 10_005.0 - 1.0;
+                if on { x * by } else { x * by * 0.1 }
+            })
+            .collect()
+    };
+    for (effects, music) in [(3.0, 0.5), (3.0, 1.0), (0.4, 2.0), (0.0, 2.0)] {
+        let (mut frame, music_in) = (loud(3, effects), loud(5, music));
+        Limiter::new().process(&mut frame, &music_in);
+        let peak = frame.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        let most = if effects == 0.0 { MUSIC_CEILING } else { CEILING };
+        assert!(peak <= most * (1.0 + 1e-5), "{effects} on {music}: peak {peak}");
+        assert!(peak > 0.8 * most, "{effects} on {music}: peak {peak}");
+    }
+}
+
+#[test]
 fn the_limiters_release_comes_back_to_exactly_1() {
     let mut limiter = crate::limit::Limiter::new();
     let mut loud = vec![2.0f32; 2 * FRAME];
-    limiter.process(&mut loud);
+    let silence = vec![0.0f32; 2 * FRAME];
+    limiter.process(&mut loud, &silence);
     // A second and a half of a quiet signal: the release reaches 1, and
     // the output is the input, DELAY samples late.
     let quiet: Vec<f32> = (0..2 * FRAME).map(|i| ((i % 37) as f32 - 18.0) / 100.0).collect();
     let mut out = Vec::new();
     for _ in 0..150 {
         let mut f = quiet.clone();
-        limiter.process(&mut f);
+        limiter.process(&mut f, &silence);
         out = f;
     }
     let mut late = vec![0.0; 2 * FRAME];

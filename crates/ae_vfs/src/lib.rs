@@ -222,6 +222,15 @@ impl Vfs {
         Ok(all.into_keys().collect())
     }
 
+    /// Every visible file under directory `dir`, at any depth, sorted (none:
+    /// there is no such directory).
+    pub fn under(&self, dir: &str) -> Result<Vec<String>> {
+        check_path(dir)?;
+        let mut files = self.files()?;
+        files.retain(|p| p.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/')));
+        Ok(files)
+    }
+
     /// Files under `prefix` (a directory path, `""` for all) with
     /// extension `ext`, sorted.
     pub fn list(&self, prefix: &str, ext: &str) -> Result<Vec<String>> {
@@ -587,6 +596,10 @@ mod tests {
         v.mount_dir(&moded).unwrap();
         assert_eq!(v.read_string("units/tank.json").unwrap(), "mod tank");
         assert_eq!(v.read_string("units/scout.json").unwrap(), "scout");
+        // Under a directory, not one whose name only begins the same.
+        assert_eq!(v.under("units").unwrap(), v.list("units", "json").unwrap());
+        assert_eq!(v.under("unit").unwrap(), [""; 0]);
+        assert!(v.under("../units").is_err());
         assert_eq!(
             v.list("units", "json").unwrap(),
             ["units/scout.json", "units/tank.json"]

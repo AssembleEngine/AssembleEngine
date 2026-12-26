@@ -1,4 +1,4 @@
-//! The render contract (version 10): what a game's render module (a WASM
+//! The render contract (version 12): what a game's render module (a WASM
 //! module with its own memory; among its imports are the render world's rows
 //! and hierarchy, `ae_world`, the loaded models, `ae_model`, and its sounds,
 //! `ae_audio`) exports and what the host and the module hand each other.
@@ -244,8 +244,9 @@ pub const SHADOW_CASCADES: u32 = 3;
 /// The render contract a game's scene module is built for.
 /// Version 9 added the sound imports ([`audio`]), version 10 `ae_world`'s
 /// `single` (the render world's singletons), version 11 doubled the declare
-/// input area.
-pub const CONTRACT_VERSION: u32 = 11;
+/// input area, version 12 added music ([`audio::Playlist`],
+/// [`audio::Music`]).
+pub const CONTRACT_VERSION: u32 = 12;
 pub const DECLARE_AREA_BYTES: usize = 8192;
 pub const SETTINGS_OFFSET: usize = 64;
 pub const MAX_SETTINGS_BYTES: usize = DECLARE_AREA_BYTES - SETTINGS_OFFSET - 4;
@@ -522,6 +523,7 @@ pub mod model {
 /// | `ae_channel::commit(ptr, len)` | the new shared buffer; ends the turn |
 /// | `ae_channel::release()` | ends the turn, the buffer unchanged |
 /// | `ae_content::read(path, len, out, cap) -> u32` | the size of content file `path` (UTF-8, `len` bytes), or [`channel::MISSING`]; its bytes at `out` when they fit in `cap` |
+/// | `ae_content::list(dir, len, out, cap) -> u32` | the paths of the content files under directory `dir`, at any depth, sorted, joined by `\n` (UTF-8): their length and themselves as `read` gives a file; 0 for a directory that is not there, [`channel::MISSING`] without content |
 ///
 /// A turn not committed when the call returns (or traps) ends with the
 /// buffer unchanged.
@@ -541,6 +543,9 @@ pub mod channel {
 /// | `ready` | `(id) -> u32` | 1 once decoded, 0 while loading, [`audio::MISSING`] if absent or undecodable |
 /// | `length` | `(id) -> f32` | the sound's length in seconds (0 until ready) |
 /// | `submit` | `(ptr, len)` | a batch of commands ([`audio::encode`]), copied out at once; a malformed batch traps |
+/// | `playlist` | `(ptr, len) -> u32` | the id of the playlist [`audio::Playlist::encode`]d there, for [`audio::Music`]; the same playlist is the same id, and nothing is read or decoded until it plays; [`audio::MISSING`] without sound or for a track outside `audio/`; a malformed one traps |
+/// | `track` | `() -> u32` | which track of the playlist chosen last is heard, by its place in it (in a crossfade, the one fading in; up to 0.1 s late); [`audio::MISSING`]: none, not yet, or without sound |
+/// | `tags` | `(track, out, cap) -> u32` | the title and the artist in the file's tags (Vorbis comments, WAV's `INFO`) of `track`, the one `track()` gives: `title\nartist` (UTF-8), either empty where the file has none; its length, and itself at `out` when it fits in `cap`; [`audio::MISSING`] once another is heard |
 /// | `ended` | `(out, cap) -> u32` | the voice handles that ended since the last call that took them (played out, stopped, or dropped: the sound not ready, no free voice, the queue full); writes them as `u32`s at `out` and takes them when they fit in `cap`, else only returns the count (`cap` 0 probes) |
 ///
 /// A `Play` whose sound is not ready starts nothing and its handle is in
@@ -548,6 +553,13 @@ pub mod channel {
 /// `--no-audio`) `sound` answers [`audio::MISSING`] and every `Play`'s
 /// handle is in the next `ended`, so a module that tracks its handles
 /// runs the same either way.
+///
+/// Music is not a voice. A module defines its [`audio::Playlist`]s once and
+/// says which one plays with [`audio::Music`]: the engine streams the
+/// tracks (a file is decoded as it plays, never whole), fades from one
+/// track into the next and from one playlist into another, and mixes them
+/// on the `MUSIC` bus outside the voice limit, so no sound ever takes the
+/// music's place.
 pub mod audio {
     pub const AUDIO_MODULE: &str = "ae_audio";
     pub const MISSING: u32 = u32::MAX;
@@ -573,6 +585,7 @@ pub mod audio {
     pub const OP_PITCH: u32 = 5;
     pub const OP_STOP: u32 = 6;
     pub const OP_BUS: u32 = 7;
+    pub const OP_MUSIC: u32 = 8;
 
     /// The listener, as vectors in world metres (x, height, z): its
     /// position, the way it faces and its up (need not be at a right
@@ -694,6 +707,111 @@ pub mod audio {
         pub paused: u32,
     }
 
+    /// What the music is from now on: the playlist `playlist`, or
+    /// [`MISSING`] for none. What played fades out over `fade_out` seconds
+    /// while the new playlist fades in over `fade_in` (together, once its
+    /// first track is decoded; 0: at once). The playlist goes on from the
+    /// track after the last one it played. The one already playing plays
+    /// on, whatever the fades, so a module may send its choice as often as
+    /// it likes; with `next` it goes on to its next track instead, with the
+    /// same fades (after the last track, to the first).
+    ///
+    /// Each module instance has its own music. It pauses with the
+    /// instance's `MUSIC` bus, and stands still while the instance's
+    /// frames are stopped (the window minimized), going on with the next
+    /// batch: the module has nothing to restore.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct Music {
+        pub playlist: u32,
+        pub fade_out: f32,
+        pub fade_in: f32,
+        /// Nonzero: leave the track that plays, if `playlist` plays already.
+        pub next: u32,
+    }
+
+    /// [`Playlist::flags`]: after the last track, the first again; without
+    /// it the music ends there.
+    pub const REPEAT: u32 = 1 << 0;
+    /// [`Playlist::flags`]: the tracks in a random order, another each time
+    /// through, never one twice in a row.
+    pub const SHUFFLE: u32 = 1 << 1;
+    /// The longest [`Playlist::crossfade`] (seconds): the engine holds that
+    /// much of a track decoded.
+    pub const MAX_CROSSFADE: f32 = 15.0;
+
+    /// A track of a playlist.
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct Track {
+        /// A sound file in the content (`audio/...`), mono or stereo.
+        pub path: String,
+        pub gain: f32,
+    }
+
+    /// Tracks that play one after another. A track that is missing or does
+    /// not decode is left out.
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct Playlist {
+        pub tracks: Vec<Track>,
+        /// The last seconds of a track over which the next one fades in, at
+        /// constant power (0: one follows the other with no gap; at most
+        /// [`MAX_CROSSFADE`]).
+        pub crossfade: f32,
+        /// [`REPEAT`], [`SHUFFLE`].
+        pub flags: u32,
+    }
+
+    impl Playlist {
+        /// Its bytes: `flags`, `crossfade` and the count of tracks, then
+        /// each track's `gain`, its path's length and its path.
+        pub fn encode(&self) -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(&self.flags.to_le_bytes());
+            out.extend_from_slice(&self.crossfade.to_le_bytes());
+            out.extend_from_slice(&(self.tracks.len() as u32).to_le_bytes());
+            for t in &self.tracks {
+                out.extend_from_slice(&t.gain.to_le_bytes());
+                out.extend_from_slice(&(t.path.len() as u32).to_le_bytes());
+                out.extend_from_slice(t.path.as_bytes());
+            }
+            out
+        }
+
+        /// A playlist from its bytes; one that is cut, has bytes left over
+        /// or a path that is not UTF-8 is an error.
+        pub fn decode(bytes: &[u8]) -> Result<Self, &'static str> {
+            const CUT: &str = "a cut playlist";
+            let mut rest = bytes;
+            let mut take = |n: usize| -> Result<&[u8], &'static str> {
+                let (head, tail) = rest.split_at_checked(n).ok_or(CUT)?;
+                rest = tail;
+                Ok(head)
+            };
+            let word = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            let flags = word(take(4)?);
+            let crossfade = f32::from_bits(word(take(4)?));
+            let count = word(take(4)?);
+            let mut tracks = Vec::new();
+            for _ in 0..count {
+                let gain = f32::from_bits(word(take(4)?));
+                let len = word(take(4)?) as usize;
+                let path = std::str::from_utf8(take(len)?).map_err(|_| "a track's path is not UTF-8")?;
+                tracks.push(Track {
+                    path: path.into(),
+                    gain,
+                });
+            }
+            if !rest.is_empty() {
+                return Err("bytes after a playlist");
+            }
+            Ok(Self {
+                tracks,
+                crossfade,
+                flags,
+            })
+        }
+    }
+
     /// One command of a batch.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub enum Command {
@@ -704,6 +822,7 @@ pub mod audio {
         Pitch(Pitch),
         Stop(Stop),
         Bus(Bus),
+        Music(Music),
     }
 
     /// The words of `T` (`repr(C)`, only `u32`s and `f32`s).
@@ -740,6 +859,7 @@ pub mod audio {
                 Self::Pitch(c) => put(out, OP_PITCH, c),
                 Self::Stop(c) => put(out, OP_STOP, c),
                 Self::Bus(c) => put(out, OP_BUS, c),
+                Self::Music(c) => put(out, OP_MUSIC, c),
             }
         }
     }
@@ -769,6 +889,7 @@ pub mod audio {
                 OP_PITCH => words::<Pitch>(),
                 OP_STOP => words::<Stop>(),
                 OP_BUS => words::<Bus>(),
+                OP_MUSIC => words::<Music>(),
                 _ => return Err("an unknown audio command"),
             };
             let body = bytes.get(at + 4..at + 4 + len).ok_or("a cut audio command")?;
@@ -779,7 +900,8 @@ pub mod audio {
                 OP_GAIN => Command::Gain(take(body)),
                 OP_PITCH => Command::Pitch(take(body)),
                 OP_STOP => Command::Stop(take(body)),
-                _ => Command::Bus(take(body)),
+                OP_BUS => Command::Bus(take(body)),
+                _ => Command::Music(take(body)),
             });
             at += 4 + len;
         }
@@ -816,13 +938,45 @@ pub mod audio {
                     fade: 0.0,
                     paused: 1,
                 }),
+                Command::Music(Music {
+                    playlist: 2,
+                    fade_out: 1.5,
+                    fade_in: 0.5,
+                    next: 1,
+                }),
             ];
             let bytes = encode(&batch);
-            assert_eq!(bytes.len(), 4 * (1 + 9 + 1 + 14 + 1 + 2 + 1 + 4));
+            assert_eq!(bytes.len(), 4 * (1 + 9 + 1 + 14 + 1 + 2 + 1 + 4 + 1 + 4));
             assert_eq!(decode(&bytes), Ok(batch.to_vec()));
             assert!(decode(&bytes[..bytes.len() - 4]).is_err(), "cut");
             assert!(decode(&[9, 0, 0, 0]).is_err(), "unknown tag");
             assert_eq!(decode(&[]), Ok(Vec::new()));
+        }
+
+        #[test]
+        fn a_playlist_round_trips_and_a_bad_one_is_refused() {
+            let track = |path: &str, gain| Track {
+                path: path.into(),
+                gain,
+            };
+            let list = Playlist {
+                tracks: vec![track("audio/music/a.ogg", 0.5), track("audio/ü.ogg", 1.0)],
+                crossfade: 4.0,
+                flags: REPEAT | SHUFFLE,
+            };
+            let bytes = list.encode();
+            assert_eq!(Playlist::decode(&bytes), Ok(list));
+            for n in 0..bytes.len() {
+                assert!(Playlist::decode(&bytes[..n]).is_err(), "cut at {n}");
+            }
+            let mut long = bytes.clone();
+            long.push(0);
+            assert!(Playlist::decode(&long).is_err(), "bytes left over");
+            // More tracks than there are bytes for.
+            let mut many = Playlist::default().encode();
+            many[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+            assert!(Playlist::decode(&many).is_err());
+            assert_eq!(Playlist::decode(&Playlist::default().encode()), Ok(Playlist::default()));
         }
 
         #[test]

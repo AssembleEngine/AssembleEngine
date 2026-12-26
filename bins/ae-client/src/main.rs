@@ -404,6 +404,10 @@ struct Options {
     /// `--audio-debug`: the module logs its sounds' culling every 2 s
     /// (`audio.debug`).
     audio_debug: bool,
+    /// `--music DIR|off`: a set's directory in the content
+    /// (`audio/music/metal`), the module's `audio.music` (`None`: the
+    /// game's default).
+    music: Option<String>,
     /// `--volume-world`, `--volume-ui`, `--volume-music` and `--volume`
     /// (the master), from 0 to 1.
     volumes: audio::Volumes,
@@ -540,6 +544,7 @@ impl Default for Options {
             speakers: false,
             listener: 0.7,
             audio_debug: false,
+            music: None,
             volumes: audio::Volumes::default(),
             working_space: Default::default(),
             display_gamut: None,
@@ -555,7 +560,7 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 1.0;
 
-const USAGE: &str = "ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--mailbox] [--maximized] [--frames-in-flight N] [--prepare-early never|tick|always] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset NAME|none] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE [--trust-images]] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--music DIR|off] [--mailbox] [--maximized] [--frames-in-flight N] [--prepare-early never|tick|always] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset NAME|none] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE [--trust-images]] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full] [--bench-shadow-pages] [--bench-vision]";
 
 fn parse() -> Result<Options> {
@@ -625,6 +630,14 @@ fn parse() -> Result<Options> {
                 o.volumes.music = audio::volume("--volume-music", &value("--volume-music", &mut args)?)?
             }
             "--audio-debug" => o.audio_debug = true,
+            "--music" => {
+                let dir = value("--music", &mut args)?;
+                anyhow::ensure!(
+                    !dir.is_empty() && !dir.contains(['\n', '\r']),
+                    "--music takes a set's directory in the content, as audio/music/metal, or off"
+                );
+                o.music = Some(dir);
+            }
             "--listener" => {
                 o.listener = value("--listener", &mut args)?
                     .parse()
@@ -1331,12 +1344,18 @@ fn sim_options(o: &Options) -> Option<sim::SimOptions> {
     })
 }
 
-/// The content's files for the client module (`ae_content::read`): the
+/// The content's files for the client module (`ae_content`): the
 /// mounts and `--content`, in the sim's order; Skirmish's own content when
 /// neither is given (a scene with no units still has the game's effects);
 /// `None` without content.
 fn content_reader(o: &Options) -> Result<Option<ae_store::channel::Content>> {
-    Ok(content_files(o)?.map(|vfs| -> ae_store::channel::Content { Arc::new(move |path: &str| vfs.read(path).ok()) }))
+    Ok(content_files(o)?.map(|vfs| {
+        let files = vfs.clone();
+        ae_store::channel::Content {
+            read: Arc::new(move |path| vfs.read(path).ok()),
+            list: Arc::new(move |dir| files.under(dir).unwrap_or_default()),
+        }
+    }))
 }
 
 /// Skirmish's content in the source tree (the checkout, or the SDK).
@@ -2192,6 +2211,9 @@ fn scene_inputs(source: Arc<TerrainSource>, o: &Options, readback: bool) -> Resu
     if o.audio_debug {
         inputs.options += "audio.debug=1\n";
     }
+    if let Some(dir) = &o.music {
+        inputs.options += &format!("audio.music={dir}\n");
+    }
     inputs.options += &format!("msaa={}\n", o.msaa);
     inputs.options += &format!("clouds.cover={}\n", o.clouds);
     inputs.options += &o.shadow_lod;
@@ -2572,7 +2594,8 @@ fn run(o: Options) -> Result<ExitCode> {
     let sound = if o.no_audio {
         None
     } else {
-        let reader = content.clone().unwrap_or_else(|| Arc::new(|_: &str| None));
+        let reader =
+            (content.as_ref()).map_or_else(|| Arc::new(|_: &str| None) as ae_audio::Reader, |c| c.read.clone());
         match audio::Sound::open(reader, o.speakers, o.volumes) {
             Ok(s) => Some(s),
             Err(e) => {
