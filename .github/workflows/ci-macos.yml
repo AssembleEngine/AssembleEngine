@@ -1,0 +1,60 @@
+# The CPU test suite on macOS arm64: `ci.yml`'s test job, in a workflow of its
+# own.
+#
+# A release needs a CI run that passed (`release.yml`), and GitHub often has no
+# macOS machine to give: the job is then cancelled after 15 minutes, which
+# would fail the whole CI run. No release archive is for macOS, so this run's
+# result blocks nothing. Read it for the pinned digests on Apple's CPUs.
+
+name: CI (macOS)
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  test:
+    name: Test (macOS arm64)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    # The steps are `ci.yml`'s; its comments say why each is there.
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          target: wasm32-wasip1-threads,wasm32-unknown-unknown
+          build-warnings: ""
+      - name: Install Homebrew dependencies
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+        run: |
+          brew install sdl3 shaderc
+          echo "PKG_CONFIG_PATH=$(brew --prefix)/lib/pkgconfig" >> "$GITHUB_ENV"
+      - name: Build the in-repo client modules
+        run: |
+          for manifest in client/*/Cargo.toml; do
+            cargo build --locked --release --target wasm32-unknown-unknown \
+              --manifest-path "$manifest" --target-dir target/client-modules
+          done
+      - name: Test
+        run: cargo test --locked --workspace
+      - name: Check the converted models
+        run: cargo test --locked -p ae_gltf --test content -- --ignored
+      - name: Check the sim's native math
+        run: cargo run --locked -p ae-tool -- check-math

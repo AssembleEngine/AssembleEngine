@@ -1,5 +1,7 @@
 # GitHub Actions CI: formatting, lints and the CPU test suite on every
-# platform the engine targets.
+# platform the engine is released for. A release needs this run to pass
+# (`release.yml`). macOS has a workflow of its own, `ci-macos.yml`, which blocks
+# nothing: a change to the test steps here usually belongs there too.
 #
 # GPU tests (`ae_render --test gpu`, `ae-client --test water_visibility`) are
 # `#[ignore]`d and need a Vulkan 1.3 device plus the validation layers, which a
@@ -98,8 +100,6 @@ jobs:
             runner: ubuntu-26.04-arm
           - name: Windows x64
             runner: windows-latest
-          - name: macOS arm64
-            runner: macos-latest
     steps:
       - uses: actions/checkout@v7
         with:
@@ -121,15 +121,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             glslc libfontconfig1-dev libsdl3-dev pkg-config
-
-      - name: Install Homebrew dependencies (macOS)
-        if: runner.os == 'macOS'
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: 1
-          HOMEBREW_NO_INSTALL_CLEANUP: 1
-        run: |
-          brew install sdl3 shaderc
-          echo "PKG_CONFIG_PATH=$(brew --prefix)/lib/pkgconfig" >> "$GITHUB_ENV"
 
       - name: Install Windows dependencies
         if: runner.os == 'Windows'
