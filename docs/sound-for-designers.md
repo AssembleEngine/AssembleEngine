@@ -187,7 +187,7 @@ mood and the count at that moment. Loud effects never lower the music: when the 
 turned down to fit beside it.
 
 **The player's volumes** are the levers under the music in the HUD: General (all of it), Battle (every sound of the
-world) and Music. The HUD's own clicks follow General alone. A lever at 50% is 6 dB down however loud the battle is,
+world) and Music. The HUD's own clicks follow General alone. A lever at 50% is 12 dB down however loud the battle is,
 which a lower `level` in `sounds.json` is not: a big battle close by is over the mix's limit, and quieter sounds are
-then only cut less. `--volume`, `--volume-world` and `--volume-music` set where the levers begin (0 to 1); they are not kept
-from one run to the next.
+then only cut less. `--volume`, `--volume-world` and `--volume-music` set where they begin, as gains from 0 to 1
+(0.5 is 6 dB down, and the lever at 71%); they are not kept from one run to the next.

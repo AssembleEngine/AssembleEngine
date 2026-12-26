@@ -13831,7 +13831,10 @@ After it, 6 dB down is 6 dB down. The music's volume comes before the limiter, s
 room to the effects.
 
 Skirmish's HUD has three levers under the music, General (`MASTER`), Battle (`WORLD`) and Music (`MUSIC`), each an
-`<input type="range">` whose change is the markup event `volume(lever, percent)`. They are linear and begin at 100%. They
+`<input type="range">` whose change is the markup event `volume(lever, percent)`. A lever's volume is its square
+(50% is 0.25, 12 dB down; 25% is 24 dB down), which is near how loud it sounds; the engine's volumes and the `--volume`
+flags are plain gains, so `--volume-music 0.5` puts the lever at 71%. The levers begin at 100%. RmlUi tells of a lever put
+at its volume as of one moved; the module sets nothing then, so a flag's volume between two percents stays. They
 take no focus, so the arrow keys stay the world's, and do not click.
 
 Not built: a limit on how loud a battle is as a whole (in the same estimate, one with the music 3 dB louder leaves the
