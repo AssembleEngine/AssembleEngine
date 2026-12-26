@@ -266,21 +266,19 @@ impl SimSpeed {
     }
 }
 
-/// Looks of the skirmish game's `Look.class` (own; enemies tinted): the
-/// robots' factory, the four mechs, the four monsters, the demons' den.
+/// The skirmish sides' colours, linear BT.709: the icons' blue and orange-red
+/// (`client/skirmish/src/icons.rs`, `SIDES`, there in sRGB).
+const SIDES: [[f32; 3]; 2] = [[0.0331, 0.2633, 1.0], [1.0, 0.1066, 0.0137]];
+
+/// Looks of the skirmish game's `Look.class`, in their side's colour, seen by
+/// either side: the robots' factory and the four mechs (allyteam 0's), the
+/// four monsters and the demons' den (allyteam 1's; `games/skirmish`'s
+/// `FACTIONS`).
 pub const SKIRMISH_LOOKS: [[f32; 3]; 10] = [
-    [0.55, 0.62, 0.75],
-    [0.95, 0.75, 0.10],
-    [0.20, 0.75, 0.30],
-    [0.75, 0.20, 0.85],
-    [0.10, 0.80, 0.90],
-    [0.55, 0.25, 0.80],
-    [0.40, 0.60, 0.15],
-    [0.25, 0.70, 0.45],
-    [0.85, 0.15, 0.10],
-    [0.60, 0.20, 0.15],
+    SIDES[0], SIDES[0], SIDES[0], SIDES[0], SIDES[0], SIDES[1], SIDES[1], SIDES[1], SIDES[1], SIDES[1],
 ];
 
+/// A test guest's enemies are tinted towards it.
 const ENEMY_TINT: [f32; 3] = [0.95, 0.15, 0.1];
 
 impl SimOptions {
@@ -478,17 +476,18 @@ impl SimOptions {
     }
 
     /// One look per movement class of the map: ships and hovercraft float. With an observer, the
-    /// same classes again for enemies (tinted red), then one for blips
-    /// (grey; their class is not known).
-    /// The own looks, then enemies tinted red and a grey blip.
+    /// same classes again for enemies (tinted red; Skirmish's looks have
+    /// their side's colour already), then one for blips (grey; their class is
+    /// not known).
     pub fn classes(&self) -> Vec<UnitClass> {
         let own = self.own_classes();
         if self.observer.is_none() {
             return own;
         }
         let tint = |c: [f32; 3]| std::array::from_fn(|k| c[k] * 0.35 + ENEMY_TINT[k] * 0.65);
+        let sides = self.skirmish();
         let enemy = own.iter().map(|c| UnitClass {
-            color: tint(c.color),
+            color: if sides { c.color } else { tint(c.color) },
             gamut: ae_render::colorspace::Gamut::Bt709,
             floats: c.floats,
         });

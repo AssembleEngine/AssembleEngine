@@ -172,6 +172,8 @@ def main():
     gltf, blob = read_glb(sys.argv[1])
     if len(gltf["materials"]) != 1:
         sys.exit("metal_map: only a model of one material")
+    if gltf["materials"][0].get("name") == "ae.class_colour":
+        sys.exit("metal_map: team_mask.py has greyed the paint: start from the model without its mask")
     pbr = gltf["materials"][0]["pbrMetallicRoughness"]
     base = gltf["textures"][pbr["baseColorTexture"]["index"]]
     view = gltf["bufferViews"][gltf["images"][base["source"]]["bufferView"]]

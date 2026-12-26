@@ -27,6 +27,13 @@ blender -b Stan.blend --python tools/blender/export_glb.py -- stan.glb Idle Run 
 python3 -I tools/metal_map.py stan.glb stan.glb
 ```
 
+`george.glb` has a team-colour mask in the alpha of its base texture, over its green paint, which is
+grey there (`docs/models.md`). It is made from the exported file, once:
+
+```sh
+python3 -I tools/team_mask.py george.glb george.glb
+```
+
 The content is reconverted from here, standing in `Idle`:
 
 ```sh

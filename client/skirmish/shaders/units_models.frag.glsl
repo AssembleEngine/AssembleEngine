@@ -183,10 +183,11 @@ void main() {
     // glTF's base colour (sRGB) is BT.709: the lighting runs in the
     // working space.
     base.rgb = aeToWorking(base.rgb, wide);
-    // A class-colour material (params.w; the placeholder's): the unit's
-    // class colour (working space, as the frame block holds it).
+    // A class-colour material (params.w; the placeholder's): times the
+    // unit's class colour (working space, as the frame block holds it), by
+    // as much as the base colour's alpha says: 0 keeps the material's own.
     if (m.params.w > 0.5) {
-        base.rgb *= u.classes[inClass].rgb;
+        base.rgb *= mix(vec3(1.0), u.classes[inClass].rgb, base.a);
     }
     // A unit the HUD selected: its base colour halfway to white.
     base.rgb = mix(base.rgb, vec3(1.0), 0.5 * float(inMaterial >> 31));

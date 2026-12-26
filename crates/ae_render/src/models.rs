@@ -58,8 +58,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The material name whose base colour the unit's class colour
-/// multiplies (in the working space; the placeholder's, and any model's
-/// part that shows the unit's side).
+/// multiplies, by as much as the base colour's alpha says (in the working
+/// space; the placeholder's, and any model's part that shows the unit's side).
 pub const CLASS_COLOUR: &str = "ae.class_colour";
 
 /// The units' placeholder model, for a class without a model of its own:

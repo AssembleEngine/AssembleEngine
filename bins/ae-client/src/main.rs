@@ -85,8 +85,8 @@
 //! once by `ae-tool` into `target/models` (`models.rs`). The model is also
 //! the sim's animation model named by the file's lower-case stem: units
 //! whose `Anim` names it are posed by their channels; others stand at the
-//! rest pose. A model shows the class colour (and the enemy tint) only on
-//! its `ae.class_colour` materials.
+//! rest pose. A model shows the class colour (Skirmish's: its side's) only on
+//! its `ae.class_colour` materials, where their base colour's alpha says.
 //!
 //! Controls: the arrows or the cursor at the window's edge pan, wheel zooms (a glide: `Zoom`; at the
 //! closest distance, looking down, it lowers a raised orbit point to the ground), middle-drag orbits
@@ -202,7 +202,7 @@
 //! `--teams N` splits a test guest's map units into N allyteams (with
 //! sensors; the skirmish game always has two); `--observer K` (default 0
 //! with teams; `all` for everything) draws the world as allyteam K sees it (Skirmish's stream system): its
-//! own units in their class colours, enemies in line of sight tinted red,
+//! own units in their class colours, enemies in line of sight tinted red (Skirmish's: each side in its colour),
 //! radar blips grey, and the terrain lit where K sees now, dimmed where it
 //! has looked before, dark elsewhere.
 //!
