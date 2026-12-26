@@ -244,6 +244,18 @@ fn volume_bus(lever: &str) -> Option<u32> {
     })
 }
 
+/// The volume (a gain) of a lever at `percent`: its square, near how loud it
+/// sounds, so the steps are about even to the ear. 50% is 12 dB down.
+fn lever_volume(percent: i64) -> f32 {
+    let part = percent as f32 / 100.0;
+    part * part
+}
+
+/// Where a lever stands at `volume`, in percent ([`lever_volume`] back).
+fn lever_percent(volume: f32) -> i64 {
+    (volume.sqrt() * 100.0).round() as i64
+}
+
 fn name(seat: Seat) -> String {
     match seat {
         Seat::Player(n) => format!("Player {}", n + 1),
@@ -426,11 +438,15 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                         give(&records);
                     }
                 }
-                // A volume lever moved, or was put where its volume is.
+                // A volume lever moved, or was put where its volume is: that
+                // sets nothing, as the volume may lie between two percents.
                 Event::Ui { name, args, .. } if name == "volume" => {
                     let bus = args.first().and_then(|a| a.as_str()).and_then(volume_bus);
                     if let (Some(bus), Some(percent)) = (bus, args.get(1).and_then(|v| v.as_f64())) {
-                        audio::set_volume(bus, percent as f32 / 100.0);
+                        let percent = percent.round() as i64;
+                        if percent != lever_percent(audio::volume(bus)) {
+                            audio::set_volume(bus, lever_volume(percent));
+                        }
                     }
                 }
                 // A HUD button was pressed: every other markup event is one.
@@ -878,7 +894,7 @@ fn values(state: &mut State, view: Option<&View>) -> Vec<Command> {
         .map(|[dir, name]| json!({"dir": dir, "name": name}))
         .collect();
     let [title, by] = crate::music::track().unwrap_or_default();
-    let percent = |bus| json!((audio::volume(bus) * 100.0).round() as i64);
+    let percent = |bus| json!(lever_percent(audio::volume(bus)));
     let mut commands = vec![
         set("fog_look", json!(vision::choice().key())),
         set("music", json!(music)),

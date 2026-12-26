@@ -1821,8 +1821,14 @@ pub(crate) mod tests {
         }
         let levers = [("general", MASTER), ("battle", BUS_WORLD), ("music", BUS_MUSIC)];
         for (name, _) in levers {
-            assert_eq!(value(&hud, &format!("volume_{name}")), 80, "{name}");
+            assert_eq!(value(&hud, &format!("volume_{name}")), 89, "{name}: 0.8's root");
         }
+        send(&mut hud, &mut Router::default(), vec![]);
+        assert_eq!(
+            heard.lock().unwrap().volumes,
+            [None; 4],
+            "showing the levers sets nothing"
+        );
         for (k, (name, bus)) in levers.into_iter().enumerate() {
             let id = format!("volume-{name}");
             let [x, y, w, h] = hud.context.element_rect(HUD, &id).context("no lever")?;
@@ -1851,11 +1857,17 @@ pub(crate) mod tests {
                 hud.update([1280, 720], None, None);
             }
             let set = heard.lock().unwrap().volumes[bus as usize].context("no volume set")?;
-            assert!((set - 0.5).abs() < 0.02, "{name}: {set}");
-            assert_eq!(value(&hud, &format!("volume_{name}")), (set * 100.0).round() as i64);
+            assert!(
+                (set - 0.25).abs() < 0.02,
+                "{name}: half way is a quarter's gain, not {set}"
+            );
+            assert_eq!(
+                value(&hud, &format!("volume_{name}")),
+                (set.sqrt() * 100.0).round() as i64
+            );
             // The levers below it stand where they stood.
             for (below, _) in &levers[k + 1..] {
-                assert_eq!(value(&hud, &format!("volume_{below}")), 80, "{below}");
+                assert_eq!(value(&hud, &format!("volume_{below}")), 89, "{below}");
             }
         }
         let heard = heard.lock().unwrap();
