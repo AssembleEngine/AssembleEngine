@@ -11067,7 +11067,7 @@ it stops or leaves the feed, and a battle makes a din heard across the map. Ever
 level, a `near` and a `far` on one law (§ One model of how sound carries). 256 voices may play: a `Play` past them steals
 the voice with the lowest priority times audibility, and the device's mixer lowers that limit when
 frames run over budget. Voices take a pitch and gain fades; each module instance's buses take a
-gain, fades and a pause; the user's volumes and a look-ahead limiter at −1 dBFS end the mix.
+gain, fades and a pause; a look-ahead limiter at −1 dBFS and the user's volumes end the mix (§ Music, The user's volumes).
 The rest of this section is the design as settled; the file and line
 references in it were read before step 1 and may have moved.
 
@@ -12796,8 +12796,8 @@ Where the build differs from the design, or decides what it left open:
   priority 0. Pitch 0 plays at 1, and priority 0 never steals: a module must set a priority to
   steal.
 - **`ae-render-sdk` gained `Batch::gain`, `pitch` and `bus`**, which the design did not list.
-- **The volumes are set once,** when the device opens. A HUD control is later
-  (§ Not in this design).
+- **The volumes were set once,** when the device opens; the HUD's levers came with the music (§ Music, The
+  user's volumes).
 - **Not tuned by ear:** the limiter's values, the steal fade, the pause fade and the budget's
   numbers.
 
@@ -13659,8 +13659,8 @@ estimate from those 2: once in about 15 minutes with all 64 nearest voices playi
 - Doppler, source directivity, personal HRTFs (SOFA files).
 - Fields of order 2 or higher.
 - A device choice and a settings file.
-- The HUD's controls: the listener slider, the headphones/speakers switch and the volumes (flags
-  and `audio.listener` only in this design).
+- The HUD's controls: the listener slider and the headphones/speakers switch (flags and
+  `audio.listener` only in this design). The volumes are in Skirmish's HUD since (§ Music).
 
 ### Step 9 progress: measured (2026-12-12)
 
@@ -13817,21 +13817,42 @@ the content files under a directory:
 Not built: loop points inside a file; stems (layers of one track faded with the fighting); changes on the
 beat; ducking the music under the effects.
 
+### The user's volumes
+
+`volume(bus) -> f32` and `set_volume(bus, volume)` (`ae_audio` imports) are the user's volume of `WORLD`, `UI`, `MUSIC`
+or `MASTER`, all that is heard, from 0 to 1. They are the client's: the `--volume` flags give their start, a reloaded module finds
+them as they were, and nothing keeps them from one run to the next.
+
+They come after the limiter's gain on the effects, which is found from the effects at full volume. They came before it at
+first, and then a battle's volume hardly did anything where it was wanted: the user found that a battle can drown the music,
+and in an offline estimate from Skirmish's sounds, levels and budgets (its biggest battle, close by, over a battle track
+of Alexander Nakarada's) the effects were 13.0 dB louder than the music (LUFS), and 12.5 dB with the effects turned down by 6 dB before the limiter.
+After it, 6 dB down is 6 dB down. The music's volume comes before the limiter, so that music turned down leaves its
+room to the effects.
+
+Skirmish's HUD has three levers under the music, General (`MASTER`), Battle (`WORLD`) and Music (`MUSIC`), each an
+`<input type="range">` whose change is the markup event `volume(lever, percent)`. They are linear and begin at 100%. They
+take no focus, so the arrow keys stay the world's, and do not click.
+
+Not built: a limit on how loud a battle is as a whole (in the same estimate, one with the music 3 dB louder leaves the
+biggest battle 4.5 dB over the music); a settings file.
+
 ### Skirmish: moods and sets
 
-A set of music is a directory of the content (`audio/music/electronic`, `industrial` and `metal`) with a directory
-of tracks for each mood: `calm`, `battle`, `victory` and `defeat`. No file lists them: the module finds the sets and
-their tracks with `ae_content::list`, and a track's title and author are its file's tags. A mood a set has no tracks
-for plays the fallback set's (`industrial` has calm tracks only; the fallback is metal). `audio/music.json` has what
-the sets share: the default, the fallback, each mood's level and fades, and when it is a battle. `--music DIR|off`
-sets the first one, by its path in the content (`audio/music/metal`, as `--scars` takes its directory); one outside
-`audio/music` joins the HUD's list.
+A track is at `audio/music/STYLE/ARTIST/MOOD/NAME.ogg` (`metal/alexander_nakarada/calm/scorched_fields.ogg`), its mood `calm`,
+`battle`, `victory` or `defeat`. A set of music is any directory above the moods', with all the tracks under it: an
+artist's (`metal/alexander_nakarada`) or a whole style's (`metal`). No file lists them: the module finds the sets and their
+tracks with `ae_content::list`, and a track's title and author are its file's tags. A set plays
+only its own tracks: for a mood it has none for, all of them (`industrial/teknoaxe` has calm tracks only). A mood with
+the same tracks as the last does not begin them again. (Sets borrowed from their style and from a fallback set at
+first; the user chose an artist and heard another.) `audio/music.json` has what the sets share: the default
+(`electronic`), each mood's level and fades, and when it is a battle. `--music DIR|off` sets the first one, by the path the
+HUD shows or its path in the content; one outside `audio/music` joins the HUD's list.
 
-The HUD's Music button opens two rows of buttons: the sets and off, and the moods. `auto` follows the match; a mood
-chosen there plays whatever the match does, so every pool can be heard without a battle or a match's end, and the
-button names it (`Music: metal, victory`). The Next track button goes on in the pool that plays (0.5 s out, 0.2 s
-in); in `auto` the fighting changes the mood as before. Above it are the title and author of the track heard; one
-with no title in its tags goes by its file's name.
+The HUD's Music dropdown lists the sets by their paths in `audio/music`, and off. It looks for them again each time
+it opens. A style with one artist is listed as that artist only: both would play the same. The player does not choose
+the mood: it follows the match. The Next track button goes on in the mood that plays (0.5 s out, 0.2 s in). Above it
+are the title and author of the track heard; one with no title in its tags goes by its file's name.
 
 - **The match's end** comes first: `Match` through `outcome.rs`, as the HUD's end panel reads it. A spectator
   hears the winner's victory; a draw, in which both sides lost everything, is a defeat. A rematch is calm again.
@@ -13840,15 +13861,18 @@ with no title in its tags goes by its file's name.
   0.4 for 15 s ends it.
 - The debug pause stops the world's sounds and not the music.
 
-The tracks: 26 recordings under CC0 or CC BY, three or four calm, three or four battle, two victory and two
-defeat a set (`industrial` has calm tracks only and shares metal's others), 83 minutes and 78 MB as Ogg Vorbis
-at 48 kHz. `audio/music/LICENSE.md` has each one's source, licence and credit, and the release packs it;
-`tools/music/build.sh` rebuilds them from their sources. Three battle tracks lose a quiet opening of 6 to 23
-s, which would play just as the shooting starts.
+The tracks: 29 recordings under CC0 or CC BY by nine artists, three or four calm, three to seven battle, two victory
+and two defeat a style (`industrial` has calm tracks only), 94 minutes and 85 MB as Ogg
+Vorbis at 48 kHz. `audio/music/LICENSE.md` has each one's source, licence and credit, and the release packs it;
+`tools/music/build.sh` rebuilds them from their sources. Two battle tracks lose a quiet opening of 7 and 23 s, which
+would play just as the shooting starts.
 
-The levels, the thresholds and the choice of tracks are first guesses. The user heard the metal set and
-found its calm tracks weak; four by TeknoAXE replace them, and four more are the calm pool of `industrial`. The
-user has not judged those eight yet.
+The levels, the thresholds and the choice of tracks are first guesses. The user twice found the metal set not to be
+metal: programmed guitars and synthesizers. All of it was replaced (2026-12-26) with 15 tracks by Alexander Nakarada,
+David J. Barrios and Tri-Tachyon, who publish as metal musicians. They were picked by their authors' tags and by
+an audio classifier (AST, trained on AudioSet), whose "Heavy metal" score is 0.27 to 0.62 for them, a mean over
+six windows of each track; of the old calm tracks "Further Away" had 0.00. It is no proof: the old "MEGA METAL" had
+0.44. The user has not judged the new ones yet.
 
 ## Weapons design (2026-12-12, agreed; all five stages built)
 
