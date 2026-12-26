@@ -2602,9 +2602,21 @@ Archives and packages (`ae_vfs`):
 - Zip archives mount like directories (`Vfs::mount` takes either). The reader takes stored and
   deflated entries (`miniz_oxide`), checks every entry's CRC-32 and size, and refuses encryption,
   zip64, multi-disk, duplicate paths and non-content paths. The writer is deterministic (sorted
-  entries, a fixed 1980 timestamp, deflate level 6 unless stored is smaller), so a package's bytes
-  follow from its files alone. Python's `zipfile` reads our archives and we read its own; an
-  archive of a directory has the directory's content hash.
+  entries, a fixed 1980 timestamp), so a package's bytes follow from its files alone. Python's
+  `zipfile` reads our archives and we read its own; an archive of a directory has the directory's
+  content hash.
+- An archive is mapped, not read (2026-12-26, `memmap2`). The writer stores every entry, its data at
+  a multiple of 64 bytes (a local extra field, as Android's `zipalign` writes), and `Vfs::read` gives
+  a `bytes::Bytes`: a slice of the mapping, its CRC checked on the entry's first read. A deflated
+  entry is still inflated on every read. Skirmish's package is 199.7 MB (160.7 MB deflated; both
+  about 160.5 MB under `gzip -9`, so a platform's release archive stays as large, while the bare
+  `skirmish.aegame` published beside them grows). The client opens each package once and shares its
+  `Vfs`: one open in `strace` of a `--battle --units 300 --capture` from packages, where a plain
+  `--capture` made 29 before, each a read of the whole file.
+- Nobody may write into a mapped archive: a file cut short ends the process that has it open.
+  `ae-tool pack` writes a new file and renames it over the old one, so on Linux a running client
+  keeps the old package and its HUD reloads from the new one. Windows refuses to replace an open
+  file: close the client before packing over its package.
 - A package is a directory or archive with `manifest.json` (`name`, `version`, `kind` = game, map,
   mod or library, `depends` = names or `name@version`; unknown keys refused). The manifest is
   metadata: not a content file, not in the content hash (so the skirmish content's hash, and its

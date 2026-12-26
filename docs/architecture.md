@@ -629,6 +629,7 @@ hash, so "missing" cannot differ between machines.
         │
         ▼
  ae_vfs::Vfs — stack of mounts, later overrides earlier, file by file
+        │      (an archive is mapped once; its stored files are read in place)
         │
         ├─ manifest.json ─▸ Library: name, version, kind, depends
         │                   resolves a mount order, dependencies first
