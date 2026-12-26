@@ -130,8 +130,17 @@ of another version is refused ("convert it again").
 `ae_render`'s build script (footprint radius 1), so every unit is a model. Its one material is
 named `ae.class_colour` (`models::CLASS_COLOUR`): the material table flags it (`params.w`) and the
 shading multiplies its base colour by the unit's class colour (in the working space, before the
-selection's lightening), which keeps the class's colour and the enemy tint. Any model's
-material may take that name to show the unit's side.
+selection's lightening), by as much as the base colour's alpha says (factor × vertex colour ×
+texture): 1 takes the class colour whole, 0 keeps the material's own. Any model's
+material may take that name to show the unit's side. An opaque material's alpha has no other use in
+glTF; a masked or blended one's is its cut-out, so its class colour cannot have a mask. The masked
+texels should be a light grey, which the multiplication turns into the class colour with their
+shading.
+
+Skirmish's classes have their side's colour, the icons' (blue for the mechs, orange-red for the
+monsters), whichever side looks (`SKIRMISH_LOOKS` in `bins/ae-client/src/sim.rs`). George is the one
+unit with a mask so far: its green paint, 29% of its surface (`tools/team_mask.py`). A wreck's
+class is white, so George's wreck, which has its textures, shows that paint grey.
 
 GPU-driven and bindless, after RecoilEngine's GL4 model path (one global geometry buffer,
 per-unit transform ranges, multi-draw) without its per-vertex quaternion interpolation:
@@ -231,7 +240,7 @@ per-unit transform ranges, multi-draw) without its per-vertex quaternion interpo
   pixel size applies to every model.
 - **Materials**: base colour (factor × vertex colour × texture), alpha mask, normal map, occlusion,
   emissive, double-sided, metallic-roughness (factors and texture) for the GGX speculars, the
-  class colour on `ae.class_colour` materials; lit by the sun past the hills, units and
+  class colour on `ae.class_colour` materials (by the base colour's alpha); lit by the sun past the hills, units and
   particles, the sky and fog. glTF's default metallic 1 and
   roughness 1 stand: a material with no pbr block is a rough metal. Blending is still drawn as a
   mask at 0.5.
