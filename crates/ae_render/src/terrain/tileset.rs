@@ -469,10 +469,10 @@ pub fn load(dir: &std::path::Path) -> anyhow::Result<Tileset> {
 
 /// Reads a baked tileset through `read`, which gives a file of its
 /// directory by name (a game's content may be an archive).
-pub fn load_with(read: &dyn Fn(&str) -> anyhow::Result<Vec<u8>>) -> anyhow::Result<Tileset> {
+pub fn load_with<B: AsRef<[u8]>>(read: &dyn Fn(&str) -> anyhow::Result<B>) -> anyhow::Result<Tileset> {
     use ae_model::ktx;
     use anyhow::{Context as _, ensure};
-    let file: File = serde_json::from_slice(&read(FILE)?).context(FILE)?;
+    let file: File = serde_json::from_slice(read(FILE)?.as_ref()).context(FILE)?;
     let mut baked = Baked::default();
     let mut layers = Vec::new();
     for (i, l) in file.layers.iter().enumerate() {
@@ -481,7 +481,7 @@ pub fn load_with(read: &dyn Fn(&str) -> anyhow::Result<Vec<u8>>) -> anyhow::Resu
             (albedo, ktx::Format::BC7_SRGB, &mut baked.albedo),
             (normal, ktx::Format::BC7_UNORM, &mut baked.normal),
         ] {
-            let image = ktx::read(&read(&name)?).with_context(|| name.clone())?;
+            let image = ktx::read(read(&name)?.as_ref()).with_context(|| name.clone())?;
             ensure!(
                 image.format == format && image.width == file.size && image.height == file.size,
                 "{name}: {}x{} in VkFormat {}, not {}² in {}",

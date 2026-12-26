@@ -159,8 +159,9 @@ pub struct Stats {
     pub render: SideStats,
 }
 
-/// A content file's bytes by path (`None`: no such file).
-pub type ReadContent = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
+/// A content file's bytes by path (`None`: no such file), in place where the
+/// content is a mapped archive.
+pub type ReadContent = Arc<dyn Fn(&str) -> Option<bytes::Bytes> + Send + Sync>;
 /// The paths of the files under a content directory, at any depth, sorted.
 pub type ListContent = Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
 

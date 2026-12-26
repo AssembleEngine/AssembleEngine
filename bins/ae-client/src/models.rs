@@ -130,13 +130,9 @@ pub fn with_light(mut fox: ClassModel) -> Result<ClassModel> {
 }
 
 /// Content model `name` (`models/<name>.aemodel`, with its rig file
-/// beside it) in the stack `mounts` for each of `classes`, or nothing if
+/// beside it) in `vfs` for each of `classes`, or nothing if
 /// the content has no such model.
-pub fn from_content(mounts: &[PathBuf], name: &str, classes: &[u32]) -> Result<Vec<ClassModel>> {
-    let mut vfs = ae_vfs::Vfs::new();
-    for m in mounts {
-        vfs.mount(m)?;
-    }
+pub fn from_content(vfs: &ae_vfs::Vfs, name: &str, classes: &[u32]) -> Result<Vec<ClassModel>> {
     let file = format!("models/{name}.aemodel");
     if !vfs.exists(&file) {
         return Ok(Vec::new());

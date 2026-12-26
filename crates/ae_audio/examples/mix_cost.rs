@@ -54,7 +54,7 @@ fn place(s: &Scene, k: u32, frame: u32) -> [f32; 3] {
 
 fn scene(s: &Scene, frames: u32, paced: bool) -> (Timing, u64) {
     let bytes = decode::wav_i16(RATE, 1, &noise(RATE as usize));
-    let (audio, mut mixer): (Audio, Mixer) = Audio::new(Arc::new(move |_: &str| Some(bytes.clone())));
+    let (audio, mut mixer): (Audio, Mixer) = Audio::new(Arc::new(move |_: &str| Some(bytes.clone().into())));
     audio.set_speakers(s.speakers);
     let start = Instant::now();
     mixer.set_clock(Some(Box::new(move || start.elapsed())));

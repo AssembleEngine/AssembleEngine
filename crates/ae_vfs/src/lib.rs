@@ -4,6 +4,9 @@
 //! is a stack of mounts; a later mount overrides an earlier one file by
 //! file, so a mod can replace single files of a game. A mount is a
 //! directory or a zip archive ([`zip`]); both look the same from above.
+//! A clone of a [`Vfs`] shares its archives: one mapping of each, whose
+//! files are read in place. Open a package once and clone what it is
+//! mounted in.
 //!
 //! A package is a directory or an archive with a `manifest.json` at its
 //! root ([`Manifest`]: name, version, kind, the packages it depends on).
@@ -17,13 +20,14 @@
 //! the synced hash so clients can detect different gameplay content.
 
 use anyhow::{Context, Result, bail, ensure};
+use bytes::Bytes;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 pub mod zip;
 
+pub use bytes;
 pub use zip::Archive;
 
 /// A package's metadata file, at its root.
@@ -49,25 +53,34 @@ pub const DEFAULT_CLIENT_MODULE: &str = "client/module.wasm";
 #[derive(Clone, Debug)]
 enum Mount {
     Dir(PathBuf),
-    Archive(Arc<Archive>),
+    Archive(Archive),
 }
 
 impl Mount {
-    fn read(&self, path: &str, limit: usize) -> Option<Result<Vec<u8>>> {
+    /// The directory or archive file at `path`.
+    fn open(path: &Path) -> Result<Self> {
+        Ok(if path.is_dir() {
+            Self::Dir(path.into())
+        } else {
+            Self::Archive(Archive::open(path)?)
+        })
+    }
+
+    fn read(&self, path: &str, limit: usize) -> Option<Result<Bytes>> {
         match self {
             Mount::Dir(dir) => {
                 let file = dir.join(path);
                 file.is_file().then(|| {
-                    let read = || -> Result<Vec<u8>> {
+                    let read = || -> Result<Bytes> {
                         if limit == usize::MAX {
-                            return Ok(std::fs::read(&file)?);
+                            return Ok(std::fs::read(&file)?.into());
                         }
                         let mut bytes = Vec::new();
                         std::fs::File::open(&file)?
                             .take((limit as u64).saturating_add(1))
                             .read_to_end(&mut bytes)?;
                         ensure!(bytes.len() <= limit, "file exceeds the {limit}-byte limit");
-                        Ok(bytes)
+                        Ok(bytes.into())
                     };
                     read().with_context(|| format!("read {}", file.display()))
                 })
@@ -161,36 +174,47 @@ impl Vfs {
 
     /// Mount a zip archive on top of the existing mounts.
     pub fn mount_archive(&mut self, file: impl AsRef<Path>) -> Result<&mut Self> {
-        self.mounts
-            .push(Mount::Archive(Arc::new(Archive::open(file.as_ref())?)));
+        self.mounts.push(Mount::Archive(Archive::open(file.as_ref())?));
         Ok(self)
+    }
+
+    /// Mount an archive that is open already.
+    pub fn mount_opened(&mut self, archive: Archive) -> &mut Self {
+        self.mounts.push(Mount::Archive(archive));
+        self
     }
 
     /// Mount a directory or an archive file.
     pub fn mount(&mut self, path: impl AsRef<Path>) -> Result<&mut Self> {
-        let path = path.as_ref();
-        if path.is_dir() {
-            self.mount_dir(path)
-        } else {
-            self.mount_archive(path)
-        }
-    }
-
-    /// Mount `packages` in order (as [`Library::resolve`] gives them).
-    pub fn mount_packages(&mut self, packages: &[Package]) -> Result<&mut Self> {
-        for p in packages {
-            self.mount(&p.source)?;
-        }
+        self.mounts.push(Mount::open(path.as_ref())?);
         Ok(self)
     }
 
-    /// The bytes of `path` from the topmost mount that has it.
-    pub fn read(&self, path: &str) -> Result<Vec<u8>> {
+    /// Mount `packages` in order (as [`Library::resolve`] gives them), each
+    /// as it was opened.
+    pub fn mount_packages(&mut self, packages: &[Package]) -> &mut Self {
+        self.mounts.extend(packages.iter().map(|p| p.mount.clone()));
+        self
+    }
+
+    /// How many mounts there are.
+    pub fn len(&self) -> usize {
+        self.mounts.len()
+    }
+
+    /// Nothing is mounted.
+    pub fn is_empty(&self) -> bool {
+        self.mounts.is_empty()
+    }
+
+    /// The bytes of `path` from the topmost mount that has it: a slice of
+    /// the archive if it is stored in one.
+    pub fn read(&self, path: &str) -> Result<Bytes> {
         self.read_limited(path, usize::MAX)
     }
 
     /// Read a file with a bound on its uncompressed size.
-    pub fn read_limited(&self, path: &str, limit: usize) -> Result<Vec<u8>> {
+    pub fn read_limited(&self, path: &str, limit: usize) -> Result<Bytes> {
         check_path(path)?;
         ensure!(path != MANIFEST, "{MANIFEST} is package metadata, not content");
         for m in self.mounts.iter().rev() {
@@ -202,7 +226,7 @@ impl Vfs {
     }
 
     pub fn read_string(&self, path: &str) -> Result<String> {
-        String::from_utf8(self.read(path)?).with_context(|| format!("{path} is not UTF-8"))
+        String::from_utf8(self.read(path)?.into()).with_context(|| format!("{path} is not UTF-8"))
     }
 
     pub fn exists(&self, path: &str) -> bool {
@@ -363,26 +387,32 @@ pub struct Package {
     pub manifest: Manifest,
     /// Its directory or archive file.
     pub source: PathBuf,
+    /// `source`, opened.
+    mount: Mount,
 }
 
 impl Package {
     /// The package at `source` (a directory or an archive with a manifest).
     pub fn open(source: impl Into<PathBuf>) -> Result<Self> {
         let source = source.into();
-        let text = if source.is_dir() {
-            std::fs::read_to_string(source.join(MANIFEST))
-                .with_context(|| format!("{} has no {MANIFEST}", source.display()))?
-        } else {
-            let a = Archive::open(&source)?;
-            String::from_utf8(
-                a.read(MANIFEST)
-                    .with_context(|| format!("{} has no {MANIFEST}", source.display()))??,
-            )?
-        };
+        let mount = Mount::open(&source)?;
+        let text = mount
+            .read(MANIFEST, usize::MAX)
+            .with_context(|| format!("{} has no {MANIFEST}", source.display()))??;
+        let text = std::str::from_utf8(&text).with_context(|| format!("{MANIFEST} of {}", source.display()))?;
         Ok(Self {
-            manifest: Manifest::parse(&text).with_context(|| format!("package {}", source.display()))?,
+            manifest: Manifest::parse(text).with_context(|| format!("package {}", source.display()))?,
             source,
+            mount,
         })
+    }
+
+    /// The archive it is, unless it is a directory.
+    pub fn archive(&self) -> Option<&Archive> {
+        match &self.mount {
+            Mount::Dir(_) => None,
+            Mount::Archive(a) => Some(a),
+        }
     }
 
     /// Refuse a package whose modules were built for another engine version.
@@ -630,7 +660,7 @@ mod tests {
         let hash = v.content_hash()?;
         std::fs::create_dir_all(base.join("client"))?;
         std::fs::write(base.join(entry), "scene")?;
-        assert_eq!(v.read(entry)?, b"scene");
+        assert_eq!(v.read(entry)?, "scene");
         assert_eq!(v.content_hash()?, hash);
         for wrong in [
             manifest.replace(r#""game""#, r#""map""#),
@@ -656,7 +686,7 @@ mod tests {
 
         std::fs::create_dir_all(base.join("ui"))?;
         std::fs::write(base.join(entry), "widget")?;
-        assert_eq!(v.read_limited(entry, 6)?, b"widget");
+        assert_eq!(v.read_limited(entry, 6)?, "widget");
         assert!(v.read_limited(entry, 5).is_err());
         assert_eq!(v.content_hash()?, hash);
 
@@ -683,6 +713,7 @@ mod tests {
         check_ui_path("ui/images/icon.png")?;
 
         std::fs::remove_dir_all(base)?;
+        drop(packed); // Windows removes no mapped file.
         std::fs::remove_file(archive)?;
         Ok(())
     }
@@ -699,7 +730,7 @@ mod tests {
         std::fs::create_dir_all(base.join("audio"))?;
         std::fs::write(base.join("audio/click.wav"), "RIFF")?;
         std::fs::write(base.join("audio/sounds.json"), "{}")?;
-        assert_eq!(v.read("audio/click.wav")?, b"RIFF");
+        assert_eq!(v.read("audio/click.wav")?, "RIFF");
         assert_eq!(v.content_hash()?, hash);
         // A file outside it still counts.
         std::fs::write(base.join("data/click.wav"), "RIFF")?;
@@ -710,7 +741,7 @@ mod tests {
         std::fs::write(&archive, zip::write(&dir_files(&base)?)?)?;
         let mut packed = Vfs::new();
         packed.mount(&archive)?;
-        assert_eq!(packed.read("audio/click.wav")?, b"RIFF");
+        assert_eq!(packed.read("audio/click.wav")?, "RIFF");
         assert_eq!(packed.content_hash()?, hash);
 
         for bad in [
@@ -725,6 +756,7 @@ mod tests {
         }
         check_audio_path("audio/ui/click.wav")?;
         std::fs::remove_dir_all(base)?;
+        drop(packed); // Windows removes no mapped file.
         std::fs::remove_file(archive)?;
         Ok(())
     }
@@ -738,7 +770,7 @@ mod tests {
         let hash = v.content_hash()?;
         std::fs::create_dir_all(base.join("decals/scars"))?;
         std::fs::write(base.join("decals/scars/scar1.tga"), "TGA")?;
-        assert_eq!(v.read("decals/scars/scar1.tga")?, b"TGA");
+        assert_eq!(v.read("decals/scars/scar1.tga")?, "TGA");
         assert_eq!(v.content_hash()?, hash);
         std::fs::remove_dir_all(base)?;
         Ok(())
@@ -797,6 +829,7 @@ mod tests {
         let mut plain = Vfs::new();
         plain.mount(&base).unwrap();
         assert_eq!(packed.content_hash().unwrap(), plain.content_hash().unwrap());
+        drop((v, packed)); // Windows removes no mapped file.
         for p in [zip, z2] {
             std::fs::remove_file(p).ok();
         }
@@ -831,7 +864,7 @@ mod tests {
             .collect();
         assert_eq!(order, ["core", "game", "map", "match"]);
         let mut v = Vfs::new();
-        v.mount_packages(&lib.resolve("match").unwrap()).unwrap();
+        v.mount_packages(&lib.resolve("match").unwrap());
         assert_eq!(
             v.read_string("who.txt").unwrap(),
             "match",

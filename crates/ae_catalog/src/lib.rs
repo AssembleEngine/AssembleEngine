@@ -132,7 +132,7 @@ impl Catalog {
         let mut catalog = Self::resolve(&files, schema)?;
         for path in vfs.list(DATA_DIR, "json")? {
             let bytes = vfs.read(&path)?;
-            catalog.data.insert(path, bytes.into());
+            catalog.data.insert(path, bytes[..].into());
         }
         Ok(catalog)
     }

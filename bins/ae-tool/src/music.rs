@@ -87,8 +87,11 @@ fn lines(table: &Table, vfs: &Vfs) -> Result<(Vec<String>, Vec<String>)> {
 fn load(content: &str) -> Result<(Table, Vfs)> {
     let mut vfs = Vfs::new();
     vfs.mount(content)?;
-    let table = Table::load(|path| vfs.read(path).ok(), |dir| vfs.under(dir).unwrap_or_default())
-        .map_err(|e| anyhow!("{e}\nThe client would play no music with {content}."))?;
+    let table = Table::load(
+        |path| vfs.read(path).ok().map(Into::into),
+        |dir| vfs.under(dir).unwrap_or_default(),
+    )
+    .map_err(|e| anyhow!("{e}\nThe client would play no music with {content}."))?;
     Ok((table, vfs))
 }
 
@@ -129,7 +132,7 @@ mod tests {
         std::fs::write(metal.join("clam/a.ogg"), b"OggS").unwrap();
         std::fs::write(metal.join("calm/b.ogg"), b"OggS").unwrap();
         vfs.mount(&dir).unwrap();
-        let table = Table::load(|p| vfs.read(p).ok(), |d| vfs.under(d).unwrap()).unwrap();
+        let table = Table::load(|p| vfs.read(p).ok().map(Into::into), |d| vfs.under(d).unwrap()).unwrap();
         let (_, wrong) = lines(&table, &vfs).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(wrong.len(), 2, "{wrong:?}");

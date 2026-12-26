@@ -128,7 +128,7 @@ fn the_mixer_allocates_nothing_over_a_thousand_frames_with_200_voices() {
         ),
     ];
     let reader: ae_audio::Reader =
-        Arc::new(move |path: &str| files.iter().find(|(p, _)| p == path).map(|(_, b)| b.clone()));
+        Arc::new(move |path: &str| files.iter().find(|(p, _)| p == path).map(|(_, b)| b.clone().into()));
     let (audio, mut mixer) = Audio::new(reader);
     // A clock that moves `step` µs at each reading: a frame takes a step.
     let step = Arc::new(AtomicU64::new(1000));

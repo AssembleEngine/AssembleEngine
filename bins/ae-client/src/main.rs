@@ -453,7 +453,7 @@ struct Options {
     /// mounts in order, the game's module and the map (terrain, starts).
     packages: Vec<String>,
     package_dirs: Vec<String>,
-    mounts: Vec<std::path::PathBuf>,
+    mounts: ae_vfs::Vfs,
     wasm: Option<Arc<Vec<u8>>>,
     loaded_map: Option<(Arc<Terrain>, Vec<[f32; 2]>)>,
     /// Start points in place of the map's own (`--battle2`); empty: the
@@ -534,7 +534,7 @@ impl Default for Options {
             param2: 0,
             packages: Vec::new(),
             package_dirs: Vec::new(),
-            mounts: Vec::new(),
+            mounts: ae_vfs::Vfs::new(),
             wasm: None,
             loaded_map: None,
             starts: Vec::new(),
@@ -1008,17 +1008,17 @@ fn parse() -> Result<Options> {
     if !o.packages.is_empty() {
         let packages = ae_vfs::resolve_specs(&o.package_dirs, &o.packages)?;
         let mut vfs = ae_vfs::Vfs::new();
-        vfs.mount_packages(&packages)?;
+        vfs.mount_packages(&packages);
         if let Some(game) = packages.iter().rev().find(|p| p.manifest.kind == "game") {
             game_package = true;
             o.game = game.manifest.name.clone();
             o.game_ui = hud::Source::from_game(game);
             if let Some(entry) = &game.manifest.client_module {
-                o.package_client = Some(Arc::new(vfs.read(entry)?));
+                o.package_client = Some(Arc::new(vfs.read(entry)?.into()));
             }
         }
         if vfs.exists("module.wasm") {
-            o.wasm = Some(Arc::new(vfs.read("module.wasm")?));
+            o.wasm = Some(Arc::new(vfs.read("module.wasm")?.into()));
         }
         if vfs.exists(ae_map::MAP_JSON) {
             load_map(&mut o, &vfs, tileset_given)?;
@@ -1028,7 +1028,7 @@ fn parse() -> Result<Options> {
             .iter()
             .map(|p| format!("{}@{}", p.manifest.name, p.manifest.version))
             .collect();
-        o.mounts = packages.into_iter().map(|p| p.source).collect();
+        o.mounts = vfs;
         // A map package alone is played with the source tree's game.
         if !game_package && o.game == "skirmish" && o.content.is_none() {
             o.content = Some(skirmish_content().to_string_lossy().into_owned());
@@ -1225,12 +1225,7 @@ fn skirmish_defaults(o: &mut Options, models: bool, enemy_looks: bool) -> Result
         o.content = Some(content.to_string_lossy().into_owned());
     }
     if models && o.models.is_empty() {
-        let mounts: Vec<std::path::PathBuf> = o
-            .mounts
-            .iter()
-            .cloned()
-            .chain(o.content.iter().map(Into::into))
-            .collect();
+        let mounts = mounts(o)?;
         o.models = Vec::new();
         for (name, look) in LOOK_MODELS {
             let classes: &[u32] = if enemy_looks {
@@ -1289,7 +1284,7 @@ const OWN_LOOKS: u32 = sim::SKIRMISH_LOOKS.len() as u32;
 /// The content's Fox for every unit look, own and enemy, named as each
 /// look's model (the bench's fox scenes): the units the sim poses by that
 /// name get the Fox's clips and bones, and its script runs the Fox's rig.
-fn fox_looks(content: &[std::path::PathBuf]) -> Result<Vec<models::ClassModel>> {
+fn fox_looks(content: &ae_vfs::Vfs) -> Result<Vec<models::ClassModel>> {
     let fox = models::from_content(content, "fox", &[0])?
         .pop()
         .context("no content fox")?
@@ -1314,17 +1309,13 @@ fn observer_vision(s: &sim::SimOptions) -> Option<Arc<VisionFeed>> {
 }
 
 /// The sim for this map, if it has units.
-fn sim_options(o: &Options) -> Option<sim::SimOptions> {
-    let map_cells = o.loaded_map.as_ref()?.0.geom.cells_x;
-    let mounts = o
-        .mounts
-        .iter()
-        .cloned()
-        .chain(o.content.iter().map(Into::into))
-        .collect();
-    (o.units > 0).then_some(sim::SimOptions {
+fn sim_options(o: &Options) -> Result<Option<sim::SimOptions>> {
+    let Some((terrain, _)) = o.loaded_map.as_ref().filter(|_| o.units > 0) else {
+        return Ok(None);
+    };
+    Ok(Some(sim::SimOptions {
         map: Map::Loaded,
-        map_cells,
+        map_cells: terrain.geom.cells_x,
         units: o.units,
         workers: o.workers,
         quake: o.quake,
@@ -1332,7 +1323,7 @@ fn sim_options(o: &Options) -> Option<sim::SimOptions> {
         observer: o.observer,
         own_bot: o.own_bot,
         game: o.game.clone(),
-        mounts,
+        mounts: mounts(o)?,
         param: o.param,
         param2: o.param2,
         wasm: o.wasm.clone(),
@@ -1342,7 +1333,16 @@ fn sim_options(o: &Options) -> Option<sim::SimOptions> {
         models: o.models.clone(),
         own_models: o.own_models,
         channels: Default::default(),
-    })
+    }))
+}
+
+/// The packages' mounts, shared, and `--content` on top.
+fn mounts(o: &Options) -> Result<ae_vfs::Vfs> {
+    let mut vfs = o.mounts.clone();
+    if let Some(dir) = &o.content {
+        vfs.mount(dir)?;
+    }
+    Ok(vfs)
 }
 
 /// The content's files for the client module (`ae_content`): the
@@ -1364,6 +1364,14 @@ fn skirmish_content() -> std::path::PathBuf {
     ae_sim::build::repo_root().join("games/skirmish/content")
 }
 
+/// [`skirmish_content`], mounted.
+#[cfg(test)]
+fn skirmish_mounts() -> ae_vfs::Vfs {
+    let mut vfs = ae_vfs::Vfs::new();
+    vfs.mount(skirmish_content()).expect("Skirmish's content");
+    vfs
+}
+
 /// Play on the client's own map, for a game whose packages bring none: the
 /// Mesas of the source tree (the checkout, or the SDK). Returns the package's
 /// name and version.
@@ -1379,7 +1387,7 @@ fn load_own_map(o: &mut Options, tileset_given: bool) -> Result<String> {
     let mut vfs = ae_vfs::Vfs::new();
     vfs.mount(&dir)?;
     load_map(o, &vfs, tileset_given)?;
-    o.mounts.push(dir);
+    o.mounts.mount(&dir)?;
     Ok(format!("{}@{}", manifest.name, manifest.version))
 }
 
@@ -1399,21 +1407,11 @@ fn load_map(o: &mut Options, vfs: &ae_vfs::Vfs, tileset_given: bool) -> Result<(
 
 /// The files [`content_reader`] reads.
 fn content_files(o: &Options) -> Result<Option<ae_vfs::Vfs>> {
-    let mut vfs = ae_vfs::Vfs::new();
-    let mut any = false;
-    for m in &o.mounts {
-        vfs.mount(m)?;
-        any = true;
-    }
-    if let Some(dir) = &o.content {
-        vfs.mount(dir)?;
-        any = true;
-    }
-    if !any && o.game == "skirmish" {
+    let mut vfs = mounts(o)?;
+    if vfs.is_empty() && o.game == "skirmish" {
         vfs.mount(skirmish_content())?;
-        any = true;
     }
-    Ok(any.then_some(vfs))
+    Ok((!vfs.is_empty()).then_some(vfs))
 }
 
 /// The units for the renderer: the render world the sim streams into
@@ -1475,10 +1473,7 @@ fn add_still(
     models: &mut Vec<Option<Arc<ae_model::Model>>>,
 ) -> Result<Vec<Still>> {
     use ae_map::props::{DECOR_JSON, PROPS_JSON, Props};
-    let mut vfs = ae_vfs::Vfs::new();
-    for m in &s.mounts {
-        vfs.mount(m)?;
-    }
+    let vfs = &s.mounts;
     let extent = s.map_cells as f32 * ae_nav::service::NavConfig::default().cell_size;
     let mut still = Vec::new();
     let mut add = |file: String, as_: Still| -> Result<()> {
@@ -1497,7 +1492,7 @@ fn add_still(
     };
     let mut wrecks = Vec::new();
     for (list, folder) in [(PROPS_JSON, "models/props"), (DECOR_JSON, "client/decor")] {
-        let Some(props) = Props::load(&vfs, list, extent)? else {
+        let Some(props) = Props::load(vfs, list, extent)? else {
             continue;
         };
         let file = |kind: &String| format!("{folder}/{kind}.aemodel");
@@ -2271,7 +2266,7 @@ fn capture(source: Arc<TerrainSource>, nav: Arc<Terrain>, o: &Options, path: &st
     let mut sim_note = String::new();
     let mut live = None;
     let channels = ae_store::channel::Channels::new();
-    if let Some(mut s) = sim_options(o) {
+    if let Some(mut s) = sim_options(o)? {
         s.channels = channels.clone();
         s.terrain = Some(nav.clone());
         let started = Instant::now();
@@ -2692,7 +2687,7 @@ fn run(o: Options) -> Result<ExitCode> {
         // the sim does not tick while the client module still builds.
         let (name, wasm) = ae_render::startup::phase("client module built (cargo)", || client_module(&o))?;
         let mut inputs = ae_render::startup::phase("scene inputs", || scene_inputs(source.clone(), &o, false))?;
-        if let Some(mut s) = sim_options(&o) {
+        if let Some(mut s) = sim_options(&o)? {
             s.channels = channels.clone();
             let link = ae_render::startup::phase("sim module built (cargo), models read", || s.render_link())?;
             inputs = inputs.with_units(ae_render::startup::phase("units set up", || {
@@ -3601,7 +3596,7 @@ mod tests {
             observer: None,
             own_bot: true,
             game: "skirmish".into(),
-            mounts: vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content").into()],
+            mounts: skirmish_mounts(),
             param: Some(8 << 40),
             param2: 0,
             wasm: None,
@@ -3653,7 +3648,7 @@ mod tests {
             _ => Vec::new(),
         };
         o.own_bot = true;
-        let mut s = sim::Sim::new(&sim_options(&o).unwrap(), None).expect("the sim");
+        let mut s = sim::Sim::new(&sim_options(&o).unwrap().unwrap(), None).expect("the sim");
         let mut last: BTreeMap<u64, (f32, f32)> = BTreeMap::new();
         for n in 1..=ticks {
             s.tick().unwrap();
@@ -3693,7 +3688,7 @@ mod tests {
             observer: Some(0),
             own_bot: false,
             game: "skirmish".into(),
-            mounts: vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content").into()],
+            mounts: skirmish_mounts(),
             param: None,
             param2: 0,
             wasm: None,
@@ -3743,7 +3738,7 @@ mod tests {
             observer: None,
             own_bot: false,
             game: "skirmish".into(),
-            mounts: vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content").into()],
+            mounts: skirmish_mounts(),
             param: None,
             param2: 0,
             wasm: None,
@@ -3812,7 +3807,7 @@ mod tests {
             observer: Some(0),
             own_bot: false,
             game: "skirmish".into(),
-            mounts: vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content").into()],
+            mounts: skirmish_mounts(),
             param: None,
             param2: 0,
             wasm: None,

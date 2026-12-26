@@ -694,8 +694,7 @@ fn pack(args: &[String]) -> Result<()> {
             format!("{}\n", serde_json::to_string_pretty(&p.manifest)?).into_bytes(),
         );
     }
-    let zip = ae_vfs::zip::write(&files)?;
-    std::fs::write(out, &zip)?;
+    let size = ae_vfs::zip::write_file(std::path::Path::new(out), &files)?;
     let mut v = ae_vfs::Vfs::new();
     v.mount_archive(out)?;
     println!(
@@ -704,7 +703,7 @@ fn pack(args: &[String]) -> Result<()> {
         p.manifest.version,
         p.manifest.kind,
         files.len(),
-        zip.len(),
+        size,
         v.content_hash()?
     );
     Ok(())
@@ -721,7 +720,7 @@ fn unpack_list(args: &[String]) -> Result<()> {
         println!("{:>10} {p}", a.read(p).unwrap()?.len());
     }
     let mut v = ae_vfs::Vfs::new();
-    v.mount_archive(file)?;
+    v.mount_opened(a);
     println!("content hash {:032x}", v.content_hash()?);
     Ok(())
 }

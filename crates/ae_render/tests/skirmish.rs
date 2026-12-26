@@ -663,8 +663,8 @@ impl App {
         let (game, props, decor) = (content(), self.props.clone(), self.decor.clone());
         let list = game.list.clone();
         let read = Arc::new(move |path: &str| match path {
-            "props.json" => props.clone().map(String::into_bytes),
-            "decor.json" => decor.clone().map(String::into_bytes),
+            "props.json" => props.clone().map(Into::into),
+            "decor.json" => decor.clone().map(Into::into),
             _ => (game.read)(path),
         });
         let files = ae_store::channel::Content { read, list };

@@ -7,4 +7,5 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+bytes.workspace = true
 ae_ecs = { workspace = true, features = ["snapshot"] }

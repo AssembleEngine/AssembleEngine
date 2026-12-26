@@ -1,12 +1,14 @@
 [package]
 name = "ae_vfs"
-description = "Content file system: layered mounts (directories for now), reads by content path, and the content hash that names exactly what a game was built from."
+description = "Content file system: layered mounts (directories and mapped archives), reads by content path, and the content hash that names exactly what a game was built from."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+bytes.workspace = true
+memmap2.workspace = true
 xxhash-rust.workspace = true
 miniz_oxide = "0.8"
 crc32fast = "1"

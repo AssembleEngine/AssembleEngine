@@ -62,7 +62,7 @@ fn options(units: u32) -> SimOptions {
         observer: Some(0),
         own_bot: false,
         game: "skirmish".into(),
-        mounts: vec![CONTENT.into()],
+        mounts: crate::skirmish_mounts(),
         param: None,
         param2: 0,
         wasm: None,

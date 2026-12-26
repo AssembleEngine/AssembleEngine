@@ -176,6 +176,7 @@ dependencies = [
  "ae_render_abi",
  "ae_threads",
  "anyhow",
+ "bytes",
  "crossbeam-queue",
  "hrtf",
  "rubato",
@@ -473,6 +474,7 @@ version = "0.1.0"
 dependencies = [
  "ae_ecs",
  "anyhow",
+ "bytes",
 ]
 
 [[package]]
@@ -522,7 +524,9 @@ name = "ae_vfs"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bytes",
  "crc32fast",
+ "memmap2",
  "miniz_oxide 0.8.9",
  "serde",
  "serde_json",

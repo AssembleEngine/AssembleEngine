@@ -26,7 +26,7 @@ fn start(files: Files) -> (Audio, Mixer, Arc<AtomicUsize>) {
     let count = reads.clone();
     let (audio, mut mixer) = Audio::new(Arc::new(move |path: &str| {
         count.fetch_add(1, Ordering::Relaxed);
-        files.iter().find(|(p, _)| *p == path).map(|(_, b)| b.clone())
+        files.iter().find(|(p, _)| *p == path).map(|(_, b)| b.clone().into())
     }));
     mixer.set_limiter(false);
     (audio, mixer, reads)

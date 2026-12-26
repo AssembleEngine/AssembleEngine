@@ -63,7 +63,7 @@ impl Sound {
 /// ([`rate_plays`]: the usual rates from 8 to 192 kHz) comes out
 /// `ceil(frames · RATE / rate)` frames long, the resampler's delay
 /// trimmed.
-pub fn decode(name: &str, bytes: Vec<u8>) -> Result<Sound> {
+pub fn decode(name: &str, bytes: impl Into<bytes::Bytes>) -> Result<Sound> {
     let (rate, sound) = read(name, bytes)?;
     if rate == RATE {
         return Ok(sound);
@@ -76,7 +76,7 @@ pub fn decode(name: &str, bytes: Vec<u8>) -> Result<Sound> {
 }
 
 /// Decode at the file's own rate: the rate and the samples.
-pub(crate) fn read(name: &str, bytes: Vec<u8>) -> Result<(u32, Sound)> {
+pub(crate) fn read(name: &str, bytes: impl Into<bytes::Bytes>) -> Result<(u32, Sound)> {
     let mut packets = Packets::open(name, bytes)?;
     let mut samples = Vec::new();
     while packets.next(&mut samples)? {}
@@ -106,8 +106,8 @@ pub(crate) struct Packets {
 
 impl Packets {
     /// The file `bytes`; `name` as in [`decode`].
-    pub fn open(name: &str, bytes: Vec<u8>) -> Result<Self> {
-        let source = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes)), Default::default());
+    pub fn open(name: &str, bytes: impl Into<bytes::Bytes>) -> Result<Self> {
+        let source = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes.into())), Default::default());
         let mut hint = Hint::new();
         if let Some(ext) = name.rsplit_once('.').map(|(_, e)| e) {
             hint.with_extension(ext);
@@ -220,7 +220,7 @@ pub(crate) struct Stream {
 }
 
 impl Stream {
-    pub fn open(name: &str, bytes: Vec<u8>) -> Result<Self> {
+    pub fn open(name: &str, bytes: impl Into<bytes::Bytes>) -> Result<Self> {
         Ok(Self {
             packets: Packets::open(name, bytes)?,
             resampler: None,

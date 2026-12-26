@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 fn reader(files: &[(&str, Vec<u8>)]) -> Reader {
     let files: Vec<(String, Vec<u8>)> = files.iter().map(|(p, b)| (p.to_string(), b.clone())).collect();
-    Arc::new(move |path: &str| files.iter().find(|(p, _)| p == path).map(|(_, b)| b.clone()))
+    Arc::new(move |path: &str| files.iter().find(|(p, _)| p == path).map(|(_, b)| b.clone().into()))
 }
 
 /// A mixer without the limiter: these tests check the voices' samples
@@ -104,7 +104,7 @@ fn a_play_before_its_sound_is_ready_ends_at_once() {
     let bytes = decode::wav_i16(RATE, 1, &[8192; 100]);
     let (audio, mut mixer) = unlimited(Arc::new(move |_: &str| {
         gate.lock().unwrap().recv().ok();
-        Some(bytes.clone())
+        Some(bytes.clone().into())
     }));
     let mut sink = audio.instance();
     let id = sink.sound("audio/late.wav");

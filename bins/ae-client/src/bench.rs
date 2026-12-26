@@ -652,7 +652,7 @@ impl Cache {
     /// The sim at tick `o.ticks` (it only streams from here, which
     /// changes nothing of it).
     fn sim(&mut self, o: &Options) -> Result<Option<&mut super::sim::Sim>> {
-        let Some(s) = sim_options(o) else { return Ok(None) };
+        let Some(s) = sim_options(o)? else { return Ok(None) };
         let starts = o.starts.iter().map(|p| p.map(f32::to_bits)).collect();
         let key = (o.units, starts, !o.models.is_empty());
         if let std::collections::btree_map::Entry::Vacant(e) = self.sims.entry(key.clone()) {
@@ -736,10 +736,8 @@ fn ns(sample_ms: &mut [f64]) -> Sample {
 
 fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOptions) -> Result<Report> {
     if scene.fox && cache.fox.is_none() {
-        let content = [std::path::PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../games/skirmish/content"
-        ))];
+        let mut content = ae_vfs::Vfs::new();
+        content.mount(concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content"))?;
         cache.fox = Some(super::fox_looks(&content)?);
     }
     if scene.model_lights && cache.fox_light.is_none() {
@@ -788,7 +786,7 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
     let mut live = None;
     let mut vision = None;
     let channels = ae_store::channel::Channels::new();
-    if let Some(mut s) = sim_options(&o) {
+    if let Some(mut s) = sim_options(&o)? {
         s.channels = channels.clone();
         let l = s.render_link()?;
         inputs = inputs.with_units(units_setup(&s, l.clone(), o.unit_min_pixels)?);
@@ -927,7 +925,7 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
         String::new()
     };
     let mut report = Report::new(&format!("gpu-{}{suffix}{samples}", scene.name));
-    if let Some(s) = sim_options(&o).filter(|_| scene.fox) {
+    if let Some(s) = sim_options(&o)?.filter(|_| scene.fox) {
         report.time_with_tolerance("model_setup", model_setup(gpu, &s)?, CPU_TOLERANCE);
     }
     if units > 0 {

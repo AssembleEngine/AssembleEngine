@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) fn reader(files: Vec<(&str, Vec<u8>)>) -> Reader {
     let files: Vec<(String, Vec<u8>)> = files.into_iter().map(|(p, b)| (p.to_string(), b)).collect();
-    Arc::new(move |path: &str| files.iter().find(|(p, _)| p == path).map(|(_, b)| b.clone()))
+    Arc::new(move |path: &str| files.iter().find(|(p, _)| p == path).map(|(_, b)| b.clone().into()))
 }
 
 /// White noise from a fixed seed (16-bit).

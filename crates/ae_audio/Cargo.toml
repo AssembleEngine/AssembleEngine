@@ -9,6 +9,7 @@ license.workspace = true
 ae_render_abi.workspace = true
 ae_threads.workspace = true
 anyhow.workspace = true
+bytes.workspace = true
 crossbeam-queue = "0.3"
 sdl3-sys = "0.7.2"
 # The nearest positioned voices on headphones, with the embedded HRIR set

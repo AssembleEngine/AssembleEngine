@@ -79,9 +79,9 @@ pub struct SimOptions {
     pub own_bot: bool,
     /// `games/<game>`: `crossing`, `skirmish` or `scripted`.
     pub game: String,
-    /// The game's content: package sources and content directories, in
-    /// mount order (its catalogue spawns its units).
-    pub mounts: Vec<std::path::PathBuf>,
+    /// The game's content: packages and content directories, in mount
+    /// order (its catalogue spawns its units).
+    pub mounts: ae_vfs::Vfs,
     /// The game parameter, if not the game's default.
     pub param: Option<u64>,
     /// The second game parameter (`--param2`, `--crater-scale`; 0: none).
@@ -288,21 +288,16 @@ impl SimOptions {
     pub fn models_by_name(&self) -> Result<Vec<(String, Arc<ae_model::Model>)>> {
         let mut out: Vec<(String, Arc<ae_model::Model>)> =
             self.models.iter().map(|m| (m.name.clone(), m.model.clone())).collect();
-        if !self.mounts.is_empty() {
-            let mut vfs = ae_vfs::Vfs::new();
-            for m in &self.mounts {
-                vfs.mount(m)?;
+        for f in self.mounts.list("models", "aemodel")? {
+            let name = f.trim_start_matches("models/").trim_end_matches(".aemodel").to_string();
+            // The props' (`models/props/`) are the renderer's alone.
+            if name.contains('/') {
+                continue;
             }
-            for f in vfs.list("models", "aemodel")? {
-                let name = f.trim_start_matches("models/").trim_end_matches(".aemodel").to_string();
-                // The props' (`models/props/`) are the renderer's alone.
-                if name.contains('/') {
-                    continue;
-                }
-                if !out.iter().any(|(n, _)| *n == name) {
-                    let model = ae_model::Model::from_bytes(&vfs.read(&f)?).with_context(|| format!("model {f}"))?;
-                    out.push((name, Arc::new(model)));
-                }
+            if !out.iter().any(|(n, _)| *n == name) {
+                let model =
+                    ae_model::Model::from_bytes(&self.mounts.read(&f)?).with_context(|| format!("model {f}"))?;
+                out.push((name, Arc::new(model)));
             }
         }
         Ok(out)
@@ -312,14 +307,10 @@ impl SimOptions {
     /// renderer's alone, by the id the module asks about a still class's
     /// model by (`ae_render_abi::module::model::still`): their `Break` clips.
     fn still_models(&self) -> Result<Vec<(u64, Arc<ae_model::Model>)>> {
-        let mut vfs = ae_vfs::Vfs::new();
-        for m in &self.mounts {
-            vfs.mount(m)?;
-        }
         let mut out = Vec::new();
-        for f in vfs.list("models/wrecks", "aemodel")? {
+        for f in self.mounts.list("models/wrecks", "aemodel")? {
             let name = f.trim_start_matches("models/wrecks/").trim_end_matches(".aemodel");
-            let model = ae_model::Model::from_bytes(&vfs.read(&f)?).with_context(|| format!("model {f}"))?;
+            let model = ae_model::Model::from_bytes(&self.mounts.read(&f)?).with_context(|| format!("model {f}"))?;
             if !model.clips.is_empty() {
                 let id = ae_render_abi::module::model::still(ae_abi::name_id(name));
                 out.push((id, Arc::new(model)));
@@ -386,11 +377,7 @@ impl SimOptions {
     fn config(&self, packages: &[String]) -> Result<BTreeMap<String, String>> {
         let mut config = BTreeMap::new();
         if !self.mounts.is_empty() {
-            let mut vfs = ae_vfs::Vfs::new();
-            for m in &self.mounts {
-                vfs.mount(m)?;
-            }
-            config = Header::content(vfs.content_hash()?, packages);
+            config = Header::content(self.mounts.content_hash()?, packages);
         }
         config.extend(self.plugin().config());
         Ok(config)
@@ -418,11 +405,7 @@ impl SimOptions {
         if self.loaded_map.is_none() {
             return Ok(None);
         }
-        let mut vfs = ae_vfs::Vfs::new();
-        for m in &self.mounts {
-            vfs.mount(m)?;
-        }
-        ae_map::props::Props::load(&vfs, ae_map::props::PROPS_JSON, extent)
+        ae_map::props::Props::load(&self.mounts, ae_map::props::PROPS_JSON, extent)
     }
 
     pub fn skirmish(&self) -> bool {
@@ -572,12 +555,8 @@ impl Sim {
         let mut plugins: Vec<Arc<dyn ae_sim::host::HostPlugin>> =
             vec![Arc::new(nav), Arc::new(spatial), Arc::new(sensors)];
         if !o.mounts.is_empty() {
-            let mut vfs = ae_vfs::Vfs::new();
-            for m in &o.mounts {
-                vfs.mount(m)?;
-            }
             let schema = ae_sim::schema::Schema::from_module(&wasm)?;
-            let catalog = ae_catalog::Catalog::load(&vfs, "defs", &schema).context("the content's catalogue")?;
+            let catalog = ae_catalog::Catalog::load(&o.mounts, "defs", &schema).context("the content's catalogue")?;
             plugins.push(Arc::new(ae_services::catalog::CatalogPlugin::new(Arc::new(catalog))));
         }
         let models = o.models_by_name()?;

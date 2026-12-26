@@ -64,7 +64,7 @@ pub const BUSES: usize = abi::BUSES as usize;
 
 /// A content file's bytes by path (`None`: no such file):
 /// `ae_store::channel::ReadContent`.
-pub type Reader = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
+pub type Reader = Arc<dyn Fn(&str) -> Option<bytes::Bytes> + Send + Sync>;
 
 /// The render side of the sound: the sounds' cache and the instances'
 /// hub. The [`Mixer`] it was made with plays what its instances send.

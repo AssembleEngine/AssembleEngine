@@ -650,7 +650,7 @@ impl Model {
 
     /// Fetches the textures that are in other models' files
     /// ([`Model::borrow_textures`]); `read` reads one of the content's.
-    pub fn fetch_textures(&mut self, mut read: impl FnMut(&str) -> Result<Vec<u8>>) -> Result<()> {
+    pub fn fetch_textures<B: AsRef<[u8]>>(&mut self, mut read: impl FnMut(&str) -> Result<B>) -> Result<()> {
         let mut last: Option<(String, Model)> = None;
         for (texture, name) in self.textures.iter_mut().zip(&self.texture_names) {
             if !texture.is_empty() {
@@ -660,7 +660,7 @@ impl Model {
                 .rsplit_once('#')
                 .with_context(|| format!("texture {name} is empty"))?;
             if last.as_ref().is_none_or(|l| l.0 != file) {
-                let model = Model::from_bytes(&read(file)?).with_context(|| file.to_string())?;
+                let model = Model::from_bytes(read(file)?.as_ref()).with_context(|| file.to_string())?;
                 last = Some((file.to_string(), model));
             }
             let from = &last.as_ref().expect("read above").1.textures;

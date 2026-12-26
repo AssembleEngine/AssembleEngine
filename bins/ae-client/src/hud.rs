@@ -17,7 +17,7 @@ use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Where the game's `ui/` files come from: a package directory or
@@ -25,17 +25,39 @@ use std::time::{Duration, Instant};
 #[derive(Clone)]
 pub enum Source {
     Directory(PathBuf),
-    Archive(PathBuf),
+    Archive(Arc<Packed>),
+}
+
+/// A package archive, opened again when its file changes ([`Hud::new`]'s
+/// `watch`).
+pub struct Packed {
+    file: PathBuf,
+    /// As it was when `stamp` was its file's.
+    opened: Mutex<(u64, ae_vfs::Archive)>,
+}
+
+impl Packed {
+    fn archive(&self) -> Result<ae_vfs::Archive> {
+        let mut opened = self.opened.lock().unwrap_or_else(|p| p.into_inner());
+        let stamp = stamp_of(&self.file);
+        if opened.0 != stamp {
+            *opened = (stamp, ae_vfs::Archive::open(&self.file)?);
+        }
+        Ok(opened.1.clone())
+    }
 }
 
 impl Source {
     /// A packaged game's, when it has a client module.
     pub fn from_game(game: &ae_vfs::Package) -> Option<Self> {
         game.manifest.client_module.as_ref()?;
-        Some(if game.source.is_dir() {
-            Self::Directory(game.source.clone())
-        } else {
-            Self::Archive(game.source.clone())
+        let file = game.source.clone();
+        Some(match game.archive() {
+            None => Self::Directory(file),
+            Some(archive) => Self::Archive(Arc::new(Packed {
+                opened: Mutex::new((stamp_of(&file), archive.clone())),
+                file,
+            })),
         })
     }
 
@@ -57,8 +79,8 @@ impl Source {
             Self::Directory(package) => read_under(package, path, limit),
             Self::Archive(package) => {
                 let mut vfs = ae_vfs::Vfs::new();
-                vfs.mount_archive(package)?;
-                vfs.read_limited(path, limit)
+                vfs.mount_opened(package.archive()?);
+                Ok(vfs.read_limited(path, limit)?.into())
             }
         }
     }
@@ -89,10 +111,7 @@ impl Source {
                 }
                 paths
             }
-            Self::Archive(package) => ae_vfs::zip::Archive::open(package)?
-                .paths()
-                .map(str::to_owned)
-                .collect(),
+            Self::Archive(package) => package.archive()?.paths().map(str::to_owned).collect(),
         };
         paths.retain(|path| is_font(path));
         paths.sort();
@@ -101,12 +120,14 @@ impl Source {
 
     /// Changes when any file under `ui/` changes.
     fn stamp(&self) -> u64 {
-        let mut hash = DefaultHasher::new();
         match self {
-            Self::Directory(package) => stamp_tree(&package.join("ui"), &mut hash),
-            Self::Archive(package) => stamp_file(package, &mut hash),
+            Self::Directory(package) => {
+                let mut hash = DefaultHasher::new();
+                stamp_tree(&package.join("ui"), &mut hash);
+                hash.finish()
+            }
+            Self::Archive(package) => stamp_of(&package.file),
         }
-        hash.finish()
     }
 }
 
@@ -136,6 +157,13 @@ fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
     File::open(path)?.take(limit as u64 + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= limit, "{} exceeds {limit} bytes", path.display());
     Ok(bytes)
+}
+
+/// Changes when the file at `path` does.
+fn stamp_of(path: &Path) -> u64 {
+    let mut hash = DefaultHasher::new();
+    stamp_file(path, &mut hash);
+    hash.finish()
 }
 
 fn stamp_file(path: &Path, hash: &mut DefaultHasher) {
@@ -1482,6 +1510,36 @@ pub(crate) mod tests {
         let events = click(&mut hud, &mut router, (520.0, 310.0), 0);
         assert!(events.clicks[0].is_none(), "the module still claims the left button");
         assert_eq!(chosen(&mut hud), [(1, vec![9])]);
+        Ok(())
+    }
+
+    /// A package packed again while it is open: the next read is of the new
+    /// file. (Windows does not replace an open file.)
+    #[test]
+    #[cfg(unix)]
+    fn a_repacked_archive_is_read_again() -> Result<()> {
+        let manifest = r#"{"name":"repack","version":"1","kind":"game","client_module":"client/scene.wasm"}"#;
+        let pack = |file: &Path, text: &str| {
+            let files = [
+                (ae_vfs::MANIFEST, manifest),
+                ("ui/hud.rml", text),
+                ("ui/fonts/a.ttf", "font"),
+            ];
+            let files = files.map(|(path, text)| (path.to_string(), text.as_bytes().to_vec()));
+            ae_vfs::zip::write_file(file, &files.into())
+        };
+        let file = std::env::temp_dir().join(format!("ae-client-repack-{}.aegame", std::process::id()));
+        pack(&file, "old")?;
+        let source = Source::from_game(&ae_vfs::Package::open(&file)?).context("no client module")?;
+        let stamp = source.stamp();
+        assert_eq!(source.read("ui/hud.rml", 16)?, b"old");
+        assert_eq!(source.fonts()?, ["ui/fonts/a.ttf"]);
+        assert!(source.read("ui/hud.rml", 2).is_err());
+        assert_eq!(source.stamp(), stamp);
+        pack(&file, "newer")?;
+        assert_ne!(source.stamp(), stamp);
+        assert_eq!(source.read("ui/hud.rml", 16)?, b"newer");
+        std::fs::remove_file(file)?;
         Ok(())
     }
 

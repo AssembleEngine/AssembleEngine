@@ -482,17 +482,15 @@ mod tests {
         assert_eq!(a.digest(), b.digest());
     }
 
-    fn mount(files: &BTreeMap<String, Vec<u8>>, name: &str) -> (Vfs, std::path::PathBuf) {
-        let path = std::env::temp_dir().join(format!("ae-map-{}-{name}.aemap", std::process::id()));
+    fn mount(files: &BTreeMap<String, Vec<u8>>, name: &str) -> Vfs {
         let mut all = files.clone();
         all.insert(
             ae_vfs::MANIFEST.into(),
             format!("{{\"name\": \"{name}\", \"version\": \"1\", \"kind\": \"map\"}}").into_bytes(),
         );
-        std::fs::write(&path, ae_vfs::zip::write(&all).unwrap()).unwrap();
         let mut v = Vfs::new();
-        v.mount(&path).unwrap();
-        (v, path)
+        v.mount_opened(ae_vfs::Archive::parse(ae_vfs::zip::write(&all).unwrap()).unwrap());
+        v
     }
 
     /// Both crossing maps and the M16 coast map survive export, an archive
@@ -557,7 +555,7 @@ mod tests {
             let m = GameMap::from_terrain(&t, starts.clone(), name).unwrap();
             let files = m.files().unwrap();
             assert_eq!(files, m.files().unwrap(), "deterministic");
-            let (vfs, path) = mount(&files, name);
+            let vfs = mount(&files, name);
             let back = GameMap::load(&vfs).unwrap();
             assert_eq!(back, m);
             assert_eq!(back.info.starts, starts, "{name}: the archive keeps the start points");
@@ -571,7 +569,6 @@ mod tests {
                     assert!(!laid.blocked_xy(c.x, c.y), "coast start {start:?} is blocked");
                 }
             }
-            std::fs::remove_file(path).ok();
         }
     }
 
@@ -591,9 +588,8 @@ mod tests {
                 .contains("\"water\":"),
             "no water-settings field is written when there are none"
         );
-        let (vfs, path) = mount(&files, "plain");
+        let vfs = mount(&files, "plain");
         let back = GameMap::load(&vfs).unwrap();
-        std::fs::remove_file(path).ok();
         assert_eq!(back, plain);
         assert_eq!(back.info.water, None);
         assert_eq!(
@@ -613,9 +609,8 @@ mod tests {
         assert_eq!(files, set.files().unwrap(), "deterministic");
         let json = String::from_utf8(files[MAP_JSON].clone()).unwrap();
         assert!(json.contains("\"water\""), "the field is written: {json}");
-        let (vfs, path) = mount(&files, "set");
+        let vfs = mount(&files, "set");
         let back = GameMap::load(&vfs).unwrap();
-        std::fs::remove_file(path).ok();
         assert_eq!(back, set);
         assert_eq!(back.info.water, set.info.water);
 
@@ -628,9 +623,8 @@ mod tests {
             edited
         };
         let edited = with(serde_json::json!({"foam": 0.5}));
-        let (vfs, path) = mount(&edited, "partial");
+        let vfs = mount(&edited, "partial");
         let loaded = GameMap::load(&vfs).unwrap();
-        std::fs::remove_file(path).ok();
         let water = loaded.info.water.expect("the partial object is read");
         assert_eq!(water.foam, 0.5);
         assert_eq!(water.absorption, WaterLook::default().absorption, "the rest default");
@@ -638,9 +632,8 @@ mod tests {
 
         // An unknown field inside the object is refused, naming it.
         let edited = with(serde_json::json!({"unused": 0}));
-        let (vfs, path) = mount(&edited, "bad");
+        let vfs = mount(&edited, "bad");
         let error = format!("{:#}", GameMap::load(&vfs).unwrap_err());
-        std::fs::remove_file(path).ok();
         assert!(error.contains("unknown field `unused`"), "{error}");
     }
 
@@ -652,9 +645,8 @@ mod tests {
         let check = |edit: Edit, want: &str| {
             let mut f = m.files().unwrap();
             edit(&mut f);
-            let (vfs, path) = mount(&f, "bad");
+            let vfs = mount(&f, "bad");
             let e = format!("{:#}", GameMap::load(&vfs).unwrap_err());
-            std::fs::remove_file(path).ok();
             assert!(e.contains(want), "{want:?} in {e}");
         };
         let mut wrong = m.clone();

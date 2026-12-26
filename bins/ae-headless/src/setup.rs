@@ -72,13 +72,13 @@ impl Setup {
         }
         let packages = ae_vfs::resolve_specs(&o.package_dirs, &specs)?;
         let mut vfs = Vfs::new();
-        vfs.mount_packages(&packages)?;
+        vfs.mount_packages(&packages);
         for dir in &o.content {
             vfs.mount_dir(dir)?;
         }
         let mounted = !packages.is_empty() || !o.content.is_empty();
         let wasm = if vfs.exists(MODULE) {
-            vfs.read(MODULE)?
+            vfs.read(MODULE)?.into()
         } else {
             ensure!(!o.game.is_empty(), "no --game, and no package has a {MODULE}");
             ae_sim::build::game(&o.game)?
