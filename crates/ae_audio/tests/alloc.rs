@@ -7,7 +7,10 @@
 //! speakers. Step 5's paths run too: the limiter, 300 more `Play`s past
 //! the cap (stealing), `Gain` fades, `Pitch` changes, a bus paused and
 //! resumed with fades, the user's volumes, and a clock that puts frames
-//! over budget (the limit lowered, voices stolen, then raised). A test
+//! over budget (the limit lowered, voices stolen, then raised). Music
+//! plays under it all: playlists fade into each other, one ends, the
+//! music stops, its bus pauses and an `end_all` holds it (the decks'
+//! rings are freed by the music thread, not here). A test
 //! binary of its own, so the allocator counts no other test.
 
 use ae_audio::{Audio, FRAME, LOADING, Mixer, RATE, READY, decode};
@@ -119,6 +122,10 @@ fn the_mixer_allocates_nothing_over_a_thousand_frames_with_200_voices() {
         ),
         ("audio/short.wav".into(), decode::wav_i16(RATE, 1, &noise(FRAME / 3, 2))),
         ("audio/flat.wav".into(), decode::wav_i16(RATE, 2, &noise(4 * FRAME, 3))),
+        (
+            "audio/song.wav".into(),
+            decode::wav_i16(44_100, 2, &noise(44_100 * 4, 4)),
+        ),
     ];
     let reader: ae_audio::Reader =
         Arc::new(move |path: &str| files.iter().find(|(p, _)| p == path).map(|(_, b)| b.clone()));
@@ -152,6 +159,19 @@ fn the_mixer_allocates_nothing_over_a_thousand_frames_with_200_voices() {
     batch.push(play(500, flat, abi::FLAT | abi::LOOP, [0.0; 3], 0.2));
     sink.submit(&batch);
 
+    let songs = [0.5, 0.0].map(|crossfade| {
+        sink.playlist(&abi::Playlist {
+            tracks: vec![abi::Track {
+                path: "audio/song.wav".into(),
+                gain: 0.5,
+            }],
+            crossfade,
+            // The second ends.
+            flags: if crossfade > 0.0 { abi::REPEAT } else { 0 },
+        })
+    });
+    let mut decks = 0;
+
     let mut out = vec![0.0; 2 * FRAME];
     let mut odd = vec![0.0; 2 * 300];
     let mut total = 0;
@@ -164,8 +184,8 @@ fn the_mixer_allocates_nothing_over_a_thousand_frames_with_200_voices() {
         // and it rises again after a second under budget.
         step.store(if frame % 150 == 140 { 6000 } else { 1000 }, Ordering::Relaxed);
         if frame % 100 == 50 {
-            audio.set_volume(Some(abi::BUS_WORLD), 0.5 + (frame % 200) as f32 / 400.0);
-            audio.set_volume(None, 0.9);
+            audio.set_volume(abi::BUS_WORLD, 0.5 + (frame % 200) as f32 / 400.0);
+            audio.set_volume(abi::MASTER, 0.9);
         }
         let a = frame as f32 * 0.01;
         let mut batch = vec![Command::Listener(Listener {
@@ -211,6 +231,31 @@ fn the_mixer_allocates_nothing_over_a_thousand_frames_with_200_voices() {
                 paused: (frame == 400) as u32,
             }));
         }
+        // The music changes, stops, and is paused with its bus.
+        if frame % 60 == 20 {
+            batch.push(Command::Music(abi::Music {
+                playlist: match frame / 60 % 3 {
+                    2 => abi::MISSING,
+                    k => songs[k as usize],
+                },
+                fade_out: 0.1,
+                fade_in: 0.2,
+                next: 1,
+            }));
+            // Its first frames are decoded by the next change.
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if frame == 300 || frame == 320 {
+            batch.push(Command::Bus(Bus {
+                bus: abi::BUS_MUSIC,
+                gain: 1.0,
+                fade: 0.01,
+                paused: (frame == 300) as u32,
+            }));
+        }
+        if frame == 800 {
+            sink.end_all(0.02);
+        }
         // 300 more past the cap: the louder steal the quieter.
         if frame == 600 {
             for k in 0..300u32 {
@@ -230,7 +275,9 @@ fn the_mixer_allocates_nothing_over_a_thousand_frames_with_200_voices() {
             counted(&mut mixer, &mut out)
         };
         sink.ended(&mut ended);
+        decks = decks.max(mixer.decks());
     }
+    assert_eq!(decks, 2, "one playlist faded into another");
     assert!(!ended.is_empty(), "short voices ended");
     assert!(out.iter().any(|&s| s != 0.0));
     let stats = audio.stats();

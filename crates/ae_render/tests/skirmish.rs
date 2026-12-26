@@ -265,7 +265,13 @@ fn assert_clean(gpu: &GpuDevice) {
 /// The game's content files, as the client reads them (its effects).
 fn content() -> ae_store::channel::Content {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/skirmish/content");
-    Arc::new(move |path: &str| std::fs::read(dir.join(path)).ok())
+    let mut vfs = ae_vfs::Vfs::new();
+    vfs.mount(dir).unwrap();
+    let files = vfs.clone();
+    ae_store::channel::Content {
+        read: Arc::new(move |path| vfs.read(path).ok()),
+        list: Arc::new(move |dir| files.under(dir).unwrap_or_default()),
+    }
 }
 
 fn module() -> Vec<u8> {
@@ -655,11 +661,13 @@ impl App {
             ));
         }
         let (game, props, decor) = (content(), self.props.clone(), self.decor.clone());
-        let files: ae_store::channel::Content = Arc::new(move |path: &str| match path {
+        let list = game.list.clone();
+        let read = Arc::new(move |path: &str| match path {
             "props.json" => props.clone().map(String::into_bytes),
             "decor.json" => decor.clone().map(String::into_bytes),
-            _ => game(path),
+            _ => (game.read)(path),
         });
+        let files = ae_store::channel::Content { read, list };
         let mut app = SceneApp::new(
             module(),
             Tail::new(Output::Readback, self.spec).with_scaling(self.scaling),
@@ -2121,6 +2129,7 @@ fn pause_holds_the_water_clock() {
 #[derive(Default)]
 struct SoundLog {
     paths: Vec<String>,
+    playlists: Vec<ae_render_abi::module::audio::Playlist>,
     batches: Vec<Vec<ae_render_abi::module::audio::Command>>,
     end_all: Vec<f32>,
 }
@@ -2146,6 +2155,11 @@ impl ae_render::module::AudioSink for RecordedSink {
     }
     fn length(&self, _: u32) -> f32 {
         0.5
+    }
+    fn playlist(&self, list: &ae_render_abi::module::audio::Playlist) -> u32 {
+        let mut log = self.0.lock().unwrap();
+        log.playlists.push(list.clone());
+        log.playlists.len() as u32 - 1
     }
     fn submit(&mut self, batch: &[ae_render_abi::module::audio::Command]) {
         self.0.lock().unwrap().batches.push(batch.to_vec());
@@ -2224,6 +2238,56 @@ fn scene_frames_send_the_listener_and_the_pause_to_the_sound() {
             .any(|c| matches!(c, Command::Play(p) if p.bus == BUS_WORLD)),
         "no records or movers, no world sounds"
     );
+    assert_clean(&gpu);
+}
+
+/// The music's wiring in the scene: with no fighting and no match ended it
+/// asks once for the calm pool of the set it is told to play (`audio.music`),
+/// though the scene is declared again (a resize) and the pause comes and
+/// goes. The moods' rules are the host tests'
+/// (`client/skirmish/src/music_tests.rs`).
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn the_scene_plays_the_calm_music_of_its_set() {
+    use ae_render::terrain::heightmap::Heightmap;
+    use ae_render::thread::Headless;
+    use ae_render_abi::module::audio::Command;
+
+    let gpu = gpu();
+    let n = 65usize;
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: vec![0.4; n * n],
+    };
+    let info = TerrainInfo::new(&heightmap, 16.0, 100.0, 0.0, None);
+    let source = Arc::new(TerrainSource::corners(heightmap, info));
+    let log = Arc::new(Mutex::new(SoundLog::default()));
+    let mut app = App::new(source).with_audio(Arc::new(RecordedSound(log.clone())));
+    app.settings = "audio.music=metal/alexander_nakarada\n".into();
+    let mut headless = Headless::new(&gpu, &mut app, target(160, 120), config()).unwrap();
+    headless.frames(&mut app, 3).unwrap();
+    app.view().lock().unwrap().paused = true;
+    headless.frames(&mut app, 3).unwrap();
+    app.view().lock().unwrap().paused = false;
+    headless.frames(&mut app, 3).unwrap();
+    headless.finish().unwrap();
+    RenderApp::destroy(&mut app, &gpu);
+
+    let log = log.lock().unwrap();
+    let calm = (content().list)("audio/music/metal/alexander_nakarada/calm");
+    assert!(calm.len() > 1, "{calm:?}");
+    let asked: Vec<Vec<&str>> = (log.playlists.iter())
+        .map(|l| l.tracks.iter().map(|t| t.path.as_str()).collect())
+        .collect();
+    assert_eq!(asked, [calm]);
+    let music: Vec<u32> = (log.batches.iter().flatten())
+        .filter_map(|c| match c {
+            Command::Music(m) => Some(m.playlist),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(music, [0], "sent once");
     assert_clean(&gpu);
 }
 

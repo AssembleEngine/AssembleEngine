@@ -20,11 +20,14 @@
 //! embedded HRIR set on headphones ([`binaural`]), panned on speakers
 //! ([`Audio::set_speakers`]); the rest through a first-order ambisonic
 //! field ([`field`]). Voices take a pitch and gain fades; each instance's
-//! buses a gain, a fade and a pause; the user's volumes and a master gain
-//! ([`Audio::set_volume`]) go on top, then a look-ahead limiter
-//! ([`limit`]). A `Play` past the voice limit steals the voice with the
+//! buses a gain, a fade and a pause; then come a look-ahead limiter
+//! ([`limit`]) and the user's volumes ([`Audio::set_volume`]). A `Play` past the voice limit steals the voice with the
 //! lowest priority times audibility, and the device's mixer lowers the
 //! limit when frames run over budget ([`Mixer::set_clock`]).
+//!
+//! Music plays beside the voices ([`music`]): playlists whose tracks are
+//! decoded as they play on a thread of their own, faded into each other,
+//! on the `MUSIC` bus. No sound takes its place.
 
 pub mod binaural;
 pub mod decode;
@@ -33,6 +36,7 @@ pub mod field;
 pub mod limit;
 pub mod load;
 pub mod mix;
+pub mod music;
 pub mod space;
 pub mod timing;
 
@@ -43,6 +47,7 @@ pub use mix::{Clock, Mixer, NEAREST, POOL, Stats};
 
 use ae_render_abi::module::audio::{self as abi, Command};
 use mix::{Hub, Link, Op, Place};
+use music::{Music, Order};
 use space::{Head, Reach};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -57,14 +62,15 @@ pub const FRAME: usize = 512;
 pub const VOICES: usize = 256;
 pub const BUSES: usize = abi::BUSES as usize;
 
-/// A content file's bytes by path (`None`: no such file); the client's
-/// content reader (`ae_store::channel::Content` is the same type).
+/// A content file's bytes by path (`None`: no such file):
+/// `ae_store::channel::ReadContent`.
 pub type Reader = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
 
 /// The render side of the sound: the sounds' cache and the instances'
 /// hub. The [`Mixer`] it was made with plays what its instances send.
 pub struct Audio {
     sounds: Arc<Sounds>,
+    music: Arc<Music>,
     hub: Arc<Hub>,
     generation: AtomicU64,
 }
@@ -73,11 +79,13 @@ impl Audio {
     /// The sounds read through `reader`, and the mixer that plays them.
     pub fn new(reader: Reader) -> (Self, Mixer) {
         let hub = Arc::new(Hub::new());
-        let sounds = Sounds::start(reader, hub.clone());
+        let sounds = Sounds::start(reader.clone(), hub.clone());
+        let music = Music::start(reader, hub.clone());
         let mixer = Mixer::new(hub.clone());
         (
             Self {
                 sounds,
+                music,
                 hub,
                 generation: AtomicU64::new(1),
             },
@@ -91,6 +99,9 @@ impl Audio {
         let attached = self.hub.links.push(link.clone()).is_ok();
         Instance {
             sounds: self.sounds.clone(),
+            music: self.music.clone(),
+            playing: MISSING,
+            heard: Arc::default(),
             hub: self.hub.clone(),
             link,
             attached,
@@ -119,19 +130,11 @@ impl Audio {
         self.hub.speakers.store(speakers, Ordering::Relaxed);
     }
 
-    /// The user's volume of `bus` (`abi::BUS_*`), or with `None` the
-    /// master volume, from 0 to 1 (clamped; not finite: ignored); ramped
+    /// The user's volume of `bus` (`abi::BUS_*`, or `abi::MASTER`: of all
+    /// that is heard), from 0 to 1 (clamped; not finite: ignored); ramped
     /// across the next frame.
-    pub fn set_volume(&self, bus: Option<u32>, volume: f32) {
-        if !volume.is_finite() {
-            return;
-        }
-        let i = match bus {
-            Some(b) if (b as usize) < BUSES => b as usize,
-            Some(_) => return,
-            None => BUSES,
-        };
-        self.hub.volumes[i].store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    pub fn set_volume(&self, bus: u32, volume: f32) {
+        self.hub.set_volume(bus, volume);
     }
 }
 
@@ -139,6 +142,11 @@ impl Audio {
 /// audio thread and the handles that ended.
 pub struct Instance {
     sounds: Arc<Sounds>,
+    music: Arc<Music>,
+    /// The playlist its last `Music` command chose.
+    playing: u32,
+    /// Which of its tracks is heard (the music thread says).
+    heard: Arc<music::Heard>,
     hub: Arc<Hub>,
     link: Arc<Link>,
     /// The mixer will take the link (false only with [`mix::LINKS`]
@@ -171,6 +179,36 @@ impl Instance {
         self.sounds.length(id)
     }
 
+    /// The id of a playlist, for the `Music` command; the same one is the
+    /// same id, for every instance. Its files are read as they play: one
+    /// that is missing or does not decode is reported then, and left out.
+    pub fn playlist(&self, list: &abi::Playlist) -> u32 {
+        self.music.playlist(list)
+    }
+
+    /// Which track of its playlist is heard, by its place in the list: the
+    /// one fading in, during a crossfade ([`MISSING`]: none, or the first is
+    /// still being decoded). It lags by a tenth of a second at most.
+    pub fn track(&self) -> u32 {
+        self.heard.get().map_or(MISSING, |(track, _)| track)
+    }
+
+    /// [`Audio::set_volume`]: every instance's, and it outlives them.
+    pub fn set_volume(&self, bus: u32, volume: f32) {
+        self.hub.set_volume(bus, volume);
+    }
+
+    /// The user's volume of `bus` (1 for one that is not there).
+    pub fn volume(&self, bus: u32) -> f32 {
+        self.hub.volume(bus)
+    }
+
+    /// The tags of `track`, the one [`Instance::track`] gives (`None`:
+    /// another is heard by now).
+    pub fn tags(&self, track: u32) -> Option<Arc<decode::Tags>> {
+        self.heard.get().filter(|h| h.0 == track).map(|h| h.1)
+    }
+
     /// One batch, in order. A `Play` whose sound is not ready, or whose
     /// gain, offset or position is not finite, ends at once; its pitch is
     /// clamped to [`mix::PITCH_MIN`]..[`mix::PITCH_MAX`] (0 or less, or
@@ -185,7 +223,9 @@ impl Instance {
     /// and `Pitch`es too; its `Stop`s, the last `Bus` of each bus and its
     /// last `Listener` go first in the next batch (see [`Carry`]). An
     /// instance the mixer never took (with [`mix::LINKS`] instances alive)
-    /// has no voices: its other commands are dropped.
+    /// has no voices: its other commands are dropped. A `Music` command
+    /// goes to the music thread, unless its playlist plays already and it
+    /// does not ask for the next track; its fades not finite are 0.
     pub fn submit(&mut self, batch: &[Command]) {
         let mut ops = Vec::with_capacity(batch.len());
         for c in batch {
@@ -259,7 +299,23 @@ impl Instance {
                     fade: finite_or_zero(b.fade),
                     paused: b.paused != 0,
                 }),
-                Command::Stop(_)
+                Command::Music(m)
+                    if self.attached && (m.playlist != self.playing || (m.next != 0 && m.playlist != MISSING)) =>
+                {
+                    let next = m.playlist == self.playing;
+                    self.playing = m.playlist;
+                    self.heard = Arc::default();
+                    self.music.play(Order {
+                        generation: self.link.generation,
+                        playlist: m.playlist,
+                        fade_out: finite_or_zero(m.fade_out),
+                        fade_in: finite_or_zero(m.fade_in),
+                        next,
+                        heard: self.heard.clone(),
+                    });
+                }
+                Command::Music(_)
+                | Command::Stop(_)
                 | Command::Listener(_)
                 | Command::Move(_)
                 | Command::Gain(_)
@@ -341,7 +397,8 @@ impl Instance {
     }
 
     /// Fade out every voice this instance started (its module trapped, or
-    /// its frames stopped).
+    /// its frames stopped). Its music fades out too, but stands still there
+    /// and goes on with the instance's next command.
     pub fn end_all(&mut self, fade: f32) {
         if self.attached {
             self.send(vec![Op::EndAll {

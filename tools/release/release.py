@@ -159,7 +159,12 @@ def notices(out):
     parts = [(ROOT / "THIRD_PARTY.md").read_text(encoding="utf-8").strip()]
     parts.append((ROOT / "assets/hrtf/LICENSE").read_text(encoding="utf-8").strip())
     content = ROOT / "games/skirmish/content"
-    for path in [*sorted((content / "models").glob("*.LICENSE.md")), *sorted((content / "tilesets").glob("*/LICENSE.md"))]:
+    notices = [
+        *sorted((content / "models").glob("*.LICENSE.md")),
+        *sorted((content / "tilesets").glob("*/LICENSE.md")),
+        content / "audio/music/LICENSE.md",
+    ]
+    for path in notices:
         parts.append(path.read_text(encoding="utf-8").strip())
     parts.append(
         "Crates whose package holds no licence file, with the licence each declares:\n\n" + "\n".join(silent)

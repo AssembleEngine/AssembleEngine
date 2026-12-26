@@ -1,0 +1,35 @@
+{
+  "default": "audio/music/electronic",
+  "battle": {
+    "enter": 1.5,
+    "leave": 0.4,
+    "hold": 15,
+    "over": 4
+  },
+  "moods": {
+    "calm": {
+      "level": -8,
+      "fade_out": 5,
+      "fade_in": 4,
+      "crossfade": 5
+    },
+    "battle": {
+      "level": -6,
+      "fade_out": 1.5,
+      "fade_in": 1,
+      "crossfade": 3
+    },
+    "victory": {
+      "level": -6,
+      "fade_out": 1.5,
+      "fade_in": 0.5,
+      "crossfade": 3
+    },
+    "defeat": {
+      "level": -6,
+      "fade_out": 2.5,
+      "fade_in": 1.5,
+      "crossfade": 3
+    }
+  }
+}

@@ -159,9 +159,17 @@ pub struct Stats {
     pub render: SideStats,
 }
 
-/// A content file's bytes by path (`None`: no such file), for game code
-/// that reads its own data.
-pub type Content = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
+/// A content file's bytes by path (`None`: no such file).
+pub type ReadContent = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
+/// The paths of the files under a content directory, at any depth, sorted.
+pub type ListContent = Arc<dyn Fn(&str) -> Vec<String> + Send + Sync>;
+
+/// The content, for game code that reads its own data.
+#[derive(Clone)]
+pub struct Content {
+    pub read: ReadContent,
+    pub list: ListContent,
+}
 
 /// What a side got at [`Channel::begin`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

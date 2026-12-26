@@ -38,6 +38,7 @@ bundled-sdl = ["sdl3-sys/build-from-source-static"]
 ae_gltf.workspace = true
 
 [dev-dependencies]
+ae_vfs.workspace = true
 wat = "1"
 ae_abi.workspace = true
 ae_gltf.workspace = true

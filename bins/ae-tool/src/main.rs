@@ -14,6 +14,7 @@
 //! ae-tool model wreck [WORKFLOW] [--recipe FILE.json] [--seed N] [--deform PCT] [--shred PCT] [--set FIELD=VALUE]... [--preview FILE.ppm] IN.aemodel OUT.aemodel  # a model's wreck or corpse (docs/wrecks.md); `model wreck list` names the workflows
 //! ae-tool capture-diff DIR-A DIR-B      # compare AE_TEST_CAPTURE_DIR PPMs byte for byte
 //! ae-tool render-graph [MODULE] [...]  # a render module's baked frame graph as .dot, no GPU
+//! ae-tool music [CONTENT_DIR]  # check Skirmish's sets of music and list their pools
 //! ae-tool hrir SOFA OUT.bin [--taps 257|513]  # SADIE II D1's HRIRs to the set ae_audio embeds
 //! ae-tool sounds [TABLE.json] [--listener T] [--at M,M,...]  # each sound's level at a range of camera distances
 //! ae-tool hooks install                # point git at the tracked .githooks/
@@ -32,6 +33,7 @@ use std::process::{Command, ExitCode};
 mod check_math;
 mod check_snapshot;
 mod hrir;
+mod music;
 mod render_graph;
 mod sounds;
 mod tileset;
@@ -57,6 +59,7 @@ const USAGE: &str = "usage:
   ae-tool check-snapshot [GAME|FILE.wasm]
   ae-tool hrir SOFA OUT.bin [--taps 257|513]
   ae-tool sounds [TABLE.json] [--listener T] [--at M,M,...]
+  ae-tool music [CONTENT_DIR]
   ae-tool hooks install";
 
 /// Runs `ae_nav`'s `navbench` binary from the same target directory
@@ -425,6 +428,7 @@ fn main() -> ExitCode {
         Some("check-math") => check_math::check_math(&args[1..]),
         Some("check-snapshot") => check_snapshot::run(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("sounds") => sounds::sounds(&args[1..]).map(|()| ExitCode::SUCCESS),
+        Some("music") => music::music(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("hrir") => hrir::hrir(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("hooks") => match args[1..] {
             [ref cmd] if cmd == "install" => hooks_install().map(|()| ExitCode::SUCCESS),

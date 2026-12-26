@@ -567,18 +567,48 @@ fn a_bus_gain_fades_and_the_users_volumes_scale_the_mix() {
     assert!((out[2400] - 0.1875).abs() < 1e-5, "{}", out[2400]);
     assert!(out[4800..].iter().all(|&s| s == 0.125));
     // The user's volume of UI and the master, ramped over a frame.
-    r.audio.set_volume(Some(BUS_UI), 0.5);
-    r.audio.set_volume(None, 0.5);
-    r.audio.set_volume(Some(7), 0.0);
-    r.audio.set_volume(None, f32::NAN);
+    r.audio.set_volume(BUS_UI, 0.5);
+    r.audio.set_volume(abi::MASTER, 0.5);
+    r.audio.set_volume(7, 0.0);
+    r.audio.set_volume(abi::MASTER, f32::NAN);
     let out = left(&mix(&mut r, FRAME));
     assert!(out[0] < 0.125 && out[0] > 0.03125);
     let out = left(&mix(&mut r, FRAME));
     assert!(out.iter().all(|&s| s == 0.03125));
     // Clamped to 1.
-    r.audio.set_volume(None, 4.0);
+    r.audio.set_volume(abi::MASTER, 4.0);
     mix(&mut r, FRAME);
     assert!(left(&mix(&mut r, FRAME)).iter().all(|&s| s == 0.0625));
+}
+
+/// The volumes scale what is heard, not what goes into the limiter: a
+/// battle far over the ceiling is half as loud at half its volume.
+#[test]
+fn the_users_volumes_turn_down_a_mix_over_the_ceiling() {
+    let run = |world: f32, ui: f32, master: f32| {
+        let (mut r, _) = rigs(&[&noise(4 * FRAME)], false);
+        r.mixer.set_limiter(true);
+        for (bus, v) in [(BUS_WORLD, world), (BUS_UI, ui), (abi::MASTER, master)] {
+            r.audio.set_volume(bus, v);
+            assert_eq!(r.sink.volume(bus), v);
+        }
+        // The ramp to the volumes.
+        mix(&mut r, FRAME);
+        let battle = (1..=20).map(|h| flat(h, r.sound, BUS_WORLD, 1.0, 1.0, LOOP));
+        r.sink.submit(&battle.collect::<Vec<_>>());
+        mix(&mut r, 20 * FRAME)
+    };
+    let peak = |out: &[f32]| out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    let whole = run(1.0, 1.0, 1.0);
+    assert!(peak(&whole) > 0.8 * CEILING, "the limiter works: {}", peak(&whole));
+    let near = |out: &[f32], by: f32| {
+        assert!(out.iter().zip(&whole).all(|(a, b)| (a - b * by).abs() < 1e-6), "x{by}");
+    };
+    near(&run(0.5, 1.0, 1.0), 0.5);
+    near(&run(1.0, 1.0, 0.25), 0.25);
+    near(&run(0.5, 1.0, 0.5), 0.25);
+    near(&run(0.0, 1.0, 1.0), 0.0);
+    near(&run(1.0, 0.0, 1.0), 1.0);
 }
 
 #[test]
@@ -857,17 +887,44 @@ fn a_slow_frame_with_few_voices_leaves_the_limit() {
 }
 
 #[test]
+fn the_effects_and_music_past_its_ceiling_sum_to_the_ceiling_at_most() {
+    use crate::limit::{Limiter, MUSIC_CEILING};
+    let loud = |seed: usize, by: f32| -> Vec<f32> {
+        (0..200 * FRAME)
+            .map(|i| {
+                // Bursts, so the gains fall and come back.
+                let on = !(i / (seed * 1000)).is_multiple_of(3);
+                let x = ((i * 7919 * seed) % 20_011) as f32 / 10_005.0 - 1.0;
+                if on { x * by } else { x * by * 0.1 }
+            })
+            .collect()
+    };
+    for (effects, music) in [(3.0, 0.5), (3.0, 1.0), (0.4, 2.0), (0.0, 2.0)] {
+        let (mut frame, music_in) = (loud(3, effects), loud(5, music));
+        let full: Vec<f32> = frame.iter().map(|s| s.abs()).collect();
+        Limiter::new().process(&mut frame, &full, &music_in);
+        let peak = frame.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        let most = if effects == 0.0 { MUSIC_CEILING } else { CEILING };
+        assert!(peak <= most * (1.0 + 1e-5), "{effects} on {music}: peak {peak}");
+        assert!(peak > 0.8 * most, "{effects} on {music}: peak {peak}");
+    }
+}
+
+#[test]
 fn the_limiters_release_comes_back_to_exactly_1() {
     let mut limiter = crate::limit::Limiter::new();
     let mut loud = vec![2.0f32; 2 * FRAME];
-    limiter.process(&mut loud);
+    let silence = vec![0.0f32; 2 * FRAME];
+    let full = loud.clone();
+    limiter.process(&mut loud, &full, &silence);
     // A second and a half of a quiet signal: the release reaches 1, and
     // the output is the input, DELAY samples late.
     let quiet: Vec<f32> = (0..2 * FRAME).map(|i| ((i % 37) as f32 - 18.0) / 100.0).collect();
     let mut out = Vec::new();
     for _ in 0..150 {
         let mut f = quiet.clone();
-        limiter.process(&mut f);
+        let full: Vec<f32> = f.iter().map(|s| s.abs()).collect();
+        limiter.process(&mut f, &full, &silence);
         out = f;
     }
     let mut late = vec![0.0; 2 * FRAME];

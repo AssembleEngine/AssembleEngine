@@ -13,6 +13,22 @@
         <p data-if="feed" id="selected">{{selected}} selected</p>
         <p data-if="!feed">Observer feed unavailable</p>
         <button id="toggle-intel" data-event-click="toggle_intel()">{{intel_open ? 'Hide intelligence' : 'Show intelligence'}}</button>
+        <h2>MUSIC</h2>
+        <!-- A dropdown: the set chosen, and under it, while it is open, all of them. -->
+        <div id="music-sets">
+            <button id="music" data-class-open="music_open" data-event-click="toggle_music()">{{music_name}}<span class="arrow">▼</span></button>
+            <div class="list" data-if="music_open">
+                <!-- Bindings go on a child, as in intel.rml. -->
+                <div data-for="choice : music_choices"><button data-attr-id="'music-' + choice.name" data-class-selected="music == choice.dir" data-event-click="set_music(choice.dir)">{{choice.name}}</button></div>
+            </div>
+        </div>
+        <p id="track" data-if="music != 'off'">{{track}}</p>
+        <p id="track-by" data-if="music != 'off'">{{track_by}}</p>
+        <button id="next-track" data-if="music != 'off'" data-event-click="next_track()">Next track</button>
+        <!-- How loud all of it, the world's sounds and the music are. -->
+        <div class="volume"><span>General</span><input type="range" id="volume-general" min="0" max="100" step="1" data-attr-value="volume_general" data-event-change="volume('general', ev.value)"/><span class="percent">{{volume_general}}%</span></div>
+        <div class="volume"><span>Battle</span><input type="range" id="volume-battle" min="0" max="100" step="1" data-attr-value="volume_battle" data-event-change="volume('battle', ev.value)"/><span class="percent">{{volume_battle}}%</span></div>
+        <div class="volume"><span>Music</span><input type="range" id="volume-music" min="0" max="100" step="1" data-attr-value="volume_music" data-event-change="volume('music', ev.value)"/><span class="percent">{{volume_music}}%</span></div>
     </div>
 </body>
 </rml>

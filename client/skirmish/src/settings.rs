@@ -81,6 +81,10 @@ pub struct Config {
     pub listener: f32,
     /// `audio.debug`: a line of the sounds' culling every 2 s to the log.
     pub audio_debug: bool,
+    /// The music's set at the start (`audio.music`: its directory in the
+    /// content, as `metal/alexander_nakarada`, or `off`); the default of
+    /// `audio/music.json` when unset. The HUD's Music dropdown changes it.
+    pub music: Option<String>,
     pub relief: crate::decals::ReliefSettings,
     /// The tone: the scene's EV100, the sun's and the sky's lux, the
     /// bloom's strength, auto-exposure.
@@ -190,6 +194,7 @@ impl Config {
                 .filter(|t| t.is_finite())
                 .map_or(0.7, |t| t.clamp(0.0, 1.0)),
             audio_debug: env.setting_or("audio.debug", 0u32) > 0,
+            music: env.setting("audio.music").map(|v| v.trim().to_owned()),
             relief: crate::decals::ReliefSettings::new(env),
             ev100: env.setting_or("tone.ev100", crate::lighting::DEFAULT_EV100),
             sun_lux: env.setting_or("tone.sun", crate::lighting::SUN_ILLUMINANCE),

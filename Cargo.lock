@@ -367,6 +367,7 @@ dependencies = [
  "ae_text",
  "ae_threads",
  "ae_ui",
+ "ae_vfs",
  "ae_wasm",
  "anyhow",
  "ash",

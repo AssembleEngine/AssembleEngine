@@ -1,5 +1,5 @@
 //! Skirmish's client module: its HUD (`ui.rs`, through `ae-ui-sdk`) and
-//! its scene renderer (render contract version 10), one program whose
+//! its scene renderer (render contract version 12), one program whose
 //! halves share their state. The scene is declared as one frame graph
 //! that ends at `display`. The engine gives it
 //! the ground, the units' instance stream, the camera and the content it
@@ -35,6 +35,8 @@ mod icons;
 mod leb;
 mod lighting;
 mod lights;
+mod music;
+mod music_table;
 mod orders;
 mod outcome;
 mod params;
@@ -314,6 +316,7 @@ fn particles_of(s: &mut Scene) -> &particles::Particles {
 impl SceneModule for Scene {
     fn declare(env: &Env, g: &mut Graph<Self>, previous: Option<Self>) -> Option<Self> {
         let c = Config::new(env);
+        crate::music::start(c.music.as_deref());
         let (w, h) = (env.width, env.height);
         let depth = g.image(
             "depth",
@@ -875,6 +878,13 @@ impl SceneModule for Scene {
             movers.as_deref(),
             &beams,
         ));
+        // The music goes with the fighting and the match's end.
+        crate::music::frame(
+            if paused { 0.0 } else { f.dt },
+            sound::weight(&wants),
+            VIEW.with_borrow(|v| v.as_ref()?.ended.map(|(outcome, _)| outcome)),
+            self.config.audio_debug,
+        );
         // The settings' explosions, around the first frame's focus (master's
         // `--explode`): each a burst and, on land, a scar.
         let focus = glam::Vec2::new(f.focus[0], f.focus[2]);

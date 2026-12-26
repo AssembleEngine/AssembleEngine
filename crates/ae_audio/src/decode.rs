@@ -5,13 +5,13 @@
 use crate::RATE;
 use anyhow::{Context as _, Result, bail, ensure};
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
-use rubato::{Fft, FixedSync, Resampler as _};
-use symphonia::core::codecs::audio::AudioDecoderOptions;
+use rubato::{Fft, FixedSync, Indexing, Resampler as _};
+use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, TrackType};
+use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::MetadataOptions;
+use symphonia::core::meta::{MetadataOptions, StandardTag};
 
 /// The rates a file may have (others are refused): what audio files use,
 /// and a bound on what a tiny file's header can make the resampler
@@ -77,45 +77,116 @@ pub fn decode(name: &str, bytes: Vec<u8>) -> Result<Sound> {
 
 /// Decode at the file's own rate: the rate and the samples.
 pub(crate) fn read(name: &str, bytes: Vec<u8>) -> Result<(u32, Sound)> {
-    let source = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes)), Default::default());
-    let mut hint = Hint::new();
-    if let Some(ext) = name.rsplit_once('.').map(|(_, e)| e) {
-        hint.with_extension(ext);
-    }
-    let mut format = symphonia::default::get_probe()
-        .probe(&hint, source, FormatOptions::default(), MetadataOptions::default())
-        .with_context(|| format!("{name}: not a sound file this build reads (WAV, Ogg Vorbis)"))?;
-    let track = format
-        .default_track(TrackType::Audio)
-        .with_context(|| format!("{name}: no audio track"))?;
-    let track_id = track.id;
-    let params = track
-        .codec_params
-        .as_ref()
-        .and_then(|p| p.audio())
-        .with_context(|| format!("{name}: no audio parameters"))?
-        .clone();
-    // Gapless is on by default: an Ogg file's priming and padding are
-    // trimmed, so it decodes to the frames it was encoded from.
-    let mut decoder = symphonia::default::get_codecs()
-        .make_audio_decoder(&params, &AudioDecoderOptions::default())
-        .with_context(|| format!("{name}: no decoder for its codec"))?;
+    let mut packets = Packets::open(name, bytes)?;
     let mut samples = Vec::new();
-    let mut spec = None;
-    let mut packet_samples = Vec::new();
-    loop {
-        let packet = match format.next_packet() {
-            Ok(Some(p)) => p,
-            Ok(None) => break,
-            Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(e) => return Err(e).with_context(|| format!("{name}: reading")),
-        };
-        if packet.track_id != track_id {
-            continue;
+    while packets.next(&mut samples)? {}
+    let Some((rate, channels)) = packets.spec() else {
+        bail!("{name}: no samples");
+    };
+    ensure!(!samples.is_empty(), "{name}: no samples");
+    Ok((rate, Sound { channels, samples }))
+}
+
+/// What a file's tags call it (empty: they do not).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tags {
+    pub title: String,
+    pub artist: String,
+}
+
+/// A sound file decoded packet by packet, at its own rate.
+pub(crate) struct Packets {
+    name: String,
+    format: Box<dyn FormatReader>,
+    decoder: Box<dyn AudioDecoder>,
+    track: u32,
+    spec: Option<(u32, usize)>,
+    packet: Vec<f32>,
+}
+
+impl Packets {
+    /// The file `bytes`; `name` as in [`decode`].
+    pub fn open(name: &str, bytes: Vec<u8>) -> Result<Self> {
+        let source = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes)), Default::default());
+        let mut hint = Hint::new();
+        if let Some(ext) = name.rsplit_once('.').map(|(_, e)| e) {
+            hint.with_extension(ext);
         }
-        let buffer = decoder.decode(&packet).with_context(|| format!("{name}: decoding"))?;
+        let format = symphonia::default::get_probe()
+            .probe(&hint, source, FormatOptions::default(), MetadataOptions::default())
+            .with_context(|| format!("{name}: not a sound file this build reads (WAV, Ogg Vorbis)"))?;
+        let track = format
+            .default_track(TrackType::Audio)
+            .with_context(|| format!("{name}: no audio track"))?;
+        let track_id = track.id;
+        let params = track
+            .codec_params
+            .as_ref()
+            .and_then(|p| p.audio())
+            .with_context(|| format!("{name}: no audio parameters"))?
+            .clone();
+        // Gapless is on by default: an Ogg file's priming and padding are
+        // trimmed, so it decodes to the frames it was encoded from.
+        let decoder = symphonia::default::get_codecs()
+            .make_audio_decoder(&params, &AudioDecoderOptions::default())
+            .with_context(|| format!("{name}: no decoder for its codec"))?;
+        Ok(Self {
+            name: name.into(),
+            format,
+            decoder,
+            track: track_id,
+            spec: None,
+            packet: Vec::new(),
+        })
+    }
+
+    /// The file's tags, each on one line.
+    pub fn tags(&mut self) -> Tags {
+        let mut tags = Tags::default();
+        let mut metadata = self.format.metadata();
+        let Some(all) = metadata.skip_to_latest() else {
+            return tags;
+        };
+        let line = |s: &str| {
+            let words: Vec<&str> = s.split(|c: char| c.is_control() || c.is_whitespace()).collect();
+            words.join(" ").trim().to_owned()
+        };
+        let tracks = all.per_track.iter().flat_map(|t| &t.metadata.tags);
+        for tag in all.media.tags.iter().chain(tracks) {
+            match &tag.std {
+                Some(StandardTag::TrackTitle(s)) if tags.title.is_empty() => tags.title = line(s),
+                Some(StandardTag::Artist(s)) if tags.artist.is_empty() => tags.artist = line(s),
+                _ => {}
+            }
+        }
+        tags
+    }
+
+    /// The rate ([`rate_plays`]) and the channels (1 or 2), once a packet
+    /// was decoded.
+    pub fn spec(&self) -> Option<(u32, usize)> {
+        self.spec
+    }
+
+    /// Append the next packet's samples (interleaved) to `out`; false at
+    /// the file's end.
+    pub fn next(&mut self, out: &mut Vec<f32>) -> Result<bool> {
+        let name = &self.name;
+        let packet = loop {
+            match self.format.next_packet() {
+                Ok(Some(p)) if p.track_id == self.track => break p,
+                Ok(Some(_)) => {}
+                Ok(None) => return Ok(false),
+                Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(false),
+                Err(e) => return Err(e).with_context(|| format!("{name}: reading")),
+            }
+        };
+        let buffer = self
+            .decoder
+            .decode(&packet)
+            .with_context(|| format!("{name}: decoding"))?;
         let (rate, channels) = (buffer.spec().rate(), buffer.spec().channels().count());
-        match spec {
+        match self.spec {
             None => {
                 ensure!(
                     rate_plays(rate),
@@ -127,19 +198,143 @@ pub(crate) fn read(name: &str, bytes: Vec<u8>) -> Result<(u32, Sound)> {
                     (1..=2).contains(&channels),
                     "{name}: {channels} channels (mono or stereo only)"
                 );
-                spec = Some((rate, channels));
+                self.spec = Some((rate, channels));
             }
             Some(s) => ensure!(s == (rate, channels), "{name}: its format changes part way"),
         }
-        packet_samples.resize(buffer.samples_interleaved(), 0.0f32);
-        buffer.copy_to_slice_interleaved(&mut packet_samples);
-        samples.extend_from_slice(&packet_samples);
+        self.packet.resize(buffer.samples_interleaved(), 0.0f32);
+        buffer.copy_to_slice_interleaved(&mut self.packet);
+        out.extend_from_slice(&self.packet);
+        Ok(true)
     }
-    let Some((rate, channels)) = spec else {
-        bail!("{name}: no samples");
-    };
-    ensure!(!samples.is_empty(), "{name}: no samples");
-    Ok((rate, Sound { channels, samples }))
+}
+
+/// A sound file decoded piece by piece at [`RATE`] in stereo (a mono one
+/// on both sides): the samples [`decode`] gives, without holding them all.
+pub(crate) struct Stream {
+    packets: Packets,
+    /// Once the rate is known to be another than [`RATE`].
+    resampler: Option<Blocks>,
+    raw: Vec<f32>,
+    ready: Vec<f32>,
+}
+
+impl Stream {
+    pub fn open(name: &str, bytes: Vec<u8>) -> Result<Self> {
+        Ok(Self {
+            packets: Packets::open(name, bytes)?,
+            resampler: None,
+            raw: Vec::new(),
+            ready: Vec::new(),
+        })
+    }
+
+    /// [`Packets::tags`].
+    pub fn tags(&mut self) -> Tags {
+        self.packets.tags()
+    }
+
+    /// Hand `out` the next piece's sample frames (maybe none); false once
+    /// the file ended, with its last.
+    pub fn next(&mut self, mut out: impl FnMut(f32, f32)) -> Result<bool> {
+        self.raw.clear();
+        let more = self.packets.next(&mut self.raw)?;
+        let Some((rate, channels)) = self.packets.spec() else {
+            return Ok(more);
+        };
+        let samples = if rate == RATE {
+            &self.raw
+        } else {
+            let blocks = match &mut self.resampler {
+                Some(b) => b,
+                none => none.insert(Blocks::new(rate, channels)?),
+            };
+            self.ready.clear();
+            blocks.push(&self.raw, !more, &mut self.ready)?;
+            &self.ready
+        };
+        match channels {
+            1 => samples.iter().for_each(|&s| out(s, s)),
+            _ => samples.as_chunks::<2>().0.iter().for_each(|&[l, r]| out(l, r)),
+        }
+        Ok(more)
+    }
+}
+
+/// [`resample`] in steps: the resampler's blocks as the input comes, its
+/// delay trimmed off the start and its tail flushed at the end.
+struct Blocks {
+    fft: Fft<f32>,
+    rate: u32,
+    channels: usize,
+    /// Input short of a block.
+    pending: Vec<f32>,
+    block: Vec<f32>,
+    /// Output frames still to trim (the filter's delay).
+    trim: usize,
+    /// Input frames taken and output frames given.
+    taken: u64,
+    given: u64,
+}
+
+impl Blocks {
+    fn new(rate: u32, channels: usize) -> Result<Self> {
+        let fft = Fft::<f32>::new(rate as usize, RATE as usize, 1024, channels, FixedSync::Input)?;
+        Ok(Self {
+            trim: fft.output_delay(),
+            block: vec![0.0; fft.output_frames_max() * channels],
+            fft,
+            rate,
+            channels,
+            pending: Vec::new(),
+            taken: 0,
+            given: 0,
+        })
+    }
+
+    /// Take `samples` and append what they make to `out`; with `last`, the
+    /// rest too.
+    fn push(&mut self, samples: &[f32], last: bool, out: &mut Vec<f32>) -> Result<()> {
+        self.pending.extend_from_slice(samples);
+        self.taken += (samples.len() / self.channels) as u64;
+        let mut at = 0;
+        while (self.pending.len() - at) / self.channels >= self.fft.input_frames_next() {
+            at += self.step(at, None, u64::MAX, out)? * self.channels;
+        }
+        self.pending.drain(..at);
+        if last {
+            let want = (self.taken * RATE as u64).div_ceil(self.rate as u64);
+            let mut left = self.pending.len() / self.channels;
+            while self.given < want {
+                self.step(0, Some(left), want, out)?;
+                left = 0;
+            }
+        }
+        Ok(())
+    }
+
+    /// One block from `pending` at sample `at` (`part`: only so many
+    /// frames of it, zeros after them), at most `want` frames given in
+    /// all; the input frames it took.
+    fn step(&mut self, at: usize, part: Option<usize>, want: u64, out: &mut Vec<f32>) -> Result<usize> {
+        let input = &self.pending[at..];
+        let input = InterleavedSlice::new(input, self.channels, input.len() / self.channels)?;
+        let frames = self.block.len() / self.channels;
+        let mut output = InterleavedSlice::new_mut(&mut self.block, self.channels, frames)?;
+        let indexing = Indexing {
+            input_offset: 0,
+            output_offset: 0,
+            active_channels_mask: None,
+            partial_len: part,
+        };
+        let (took, made) = self.fft.process_into_buffer(&input, &mut output, Some(&indexing))?;
+        let skip = self.trim.min(made);
+        self.trim -= skip;
+        let keep = ((made - skip) as u64).min(want - self.given) as usize;
+        self.given += keep as u64;
+        out.extend_from_slice(&self.block[skip * self.channels..(skip + keep) * self.channels]);
+        Ok(took)
+    }
 }
 
 /// `samples` (interleaved, `channels`) from `rate` ([`rate_plays`]) to

@@ -9,12 +9,12 @@
 use ae_audio::timing::{Count, Timing};
 use ae_audio::{Audio, Device, Instance, MISSING, Reader, Stats};
 use ae_render::module::{AudioOut, AudioSink};
-use ae_render_abi::module::audio::{BUS_MUSIC, BUS_UI, BUS_WORLD, Command};
+use ae_render_abi::module::audio::{BUS_MUSIC, BUS_UI, BUS_WORLD, Command, MASTER, Playlist};
 use anyhow::Context;
 use std::sync::Arc;
 
 /// The user's volumes (`--volume`, `--volume-world`, `--volume-ui`,
-/// `--volume-music`), from 0 to 1.
+/// `--volume-music`) at the start, from 0 to 1; the game's HUD may change them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Volumes {
     pub master: f32,
@@ -98,10 +98,10 @@ impl Sound {
     pub fn open(reader: Reader, speakers: bool, volumes: Volumes) -> anyhow::Result<Self> {
         let (audio, mixer) = Audio::new(reader);
         audio.set_speakers(speakers);
-        audio.set_volume(None, volumes.master);
-        audio.set_volume(Some(BUS_WORLD), volumes.world);
-        audio.set_volume(Some(BUS_UI), volumes.ui);
-        audio.set_volume(Some(BUS_MUSIC), volumes.music);
+        audio.set_volume(MASTER, volumes.master);
+        audio.set_volume(BUS_WORLD, volumes.world);
+        audio.set_volume(BUS_UI, volumes.ui);
+        audio.set_volume(BUS_MUSIC, volumes.music);
         let device = Device::open(mixer)?;
         Ok(Self {
             _device: device,
@@ -148,6 +148,30 @@ impl AudioSink for Sink {
 
     fn length(&self, id: u32) -> f32 {
         self.0.length(id)
+    }
+
+    fn playlist(&self, list: &Playlist) -> u32 {
+        match list.tracks.iter().all(|t| ae_vfs::check_audio_path(&t.path).is_ok()) {
+            true => self.0.playlist(list),
+            false => MISSING,
+        }
+    }
+
+    fn track(&self) -> u32 {
+        self.0.track()
+    }
+
+    fn tags(&self, track: u32) -> Option<[String; 2]> {
+        let tags = self.0.tags(track)?;
+        Some([tags.title.clone(), tags.artist.clone()])
+    }
+
+    fn volume(&self, bus: u32) -> f32 {
+        self.0.volume(bus)
+    }
+
+    fn set_volume(&self, bus: u32, volume: f32) {
+        self.0.set_volume(bus, volume);
     }
 
     fn submit(&mut self, batch: &[Command]) {
@@ -307,6 +331,70 @@ mod tests {
             }
             assert_eq!(sink.ready(id), ae_audio::READY, "{f}");
             assert!(sink.length(id) > 0.0, "{f}");
+        }
+    }
+
+    /// Every track of Skirmish's music (`audio/music`) streams through the
+    /// client's sink and is heard within its first 10 s, at 48 kHz, so none
+    /// is resampled as it plays, and its tags name it as its licence does.
+    #[test]
+    fn every_track_of_skirmishs_music_plays() {
+        use ae_render_abi::module::audio::{Music, Playlist, Track};
+        let content = concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content");
+        let mut vfs = ae_vfs::Vfs::new();
+        vfs.mount(content).unwrap();
+        let mut tracks = vfs.under("audio/music").unwrap();
+        tracks.retain(|f| f.ends_with(".ogg"));
+        let licence = vfs.read_string("audio/music/LICENSE.md").unwrap();
+        assert!(tracks.len() >= 8, "{tracks:?}");
+        for path in &tracks {
+            // The identification header: its rate at byte 12 of the packet.
+            let bytes = vfs.read(path).unwrap();
+            let at = bytes.windows(7).position(|w| w == b"\x01vorbis").expect("Vorbis");
+            let rate = u32::from_le_bytes(bytes[at + 12..at + 16].try_into().unwrap());
+            assert_eq!((bytes[at + 11], rate), (2, ae_audio::RATE), "{path}");
+        }
+        let (audio, mut mixer) = Audio::new(Arc::new(move |path: &str| vfs.read(path).ok()));
+        let out = Output(audio);
+        let mut sink = out.instance();
+        let list = |paths: &[&str]| Playlist {
+            tracks: (paths.iter())
+                .map(|p| Track {
+                    path: p.to_string(),
+                    gain: 1.0,
+                })
+                .collect(),
+            ..Playlist::default()
+        };
+        assert_eq!(sink.playlist(&list(&["data/effects.json"])), MISSING, "only audio/");
+        for path in &tracks {
+            let playlist = sink.playlist(&list(&[path]));
+            sink.submit(&[Command::Music(Music {
+                playlist,
+                ..Music::default()
+            })]);
+            let (started, mut heard, mut frame) = (Instant::now(), 0, [0.0f32; 2 * ae_audio::FRAME]);
+            // Louder than -40 dBFS for a tenth of a second in all.
+            while heard < 10 {
+                assert!(started.elapsed() < Duration::from_secs(20), "{path} is not heard");
+                mixer.render(&mut frame);
+                match frame.iter().any(|s| s.abs() > 0.01) {
+                    true => heard += 1,
+                    false => std::thread::sleep(Duration::from_micros(200)),
+                }
+            }
+            // Its tags are the title and the author its licence entry gives.
+            let named = loop {
+                match sink.tags(0) {
+                    Some(tags) => break tags,
+                    None => std::thread::sleep(Duration::from_millis(1)),
+                }
+                assert!(started.elapsed() < Duration::from_secs(20), "{path} has no name");
+            };
+            let entry = format!("| `{}` | [{}](", path.strip_prefix("audio/music/").unwrap(), named[0]);
+            let row = licence.lines().find(|l| l.starts_with(&entry)).expect(&entry);
+            assert!(row.contains(&format!("| {} |", named[1])), "{named:?}: {row}");
+            assert_eq!(sink.tags(1), None, "only the track heard");
         }
     }
 

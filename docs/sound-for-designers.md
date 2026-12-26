@@ -124,3 +124,70 @@ And these keep a big battle clear and cheap to mix. Change them if it sounds clu
   one louder sound, at most `raise` times louder.
 - `limits.threshold`: sounds that would be heard fainter than this (dB) are not started.
 - `priority`: which sounds give way first if the mixer runs out of voices.
+
+## Music
+
+The music is in `games/skirmish/content/audio/music`: a directory for each style, in it one for each artist, and in
+that one for each mood:
+
+```
+audio/music.json                                   what all sets share: levels, fades, when it is a battle
+audio/music/LICENSE.md                             each track's author and licence
+audio/music/metal/alexander_nakarada/calm/*.ogg    Alexander Nakarada's calm metal
+audio/music/metal/alexander_nakarada/battle/*.ogg  ... and so on: victory/, defeat/
+```
+
+A set is what the player chooses in the HUD's Music dropdown, by its path: an artist (`metal/alexander_nakarada`) or a whole
+style (`metal`, all its artists). The mood is not chosen: it follows the match. The game finds the sets and the
+tracks by looking in the directories. This lists what it finds, and names a
+mistake in `audio/music.json` (the game then plays no music), a track that never plays and one without a name:
+
+```sh
+cargo run -p ae-tool -- music
+```
+
+**To add a track,** put an Ogg Vorbis file, 48 kHz stereo, in an artist's `calm/`, `battle/`, `victory/` or `defeat/`.
+A mood's tracks play shuffled, over and over. The HUD shows the title and the artist in the file's tags, or else
+the file's name; `ffmpeg -i in.ogg -c copy -metadata title="..." -metadata artist="..." out.ogg` writes them. Add
+its author and licence to `audio/music/LICENSE.md`: a test fails without the entry or the tags.
+`tools/music/build.sh` made the ones there, all brought to the same loudness.
+
+**To add a set,** make its directories in `audio/music`: the dropdown looks for them each time it opens. A set
+plays only its own tracks: for a mood it has none for, all of them (`industrial/teknoaxe` has calm tracks only, and
+they play in battle too). A style with one artist is listed as that
+artist alone. `default` in `audio/music.json` is the set a new player hears. `--music` starts with another, by the
+path the dropdown shows, or by its path in the content (`audio/...`) if it is elsewhere:
+
+```sh
+cargo run --release -p ae-client -- --music metal/alexander_nakarada
+```
+
+**To listen to the tracks** in the game, choose a set in the dropdown. Next track goes on in the mood that plays,
+and the HUD names the track and its artist.
+
+**When it is a battle** (`battle` in `audio/music.json`). The game counts the shots, hits and explosions the player sees or has on
+radar, anywhere on the map: the camera does not matter. Louder effects count for more, by their `level` in
+`sounds.json`: an explosion at 0 dB is 1, a shot at −8 dB is 0.4.
+
+| Number | Meaning |
+|---|---|
+| `enter` | The battle music begins at this many a second. |
+| `leave`, `hold` | It ends after `hold` seconds with fewer than `leave` a second. |
+| `over` | The count is an average over about this many seconds: higher reacts more slowly. |
+
+**How each mood plays** (`moods`, there too); the fades are in seconds, at most 15:
+
+- `level`: its tracks' level in dB (0 is the files as they are);
+- `fade_out`: how long the music before takes to go when this mood begins;
+- `fade_in`: how long this mood's first track takes to come in, at the same time;
+- `crossfade`: how long the end of one track and the start of the next overlap.
+
+To hear why the music changes, run the client with `--audio-debug`: each change is a line with the set, the
+mood and the count at that moment. Loud effects never lower the music: when the mix is full, the effects are
+turned down to fit beside it.
+
+**The player's volumes** are the levers under the music in the HUD: General (all of it), Battle (every sound of the
+world) and Music. The HUD's own clicks follow General alone. A lever at 50% is 6 dB down however loud the battle is,
+which a lower `level` in `sounds.json` is not: a big battle close by is over the mix's limit, and quieter sounds are
+then only cut less. `--volume`, `--volume-world` and `--volume-music` set where the levers begin (0 to 1); they are not kept
+from one run to the next.

@@ -699,6 +699,20 @@ impl Player {
         self.din(host, f, dt);
     }
 
+    /// How much a record adds to a battle: its entry's gain, as its own
+    /// sound would have it (none on a surface it does not play on, less
+    /// under the water). The din's zones and the music's mood
+    /// (`music.rs`) both count by it.
+    fn weight(&self, w: &Want) -> Option<f32> {
+        let kind = (*self.by_effect.get(w.effect as usize)?)?;
+        if self.surfaces[kind] & w.surface == 0 {
+            return None;
+        }
+        let under = w.surface == surface::UNDERWATER;
+        let g = gain(self.kinds[kind].level) * self.table.underwater.gain(under);
+        (g > 0.0).then_some(g)
+    }
+
     /// The din of battle: the frame's records into their zones' activity,
     /// faded by the step; then the loudest zones each play (a looping
     /// voice, its gain and place following the zone's), and the others'
@@ -712,19 +726,9 @@ impl Player {
             z.activity > DIN_GONE
         });
         for w in f.wants {
-            let Some(Some(kind)) = self.by_effect.get(w.effect as usize).copied() else {
+            let Some(g) = self.weight(w).filter(|_| w.pos.iter().all(|c| c.is_finite())) else {
                 continue;
             };
-            // As its own sound would be: not on a surface it does not
-            // play on, and less under the water.
-            if self.surfaces[kind] & w.surface == 0 {
-                continue;
-            }
-            let under = w.surface == surface::UNDERWATER;
-            let g = gain(self.kinds[kind].level) * self.table.underwater.gain(under);
-            if !(g > 0.0 && w.pos.iter().all(|c| c.is_finite())) {
-                continue;
-            }
             let cell = (
                 (w.pos[0] / din.zone).floor() as i64,
                 (w.pos[2] / din.zone).floor() as i64,
@@ -1317,6 +1321,11 @@ pub fn frame(f: &Frame<'_>) {
         p.frame(&mut Engine, f);
         send(p);
     });
+}
+
+/// What the records `wants` add to a battle ([`Player::weight`]).
+pub fn weight(wants: &[Want]) -> f32 {
+    with(|p| wants.iter().filter_map(|w| p.weight(w)).sum())
 }
 
 /// [`Player::report`] every 2 s, to the log (`--audio-debug`).
