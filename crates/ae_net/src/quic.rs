@@ -5,6 +5,13 @@
 //! A pass of the caller's loop is [`Link::poll`] (what arrived), any
 //! [`Link::send`] and [`Link::repeat`], then [`Link::flush`] (what is due
 //! leaves). Nothing blocks.
+//!
+//! **Goodbye.** QUIC's own close is sent once and never acknowledged: a peer
+//! that misses it hears a reset or nothing, and not why. So [`Link::close`]
+//! says the code and the reason on a stream of their own, ahead of what is
+//! still on the packets' stream, and QUIC repeats them until they arrive.
+//! The connection ends once the peer has acknowledged them, or closed it
+//! after reading them, or after [`GOODBYE_LIMIT`].
 
 use crate::{Emulator, Packet, REFUSED, receive};
 use anyhow::{Context, Result, ensure};
@@ -25,7 +32,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Both sides must name the same protocol: change it with [`Packet`].
-const ALPN: &[u8] = b"ae-lockstep/6";
+const ALPN: &[u8] = b"ae-lockstep/7";
 
 /// The name in the relay's certificate. The client checks the certificate's
 /// hash, not this.
@@ -37,6 +44,13 @@ pub(crate) const MAX_PACKET: usize = 4 << 20;
 /// A connection is lost after this long without a packet. The player may
 /// join again.
 const IDLE_MS: u32 = 10_000;
+
+/// A peer that has not acknowledged a goodbye after this long is gone: as
+/// long as a silent connection is kept.
+const GOODBYE_LIMIT: Duration = Duration::from_millis(IDLE_MS as u64);
+
+/// The longest goodbye.
+const MAX_GOODBYE: usize = 64 * 1024;
 
 /// The least that may be in flight. Random loss alone would otherwise take
 /// the window down to two packets, and a game sends what its players order
@@ -50,7 +64,7 @@ pub type Id = ConnectionHandle;
 pub enum Event {
     Connected,
     Packet(Packet),
-    /// The connection is gone. `code` is the peer's, if it closed it.
+    /// The connection is over. `code` is the peer's, if it closed it.
     Closed {
         code: Option<u32>,
         reason: String,
@@ -63,8 +77,22 @@ struct Conn {
     /// Bytes the stream has not taken yet, and bytes of an unfinished packet.
     out: Vec<u8>,
     inbox: Vec<u8>,
-    /// Closed from here: what still arrives is nobody's.
+    /// Over for the caller, closed from here or by the peer: what still
+    /// arrives is nobody's.
     closed: bool,
+    /// What this side says as it closes, until the peer has it.
+    goodbye: Option<Goodbye>,
+    /// The stream of the peer's goodbye, and what came of it.
+    farewell: Option<(StreamId, Vec<u8>)>,
+}
+
+struct Goodbye {
+    stream: StreamId,
+    /// Bytes the stream has not taken yet.
+    out: Vec<u8>,
+    code: u32,
+    reason: String,
+    until: Instant,
 }
 
 pub struct Link {
@@ -105,7 +133,8 @@ fn provider() -> Arc<CryptoProvider> {
 fn transport() -> Arc<TransportConfig> {
     let mut t = TransportConfig::default();
     t.max_concurrent_bidi_streams(1u32.into())
-        .max_concurrent_uni_streams(0u32.into())
+        // The goodbye's.
+        .max_concurrent_uni_streams(1u32.into())
         .max_idle_timeout(Some(VarInt::from_u32(IDLE_MS).into()))
         .keep_alive_interval(Some(Duration::from_millis(2500)))
         // 1,200 bytes pass on any path: no probes for more.
@@ -229,6 +258,9 @@ impl Link {
                 c.inner.handle_timeout(now);
             }
             c.events(now, |e| events.push((*id, e)));
+            if c.goodbye.as_ref().is_some_and(|g| g.until <= now) {
+                c.end(now);
+            }
         }
         events
     }
@@ -237,7 +269,7 @@ impl Link {
     pub fn send(&mut self, id: Id, packet: &Packet) -> Result<()> {
         let bytes = packet.encode();
         ensure!(bytes.len() <= MAX_PACKET, "a packet of {} bytes", bytes.len());
-        if let Some(c) = self.conns.get_mut(&id) {
+        if let Some(c) = self.conns.get_mut(&id).filter(|c| !c.closed) {
             c.out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
             c.out.extend_from_slice(&bytes);
         }
@@ -247,7 +279,7 @@ impl Link {
     /// Send each of `packets(room)` in a datagram of at most `room` bytes,
     /// which may be lost.
     pub fn repeat(&mut self, id: Id, packets: impl FnOnce(usize) -> Vec<Packet>) {
-        if let Some(c) = self.conns.get_mut(&id)
+        if let Some(c) = self.conns.get_mut(&id).filter(|c| !c.closed)
             && let Some(room) = c.inner.datagrams().max_size()
         {
             for packet in packets(room) {
@@ -267,12 +299,12 @@ impl Link {
         self.conns.get(&id).map_or(Duration::ZERO, |c| c.inner.rtt())
     }
 
-    /// Close a connection, whatever is still on its stream.
+    /// Close a connection, whatever is still on its stream, and see to it
+    /// that the peer hears why: it takes more passes of the caller's loop,
+    /// or [`Link::finish`]. Nothing more comes from it.
     pub fn close(&mut self, id: Id, code: u32, reason: &str) {
         if let Some(c) = self.conns.get_mut(&id) {
-            c.closed = true;
-            c.inner
-                .close(Instant::now(), code.into(), reason.as_bytes().to_vec().into());
+            c.close(Instant::now(), code, reason);
         }
     }
 
@@ -300,13 +332,17 @@ impl Link {
         net.flush(&self.socket);
     }
 
-    /// After closing every connection: keep answering until each peer has
-    /// had the time to hear it.
-    pub fn finish(&mut self) {
+    /// Before the link goes: stay until every peer of a closed connection
+    /// has heard why, for `limit` at most.
+    pub fn finish(&mut self, limit: Duration) {
         let started = Instant::now();
-        while !self.conns.is_empty() && started.elapsed() < Duration::from_secs(5) {
+        loop {
             self.poll();
             self.flush();
+            let heard = self.conns.values().all(|c| c.goodbye.is_none());
+            if heard && self.net.idle() || started.elapsed() >= limit {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(1));
         }
     }
@@ -320,7 +356,72 @@ impl Conn {
             out: Vec::new(),
             inbox: Vec::new(),
             closed: false,
+            goodbye: None,
+            farewell: None,
         }
+    }
+
+    /// Say goodbye. A peer whose handshake is not done has no stream to hear
+    /// it on, and gets QUIC's close alone.
+    fn close(&mut self, now: Instant, code: u32, reason: &str) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        self.out.clear();
+        let Some(stream) = self.inner.streams().open(Dir::Uni) else {
+            self.inner.close(now, code.into(), reason.as_bytes().to_vec().into());
+            return;
+        };
+        // Ahead of the bundles still on their way.
+        let _ = self.inner.send_stream(stream).set_priority(1);
+        let mut out = code.to_le_bytes().to_vec();
+        out.extend_from_slice(reason.as_bytes());
+        out.truncate(MAX_GOODBYE);
+        self.goodbye = Some(Goodbye {
+            stream,
+            out,
+            code,
+            reason: reason.to_string(),
+            until: now + GOODBYE_LIMIT,
+        });
+    }
+
+    /// The peer has the goodbye, or never will.
+    fn end(&mut self, now: Instant) {
+        if let Some(g) = self.goodbye.take() {
+            self.inner.close(now, g.code.into(), g.reason.into_bytes().into());
+        }
+    }
+
+    /// Take what came of the peer's goodbye. Once it is whole the connection
+    /// is over, and closing it tells the peer that it was heard.
+    fn hear(&mut self, now: Instant, f: &mut impl FnMut(Event)) -> Result<()> {
+        let Some((id, words)) = &mut self.farewell else {
+            return Ok(());
+        };
+        let mut whole = false;
+        if let Ok(mut chunks) = self.inner.recv_stream(*id).read(true) {
+            while let Ok(next) = chunks.next(usize::MAX) {
+                let Some(chunk) = next else {
+                    whole = true;
+                    break;
+                };
+                words.extend_from_slice(&chunk.bytes);
+            }
+            let _ = chunks.finalize();
+        }
+        ensure!(words.len() <= MAX_GOODBYE, "a goodbye of {} bytes", words.len());
+        if whole {
+            let (code, reason) = words.split_first_chunk().context("a goodbye without a code")?;
+            f(Event::Closed {
+                code: Some(u32::from_le_bytes(*code)),
+                reason: String::from_utf8_lossy(reason).into_owned(),
+            });
+            self.closed = true;
+            self.inner.close(now, 0u32.into(), Default::default());
+        }
+        Ok(())
     }
 
     /// Hand `f` what happened, packets decoded. A peer that sends no valid
@@ -328,6 +429,16 @@ impl Conn {
     fn events(&mut self, now: Instant, mut f: impl FnMut(Event)) {
         while let Some(event) = self.inner.poll() {
             if self.closed {
+                let heard = match event {
+                    quinn_proto::Event::Stream(StreamEvent::Finished { id }) => {
+                        self.goodbye.as_ref().is_some_and(|g| g.stream == id)
+                    }
+                    quinn_proto::Event::ConnectionLost { .. } => true,
+                    _ => false,
+                };
+                if heard {
+                    self.end(now);
+                }
                 continue;
             }
             let read = match event {
@@ -341,6 +452,13 @@ impl Conn {
                 quinn_proto::Event::Stream(StreamEvent::Opened { dir: Dir::Bi }) => {
                     self.stream = self.inner.streams().accept(Dir::Bi).or(self.stream);
                     self.read(&mut f)
+                }
+                quinn_proto::Event::Stream(StreamEvent::Opened { dir: Dir::Uni }) => {
+                    self.farewell = self.inner.streams().accept(Dir::Uni).map(|id| (id, Vec::new()));
+                    self.hear(now, &mut f)
+                }
+                quinn_proto::Event::Stream(StreamEvent::Readable { id }) if id.dir() == Dir::Uni => {
+                    self.hear(now, &mut f)
                 }
                 quinn_proto::Event::Stream(StreamEvent::Readable { .. }) => self.read(&mut f),
                 quinn_proto::Event::DatagramReceived => self.datagrams(&mut f),
@@ -361,9 +479,7 @@ impl Conn {
             };
             if let Err(e) = read {
                 let reason = format!("a bad packet: {e:#}");
-                self.closed = true;
-                self.inner
-                    .close(now, REFUSED.into(), reason.clone().into_bytes().into());
+                self.close(now, REFUSED, &reason);
                 f(Event::Closed { code: None, reason });
             }
         }
@@ -401,8 +517,19 @@ impl Conn {
         Ok(())
     }
 
-    /// Give the stream what it takes of `out`.
+    /// Give the stream what it takes of `out`, and the goodbye's its own.
     fn write(&mut self) {
+        if let Some(g) = self.goodbye.as_mut().filter(|g| !g.out.is_empty()) {
+            let mut stream = self.inner.send_stream(g.stream);
+            while !g.out.is_empty()
+                && let Ok(n) = stream.write(&g.out)
+            {
+                g.out.drain(..n);
+            }
+            if g.out.is_empty() {
+                let _ = stream.finish();
+            }
+        }
         let Some(id) = self.stream else { return };
         let mut written = 0;
         while written < self.out.len()
@@ -506,8 +633,8 @@ impl Controller for Floored {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Invite;
     use crate::tests::{checkpoint, header};
+    use crate::{Invite, LEFT};
     use ae_replay::Checkpoint;
     use ae_sim::input::{Command, TickBundle};
 
@@ -591,6 +718,141 @@ mod tests {
         assert_eq!(got, (0..20).map(big).collect::<Vec<_>>());
         assert!(repeats > 0);
         assert!(relay.net.dropped > 0 && client.net.dropped > 0);
+    }
+
+    fn hello() -> Packet {
+        Packet::Hello {
+            token: [0; 16],
+            header: header(),
+            tick: 0,
+            game: None,
+            snapshot: false,
+        }
+    }
+
+    /// Whoever closes a connection right after the handshake, the other side
+    /// hears why, whichever datagrams are lost: with QUIC's close alone about
+    /// 1 client in 70 heard a reset. Few clients a relay, so that its
+    /// socket's buffer takes them all at once.
+    #[test]
+    fn a_goodbye_arrives_on_a_bad_network() {
+        const RELAYS: u64 = 16;
+        const CLIENTS: u64 = 16;
+        let run = |seed: u64| {
+            // Every other relay's clients leave; the others' are refused.
+            let leave = seed % 2 == 1;
+            let bad = |n| Emulator::new(30, 20, 0.05, (seed * (CLIENTS + 1) + n + 1) * 7919);
+            let bind = "127.0.0.1:0".parse().unwrap();
+            let (mut relay, hash) = Link::relay(bind, CLIENTS as usize, bad(CLIENTS)).unwrap();
+            let addr = relay.local_addr().unwrap();
+            let mut clients: Vec<_> = (0..CLIENTS)
+                .map(|n| Link::client(addr, hash, bad(n)).unwrap())
+                .collect();
+            let mut ends = Vec::new();
+            let started = Instant::now();
+            while ends.len() < CLIENTS as usize {
+                assert!(started.elapsed() < Duration::from_secs(20), "{} heard", ends.len());
+                for (peer, event) in relay.poll() {
+                    match event {
+                        Event::Packet(_) => relay.close(peer, REFUSED, "no"),
+                        Event::Closed { code, reason } => ends.push((code, reason)),
+                        Event::Connected => {}
+                    }
+                }
+                relay.flush();
+                for (client, id) in &mut clients {
+                    for (_, event) in client.poll() {
+                        match event {
+                            Event::Connected if leave => client.close(*id, LEFT, "bye"),
+                            Event::Connected => client.send(*id, &hello()).unwrap(),
+                            Event::Closed { code, reason } => ends.push((code, reason)),
+                            other => panic!("{other:?}"),
+                        }
+                    }
+                    client.flush();
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let right = if leave { (LEFT, "bye") } else { (REFUSED, "no") };
+            ends.retain(|(code, reason)| (*code, reason.as_str()) != (Some(right.0), right.1));
+            ends
+        };
+        let run = &run;
+        let wrong: Vec<_> = std::thread::scope(|s| {
+            let relays: Vec<_> = (0..RELAYS).map(|r| s.spawn(move || run(r))).collect();
+            relays.into_iter().flat_map(|r| r.join().unwrap()).collect()
+        });
+        assert!(wrong.is_empty(), "{} of {}: {wrong:?}", wrong.len(), RELAYS * CLIENTS);
+    }
+
+    /// A relay and a client whose hello it has just taken.
+    fn joined(net: impl Fn() -> Emulator) -> (Link, Id, Link) {
+        let (mut relay, hash) = Link::relay("127.0.0.1:0".parse().unwrap(), 4, net()).unwrap();
+        let (mut client, id) = Link::client(relay.local_addr().unwrap(), hash, net()).unwrap();
+        let started = Instant::now();
+        loop {
+            assert!(started.elapsed() < Duration::from_secs(20));
+            for (_, event) in client.poll() {
+                assert!(matches!(event, Event::Connected), "{event:?}");
+                client.send(id, &hello()).unwrap();
+            }
+            client.flush();
+            for (peer, event) in relay.poll() {
+                if let Event::Packet(_) = event {
+                    return (relay, peer, client);
+                }
+            }
+            relay.flush();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// The network goes down as the relay closes, for longer than QUIC
+    /// remembers a connection it closed: the client hears why once it is
+    /// back, all of a reason longer than a datagram. Then both are done.
+    #[test]
+    fn a_goodbye_outlasts_an_outage() {
+        let (mut relay, peer, mut client) = joined(|| Emulator::new(5, 5, 0.0, 3));
+        let why = "no ".repeat(1000);
+        relay.net.cut_off(Duration::ZERO, Duration::from_millis(1500));
+        relay.close(peer, REFUSED, &why);
+        let closing = Instant::now();
+        let mut heard = None;
+        while heard.is_none() {
+            assert!(closing.elapsed() < Duration::from_secs(8));
+            assert!(relay.poll().is_empty(), "it is closed for the relay");
+            relay.flush();
+            if let Some((_, Event::Closed { code, reason })) = client.poll().pop() {
+                heard = Some((code, reason));
+            }
+            client.flush();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(heard, Some((Some(REFUSED), why)));
+        assert!(closing.elapsed() >= Duration::from_millis(1500));
+        let done = Instant::now();
+        client.finish(Duration::from_secs(5));
+        relay.finish(Duration::from_secs(5));
+        assert!(done.elapsed() < Duration::from_secs(1), "{:?}", done.elapsed());
+    }
+
+    /// A peer that is gone without a word holds nobody up for good.
+    #[test]
+    fn a_goodbye_nobody_hears_ends() {
+        let (mut relay, peer, client) = joined(|| Emulator::new(0, 0, 0.0, 1));
+        drop(client);
+        relay.close(peer, REFUSED, "no");
+        let started = Instant::now();
+        relay.finish(Duration::from_millis(100));
+        assert!((100..2000).contains(&started.elapsed().as_millis()));
+        let goodbye = relay.conns.get_mut(&peer).unwrap().goodbye.as_mut().unwrap();
+        goodbye.until = Instant::now();
+        while !relay.conns.is_empty() {
+            assert!(started.elapsed() < Duration::from_secs(8), "its place is taken");
+            relay.poll();
+            relay.flush();
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     /// A relay with another certificate than the invite's is no relay.

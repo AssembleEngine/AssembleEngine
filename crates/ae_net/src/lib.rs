@@ -35,7 +35,8 @@
 //!   it, and nothing waits for it.
 //!
 //! The relay closes the connections once it has every final digest, with
-//! [`IN_SYNC`] or [`DESYNC`].
+//! [`IN_SYNC`] or [`DESYNC`]. Whoever closes a connection says why, and stays
+//! until the other has heard it ([`quic`]).
 //!
 //! **Coming back.** The relay keeps every bundle, and a player may join again
 //! at any time with the same invite: it gets the bundles from its world's
@@ -685,6 +686,11 @@ impl Emulator {
         self.rng ^= self.rng >> 7;
         self.rng ^= self.rng << 17;
         (self.rng >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// Whether nothing waits to be sent.
+    pub(crate) fn idle(&self) -> bool {
+        self.queue.is_empty()
     }
 
     /// Queue a datagram (or drop it).

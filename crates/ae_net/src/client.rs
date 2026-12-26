@@ -45,6 +45,9 @@ const DIGESTS_KEPT: u64 = 1800;
 /// Time between two reports of how this client does.
 const REPORT_EVERY: Duration = Duration::from_secs(1);
 
+/// The longest a client that is done stays for the relay to hear it.
+const LAST_WORD: Duration = Duration::from_secs(1);
+
 /// A client that was promised an image runs no tick until it has it, or is
 /// told that none comes: the relay answers every promise. Should it not,
 /// the client gives the image up this long after the promise with no chunk,
@@ -285,6 +288,8 @@ impl Session {
             }
         }
         if self.closed.is_some() {
+            // The relay waits to be told that it was heard.
+            self.link.finish(LAST_WORD);
             return Ok(());
         }
         // Before the first bundle and after the last the relay has nothing
@@ -572,15 +577,11 @@ impl Session {
         Ok(())
     }
 
-    /// Tell the relay this player goes, and give it the time to hear it.
+    /// Tell the relay this player goes, and stay until it has heard it: about
+    /// a round trip.
     pub fn leave(&mut self) {
         self.link.close(self.id, LEFT, "left the game");
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_millis(150) {
-            self.link.flush();
-            std::thread::sleep(Duration::from_millis(2));
-            self.link.poll();
-        }
+        self.link.finish(LAST_WORD);
     }
 
     /// Bundles waiting.

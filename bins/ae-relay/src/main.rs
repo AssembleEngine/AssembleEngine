@@ -245,6 +245,9 @@ const IMAGE_QUIET: Duration = Duration::from_secs(30);
 /// A connection that has not joined after this long is closed.
 const JOIN_LIMIT: Duration = Duration::from_secs(10);
 
+/// The longest the relay stays at its end for everyone to hear why.
+const LAST_WORD: Duration = Duration::from_secs(5);
+
 /// Connections beyond the seats', for ones that may never join.
 const SPARE_CONNECTIONS: usize = 16;
 
@@ -1065,7 +1068,7 @@ fn play(
                 for id in peers.iter().filter_map(|p| p.conn) {
                     link.close(id, IN_SYNC, "the game ended");
                 }
-                link.finish();
+                link.finish(LAST_WORD);
                 return Ok(End::Over(true));
             }
             // A player lost here joins again, so `ready` is asked of this
@@ -1331,7 +1334,7 @@ fn play(
     let wall = started.elapsed().as_secs_f64();
     // The new game's players come on the same link, which hears them.
     if !rematch {
-        link.finish();
+        link.finish(LAST_WORD);
     }
     // Every input came before its player's final digest: these were for a
     // tick after the last, or arrived after it.
