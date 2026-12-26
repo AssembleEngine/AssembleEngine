@@ -200,7 +200,7 @@ for clicking on iconified units".
   900-pixel-high screen, moved out of ground in sight. This is most of an icon pass already.
 - **Colour.** A unit takes its side's colour, the icons', but only on the material
   `ae.class_colour`, where its base colour's alpha says (docs/models.md). Skirmish's
-  units all have it, its factories do not.
+  units and factories all have it.
 - **What a contact reveals.** A radar row carries `Team` and `Position` and no `Look`, so the client
   cannot know its type. We found no memory of a unit having been identified before.
 - **Remembered units.** The client has a `Ghost` state, labelled "Last known", but the sim sends none
