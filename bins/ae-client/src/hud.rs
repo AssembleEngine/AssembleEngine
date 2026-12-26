@@ -1242,6 +1242,13 @@ pub(crate) mod tests {
         let mut hud = Rig::new(&source, false)?;
         // Twice the window's size in pixels, as on a high-density display.
         hud.update([1600, 900], None, None);
+        // The volume levers tell where they were put when the page first shows.
+        for event in hud.context.take_events() {
+            assert!(
+                matches!(&event, Event::Ui { name, .. } if name == "volume"),
+                "{event:?}"
+            );
+        }
         assert_eq!(value(&hud, "intel_open"), true);
         let button = hud.context.element_rect(HUD, "toggle-intel").context("toggle")?;
         let on_button = fraction(&hud, [button[0] + button[2] / 2.0, button[1] + button[3] / 2.0]);
@@ -1901,17 +1908,16 @@ pub(crate) mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        assert!(
-            press(&mut hud, Click::RIGHT, at(100.0, 380.0)).is_empty(),
-            "no units: no order"
-        );
+        // Open ground, clear of the panels and of the unit.
+        let ground = at(400.0, 200.0);
+        assert!(press(&mut hud, Click::RIGHT, ground).is_empty(), "no units: no order");
         assert_eq!(press(&mut hud, Click::LEFT, at(502.0, 301.0)), ["audio/select.wav"]);
-        assert_eq!(press(&mut hud, Click::RIGHT, at(100.0, 380.0)), ["audio/order.wav"]);
+        assert_eq!(press(&mut hud, Click::RIGHT, ground), ["audio/order.wav"]);
         assert!(
-            press(&mut hud, Click::LEFT, at(100.0, 420.0)).is_empty(),
+            press(&mut hud, Click::LEFT, ground).is_empty(),
             "empty ground picks none"
         );
-        assert!(press(&mut hud, Click::RIGHT, at(100.0, 380.0)).is_empty());
+        assert!(press(&mut hud, Click::RIGHT, ground).is_empty());
         Ok(())
     }
 
