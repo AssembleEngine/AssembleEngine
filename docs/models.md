@@ -138,9 +138,15 @@ texels should be a light grey, which the multiplication turns into the class col
 shading.
 
 Skirmish's classes have their side's colour, the icons' (blue for the mechs, orange-red for the
-monsters), whichever side looks (`SKIRMISH_LOOKS` in `bins/ae-client/src/sim.rs`). George is the one
-unit with a mask so far: its green paint, 29% of its surface (`tools/team_mask.py`). A wreck's
-class is white, so George's wreck, which has its textures, shows that paint grey.
+monsters), whichever side looks (`SKIRMISH_LOOKS` in `bins/ae-client/src/sim.rs`). Every unit
+has a part in it, and keeps its own colours elsewhere; the two factories have none:
+
+- The mechs, by a mask in their base texture (`tools/team_mask.py`): George's and Stan's green
+  paint, Mike's pale blue, Leela's orange and her broad white plates (not her white letters).
+- The monsters, which have no textures, by a material of its own for the skin that the trunk, the
+  upper arms and the upper legs move (`tools/team_parts.py`): 28% (Orc) to 39% (Frog) of the surface.
+
+A wreck's class is white, so the mechs' wrecks, which have their textures, show that paint grey.
 
 GPU-driven and bindless, after RecoilEngine's GL4 model path (one global geometry buffer,
 per-unit transform ranges, multi-draw) without its per-vertex quaternion interpolation:

@@ -310,6 +310,9 @@ Three more flags are for a game's content:
 
 ## The game's wrecks
 
+The content's five creature corpses were made before the monsters had a team-coloured part; made again
+they break into other pieces.
+
 `tools/wrecks/make.sh` makes all 30 from the content's models, in about a minute, the same files each time: 18 MB, as they
 leave their textures to the living models. How the game uses them is in `docs/PLAN.md` § Wrecks by degrees. Those
 of units and buildings have a bone per piece (`bones=pieces`). The first wrecks of the machines and the
