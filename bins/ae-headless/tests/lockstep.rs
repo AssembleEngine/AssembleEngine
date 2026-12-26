@@ -145,7 +145,12 @@ fn game(ticks: u64, record: Option<&str>, faults: &[(u32, &str)], trouble: bool)
             assert!(started.elapsed() < Duration::from_secs(60), "{}", said.lock().unwrap());
             std::thread::sleep(Duration::from_millis(20));
         }
-        std::thread::sleep(Duration::from_secs(3));
+        // The spectator comes late, but early enough to be there before the
+        // end: the game does not wait for it, and a client takes over 2 s to
+        // start on a loaded Windows runner.
+        std::thread::sleep(Duration::from_secs(1));
+        clients.push(client(&invites[3], 3, &[]));
+        std::thread::sleep(Duration::from_secs(2));
         clients[1].kill().unwrap();
         clients[1].wait().unwrap();
         // With a world that goes another way: the relay sends it away, and
@@ -163,7 +168,6 @@ fn game(ticks: u64, record: Option<&str>, faults: &[(u32, &str)], trouble: bool)
             std::thread::sleep(Duration::from_millis(20));
         };
         assert!(part.contains("player 1 ") && part.contains("; the game "), "{part}");
-        clients.push(client(&invites[3], 3, &[]));
     }
     let clients: Vec<Output> = clients.into_iter().map(|c| c.wait_with_output().unwrap()).collect();
     let mut relay = relay.wait_with_output().unwrap();
