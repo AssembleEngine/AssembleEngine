@@ -13,7 +13,8 @@
 //! The connection ends once the peer has acknowledged them, or closed it
 //! after reading them, or after [`GOODBYE_LIMIT`].
 
-use crate::{Emulator, Packet, REFUSED, receive};
+use crate::wire::{now, sleep};
+use crate::{Emulator, Packet, REFUSED, receive, wire};
 use anyhow::{Context, Result, ensure};
 use quinn_proto::congestion::{Controller, ControllerFactory, CubicConfig};
 use quinn_proto::crypto::rustls::{QuicClientConfig, QuicServerConfig};
@@ -149,9 +150,11 @@ impl Link {
     fn new(bind: SocketAddr, server: Option<Arc<ServerConfig>>, room: usize, net: Emulator) -> Result<Self> {
         let socket = UdpSocket::bind(bind).with_context(|| format!("bind {bind}"))?;
         socket.set_nonblocking(true)?;
+        let mut config = EndpointConfig::default();
+        config.rng_seed(wire::seed());
         Ok(Self {
             socket,
-            endpoint: Endpoint::new(Arc::new(EndpointConfig::default()), server, false, None),
+            endpoint: Endpoint::new(Arc::new(config), server, false, None),
             conns: BTreeMap::new(),
             room,
             buf: vec![0; 65536],
@@ -196,7 +199,7 @@ impl Link {
         let mut config = ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
         config.transport_config(transport());
         let mut link = Self::new(any, None, 1, net)?;
-        let (id, inner) = link.endpoint.connect(Instant::now(), config, to, RELAY_NAME)?;
+        let (id, inner) = link.endpoint.connect(now(), config, to, RELAY_NAME)?;
         link.conns.insert(id, Conn::new(inner));
         Ok((link, id))
     }
@@ -215,7 +218,7 @@ impl Link {
             buf,
             net,
         } = self;
-        let now = Instant::now();
+        let now = now();
         let mut out = Vec::new();
         receive(socket, buf, |bytes, from| {
             if net.cut() {
@@ -304,13 +307,13 @@ impl Link {
     /// or [`Link::finish`]. Nothing more comes from it.
     pub fn close(&mut self, id: Id, code: u32, reason: &str) {
         if let Some(c) = self.conns.get_mut(&id) {
-            c.close(Instant::now(), code, reason);
+            c.close(now(), code, reason);
         }
     }
 
     /// Send everything that may leave now.
     pub fn flush(&mut self) {
-        let now = Instant::now();
+        let now = now();
         let (endpoint, net) = (&mut self.endpoint, &mut self.net);
         let mut out = Vec::new();
         self.conns.retain(|id, c| {
@@ -335,15 +338,15 @@ impl Link {
     /// Before the link goes: stay until every peer of a closed connection
     /// has heard why, for `limit` at most.
     pub fn finish(&mut self, limit: Duration) {
-        let started = Instant::now();
+        let started = now();
         loop {
             self.poll();
             self.flush();
             let heard = self.conns.values().all(|c| c.goodbye.is_none());
-            if heard && self.net.idle() || started.elapsed() >= limit {
+            if heard && self.net.idle() || now() - started >= limit {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(1));
+            sleep(Duration::from_millis(1));
         }
     }
 }
@@ -634,6 +637,7 @@ impl Controller for Floored {
 mod tests {
     use super::*;
     use crate::tests::{checkpoint, header};
+    use crate::wire::simulate;
     use crate::{Invite, LEFT};
     use ae_replay::Checkpoint;
     use ae_sim::input::{Command, TickBundle};
@@ -656,6 +660,7 @@ mod tests {
     /// in datagrams, then a close with its reason.
     #[test]
     fn packets_cross_a_bad_network() {
+        simulate();
         let bad = |seed| Emulator::new(5, 10, 0.1, seed);
         let (mut relay, hash) = Link::relay("127.0.0.1:0".parse().unwrap(), 4, bad(7)).unwrap();
         let token = secret().unwrap();
@@ -671,10 +676,10 @@ mod tests {
         let mut got: Vec<Packet> = Vec::new();
         let mut outbox = crate::repeat::Outbox::default();
         let (mut repeats, mut closed) = (0, None);
-        let started = Instant::now();
+        let started = now();
         while closed.is_none() {
             assert!(
-                started.elapsed() < Duration::from_secs(20),
+                now() - started < Duration::from_secs(20),
                 "{} packets, {repeats} repeats",
                 got.len()
             );
@@ -712,7 +717,7 @@ mod tests {
             client.repeat(id, |room| outbox.packets(5, room, true));
             relay.flush();
             client.flush();
-            std::thread::sleep(Duration::from_millis(2));
+            sleep(Duration::from_millis(2));
         }
         assert_eq!(closed, Some((Some(1), "after 20".to_string())));
         assert_eq!(got, (0..20).map(big).collect::<Vec<_>>());
@@ -731,67 +736,61 @@ mod tests {
     }
 
     /// Whoever closes a connection right after the handshake, the other side
-    /// hears why, whichever datagrams are lost: with QUIC's close alone about
-    /// 1 client in 70 heard a reset. Few clients a relay, so that its
-    /// socket's buffer takes them all at once.
+    /// hears why, whichever datagrams are lost: with QUIC's close alone some
+    /// clients heard a reset. The network turns bad as the client connects,
+    /// for both: its last packet of the handshake may be lost, but not so
+    /// many that there is no connection to say goodbye on.
     #[test]
     fn a_goodbye_arrives_on_a_bad_network() {
-        const RELAYS: u64 = 16;
-        const CLIENTS: u64 = 16;
         let run = |seed: u64| {
-            // Every other relay's clients leave; the others' are refused.
+            simulate();
+            // Every other client leaves; the others are refused.
             let leave = seed % 2 == 1;
-            let bad = |n| Emulator::new(30, 20, 0.05, (seed * (CLIENTS + 1) + n + 1) * 7919);
-            let bind = "127.0.0.1:0".parse().unwrap();
-            let (mut relay, hash) = Link::relay(bind, CLIENTS as usize, bad(CLIENTS)).unwrap();
-            let addr = relay.local_addr().unwrap();
-            let mut clients: Vec<_> = (0..CLIENTS)
-                .map(|n| Link::client(addr, hash, bad(n)).unwrap())
-                .collect();
-            let mut ends = Vec::new();
-            let started = Instant::now();
-            while ends.len() < CLIENTS as usize {
-                assert!(started.elapsed() < Duration::from_secs(20), "{} heard", ends.len());
+            let net = |n| Emulator::new(30, 20, 0.0, seed * 2 + n);
+            let (mut relay, hash) = Link::relay("127.0.0.1:0".parse().unwrap(), 1, net(0)).unwrap();
+            let (mut client, id) = Link::client(relay.local_addr().unwrap(), hash, net(1)).unwrap();
+            let started = now();
+            loop {
+                assert!(now() - started < Duration::from_secs(20), "{seed}: nothing heard");
                 for (peer, event) in relay.poll() {
                     match event {
                         Event::Packet(_) => relay.close(peer, REFUSED, "no"),
-                        Event::Closed { code, reason } => ends.push((code, reason)),
+                        Event::Closed { code, reason } => return (code, reason),
                         Event::Connected => {}
                     }
                 }
                 relay.flush();
-                for (client, id) in &mut clients {
-                    for (_, event) in client.poll() {
-                        match event {
-                            Event::Connected if leave => client.close(*id, LEFT, "bye"),
-                            Event::Connected => client.send(*id, &hello()).unwrap(),
-                            Event::Closed { code, reason } => ends.push((code, reason)),
-                            other => panic!("{other:?}"),
+                for (_, event) in client.poll() {
+                    match event {
+                        Event::Connected => {
+                            (relay.net.loss, client.net.loss) = (0.2, 0.2);
+                            if leave {
+                                client.close(id, LEFT, "bye");
+                            } else {
+                                client.send(id, &hello()).unwrap();
+                            }
                         }
+                        Event::Closed { code, reason } => return (code, reason),
+                        other => panic!("{other:?}"),
                     }
-                    client.flush();
                 }
-                std::thread::sleep(Duration::from_millis(1));
+                client.flush();
+                sleep(Duration::from_millis(1));
             }
-            let right = if leave { (LEFT, "bye") } else { (REFUSED, "no") };
-            ends.retain(|(code, reason)| (*code, reason.as_str()) != (Some(right.0), right.1));
-            ends
         };
-        let run = &run;
-        let wrong: Vec<_> = std::thread::scope(|s| {
-            let relays: Vec<_> = (0..RELAYS).map(|r| s.spawn(move || run(r))).collect();
-            relays.into_iter().flat_map(|r| r.join().unwrap()).collect()
-        });
-        assert!(wrong.is_empty(), "{} of {}: {wrong:?}", wrong.len(), RELAYS * CLIENTS);
+        for seed in 0..1024 {
+            let right = if seed % 2 == 1 { (LEFT, "bye") } else { (REFUSED, "no") };
+            assert_eq!(run(seed), (Some(right.0), right.1.to_string()), "seed {seed}");
+        }
     }
 
     /// A relay and a client whose hello it has just taken.
     fn joined(net: impl Fn() -> Emulator) -> (Link, Id, Link) {
         let (mut relay, hash) = Link::relay("127.0.0.1:0".parse().unwrap(), 4, net()).unwrap();
         let (mut client, id) = Link::client(relay.local_addr().unwrap(), hash, net()).unwrap();
-        let started = Instant::now();
+        let started = now();
         loop {
-            assert!(started.elapsed() < Duration::from_secs(20));
+            assert!(now() - started < Duration::from_secs(20));
             for (_, event) in client.poll() {
                 assert!(matches!(event, Event::Connected), "{event:?}");
                 client.send(id, &hello()).unwrap();
@@ -803,7 +802,7 @@ mod tests {
                 }
             }
             relay.flush();
-            std::thread::sleep(Duration::from_millis(1));
+            sleep(Duration::from_millis(1));
         }
     }
 
@@ -812,46 +811,48 @@ mod tests {
     /// back, all of a reason longer than a datagram. Then both are done.
     #[test]
     fn a_goodbye_outlasts_an_outage() {
+        simulate();
         let (mut relay, peer, mut client) = joined(|| Emulator::new(5, 5, 0.0, 3));
         let why = "no ".repeat(1000);
         relay.net.cut_off(Duration::ZERO, Duration::from_millis(1500));
         relay.close(peer, REFUSED, &why);
-        let closing = Instant::now();
+        let closing = now();
         let mut heard = None;
         while heard.is_none() {
-            assert!(closing.elapsed() < Duration::from_secs(8));
+            assert!(now() - closing < Duration::from_secs(8));
             assert!(relay.poll().is_empty(), "it is closed for the relay");
             relay.flush();
             if let Some((_, Event::Closed { code, reason })) = client.poll().pop() {
                 heard = Some((code, reason));
             }
             client.flush();
-            std::thread::sleep(Duration::from_millis(1));
+            sleep(Duration::from_millis(1));
         }
         assert_eq!(heard, Some((Some(REFUSED), why)));
-        assert!(closing.elapsed() >= Duration::from_millis(1500));
-        let done = Instant::now();
+        assert!(now() - closing >= Duration::from_millis(1500));
+        let done = now();
         client.finish(Duration::from_secs(5));
         relay.finish(Duration::from_secs(5));
-        assert!(done.elapsed() < Duration::from_secs(1), "{:?}", done.elapsed());
+        assert!(now() - done < Duration::from_secs(1), "{:?}", now() - done);
     }
 
     /// A peer that is gone without a word holds nobody up for good.
     #[test]
     fn a_goodbye_nobody_hears_ends() {
+        simulate();
         let (mut relay, peer, client) = joined(|| Emulator::new(0, 0, 0.0, 1));
         drop(client);
         relay.close(peer, REFUSED, "no");
-        let started = Instant::now();
+        let started = now();
         relay.finish(Duration::from_millis(100));
-        assert!((100..2000).contains(&started.elapsed().as_millis()));
+        assert!((100..2000).contains(&(now() - started).as_millis()));
         let goodbye = relay.conns.get_mut(&peer).unwrap().goodbye.as_mut().unwrap();
-        goodbye.until = Instant::now();
+        goodbye.until = now();
         while !relay.conns.is_empty() {
-            assert!(started.elapsed() < Duration::from_secs(8), "its place is taken");
+            assert!(now() - started < Duration::from_secs(8), "its place is taken");
             relay.poll();
             relay.flush();
-            std::thread::sleep(Duration::from_millis(1));
+            sleep(Duration::from_millis(1));
         }
     }
 
@@ -862,9 +863,9 @@ mod tests {
         let (mut relay, mut hash) = Link::relay("127.0.0.1:0".parse().unwrap(), 4, clean()).unwrap();
         hash[0] ^= 1;
         let (mut client, _) = Link::client(relay.local_addr().unwrap(), hash, clean()).unwrap();
-        let started = Instant::now();
+        let started = now();
         loop {
-            assert!(started.elapsed() < Duration::from_secs(20));
+            assert!(now() - started < Duration::from_secs(20));
             relay.poll();
             match client.poll().pop() {
                 Some((_, Event::Closed { code: None, .. })) => break,
@@ -873,7 +874,7 @@ mod tests {
             }
             relay.flush();
             client.flush();
-            std::thread::sleep(Duration::from_millis(1));
+            sleep(Duration::from_millis(1));
         }
     }
 }

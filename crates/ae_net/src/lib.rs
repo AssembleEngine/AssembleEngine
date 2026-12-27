@@ -68,6 +68,7 @@ pub mod playout;
 pub mod quic;
 pub mod repeat;
 pub mod snapshot;
+mod wire;
 
 use ae_replay::{Checkpoint, Header};
 use ae_sim::input::TickBundle;
@@ -630,6 +631,15 @@ impl Packet {
     }
 }
 
+/// splitmix64's mix. Without it a small seed's first number is close to 0,
+/// and every link loses its first datagram.
+fn scramble(seed: u64) -> u64 {
+    let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
 /// A datagram on its way: when it leaves, the order sent, where to, its bytes.
 type Delayed = (Instant, u64, SocketAddr, Vec<u8>);
 
@@ -655,7 +665,7 @@ impl Emulator {
             latency: Duration::from_millis(latency_ms),
             jitter: Duration::from_millis(jitter_ms),
             loss,
-            rng: seed | 1,
+            rng: scramble(seed) | 1,
             queue: BinaryHeap::new(),
             outage: None,
             sent: 0,
@@ -666,14 +676,13 @@ impl Emulator {
 
     /// Nothing passes, sent or received, from `after` now for `length`.
     pub(crate) fn cut_off(&mut self, after: Duration, length: Duration) {
-        let from = Instant::now() + after;
+        let from = wire::now() + after;
         self.outage = Some((from, from + length));
     }
 
     /// Whether the network is cut now.
     pub(crate) fn cut(&self) -> bool {
-        self.outage
-            .is_some_and(|(from, to)| (from..to).contains(&Instant::now()))
+        self.outage.is_some_and(|(from, to)| (from..to).contains(&wire::now()))
     }
 
     /// Forget what is still on its way: it was a lost connection's.
@@ -702,16 +711,16 @@ impl Emulator {
             return;
         }
         let delay = self.latency + self.jitter.mul_f64(self.next());
-        self.queue.push(Reverse((Instant::now() + delay, self.sent, to, bytes)));
+        self.queue.push(Reverse((wire::now() + delay, self.sent, to, bytes)));
     }
 
     /// Send what is due.
     pub fn flush(&mut self, socket: &UdpSocket) {
-        let now = Instant::now();
+        let now = wire::now();
         while self.queue.peek().is_some_and(|Reverse((due, ..))| *due <= now) {
             let Reverse((_, _, to, bytes)) = self.queue.pop().unwrap();
             // A full buffer drops the datagram, like a real network.
-            let _ = socket.send_to(&bytes, to);
+            let _ = wire::send(socket, &bytes, to);
         }
     }
 }
@@ -728,14 +737,14 @@ pub const RECEIVE_LIMIT: Duration = Duration::from_millis(5);
 /// same socket fail with `ConnectionReset`. It says nothing about the other
 /// peers' datagrams behind it, so it is skipped.
 pub fn receive(socket: &UdpSocket, buf: &mut [u8], mut f: impl FnMut(&[u8], SocketAddr)) {
-    let started = Instant::now();
+    let started = wire::now();
     loop {
-        match socket.recv_from(buf) {
+        match wire::receive(socket, buf) {
             Ok((n, from)) => f(&buf[..n], from),
             Err(e) if e.kind() == ErrorKind::ConnectionReset => {}
             Err(_) => return,
         }
-        if started.elapsed() >= RECEIVE_LIMIT {
+        if wire::now() - started >= RECEIVE_LIMIT {
             return;
         }
     }
@@ -934,5 +943,18 @@ pub(crate) mod tests {
             e.send(to, vec![0]);
         }
         assert!((800..1200).contains(&e.dropped), "{} dropped", e.dropped);
+    }
+
+    /// The first datagram too, whatever the seed.
+    #[test]
+    fn the_emulator_drops_first_datagrams_at_its_loss_rate() {
+        let to: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        let first = |seed| {
+            let mut e = Emulator::new(0, 0, 0.1, seed);
+            e.send(to, vec![0]);
+            e.dropped
+        };
+        let dropped: u64 = (0..10_000).map(first).sum();
+        assert!((800..1200).contains(&dropped), "{dropped} dropped");
     }
 }
