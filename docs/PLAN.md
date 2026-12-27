@@ -2132,6 +2132,14 @@ until 2026-12-16):
   20 ms jitter and 5% loss each way, 29 heard "reset by peer" and not why (seen in CI on Windows). A client
   that leaves stays until the relay has heard it, 1 s at most; the relay stays 5 s at most at its end.
   Tests: `ae_net`'s `a_goodbye_*` (loss in both directions, an outage of 1.5 s, a peer that is gone).
+  They run on a simulated clock and wire (`ae_net::wire`), so a busy machine cannot fail them. Until
+  2026-12-27 the first test failed now and then: connections died in the handshake, before any goodbye.
+  The emulator lost every link's first datagram (small seeds; they are mixed now), which made it likelier.
+  Not built yet: a second try of a first join. When the relay's hello comes late and the client's last
+  handshake packet is lost, QUIC repeats it only after 6 to 13 s, and a silent connection ends after 10: the
+  player reads "timed out". 4 of 59,440 joins at 5% loss each way, while the first datagram was always lost.
+  One who has a seat connects again after 3 s. A shorter first guess of the round trip (100 ms for QUIC's
+  333) is no cure: on a busy machine 37 of 68,080 failed with it, none of 57,280 without.
 - **Who is who:** the relay makes a certificate and one secret token per player each run, and prints
   an invite for each (`--connect ADDR --invite INVITE`): the certificate's SHA-256 and the token. A
   client talks to that relay or to none, and the token decides its player; whoever has an invite
