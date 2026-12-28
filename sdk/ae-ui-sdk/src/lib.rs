@@ -460,6 +460,16 @@ pub mod guest {
         unsafe { send_records(stream, bytes.as_ptr() as u32, bytes.len() as u32) != 0 }
     }
 
+    /// [`send`] one `command`, an event declared `#[component(event,
+    /// command)]`. Its sender field may hold anything: the sim writes who
+    /// sent it.
+    pub fn send_command<C: ae_sdk::Command>(command: &C) -> bool {
+        // SAFETY: a `Command` is a `repr(C)`, `Copy` struct of plain data,
+        // and the bytes are only read, during the call.
+        let bytes = unsafe { core::slice::from_raw_parts((command as *const C).cast::<u8>(), size_of::<C>()) };
+        send(C::ID, bytes)
+    }
+
     /// This frame's camera: world (x, height, y) to clip space,
     /// column-major, and the drawable's size in pixels (clip x and y over
     /// w map to pixels as [`project`]'s: `(c / w + 1) / 2 * size`). `None`

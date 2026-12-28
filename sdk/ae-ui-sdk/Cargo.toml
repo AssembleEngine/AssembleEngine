@@ -8,3 +8,8 @@ license.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+
+# The command types a module sends (`guest::send_command`). Without its
+# `heap`: a client module keeps `ae-render-sdk`'s.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+ae-sdk = { path = "../ae-sdk", default-features = false }

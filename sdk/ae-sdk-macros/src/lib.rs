@@ -92,7 +92,8 @@ fn parse_id(meta: &syn::meta::ParseNestedMeta) -> syn::Result<u64> {
 /// * `#[component(event)]`: the type is an event stream (implements
 ///   `ae_sdk::Event` instead of `ae_sdk::Component`).
 /// * `#[component(event, command)]`: players may also send events of this
-///   stream as commands (the runtime's tick inputs). One `u32` field is the
+///   stream as commands (the runtime's tick inputs); implements
+///   `ae_sdk::Command` too. One `u32` field is the
 ///   `#[field(sender)]`: the runtime writes the number of the player who
 ///   sent the command there, so that the game can refuse one for what is
 ///   not theirs. Whoever is in the game can send any bytes in the others.
@@ -284,6 +285,7 @@ fn derive(input: DeriveInput) -> syn::Result<Tokens> {
     } else {
         quote!(::ae_sdk::Component)
     };
+    let sendable = command.then(|| quote!(unsafe impl ::ae_sdk::Command for #ty {}));
     let section = section_static(&format_ident!("__AE_SCHEMA_{}", ty), n, quote!(<#ty>::__AE_SCHEMA));
     Ok(quote! {
         impl #ty {
@@ -295,6 +297,7 @@ fn derive(input: DeriveInput) -> syn::Result<Tokens> {
             const NAME: &'static str = #name;
             const SCHEMA: &'static [u8] = &<#ty>::__AE_SCHEMA;
         }
+        #sendable
         const _: () = {
             fn __ae_component_is_copy<T: ::core::marker::Copy + 'static>() {}
             fn __ae_check() { __ae_component_is_copy::<#ty>(); }

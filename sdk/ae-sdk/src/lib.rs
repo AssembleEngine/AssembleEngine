@@ -133,6 +133,13 @@ pub unsafe trait Event: Copy + 'static {
     const SCHEMA: &'static [u8];
 }
 
+/// An event that players may send (`#[component(event, command)]`), such as
+/// with `ae_ui_sdk::guest::send_command` from a client module.
+///
+/// # Safety
+/// As for [`Component`].
+pub unsafe trait Command: Event {}
+
 /// A field value type the schema can describe.
 ///
 /// # Safety
