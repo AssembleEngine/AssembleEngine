@@ -497,31 +497,55 @@ fn in_range(share: u32, range: Range<u32>) -> u32 {
     range.start + ((share as u64 * (range.end - range.start) as u64) >> 32) as u32
 }
 
+/// What a weapon was asked to do ([`Unit::aim_request`]).
+#[cfg(feature = "aim")]
+#[derive(Debug)]
+pub struct AimRequest {
+    /// Where the weapon should point: a direction in the world (unit length).
+    pub to: [f32; 3],
+    weapon: usize,
+    /// Which of the weapon's requests it is (`Weapons::asked`).
+    id: u32,
+}
+
 #[cfg(feature = "aim")]
 impl Unit {
-    /// Answer weapon `w`'s aim request: `turn` gets the world direction asked
-    /// for (unit length) and turns the bones; when it is done the weapon counts
-    /// as aimed, and may fire. For the `AIM` line of an [`on!`]:
+    /// What weapon `w` was last asked to do. For the function of `callin::AIM`,
+    /// which turns the bones until the weapon points along `to` and then
+    /// answers with [`Unit::aimed`]:
     ///
     /// ```ignore
-    /// callin::AIM => u.aim(0, |to| on_aim(u, to)),
+    /// async fn on_aim(u: Unit) {
+    ///     let request = u.aim_request(0);
+    ///     while !points_along(u, request.to) {
+    ///         // Turn the bones, and wait until they are there.
+    ///     }
+    ///     u.aimed(request); // it may fire
+    /// }
     /// ```
     ///
-    /// Dropped before it is done, it answers nothing: a new request starts it
-    /// again, with the new direction. `turn` is best done at once where the
-    /// weapon points along `to` already, as it is asked over and over. Needs
-    /// `write(Weapons)` in the resuming system.
-    pub async fn aim<F: Future<Output = ()>>(self, w: usize, turn: impl FnOnce([f32; 3]) -> F) {
-        let (request, to) = {
-            let weapons = self.get::<Weapons>();
-            (weapons.asked[w], weapons.dir(w))
-        };
-        turn(to).await;
-        self.update(|weapons: &mut Weapons| weapons.set_aimed(w, request));
+    /// A weapon is asked over and over, and each request starts the function
+    /// again (in an [`on!`]): it should answer at once where the weapon points
+    /// along `to` already.
+    #[must_use = "a request that is not answered (`Unit::aimed`) keeps the weapon from firing"]
+    pub fn aim_request(&self, w: usize) -> AimRequest {
+        let weapons = self.get::<Weapons>();
+        AimRequest {
+            to: weapons.dir(w),
+            weapon: w,
+            id: weapons.asked[w],
+        }
+    }
+
+    /// The weapon points where `request` asked: it may fire, unless a newer
+    /// request has come meanwhile. Needs `write(Weapons)` in the resuming
+    /// system.
+    pub fn aimed(&self, request: AimRequest) {
+        self.update(|w: &mut Weapons| w.set_aimed(request.weapon, request.id));
     }
 
     /// A world direction in its frame, by its `Orientation` (a term of the
-    /// resuming system): what [`Unit::aim`] gives, as `anim::dir_in` takes
+    /// resuming system): an [`AimRequest`]'s `to`, as `anim::dir_in` takes
     /// it.
     pub fn to_unit(&self, dir: [f32; 3]) -> [f32; 3] {
         self.get::<crate::aim::Orientation>().to_unit(dir)

@@ -43,7 +43,7 @@ async fn fights(u: Unit, n: Names) {
     on! {
         // Before the aim: `face` may have asked for the target just lost.
         LOST => on_lost(u, n),
-        callin::AIM => u.aim(0, |to| on_aim(u, n, to)),
+        callin::AIM => on_aim(u, n),
         callin::HIT if !anim::is_custom(u.entity(), n.spine2) => on_hit(u, n),
     }
     .await;
@@ -98,20 +98,20 @@ async fn on_lost(u: Unit, n: Names) {
     }
 }
 
-/// The gun turned to point along `to`, a direction in the world. When this is
-/// done the gun may fire ([`Unit::aim`]). It is asked again every
-/// [`AIM_EVERY`](crate::AIM_EVERY) ticks and in each tick its body turns: that
-/// starts this again, and the bones go on from where they are.
+/// The gun turned to point where it is asked to; then it may fire. It is asked
+/// again every [`AIM_EVERY`](crate::AIM_EVERY) ticks and in each tick its body
+/// turns: that starts this again, and the bones go on from where they are.
 ///
 /// The chest turns about up, and at the same time what it carries turns to
 /// point: the gun arm, or the neck with the head held straight on it. A gun arm
 /// fades in from its clips ([`ARM_FADE_MS`]; its rest is a T-pose or an A-pose)
 /// with its lower arm held as at rest.
-async fn on_aim(u: Unit, n: Names, to: [f32; 3]) {
+async fn on_aim(u: Unit, n: Names) {
+    let request = u.aim_request(0);
     // (Again, if its body turned meanwhile.)
-    while !points_along(u, n, to) {
+    while !points_along(u, n, request.to) {
         let anim = u.anim();
-        let to = u.to_unit(to);
+        let to = u.to_unit(request.to);
         let yaw = aim_angle(Axis::UP, Axis::FORWARD, to);
         anim.turn(n.spine2, Axis::UP, yaw, deg(180.0)).ramp(deg(720.0));
         let to = anim::after_turn(Axis::UP, yaw, to);
@@ -133,6 +133,7 @@ async fn on_aim(u: Unit, n: Names, to: [f32; 3]) {
         };
         parallel!(u.turned(n.spine2), u.turned(carried)).await;
     }
+    u.aimed(request);
 }
 
 /// The muzzle bone ([`Names::muzzle`]) points within [`AIM_COS`] of `to`, a
