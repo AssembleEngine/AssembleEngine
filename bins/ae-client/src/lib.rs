@@ -3004,11 +3004,6 @@ fn run(o: Options) -> Result<ExitCode> {
                 }
                 None => String::new(),
             };
-            let terrain_version = edits
-                .as_ref()
-                .map(|e| e.lock().unwrap_or_else(|p| p.into_inner()).version)
-                .filter(|&v| v > 0);
-            let detail = sim + &terrain_version.map(|v| format!(" | terrain v{v}")).unwrap_or_default();
             // The module's last error (it keeps its last good graph).
             let error = module.1.lock().unwrap_or_else(|p| p.into_inner()).clone();
             if let Some(e) = error.as_ref().filter(|e| last_module_error.as_ref() != Some(*e)) {
@@ -3016,7 +3011,7 @@ fn run(o: Options) -> Result<ExitCode> {
                 module_errors += 1;
             }
             last_module_error = error;
-            let detail = format!("{detail} | [{}]", module_label(&o));
+            let detail = format!("{sim} | [{}]", module_label(&o));
             let detail = detail + if sim_speed.paused() { " | paused" } else { "" };
             let detail = detail
                 + if render.present_mode == "FIFO" {
