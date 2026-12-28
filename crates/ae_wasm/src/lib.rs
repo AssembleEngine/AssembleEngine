@@ -57,7 +57,8 @@ pub const DEFAULT_STACK_BYTES: u32 = 256 << 10;
 /// What a sim module run is measured with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Metering {
-    /// Release: no per-instruction cost. Overruns are caught by a host watchdog.
+    /// Release: no per-instruction cost. Nothing stops a call that never ends
+    /// (a host watchdog is planned).
     None,
     /// Dev and bench: wasmtime fuel as a deterministic per-call cost counter.
     Fuel,
