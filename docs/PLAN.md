@@ -1724,7 +1724,8 @@ Terrain edits on screen (`TerrainChanged` reaching the render heightfield):
 - `ae-client --quake TICK` sets the crossing game's quake tick; a thread runs the editor (the
   pyramid update was ~67 ms on the 2560² map before the incremental errors, and a rescan of a top
   block still reads most of the map, so neither the sim nor the render thread does it).
-  `--capture` applies the landed edits before rendering. The title shows the terrain version.
+  `--capture` applies the landed edits before rendering. The client prints the terrain
+  version when it exits (in the window's title until 2026-12-28).
 - Checked: GPU test `terrain_edits_reach_the_heightfield` (flat map, a 13-cell square raised by
   40 m and turned to rock while rendering through one executor: the unit standing in it moves
   15 px up the screen to the new ground and nothing red stays at the old height, the square's

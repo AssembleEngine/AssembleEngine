@@ -143,9 +143,9 @@ engine's letter keys take Ctrl (plain letters are the game's orders): Ctrl+T wir
 colour by LOD depth, Ctrl+G fog, Ctrl+C freeze the LOD, Ctrl+P print the camera (as `--camera`, at
 the distance the zoom glides to), Ctrl+V v-sync, Ctrl+N render module flag 0, Ctrl+M tileset,
 Ctrl+B blend weights, Ctrl+O water, Ctrl+H shadows, Ctrl+Z bloom, Ctrl+X explosion under the mouse,
-**Ctrl+U HDR/SDR**; K the fog of war's look (the module's: today's, A, B, C, D, the default;
-`--set fog.look=b`), **F8 GPU profiling**, Esc quits (or, while a UI text field has focus, leaves
-it).
+**Ctrl+U HDR/SDR**, **F8 GPU profiling**, Esc quits (or, while a UI text field has focus, leaves
+it). The fog of war's look is set at the start: `--set fog.look=today`, `a`, `b`, `c` or `d` (the
+default).
 
 F8 (or `--gpu-profile` at start; off by default, and off costs nothing: no query pools, no
 queries) times every pass and every draw and dispatch, each with a pipeline-statistics query. The
