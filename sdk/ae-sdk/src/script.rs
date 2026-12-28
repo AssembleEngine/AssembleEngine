@@ -62,8 +62,8 @@
 //!   polled that tick anyway; either way it is cleared then, so callins
 //!   nobody waits for are dropped (as Recoil's are when no thread listens).
 //!   State the script checks later belongs in components, not callins.
-//! * **Several things at once** without more futures per unit: [`join`]
-//!   (both) and [`race`] (the first; the other is dropped, which is
+//! * **Several things at once** without more futures per unit: [`join!`]
+//!   (all of them) and [`race`] (the first; the other is dropped, which is
 //!   Recoil's `Signal` killing a thread).
 //! * **No heap across an `await`.** While a poll runs, the module's
 //!   allocator ([`crate::heap::Heap`], which this crate installs) hands out
@@ -614,7 +614,8 @@ impl<F: Future> Branch<F> {
     }
 }
 
-/// Run `a` and `b` together; done when both are.
+/// Run `a` and `b` together; done when both are. For any number of them,
+/// [`join!`].
 pub fn join<A: Future, B: Future>(a: A, b: B) -> Join<A, B> {
     Join {
         a: Branch::Running(a),
@@ -622,7 +623,7 @@ pub fn join<A: Future, B: Future>(a: A, b: B) -> Join<A, B> {
     }
 }
 
-/// [`join`].
+/// [`join()`].
 #[must_use = "a join does nothing unless awaited"]
 pub struct Join<A: Future, B: Future> {
     a: Branch<A>,
@@ -642,6 +643,19 @@ impl<A: Future, B: Future> Future for Join<A, B> {
         }
     }
 }
+
+/// Run any number of futures together; done when all are:
+/// `join!(fights(u), smokes(u), looks(u)).await`. Every poll runs them in
+/// the order given. It is [`join`](fn@crate::script::join) in itself, so the
+/// results come nested: `(a, (b, c))`.
+#[macro_export]
+macro_rules! join {
+    ($a:expr $(,)?) => { $a };
+    ($a:expr, $($rest:expr),+ $(,)?) => {
+        $crate::script::join($a, $crate::join!($($rest),+))
+    };
+}
+pub use crate::join;
 
 /// Which of a [`race`]'s futures finished first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1052,4 +1066,33 @@ pub fn snapshot_test_arena(expected: usize) -> usize {
     assert_eq!(arena_of(base), Some(base));
     assert_eq!(MAX_ARENAS, 64);
     base
+}
+
+#[cfg(test)]
+mod tests {
+    use core::cell::RefCell;
+    use core::future::{Future, poll_fn};
+    use core::pin::pin;
+    use core::task::{Context, Poll, Waker};
+
+    /// `join!` polls in the order given, leaves the finished ones alone and
+    /// is done with the last of them.
+    #[test]
+    fn join_runs_all_in_order() {
+        let log = RefCell::new(Vec::new());
+        let after = |name: char, polls: u32| {
+            let (log, mut left) = (&log, polls);
+            poll_fn(move |_| {
+                log.borrow_mut().push(name);
+                left -= 1;
+                if left == 0 { Poll::Ready(name) } else { Poll::Pending }
+            })
+        };
+        let mut all = pin!(join!(after('a', 2), after('b', 1), after('c', 3),));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(all.as_mut().poll(&mut cx), Poll::Pending);
+        assert_eq!(all.as_mut().poll(&mut cx), Poll::Pending);
+        assert_eq!(all.as_mut().poll(&mut cx), Poll::Ready(('a', ('b', 'c'))));
+        assert_eq!(log.borrow().iter().collect::<String>(), "abcacc");
+    }
 }

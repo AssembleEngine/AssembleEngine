@@ -3146,9 +3146,9 @@ fn dir_in(u: Unit, bone: u16, dir: [f32; 3]) -> [f32; 3] {
 async fn unit(u: Unit) {
     let n = names_of(u);
     if deaths::is_machine(u) {
-        join(fights(u, n), damage::damaged(u, n)).await;
+        join!(fights(u, n), damage::damaged(u, n)).await;
     } else {
-        join(fights(u, n), damage::wounded(u, n)).await;
+        join!(fights(u, n), damage::wounded(u, n)).await;
     }
 }
 
@@ -3274,7 +3274,7 @@ async fn relax(u: Unit, n: Names) -> u32 {
         }
     }
     let k = or_callin(u, async {
-        join(u.turned(n.spine2), join(u.turned(n.neck), u.turned(n.head))).await;
+        join!(u.turned(n.spine2), u.turned(n.neck), u.turned(n.head)).await;
     })
     .await;
     if k == 0 {
