@@ -105,8 +105,7 @@ pub struct Config {
     /// The fog of war's grid as the shaders read it (cells wide, high,
     /// cell size, u32 words per row): the engine gives `engine.vision`.
     pub vision: Option<[f32; 4]>,
-    /// The fog of war's look at the start (`fog.look=today|a|b|c|d`; the key
-    /// and the HUD switch it).
+    /// The fog of war's look at the start (`fog.look=today|a|b|c|d`).
     pub fog_look: crate::vision::Look,
     /// Radar's fill shows without a radar selected (`fog.fill=1`; captures).
     pub fog_fill: bool,

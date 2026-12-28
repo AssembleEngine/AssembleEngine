@@ -1074,25 +1074,6 @@ pub(crate) mod tests {
         click(&mut hud, INTEL, "tab-sensors")?;
         assert_eq!(value(&hud, "tab"), "sensors");
 
-        // The fog of war's looks: by button, and K goes through them.
-        const FOG: &str = "ui/fog.rml";
-        assert_eq!(value(&hud, "fog_look"), "d");
-        click(&mut hud, FOG, "fog-b")?;
-        assert_eq!(value(&hud, "fog_look"), "b");
-        let tap = |letter| {
-            [true, false].map(|down| Input::Key {
-                key: ae_ui_sdk::key::letter(letter).unwrap(),
-                toggle: 0,
-                down,
-                repeat: false,
-                mods: 0,
-            })
-        };
-        click(&mut hud, FOG, "fog-d")?;
-        assert_eq!(value(&hud, "fog_look"), "d");
-        send(&mut hud, &mut router, tap('k').to_vec());
-        assert_eq!(value(&hud, "fog_look"), "today", "K goes round");
-
         let [x, y, w, h] = hud.context.element_rect(INTEL, "intel").context("intel panel")?;
         click(&mut hud, INTEL, "close-intel")?;
         assert_eq!(value(&hud, "intel_open"), false);

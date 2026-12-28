@@ -11,8 +11,7 @@
 //! [`Look::Clouds`] and [`Look::LivingClouds`] draw their bank from a repeating texture of billows, made
 //! once (`fog bank bake`, the first frame that shows either).
 //!
-//! The look is the player's, switched while the game runs (`K`, the HUD's
-//! panel; `fog.look` at the start).
+//! The look is set at the start (`fog.look`).
 
 use crate::feed::{Feed, SPECTATOR};
 use crate::frame::sun_direction;
@@ -74,23 +73,15 @@ impl Look {
     pub fn parse(key: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|l| l.key() == key)
     }
-
-    pub fn next(self) -> Self {
-        Self::ALL[(self as usize + 1) % Self::ALL.len()]
-    }
 }
 
 thread_local! {
-    static CHOICE: Cell<Option<Look>> = const { Cell::new(None) };
+    static LOOK: Cell<Look> = const { Cell::new(Look::LivingClouds) };
 }
 
-/// The player's look.
+/// The look in use (`fog.look`).
 pub fn choice() -> Look {
-    CHOICE.get().unwrap_or_default()
-}
-
-pub fn choose(look: Look) {
-    CHOICE.set(Some(look));
+    LOOK.get()
 }
 
 /// The radius the sim's grid gives a sensor of `radius` (whole cells from
@@ -138,9 +129,7 @@ impl Vision {
         planes: BufferId,
         get: fn(&mut M) -> &mut Vision,
     ) -> Self {
-        if CHOICE.get().is_none() {
-            choose(c.fog_look);
-        }
+        LOOK.set(c.fog_look);
         let side = |cells: f32| (cells as u32 * TEXELS_PER_CELL).clamp(1, MAX_SIDE);
         // One texel size both ways.
         let size = (side(grid[0]), side(grid[1]));

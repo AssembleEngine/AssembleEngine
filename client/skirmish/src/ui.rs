@@ -18,7 +18,7 @@
 use crate::command::{self, Button, Intent};
 use crate::feed::Shown as RowState;
 use crate::outcome::Outcome;
-use crate::{View, ViewRow, icons, vision};
+use crate::{View, ViewRow, icons};
 use ae_render_sdk::audio;
 use ae_skirmish_components::command as sc;
 use ae_ui_sdk::{
@@ -31,8 +31,6 @@ const MODEL: &str = "hud";
 const HUD: &str = "ui/hud.rml";
 const INTEL: &str = "ui/intel.rml";
 const SELECT: &str = "ui/select.rml";
-/// The fog of war's looks to compare.
-const FOG: &str = "ui/fog.rml";
 /// How everyone in a network game does; open during one.
 const PLAYERS: &str = "ui/players.rml";
 /// How the match ended; open once it has.
@@ -165,7 +163,6 @@ fn init() -> Declaration {
         ("armed", Type::String),
         ("fire", Type::String),
         ("holding", Type::Bool),
-        ("fog_look", Type::String),
         ("music", Type::String),
         ("music_open", Type::Bool),
         ("music_name", Type::String),
@@ -206,7 +203,6 @@ fn init() -> Declaration {
                 "show_tab",
                 "cycle_filter",
                 "page",
-                "set_fog_look",
                 "toggle_music",
                 "set_music",
                 "next_track",
@@ -310,7 +306,6 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                     commands.push(Command::open(SELECT));
                     commands.push(Command::open(HUD));
                     commands.push(Command::open(INTEL));
-                    commands.push(Command::open(FOG));
                     commands.push(Command::open(COMMANDS));
                     // The left button picks units, the right gives orders; the
                     // world keeps the middle button (camera) and the wheel.
@@ -421,15 +416,6 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                 } if Some(pressed) == key::letter('i') && held & (mods::CTRL | mods::ALT | mods::META) == 0 => {
                     toggle_intel(state, &mut commands);
                 }
-                // K goes through the fog of war's looks.
-                Event::Key {
-                    key: pressed,
-                    down: true,
-                    repeat: false,
-                    mods: held,
-                } if Some(pressed) == key::letter('k') && held & (mods::CTRL | mods::ALT | mods::META) == 0 => {
-                    vision::choose(vision::choice().next());
-                }
                 // The order keys (`crate::command::Intent::key`).
                 Event::Key {
                     key: pressed,
@@ -518,12 +504,6 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                             state.music_open = false;
                         }
                         "next_track" => crate::music::skip(),
-                        "set_fog_look" => {
-                            let look = args.first().and_then(|v| v.as_str()).and_then(vision::Look::parse);
-                            if let Some(look) = look {
-                                vision::choose(look);
-                            }
-                        }
                         "leave" => commands.push(Command::Leave),
                         "rematch" if !state.asked => {
                             state.asked = true;
@@ -902,7 +882,6 @@ fn values(state: &mut State, view: Option<&View>) -> Vec<Command> {
     let [title, by] = crate::music::track().unwrap_or_default();
     let percent = |bus| json!(lever_percent(audio::volume(bus)));
     let mut commands = vec![
-        set("fog_look", json!(vision::choice().key())),
         set("music", json!(music)),
         set("music_name", json!(music_name)),
         set("music_open", json!(state.music_open)),

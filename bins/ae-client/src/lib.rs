@@ -103,9 +103,9 @@
 //! `--maximized` opens the window maximized), Ctrl+N toggle render module flag bit 0, Ctrl+M
 //! tileset, Ctrl+B blend weights, Ctrl+O water surface, Ctrl+H shadows, Ctrl+Z bloom, Ctrl+X
 //! explosion, Ctrl+U HDR/SDR, Ctrl+Y the next observer. Skirmish's client module has I
-//! (intelligence), K (the fog of war's look) and its commands (`docs/COMMANDS.md`). How its beams
-//! and the ends of its
-//! lasers are drawn: `--set beams.KEY=VALUE` and `--set bursts.KEY=VALUE`.
+//! (intelligence) and its commands (`docs/COMMANDS.md`). How its beams and the ends of its
+//! lasers are drawn: `--set beams.KEY=VALUE` and `--set bursts.KEY=VALUE`. The fog of war's look:
+//! `--set fog.look=today|a|b|c|d`.
 //!
 //! F8 (`--gpu-profile` starts with it on; off by default, and off creates
 //! no query pool and records no query) times every pass and every draw and
