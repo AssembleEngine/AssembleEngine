@@ -916,7 +916,7 @@ there: `"Layers": { "model": "stan" }`.
 | It does not compile: `unused .. that must be used` | An `.await` is missing there |
 | `the script of entity .. never waits` | A `loop` with a way round without an `await` (a `continue` before it, an `if` around it), or an `on!` whose `_` function does not wait. The message begins with the file and line of a call in that loop |
 | `the sim hangs: system ..`, after 10 seconds | The same, in a loop that does not use `u` at all. It names only the system that ran the script |
-| A bone jerks to and fro | Two scripts move it: see [step 4](#4-when-something-happens) |
+| A bone jerks back and forth | Two scripts move it: see [step 4](#4-when-something-happens) |
 | A bone stays bent | It was never given back with `release` |
 | A unit aims but never fires | Its `on_aim` lacks `u.aimed(request)`, never gets there, or is started again before it does: see [step 10](#10-how-a-unit-fights) |
 | An effect does not show, or only for a moment | `let _ = effect::hold(..)` instead of `let _smoke = ..` |
