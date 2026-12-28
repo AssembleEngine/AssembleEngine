@@ -70,7 +70,7 @@ Line by line:
 |---|---|
 | `async fn` | A function that can wait. Every script is one |
 | `u: Unit` | The unit this copy of the script runs for. Everything it reads or does goes through `u` |
-| `n: Names` | The parts of its model: `n.head`, `n.neck`, `n.spine2` (the chest), and its clips, such as `n.shoot` |
+| `n: Names` | The parts of its model: `n.head`, `n.neck`, `n.chest`, and its clips, such as `n.shoot` |
 | `u.sleep(3_000).await` | Wait 3,000 milliseconds |
 | `u.anim().turn(bone, axis, angle, speed)` | Start turning a bone: the head, about the upright axis, to 50° left of straight ahead, at 90° a second. It does not wait |
 | `.fade_in(200)` | Blend over from what the walking or standing clip does with the head, in 200 ms, so it does not jump |
@@ -146,10 +146,22 @@ the end of `fights`:
 on! {
     LOST => on_lost(u, n),
     callin::AIM => on_aim(u, n),
-    callin::HIT if !anim::is_custom(u.entity(), n.spine2) => on_hit(u, n),
+    callin::HIT if !holds_aim(u, n) => on_hit(u, n),
 }
 .await;
 ```
+
+The `if` keeps a unit from flinching while its gun is up. Every aim turns the chest, so the chest tells:
+
+```rust
+/// A script has its chest: it aims, holds its aim or lowers its gun.
+fn holds_aim(u: Unit, n: Names) -> bool {
+    anim::is_custom(u.entity(), n.chest)
+}
+```
+
+`anim::is_custom(unit, bone)` is true while a script moves the bone and the clips do not: from the first `turn` until
+`release`.
 
 The functions are scripts like any other. This one is the flinch:
 
@@ -172,7 +184,7 @@ starts its own:
 | It is hit | `on_hit` starts, and the head jerks up |
 | It is hit again, in the middle of that | `on_hit` starts again from the top |
 | It is asked to aim, in the middle of that | `on_hit` is dropped, `on_aim` starts |
-| It is hit while it aims | Nothing: the `if` of `HIT` does not hold, since the aim has its chest. `on_aim` goes on |
+| It is hit while it aims | Nothing: the `if` of `HIT` does not hold. `on_aim` goes on |
 | The function that runs is over | It waits for the next callin |
 
 Looking around is what a unit does when it does nothing else, and `on!` has a place for that: **`_`**, the last line. It
@@ -183,7 +195,7 @@ runs while none of the others does, over and over, and any callin of the list dr
 on! {
     LOST => on_lost(u, n),
     callin::AIM => on_aim(u, n),
-    callin::HIT if !anim::is_custom(u.entity(), n.spine2) => on_hit(u, n),
+    callin::HIT if !holds_aim(u, n) => on_hit(u, n),
     _ => look_around(u, n),
 }
 .await;
@@ -309,13 +321,13 @@ give it a seed. This function gives the place for any effect, at the chest of th
 ```rust
 /// Where an effect starts: at its chest, at normal size, each a little different.
 fn at_chest(u: Unit, n: Names) -> effect::At {
-    effect::At::new(u.at_bone(n.spine2, [0.0; 3]).pos, 1.0, u.seed())
+    effect::At::new(u.at_bone(n.chest, [0.0; 3]).pos, 1.0, u.seed())
 }
 ```
 
 | Code | Meaning |
 |---|---|
-| `u.at_bone(n.spine2, [0.0; 3])` | Where the unit's chest is now. The second value is an offset from there, in metres. `.pos` is the point in the world |
+| `u.at_bone(n.chest, [0.0; 3])` | Where the unit's chest is now. The second value is an offset from there, in metres. `.pos` is the point in the world |
 | `u.seed()` | A random number, another one at every call, so that no two sparks look the same |
 | `effect::At::new(pos, scale, seed)` | The place, the size (`1.0`: as in the file) and the seed, together |
 
@@ -556,7 +568,7 @@ fn sparks(u: Unit, n: Names) {
 
 /// Where an effect starts: at its chest, at normal size, each a little different.
 fn at_chest(u: Unit, n: Names) -> effect::At {
-    effect::At::new(u.at_bone(n.spine2, [0.0; 3]).pos, 1.0, u.seed())
+    effect::At::new(u.at_bone(n.chest, [0.0; 3]).pos, 1.0, u.seed())
 }
 ```
 
@@ -703,8 +715,8 @@ This `on_aim` turns only the chest, to show the idea (what it lacks comes furthe
 async fn on_aim(u: Unit, n: Names) {
     let request = u.aim_request(0);
     let angle = aim_angle(Axis::UP, Axis::FORWARD, u.to_unit(request.to));
-    u.anim().turn(n.spine2, Axis::UP, angle, deg(180.0));
-    u.turned(n.spine2).await;
+    u.anim().turn(n.chest, Axis::UP, angle, deg(180.0));
+    u.turned(n.chest).await;
     u.aimed(request); // it may fire
 }
 ```

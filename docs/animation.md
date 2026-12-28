@@ -481,7 +481,7 @@ Changed:
 - **`ae_sdk::aim`:** `bone_world` is rewritten over the model API and bone entities.
 - **`ae_sdk::script`:** the waits return bool, `sleep(ms)` is the only sleep, and `sleep_ticks`
   and `next_tick` are removed (callers such as `games/coro` are ported).
-- **`games/skirmish`:** ported (`play` on layer 0, head turns, `bone_world(spine2)` for aiming).
+- **`games/skirmish`:** ported (`play` on layer 0, head turns, `bone_world` of the chest for aiming).
 - **Other users of the current types** (from a grep): `bins/ae-client` (`models.rs`, `sim.rs`,
   `hud.rs`, `play.rs`, `main.rs`), `bins/ae-headless/src/setup.rs`, `crates/ae_abi`,
   `crates/ae_render/src/{models,units}.rs`, `crates/ae_model/src/tests.rs`,

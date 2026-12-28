@@ -16269,6 +16269,10 @@ and went, and the client made up its fire and blast on its own.
     moved the pins.
   - Over the same ticks of `ten_thousand_units_aim_at_circling_enemies` units answered 5,967 aims (4,547 before), at most 2.0° off as before and 0.73° off in
     the mean (0.41° before).
+- **A unit does not flinch while its gun is up**: `callin::HIT if !holds_aim(u, n) => on_hit(u, n)`. Without the `if` every hit would drop `on_aim`, and one
+  that aims with its head would have its aim jerked away. There is no flag for it: every aim turns the chest, whatever else the model aims with, so
+  `holds_aim` asks whether a script has the chest (`anim::is_custom`), which is so from the first turn until `on_lost` gives it back.
+  - The chest is `Names::chest`. It was `spine2`, a bone name none of today's models has: a mech's is `Chest`, a monster's `Torso`.
 - **`u.random(3_000..8_000)` and `u.seed()`** replace `between(u, [..], salt)` and, in scripts, `fx::seed`. A draw is a hash of the unit, the tick and how
   many the unit has drawn in this poll, so nobody has to tell two draws of one tick apart by a number of their own. Systems still use `fx::seed`.
 - **`join!` and `race!` are `parallel!` and `first!`** (the user's choice of names). Nothing else about them changed.
