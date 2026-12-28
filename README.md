@@ -211,6 +211,7 @@ pub struct Velocity {
     pub y: f32,
 }
 
+// Room for 16,384 unfinished scripts at once, each slot big enough for `patrol`.
 ae_sdk::script_slots!(16384, patrol);
 
 /// A unit's script: walk east, rest, walk back, for ever.
@@ -254,6 +255,17 @@ fn integrate(run: &Run) {
 schedule!(setup, scripts, integrate);
 ```
 
+A script is an `async fn` that waits across ticks, so what it remembers between them has to be kept
+somewhere. `script_slots!` reserves that memory:
+
+- **The number** is the most units that may have an unfinished script at once. A unit takes a slot when it
+  gets a `Script` and gives it back when the script ends or the unit is gone. One unit too many stops the
+  simulation with an error that says to raise the number.
+- **The functions** after it are all the scripts the module runs. The compiler knows how much each one has
+  to remember, and every slot is as large as the largest needs.
+
+A module without scripts leaves the line out.
+
 To try it, copy `games/sandbox` to `games/wander`. In its `Cargo.toml`, name the crate
 `ae_game_wander` and give the `ae-sdk` dependency `features = ["script"]`. Then put the code in
 `src/lib.rs` and run it without a window, on one worker and on four:
@@ -266,8 +278,8 @@ It prints each component's checksum and ends with `digests equal at every worker
 
 ### A unit, as data
 
-Units, weapons, effects and props are JSON, checked against the components the module declares. This is
-Skirmish's scout, from [units.json](games/skirmish/content/defs/units.json):
+This is how Skirmish does it; your game can do it its own way. Skirmish describes its units in JSON. This is
+its scout, from [units.json](games/skirmish/content/defs/units.json):
 
 ```json
 "scout": {
@@ -284,6 +296,14 @@ Skirmish's scout, from [units.json](games/skirmish/content/defs/units.json):
   }
 }
 ```
+
+The engine offers the mechanism: `extends`, a check of every name and value against the components the module
+declares, and `host(catalog_spawn)`, a system that spawns a unit by its name. Which components there are is up
+to the game: here `Armor`, `Health`, `Look` and `Remains` are Skirmish's own, and the other four come with
+`ae-sdk`, for the engine's navigation, weapons and animation.
+
+None of it is required. The module above spawns its units from code, and a game can also read files in a
+format of its own. Skirmish does that for its [weapons, effects and props](games/skirmish/content/data/).
 
 ### Change the game while it runs
 
@@ -366,12 +386,13 @@ Median time a tick by the number of simulation workers. The results are identica
 ### Joining from a snapshot
 
 Matches of 10,000 a side between the PC and a DGX Spark (arm64), connected over Wi-Fi, 2026-12-20. The
-range of five joins:
+range of five joins; other work ran on the PC, so the times are a guide, not a benchmark. The pause is in the
+simulation of the player whose world is copied; compressing the copy runs on another thread.
 
 | | |
 |---|---|
 | Snapshot size | 8.5 to 11.5 MB |
-| Pause of the donor's simulation | 37 to 44 ms |
+| Pause while the world's memory is copied, once per snapshot | 37 to 44 ms |
 | Restoring it | 175 to 271 ms |
 | From connecting to playing live | 2.3 to 2.9 s |
 

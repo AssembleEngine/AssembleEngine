@@ -1,6 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 900" width="1280" height="900" font-family="Inter, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" role="img" aria-label="AssembleEngine architecture">
-<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#3b4656"/></marker></defs>
-<rect width="1280" height="900" rx="14" fill="#fbfcfe"/>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#6e7b8c"/></marker></defs>
+<!-- No background: the page shows through. Arrows and their labels are a grey that reads on light and dark; the panels have a dark palette. -->
+<style>
+@media (prefers-color-scheme: dark) {
+[fill="#ffffff"]{fill:#161b22} [fill="#1c2430"]{fill:#f0f3f7} [fill="#3b4656"]{fill:#c3ccd8} [fill="#4a5566"]{fill:#a9b4c2}
+[fill="#fff4e0"]{fill:#33240c} [fill="#e6f1ff"]{fill:#10263f} [fill="#f1eaff"]{fill:#271c40} [fill="#e4f7ec"]{fill:#0f2c1c}
+[fill="#c77700"]{fill:#f0a63a} [fill="#1f6fc4"]{fill:#6cb0f5} [fill="#7446c9"]{fill:#b596f5} [fill="#1f8a4c"]{fill:#5cc98a}
+[stroke="#c77700"]{stroke:#b87a1e} [stroke="#1f6fc4"]{stroke:#3f82c9} [stroke="#7446c9"]{stroke:#8562cf} [stroke="#1f8a4c"]{stroke:#35915b}
+}
+</style>
 <rect x="20" y="20" width="1240" height="170" rx="12" fill="#fff4e0" stroke="#c77700" stroke-width="2"/>
 <text x="38" y="48" font-size="17" font-weight="700" fill="#c77700" text-anchor="start" >THE GAME</text>
 <text x="1242" y="48" font-size="13.5" font-weight="400" fill="#4a5566" text-anchor="end" >data and two WebAssembly modules, all replaceable</text>
@@ -91,22 +99,22 @@
 <text x="969" y="798" font-size="13.5" font-weight="400" fill="#3b4656" text-anchor="start" >the whole world at one tick</text>
 <text x="969" y="817" font-size="13.5" font-weight="400" fill="#3b4656" text-anchor="start" >save, load, resume a network game</text>
 <text x="969" y="836" font-size="13.5" font-weight="400" fill="#3b4656" text-anchor="start" >late join and rejoin in seconds</text>
-<path d="M640,190 L640,220 L315,220 L315,248" fill="none" stroke="#3b4656" stroke-width="2.2" marker-end="url(#a)" />
-<text x="330" y="212" font-size="13.5" font-weight="600" fill="#3b4656" text-anchor="start" >schema + systems</text>
-<path d="M1050,190 L1050,248" fill="none" stroke="#3b4656" stroke-width="2.2" marker-end="url(#a)" />
-<text x="1062" y="224" font-size="13.5" font-weight="600" fill="#3b4656" text-anchor="start" >graph, HUD, draw commands</text>
-<path d="M610,420 L768,420" fill="none" stroke="#3b4656" stroke-width="2.2" marker-end="url(#a)" />
-<text x="689" y="372" font-size="14" font-weight="700" fill="#3b4656" text-anchor="middle" >stream</text>
-<text x="689" y="391" font-size="13" font-weight="400" fill="#3b4656" text-anchor="middle" >per player,</text>
-<text x="689" y="408" font-size="13" font-weight="400" fill="#3b4656" text-anchor="middle" >fog of war applied</text>
-<path d="M610,560 L768,560" fill="none" stroke="#3b4656" stroke-width="2.2" marker-end="url(#a)" />
-<text x="689" y="533" font-size="14" font-weight="700" fill="#3b4656" text-anchor="middle" >ground</text>
-<text x="689" y="550" font-size="13" font-weight="400" fill="#3b4656" text-anchor="middle" >versions</text>
-<path d="M1015,650 L1015,708" fill="none" stroke="#3b4656" stroke-width="2.2" marker-end="url(#a)" />
-<text x="1027" y="684" font-size="13.5" font-weight="600" fill="#3b4656" text-anchor="start" >orders</text>
-<path d="M120,710 L120,652" fill="none" stroke="#3b4656" stroke-width="2.2" marker-end="url(#a)" />
-<text x="132" y="686" font-size="13.5" font-weight="600" fill="#3b4656" text-anchor="start" >one command bundle a tick</text>
-<path d="M440,652 L440,708" fill="none" stroke="#3b4656" stroke-width="2.2" marker-end="url(#a)" stroke-dasharray="6 5"/>
-<path d="M425,708 L425,652" fill="none" stroke="#3b4656" stroke-width="2.2" marker-end="url(#a)" stroke-dasharray="6 5"/>
-<text x="452" y="686" font-size="13.5" font-weight="600" fill="#3b4656" text-anchor="start" >snapshot out, snapshot in</text>
+<path d="M640,190 L640,220 L315,220 L315,248" fill="none" stroke="#6e7b8c" stroke-width="2.2" marker-end="url(#a)" />
+<text x="330" y="212" font-size="13.5" font-weight="600" fill="#6e7b8c" text-anchor="start" >schema + systems</text>
+<path d="M1050,190 L1050,248" fill="none" stroke="#6e7b8c" stroke-width="2.2" marker-end="url(#a)" />
+<text x="1062" y="224" font-size="13.5" font-weight="600" fill="#6e7b8c" text-anchor="start" >graph, HUD, draw commands</text>
+<path d="M610,420 L768,420" fill="none" stroke="#6e7b8c" stroke-width="2.2" marker-end="url(#a)" />
+<text x="689" y="372" font-size="14" font-weight="700" fill="#6e7b8c" text-anchor="middle" >stream</text>
+<text x="689" y="391" font-size="13" font-weight="400" fill="#6e7b8c" text-anchor="middle" >per player,</text>
+<text x="689" y="408" font-size="13" font-weight="400" fill="#6e7b8c" text-anchor="middle" >fog of war applied</text>
+<path d="M610,560 L768,560" fill="none" stroke="#6e7b8c" stroke-width="2.2" marker-end="url(#a)" />
+<text x="689" y="533" font-size="14" font-weight="700" fill="#6e7b8c" text-anchor="middle" >ground</text>
+<text x="689" y="550" font-size="13" font-weight="400" fill="#6e7b8c" text-anchor="middle" >versions</text>
+<path d="M1015,650 L1015,708" fill="none" stroke="#6e7b8c" stroke-width="2.2" marker-end="url(#a)" />
+<text x="1027" y="684" font-size="13.5" font-weight="600" fill="#6e7b8c" text-anchor="start" >orders</text>
+<path d="M120,710 L120,652" fill="none" stroke="#6e7b8c" stroke-width="2.2" marker-end="url(#a)" />
+<text x="132" y="686" font-size="13.5" font-weight="600" fill="#6e7b8c" text-anchor="start" >one command bundle a tick</text>
+<path d="M440,652 L440,708" fill="none" stroke="#6e7b8c" stroke-width="2.2" marker-end="url(#a)" stroke-dasharray="6 5"/>
+<path d="M425,708 L425,652" fill="none" stroke="#6e7b8c" stroke-width="2.2" marker-end="url(#a)" stroke-dasharray="6 5"/>
+<text x="452" y="686" font-size="13.5" font-weight="600" fill="#6e7b8c" text-anchor="start" >snapshot out, snapshot in</text>
 </svg>
