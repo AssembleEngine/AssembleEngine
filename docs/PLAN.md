@@ -33,8 +33,10 @@ Decided (2026-11-14): Vulkan 1.3 is the rendering baseline on Linux (and Windows
 left for later.
 
 Decided from the M0 spike: the trusted sim runs with **no fuel and no epoch interruption** in release
-(both cost about 10% per row). A host watchdog thread catches a tick overrun, logs the system and row
-range that was running, and aborts: a fatal local error, never a sim-visible outcome. Fuel is on only in
+(both cost about 10% per row). A host watchdog thread (`ae_sim::watch`) catches a guest call that does not
+return for 10 s (`AE_HANG_SECONDS`), logs the system and work range that was running, and aborts: a fatal
+local error, never a sim-visible outcome. A unit script that calls its unit 100,000 times in one poll traps
+before that, with the unit and the script's line (`ae_sdk::script::MOST_CALLS`). Fuel is on only in
 dev and bench builds, as the deterministic per-system cost counter. Untrusted modules always run with
 fuel and memory caps.
 

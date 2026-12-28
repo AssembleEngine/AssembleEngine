@@ -124,7 +124,8 @@ Between two `await`s everything happens in the same tick. So:
 
 - **`turn` only starts a turn.** Without `u.turned(..).await` the script goes straight on, and the second turn replaces
   the first before it is seen.
-- **Every `loop` needs an `await`.** One without never ends, and the game hangs.
+- **Every way round a `loop` needs an `await`.** One without never ends, and the game stops with an error
+  ([When it goes wrong](#when-it-goes-wrong)).
 - **The world changes while you wait.** What you read before an `await` may be out of date after it: read it again.
 
 ## 4. Stop when something happens
@@ -803,7 +804,9 @@ All start with `u.anim()`, and none of them waits.
 | What you see | Why |
 |---|---|
 | Nothing happens | No other script runs yours: see [step 2](#2-a-first-script) |
-| The game hangs (watchdog planned) | A `loop` without an `await` |
+| It does not compile: `unused .. that must be used` | An `.await` is missing there |
+| `the script of entity .. never waits` | A `loop` with a way round without an `await` (a `continue` before it, an `if` around it), or with one that is over at once. The message begins with the file and line of a call in that loop |
+| `the sim hangs: system ..`, after 10 seconds | The same, in a loop that does not use `u` at all. It names only the system that ran the script |
 | A bone jerks to and fro | Two scripts move it: see [step 4](#4-stop-when-something-happens) |
 | A bone stays bent | It was never given back with `release` |
 | A unit aims but never fires | The script does not answer with `set_aimed` |

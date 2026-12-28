@@ -461,7 +461,7 @@ Component ids are the schema's stable ids.
 
 Host side: one `Store`/instance per worker, deterministic wasmtime config (a trap on every NaN made, from a patched wasmtime,
 relaxed SIMD off, no clock/random imports), per-instance stack and TLS, trusted modules unmetered in
-release (a watchdog is planned), untrusted modules always fuelled and capped.
+release (`ae_sim::watch` ends the process when a call does not return for 10 s), untrusted modules always fuelled and capped.
 
 Guest side (`ae-sdk`): `#[derive(Component)]`, `#[system(read(..), write(..), emits(..))]`,
 `schedule!(.., host(..), ..)`, typed column access, `Spawn`/`despawn`/`add`/`remove`, `emit`/`emit_all`,
