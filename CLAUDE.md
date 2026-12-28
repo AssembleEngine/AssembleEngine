@@ -25,7 +25,10 @@ AssembleEngine is an RTS-first engine. It has three parts:
 
 Where to look:
 
-- `README.md` has the status of each milestone, the crate table and the full command list.
+- `README.md` is the front page: what the engine does, how to run it, examples, benchmarks.
+- `docs/status.md` has the status of each milestone and what each part does, `docs/crates.md` the
+  crate table, `docs/command-line.md` the full command list, `docs/building.md` the requirements,
+  CI and releases, `docs/multiplayer.md` and `docs/game-ui.md` their subjects.
 - `docs/architecture.md` draws the structure level by level. Its "Reading the code" table maps a
   kind of change to the files where it starts.
 - `docs/PLAN.md` holds the design and the progress notes.
@@ -64,7 +67,7 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
   by name. Run the full suites (workspace, GPU, client, captures) at most once per change, after
   review fixes are in. After a failure or a small later fix, rerun only the failed or affected
   tests, and say which results predate the edit. This applies to subagents too.
-- The dev profile is `opt-level = 1`. Determinism and nav tests that the README runs with `--release`
+- The dev profile is `opt-level = 1`. Determinism and nav tests that `docs/command-line.md` runs with `--release`
   are much slower without it.
 - **GPU tests** are `#[ignore]`d. Without `--ignored` they are skipped. Without
   `--test-threads=1` many of them fail spuriously. Set `AE_TEST_CAPTURE_DIR=<dir>` to save their
@@ -92,8 +95,8 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
     `ae-tool bench-diff <base> <head>`, which exits 1 on a regression.
   - Set `AE_BENCH_MACHINE` so wall times are compared only within one machine.
 - **Releases:** a tag `vX.Y.Z` (the version in `Cargo.toml`) publishes the archives through
-  `.github/workflows/release.yml`; `tools/release/release.py` writes and checks them (README
-  § Releases). A version bump must also refresh the guests' `Cargo.lock` files: CI builds with
+  `.github/workflows/release.yml`; `tools/release/release.py` writes and checks them
+  (`docs/building.md` § Releases). A version bump must also refresh the guests' `Cargo.lock` files: CI builds with
   `--locked`.
 - The pinned toolchain (`rust-toolchain.toml`, channel 1.98.1) formats and lints: `tools/fmt.sh`
   (`--check` is the read-only form; `cargo fmt --all` would follow the `ae_ecs` path dependency into
@@ -199,7 +202,7 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
 
 - **Commit subjects** take the form `area: lowercase summary`, for example `render:`, `client:`,
   `docs:` or `client, tool:`. A code commit is usually followed by its own `docs:` commit, which
-  updates `docs/PLAN.md` (progress, TODO) and the README or architecture doc where they describe
-  the change.
+  updates `docs/PLAN.md` (progress, TODO) and the README, `docs/status.md` or architecture doc where they
+  describe the change.
 - **Docs prose** describes what exists and states measured numbers with their conditions. Lists
   under "Not built yet" or TODO keep future work apart from the description of what exists.

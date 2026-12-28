@@ -29,7 +29,7 @@ permissions:
 # The jobs write to `out/`: `bins/` and `sdk/` are source folders.
 env:
   CARGO_TERM_COLOR: always
-  # The glslc the GPU tests pass with on a developer's machine (README
+  # The glslc the GPU tests pass with on a developer's machine (docs/building.md
   # § Requirements). Ubuntu 24.04 packages one years older, and no runner
   # draws a frame that would show a difference.
   SHADERC: v2026.4

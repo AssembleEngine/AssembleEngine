@@ -871,6 +871,3 @@ async compute and runtime multi-module sims, querying the
 compositor's colour-management target primaries (an own `wp_color_management` client on SDL's
 `wl_display`, or the EDID from sysfs; the display gamut is a setting for now), and the per-worker
 heap arenas that would remove the guest heap's one lock from allocation-heavy guest systems.
-
-M11 (glTF models and skinning) is just starting: the model format (`ae_model`) and the offline
-converter (`ae_gltf`) exist, and nothing draws one yet.

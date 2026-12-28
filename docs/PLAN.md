@@ -17089,6 +17089,36 @@ Not built yet:
 - the effects' sounds, and a readout of what an effect costs;
 - `ae-effects` in the release archives.
 
+## README benchmarks (2026-12-28)
+
+What the README's figures of that day were measured with. Release builds of `bbb7707e` with changed documents
+only, Ryzen 9 5900X and RTX 3060 Ti, a desktop with a browser open, one run at a time.
+
+- **GPU scenes**: `ae-client --bench SCENES --bench-size 2560x1440`, two rounds, `gpu_total` in ms:
+
+  | Scene | Round 1 | Round 2 |
+  |---|---|---|
+  | `live-mech` | 8.69 | 8.74 |
+  | `lasers` | 6.11 | 6.17 |
+  | `water-close` | 4.34 | 4.54 |
+  | `battle2-mech` | 3.68 | 3.70 |
+  | `overview` | 3.65 | 3.69 |
+  | `water-overview` | 3.44 | 3.46 |
+  | `battle-mech` | 3.41 | 3.45 |
+  | `army` | 3.14 | 3.17 |
+  | `cliffs` | 2.25 | 2.26 |
+
+  `live-mech` at 3840x1600: 11.89 and 11.94.
+- **10,000 a side fighting, on the GPU**: `--battle --units N --workers 8 --ticks 2600 --capture-seconds 3
+  --gpu-profile --camera 3140,2084,500,0.6,0.8 --capture-size 2560x1440`, the sum of the passes' medians without the
+  readback's `copy`, one run each: 10.6 ms at 1,000 a side, 17.1 at 10,000 (16.6 from tick 4,000). The timers around
+  every draw add to it: the bench's `live-mech`, the same view, is 8.7 ms.
+- **The sim**: the same runs' mean of the ticks before the capture, without the stream: 13.29 ms over 2,600 ticks and
+  15.12 over 4,000, so 18.5 ms over the 1,400 between, by subtraction of two runs.
+- **Workers**: `ae-tool bench nav-sim` and `sim-dispatch` (`sandbox_default`), `--threads 8`, one run each.
+- **Older figures** in the README: the window's frames a second and the ticks over budget are § Unit commands',
+  the joins between two machines `docs/SNAPSHOT_PROBE.md`'s.
+
 ## TODO (open, not a priority now)
 
 - **Unit commands** (§ Unit commands):
@@ -17772,7 +17802,7 @@ Not built yet:
   compiles 32 crates and reaches its first test binary in 136 s, against 298 and 337 s before,
   and the jobs take 5m14s (Linux x86-64), 4m43s (Linux aarch64), 8m49s (Windows) and 5m25s
   (macOS). A hit that restores under ~100 MB is that failure; delete the key.
-  **Release archives** (built 2026-12-16; README § Releases): `.github/workflows/release.yml`, on a
+  **Release archives** (built 2026-12-16; docs/building.md § Releases): `.github/workflows/release.yml`, on a
   version tag. Decided with the user: Linux x86-64 and arm64 and Windows, no macOS until the renderer
   runs there; one archive a platform plus an SDK archive; a public prerelease straight from the tag,
   with Windows marked as not tested on a real GPU; no licence yet. Checked locally on Linux x86-64

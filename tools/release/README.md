@@ -1,7 +1,8 @@
 # AssembleEngine @VERSION@
 
-A game engine for real-time strategy games, with its demo game, Skirmish. It is an early
-prerelease: interfaces, files and controls change between versions.
+A game engine for worlds with thousands of units, with its demo game, Skirmish. Real-time strategy is
+its focus, not its limit. This is an early prerelease: interfaces, files and controls change between
+versions.
 
 ## Start
 
@@ -26,11 +27,14 @@ For a larger or smaller battle, change `UNITS` in the script or add `--units 500
 
 | Input | What it does |
 |---|---|
-| Left click | Select your units near the cursor |
-| Right click | Move there, or attack the enemy under the cursor |
+| Left click, left drag | Select units; Shift adds to the selection |
+| Right click | Move there, attack the enemy or guard the friend under the pointer |
 | Ctrl + right click | Move there and attack on the way |
-| Shift with an order | Queue it after the current ones |
-| WASD or arrows, wheel, right-drag | Move, zoom and turn the camera |
+| Right drag | Draw a line for the selected units to stand along |
+| `A` `F` `M` `P` `G`, then left click | Attack, fight, move, patrol, guard |
+| `S`, `H` | Stop, hold position |
+| Shift with an order, Space with an order | Queue it last, put it first |
+| Arrows or the screen's edge, wheel, middle-drag | Move, zoom and turn the camera |
 | Pause, `+`, `-` | Pause the game, or change its speed |
 | Esc | Quit |
 
@@ -61,7 +65,15 @@ For a larger or smaller battle, change `UNITS` in the script or add `--units 500
    ```
 
 Every player needs the same files from the same version, and the same options. The relay uses UDP
-port 7600. A player cannot join late or reconnect.
+port 7600.
+
+- **A lost connection** comes back by itself. After a crash, start the client again with the same
+  invite: it plays the game through to the present while the others go on.
+- **Spectators** can join at any time. Start the relay with `--spectators 1` (or more), and it prints
+  invites for them too. New players cannot join a game that has begun.
+- **To join or come back faster**, every player can add `--trust-images`. The client then takes a
+  snapshot of the world from another player. Use it only with people you trust: a snapshot holds the
+  whole world, hidden units included.
 
 ## Make your own game
 
