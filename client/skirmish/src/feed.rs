@@ -438,6 +438,10 @@ struct Poser {
     /// its bone map names a record.
     layers: Vec<Layers>,
     mapped: Vec<bool>,
+    /// Per slot, per record: free when the table was made again, so its
+    /// cells there are not those written: the next to take it writes all.
+    lost: Vec<bool>,
+    lost_records: Vec<bool>,
     /// Custom bones with a record, ascending: ((unit, bone), record).
     records: Vec<((u64, u16), u32)>,
     pool_len: u32,
@@ -536,6 +540,10 @@ impl Poser {
         }
         self.pool.resize(self.pool_len as usize * RECORD_CELLS, [0; 4]);
         self.anims.resize(self.pool_len as usize, BoneAnim::default());
+        self.lost_records.resize(self.pool_len as usize, false);
+        if whole {
+            self.lost_records.fill(true);
+        }
         let pool_at = shape.pool();
         for (((_, a), r), taken) in want.iter().zip(&record).zip(&taken) {
             let Some(r) = *r else { continue };
@@ -547,6 +555,7 @@ impl Poser {
             self.anims[r as usize] = **a;
             let base = r as usize * RECORD_CELLS;
             let new = record_cells(a, fs);
+            let whole = std::mem::take(&mut self.lost_records[r as usize]) || whole;
             write(
                 &mut self.pool[base..base + RECORD_CELLS],
                 &new,
@@ -557,6 +566,9 @@ impl Poser {
             );
         }
         self.units.clear();
+        if whole {
+            self.lost.fill(true);
+        }
         let map_at = pose::LAYERS * pose::LAYER_CELLS;
         self.map.clear();
         self.map.resize(size - map_at, [0; 4]);
@@ -569,6 +581,7 @@ impl Poser {
             self.units.push((u.key, u.model, slot));
             let s = slot as usize;
             let base = s * size;
+            let whole = std::mem::take(&mut self.lost[s]) || whole;
             // A unit that keeps its slot and its `Layers` keeps its layer
             // cells (most units, most ticks).
             if whole || kept.is_none() || !same_words(&self.layers[s], u.layers) {
@@ -628,6 +641,7 @@ impl Poser {
         self.table.resize(self.slots * self.slot_cells, [0; 4]);
         self.layers.resize(self.slots, Layers::new(0));
         self.mapped.resize(self.slots, false);
+        self.lost.resize(self.slots, false);
         (self.slots - 1) as u32
     }
 }
@@ -1031,6 +1045,39 @@ mod tests {
             false,
         );
         assert_eq!(f.columns[ATTR_POSE], [NO_POSE, NO_POSE, NO_POSE]);
+    }
+
+    /// The table as the GPU holds it: `at`/`cells` applied to it.
+    fn apply(table: &mut [Cell], f: &Feed) {
+        for (&at, &cell) in f.at.iter().zip(&f.cells) {
+            table[at as usize] = cell;
+        }
+    }
+
+    #[test]
+    fn a_slot_freed_before_the_table_was_made_again_is_written_when_taken() {
+        let mut f = Feed::new(shape());
+        let a = layers(3);
+        let mut head = BoneAnim::default();
+        head.rotation.kind = segment_kind::TURN;
+        head.rotation.anchor = 12;
+        let bone = |unit| BoneRow {
+            unit,
+            bone: 9,
+            anim: &head,
+        };
+        let mut gpu = vec![[0; 4]; f.shape.table_cells()];
+        f.build(10, 0, &[row(4, 0, Some(0), Some(&a))], &[bone(4)], false);
+        apply(&mut gpu, &f);
+        let whole = gpu.clone();
+        // Unit 4 is gone, and the table is made again (zeros).
+        f.build(11, 0, &[], &[], true);
+        gpu.fill([0; 4]);
+        apply(&mut gpu, &f);
+        // Unit 5 takes its slot and record, with the same animation.
+        f.build(12, 0, &[row(5, 0, Some(0), Some(&a))], &[bone(5)], false);
+        apply(&mut gpu, &f);
+        assert!(gpu == whole, "the GPU's table holds unit 5's cells");
     }
 
     #[test]
