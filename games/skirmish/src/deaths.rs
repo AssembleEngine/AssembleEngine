@@ -148,7 +148,7 @@ async fn fall(u: Unit, n: Names) -> Fate {
         ae_sdk::add(u.entity(), &obstacle);
     }
     let anim = u.anim();
-    for bone in [n.spine2, n.neck, n.head] {
+    for bone in [n.chest, n.neck, n.head] {
         anim.release(bone, RELEASE_MS);
     }
     let l = u.get::<Layers>();

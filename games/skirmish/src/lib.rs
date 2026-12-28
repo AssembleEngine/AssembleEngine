@@ -832,7 +832,7 @@ pub struct Names {
     head: u16,
     neck: u16,
     /// The chest: the aim's origin and the target's aim point.
-    spine2: u16,
+    chest: u16,
     spine: u16,
     /// The gun arm, aimed in place of the neck and head (none: the head
     /// aims and fires).
@@ -879,7 +879,7 @@ fn names(model: u64) -> Option<Names> {
     let bone = |name| anim::bone(model, name);
     // A mech's chest is `Chest` over `Torso`; a monster's `Torso` over
     // `Abdomen`.
-    let (spine2, spine) = match bone("Chest") {
+    let (chest, spine) = match bone("Chest") {
         Some(chest) => (chest, bone("Torso")?),
         None => (bone("Torso")?, bone("Abdomen")?),
     };
@@ -907,7 +907,7 @@ fn names(model: u64) -> Option<Names> {
         death: clip("Death")?,
         head: bone("Head")?,
         neck: bone("Neck")?,
-        spine2,
+        chest,
         spine,
         arm,
         run_per_metre: MECH_GAITS
@@ -1792,7 +1792,7 @@ fn aim_point(run: &Run, cache: &mut NameCache, p: &Pick, tick: u64, above: impl 
         run.get_of::<Orientation>(p.entity),
     ) && let Some(n) = cache.of(l.model)
     {
-        let chest = bone_world(p.entity, l.model, n.spine2, tick, &tp, &tb, &to, &ground).pos;
+        let chest = bone_world(p.entity, l.model, n.chest, tick, &tp, &tb, &to, &ground).pos;
         up = to.to_world(up);
         height = dot3(sub3(chest, base), up);
         if let Some(m) = anim::model_info(l.model).filter(|m| m.footprint > 0.0) {

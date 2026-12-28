@@ -37,16 +37,21 @@ async fn fights(u: Unit, n: Names) {
     // follows the chest-to-target line. The other weapons from the same
     // bones.
     u.update(|w: &mut Weapons| {
-        w.aim_from = [n.spine2; ae_sdk::aim::WEAPONS];
+        w.aim_from = [n.chest; ae_sdk::aim::WEAPONS];
         w.fire_from = [n.arm.map_or(n.head, |a| a.palm); ae_sdk::aim::WEAPONS];
     });
     on! {
         // Before the aim: `face` may have asked for the target just lost.
         LOST => on_lost(u, n),
         callin::AIM => on_aim(u, n),
-        callin::HIT if !anim::is_custom(u.entity(), n.spine2) => on_hit(u, n),
+        callin::HIT if !holds_aim(u, n) => on_hit(u, n),
     }
     .await;
+}
+
+/// A script has its chest: it aims, holds its aim or lowers its gun.
+fn holds_aim(u: Unit, n: Names) -> bool {
+    anim::is_custom(u.entity(), n.chest)
 }
 
 /// The recoil of a shot, clip `shoot` added over the gait (an arm the aim holds keeps its
@@ -78,7 +83,7 @@ async fn on_lost(u: Unit, n: Names) {
     }
     let anim = u.anim();
     if let Some(a) = n.arm {
-        for bone in [n.spine2, a.upper, a.lower] {
+        for bone in [n.chest, a.upper, a.lower] {
             anim.release(bone, RELEASE_MS);
         }
         u.update(|w: &mut Weapons| {
@@ -87,13 +92,13 @@ async fn on_lost(u: Unit, n: Names) {
         });
         return;
     }
-    for bone in [n.spine2, n.neck, n.head] {
+    for bone in [n.chest, n.neck, n.head] {
         if anim::is_custom(u.entity(), bone) {
             anim.turn(bone, Axis::UP, 0.0, deg(180.0)).ramp(deg(720.0));
         }
     }
-    parallel!(u.turned(n.spine2), u.turned(n.neck), u.turned(n.head)).await;
-    for bone in [n.spine2, n.neck, n.head] {
+    parallel!(u.turned(n.chest), u.turned(n.neck), u.turned(n.head)).await;
+    for bone in [n.chest, n.neck, n.head] {
         u.anim().release(bone, RELEASE_MS);
     }
 }
@@ -113,7 +118,7 @@ async fn on_aim(u: Unit, n: Names) {
         let anim = u.anim();
         let to = u.to_unit(request.to);
         let yaw = aim_angle(Axis::UP, Axis::FORWARD, to);
-        anim.turn(n.spine2, Axis::UP, yaw, deg(180.0)).ramp(deg(720.0));
+        anim.turn(n.chest, Axis::UP, yaw, deg(180.0)).ramp(deg(720.0));
         let to = anim::after_turn(Axis::UP, yaw, to);
         let carried = if let Some(a) = n.arm {
             if !anim::is_custom(u.entity(), a.lower) {
@@ -131,7 +136,7 @@ async fn on_aim(u: Unit, n: Names) {
             anim.turn(n.head, Axis::UP, 0.0, deg(720.0)).ramp(deg(3600.0));
             n.neck
         };
-        parallel!(u.turned(n.spine2), u.turned(carried)).await;
+        parallel!(u.turned(n.chest), u.turned(carried)).await;
     }
     u.aimed(request);
 }

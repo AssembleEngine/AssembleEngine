@@ -131,8 +131,8 @@ impl UnitHooks for Standard {
         if let (Some(l), Some(o)) = (run.get_of::<Layers>(e), run.get_of::<Orientation>(e))
             && let (Some(n), Some(effect)) = (names(l.model), effect)
         {
-            let at = fx::at_bone(e, l.model, tick, n.spine2, [0.0; 3], &p, &b, &o);
-            let seed = fx::seed(e, tick, effect as u64, n.spine2);
+            let at = fx::at_bone(e, l.model, tick, n.chest, [0.0; 3], &p, &b, &o);
+            let seed = fx::seed(e, tick, effect as u64, n.chest);
             let at = effect::At {
                 dir,
                 ..effect::At::new(at.pos, b.radius, seed).on(e, at.local)

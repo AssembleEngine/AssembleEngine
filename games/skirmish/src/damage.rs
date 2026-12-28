@@ -136,17 +136,17 @@ fn on(u: Unit, n: Names, name: &str, spot: u32) -> (u32, effect::At) {
     // the armour of every machine (it is 0.05 to 0.45 off these joints), and on
     // the hide of a beast (within 0.17 of where each of them has it).
     let (bone, [forward, up, right]) = match (spot, n.arm) {
-        (0, _) if !deaths::is_machine(u) => (n.spine2, [-0.33, 0.15, 0.0]),
-        (1, _) if !deaths::is_machine(u) => (n.spine2, [0.0, 0.0, 0.48]),
+        (0, _) if !deaths::is_machine(u) => (n.chest, [-0.33, 0.15, 0.0]),
+        (1, _) if !deaths::is_machine(u) => (n.chest, [0.0, 0.0, 0.48]),
         (2, _) if !deaths::is_machine(u) => (n.spine, [0.5, 0.15, 0.0]),
-        (3, _) if !deaths::is_machine(u) => (n.spine2, [0.0, 0.1, -0.46]),
+        (3, _) if !deaths::is_machine(u) => (n.chest, [0.0, 0.1, -0.46]),
         (_, _) if !deaths::is_machine(u) => (n.spine, [-0.27, 0.15, 0.0]),
-        (0, _) => (n.spine2, [-0.32, 0.12, 0.08]),
+        (0, _) => (n.chest, [-0.32, 0.12, 0.08]),
         (1, Some(arm)) => (arm.upper, [0.0, 0.2, 0.0]),
         (1, None) => (n.neck, [0.0, 0.05, 0.38]),
         (2, _) => (n.spine, [0.3, 0.05, -0.1]),
         (3, _) => (n.head, [-0.42, 0.1, 0.0]),
-        _ => (n.spine2, [0.36, 0.1, -0.1]),
+        _ => (n.chest, [0.36, 0.1, -0.1]),
     };
     let radius = u.get::<Body>().radius;
     let along = |k: usize| radius * (forward * Axis::FORWARD.v[k] + up * Axis::UP.v[k] + right * Axis::RIGHT.v[k]);
