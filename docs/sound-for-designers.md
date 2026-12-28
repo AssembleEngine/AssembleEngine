@@ -53,6 +53,10 @@ camera is `far / 0.3` away: 800 m of `far` is a camera distance of about 2,700 m
 | `impact` (the ring of a hit) | −7 dB | 150 m | 3 km |
 | `explosion` | 0 dB | 200 m | 5 km |
 
+The weapons' newer effects have no rows of their own: in `effects.json` each says whose it has. `scout_laser` sounds as
+`laser_flash`, `heavy_bolts` as `laser_bolts`, `heavy_hit` as `impact` and
+`amphibian_hit` as `rocket_hit`.
+
 Together they decide what each zoom sounds like: units up close, then the fight, then its explosions,
 then only the din.
 

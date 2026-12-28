@@ -8,8 +8,8 @@ their `Idle`, `Run`, `Shoot` and `Death` actions. They are the sources of Skirmi
 | File | Mech | Skirmish def |
 |---|---|---|
 | `leela.glb` | Leela (no arms) | `fox` |
-| `mike.glb` | Mike | `big_fox` |
-| `george.glb` | George | `marsh_fox` |
+| `mike.glb` | Mike | `heavy` |
+| `george.glb` | George | `amphibian` |
 | `stan.glb` | Stan | `gunner` |
 
 Each was exported by `tools/blender/export_glb.py`, which gives a material whose surface is not a

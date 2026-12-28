@@ -433,6 +433,19 @@ between two samples of its own tile and no colour is carried on to the border.
 The repair queue holds at most 192 pixels per tile. Both shaders write the
 full-resolution colour and glow targets.
 
+Puffs near one another are blended as one cloud, with no order among them
+(`settle`, `blendPuff` in `particles_packets.comp`): turning the camera changes
+their order, and a flat puff over another would change at once. A cloud's share
+that goes on to what is behind it falls by e every 0.7 m. The state of a cloud is
+eight floats a pixel, so the shader of the tiles with few captured fragments has
+no arrays for the bins past the 16th: it sums a bin when it is asked for. With the
+arrays the driver gave it 203 registers instead of 64, and the pass took twice as long.
+
+- A particle may be drawn with one of the content's pictures (`content/particles/*.ktx2`: BC5, 256², all
+  mips: how much is there, how hot it is) in place of the puff: `AssetKind::TextureArray` of that directory, a layer each in the order of
+  their names (`ae_render::scene::ContentAssets`; slot 10 of the particles' set). `NAME.0.ktx2`,
+  `NAME.1.ktx2` and on are versions of one picture: each particle is one of them. The kind's entry in the
+  GPU's table says which, how it is turned and how its size and brightness vary.
 - Contract: `AssetKind::Texels` (`Graph::texels`): a texture the module made (the puff), mipped
   by the engine's mip generator and kept while its bytes are the same. A graphics pass may write
   storage buffers from the fragment stage with no attachment (the lists); its render area is the
@@ -462,15 +475,15 @@ the particles").
 
 At 1× the instant laser in `effects.json` burns for 230 ms, then fades
 over 130 ms. Its muzzle flare lasts 340 ms and its impact 460 ms. That leaves
-a visible break in the beam between the Fox's shots while sparks cool across
+a visible break in the beam between the scout's shots while sparks cool across
 shots. Continuous beams still follow the simulation's on/off signal.
 
-Continuous beams are green, with a muzzle and an impact of their own (`steady_muzzle`,
+Continuous beams are violet, with a muzzle and an impact of their own (`steady_muzzle`,
 `steady_impact`); the instant lasers stay blue. The plasma of beams, bolts and flares is
 marched at places that hold still as the camera zooms (`march.glsl`): a step that a closer
 view adds fades in, so the noise does not jump.
 
-Continuous beams use `heavy_sweep`. A turn leaves 50 ms of motion blur and
+Continuous beams use `gamma`. A turn leaves 50 ms of motion blur and
 a 220 ms wake at any frame rate. The renderer samples up to eight intervals of beam history,
 clips each to the shorter of the two lengths and shades the wake with
 world-space noise. Its age keeps advancing after shutdown. Use
@@ -782,13 +795,20 @@ decides what goes on it, as it does for rows.
   Skirmish's `content/data/weapons.json` gives each weapon its range, damage, reload (seconds) and
   the effects it fires (`fire`, at the muzzle) and shows where it hits (`hit`). A unit names its
   weapon (`Weapon`) and its death (`Death`, a weapon whose `hit` is its explosion).
-  `content/data/effects.json` lists the particle kinds (the GPU's table) and the effects. Each
-  effect has a `life` (seconds) and layers. A layer is a burst or an emitter of a kind, a scar or a
-  blast in the waves. It can have a delay, a height, the surfaces it shows on (`ground`, `water`,
-  `underwater`), and can follow the effect's `from` entity or spread from it to its `to`. Game code
+  `content/data/effects.json` lists the effects and the pieces they are made of. Each
+  effect has a `life` (seconds) and layers. A layer is a piece, a burst or an emitter of particles, a
+  scar or a blast in the waves. It can have a delay, a height, the surfaces it shows on (`ground`, `water`,
+  `underwater`), and can follow the effect's `from` entity or spread from it to its `to`. Its
+  particles may be aimed (`aim`, `cone`), and their values follow curves over their life
+  (`docs/PLAN.md` § The effect editor). A layer of particles names its `picture` and says all of
+  itself; the file's `pieces` are lists of such layers, and an effect has a piece for a layer
+  (`{"piece": "shell_hit", "sized_for": 6}`: it is as large as it was made where the sim plays the effect
+  at scale 6). A burst that is short and that no one would see does not start (`seen.rs`: out of view, under
+  1.5 pixels, or no place left in a very large battle). The file's particle kinds are what the trails, the shells, the vapour and the water's
+  spray name. Game code
   asks an effect's index by name. An unknown name stops the match at its first tick.
 - **The sim** (`games/skirmish/src/effect.rs`). An effect of no lifetime (a muzzle flash, an
-  impact, a fallen fox's smoke) is a record (`FxRecord`) sent on the `fx` channel in the tick
+  impact, a fallen unit's smoke) is a record (`FxRecord`) sent on the `fx` channel in the tick
   (`ae_sdk::channel::send`). The runtime merges the workers' sends in key order into the channel's
   outbox. A lasting one (the explosion, 1.5 s) is an entity of its own: `Fx` and an `Expires`, no
   `Position` or `Body`, so nothing targets, senses or streams it as a unit. `expire` despawns it.

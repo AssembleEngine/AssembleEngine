@@ -205,7 +205,7 @@ What Skirmish's module draws today:
   ([docs/lighting.md](docs/lighting.md#sky-sun-and-clouds)).
 - **Units**: glTF models converted offline, skinned on the GPU, culled on the GPU, with generated
   levels of detail. They cast shadows through a cascaded shadow map.
-- **Icons**: as a unit gets small on the screen (half as wide as its icon, about 9 px for a fox on a
+- **Icons**: as a unit gets small on the screen (half as wide as its icon, about 9 px for a scout on a
   screen 1,200 high), the icon (a shape per role, in the side's colour) fades in and then stands for
   it; the unit is no longer drawn. Units of one side and
   role whose icons would overlap share one, and a click on it selects the group. `--set icons=0`
@@ -261,7 +261,7 @@ enters the sim; orders carry the unit ids. See [Writing a game's UI](#writing-a-
 | `crates/ae_services` | Engine services as host systems: `nav_spawn` + `nav` (the nav service over `Body`/`NavAgent` rows, `MoveOrder`/`OrderPoint` events as group commands, `TerrainEdit` events as terrain patches), `ground` (no query; its digest part is the world's ground store, which `nav` commits to), `spatial` (index for guest queries) | new |
 | `sdk/ae-sdk`, `sdk/ae-sdk-macros` | Guest SDK: `#[derive(Component)]`, `#[system(...)]`, `schedule!` (with `host(..)` entries), typed columns, commands, events, spatial queries; engine components and `movement_classes!` in `ae_sdk::nav` (feature `nav`) | new |
 | `games/sandbox`, `games/alloc`, `games/coro` | The sim's test guests: the M1 exit workload, the guest heap, unit coroutines (built for wasm32 by the tools; not workspace members) | new |
-| `crates/ae_vfs` | Content file system: layered directory and zip mounts (an archive is mapped and its files read in place), package manifests and dependency resolution (`Library`), the content hash (without the client's `ui/`, `client/`, `audio/` and `decals/`), the check that a packed game was made for this engine version | new |
+| `crates/ae_vfs` | Content file system: layered directory and zip mounts (an archive is mapped and its files read in place), package manifests and dependency resolution (`Library`), the content hash (without the client's `ui/`, `client/`, `audio/`, `decals/` and `particles/`), the check that a packed game was made for this engine version | new |
 | `crates/ae_version` | Which build of the engine this is: the version and the source's commit, stamped by its build script; compared by network joins, replays and saves | new |
 | `crates/ae_map` | Map packages (`.aemap`): `map.json` (size, seed, water, terrain-type table, starts) plus `height.png` (16-bit, a pixel per corner) and `types.png`, to and from nav terrain | new |
 | `crates/ae_catalog` | Defs as data: JSON catalogue files resolved against the game's schema to component bytes (`extends`, `abstract`, canonical writer) | new |
@@ -278,6 +278,7 @@ enters the sim; orders carry the unit ids. See [Writing a game's UI](#writing-a-
 | `crates/ae_text` | Rust text layout and font fallback with Parley and Fontique, plus Glyphux MSDF atlas preparation | new |
 | `crates/ae_render` | Vulkan side: device with validation counters, memory, uploads, swapchain, pipelines, frame graph executor, render thread, SDL3 window and the display/colour-space probe (`display`); the scene host (`scene`: the render module's graph, commands and engine inputs, and the tail: UI, encode, present or readback); the map's CPU side (`terrain`: heights, height range, edits, tilesets); loaders (models, decal atlas); shaders compiled by `build.rs` with `glslc` | ecs_sim `render/`; terrain from map-rendering |
 | `bins/ae-client` | Window plus render thread and sim thread: a map's terrain and the skirmish game's units with camera controls, or offscreen captures | new |
+| `bins/ae-effects` | The effect editor: an effect of the game's `effects.json`, a piece or a weapon's hit played over and over on a stage, with the client's renderer and no match; a timeline of its layers, and a panel that makes and edits them and saves the files (`bins/ae-client/src/effects.rs`, `client/skirmish/src/{stage,stage_ui,knobs,edit}.rs`) | new |
 | `crates/ae_render_abi` | Frame graph declaration wire format and builder; the render contract (version 12: exports, frame data, commands, the module table, the sound commands and playlists; no deps, builds for WASM) | new |
 | `crates/ae_audio` | Sound: SDL3's default playback device, a loader thread decoding WAV and Ogg Vorbis (symphonia) and resampling to 48 kHz (rubato), the mixer the device's callback runs (voices with pitch and gain fades, the voice limit and stealing, per-instance buses with pause, the user's volumes, a look-ahead limiter; a `Play`'s own low-pass; the nearest positioned voices through `hrtf` with the embedded SADIE II set, or panned, the rest through a first-order ambisonic field; a listener per instance), music: playlists decoded as they play on a thread of their own, faded into each other; one sink per client module instance | new |
 | `sdk/ae-render-sdk` | Guest SDK for render modules: `scene` (`Graph`, passes with callbacks, `Recorder`, `scene_module!`), the build script's shader compiler | new |
@@ -286,7 +287,7 @@ enters the sim; orders carry the unit ids. See [Writing a game's UI](#writing-a-
 | `crates/ae_profile` | Tracy zones, plots and frame marks (nothing without the `tracy` feature); `par`: parallel-section statistics per call site and per-thread CPU, off until enabled | new |
 | `crates/ae_bench` | Benchmark records, regression diff, standalone subsystem suites | new |
 | `crates/ae_wreck` | Offline: a model's wreck or corpse made from the model (`ae-tool model wreck`, [docs/wrecks.md](docs/wrecks.md)): the death pose baked, parts cut, torn, twisted, dented, broken off and laid on the ground, wounds and burns painted, then simplified to a triangle budget; by degree from worn to a heap, also a wreck wrecked again (`tools/wrecks/make.sh`: the game's); twelve workflows (machines; creatures torn apart, shot or cut by a beam; buildings damaged or blown apart; rocks; trees) over one recipe of shares and sizes | new |
-| `bins/ae-tool` | `bench`, `bench-diff`, `navbench` (runs `ae_nav`'s binary), `catalog-fmt`, `pack [--module GAME] [--client-module NAME|FILE.wasm]`, `unpack-list`, `map-export`, `capture-diff`, `render-graph` (a render module's baked plan as `.dot`, no GPU), `hrir` (SADIE II's SOFA file to the HRIR set `ae_audio` embeds), `sounds` (each sound's level at a range of camera distances), `music` (the music table checked, its pools listed), `hooks install` | new |
+| `bins/ae-tool` | `bench`, `bench-diff`, `navbench` (runs `ae_nav`'s binary), `catalog-fmt`, `pack [--module GAME] [--client-module NAME|FILE.wasm]`, `unpack-list`, `map-export`, `capture-diff`, `render-graph` (a render module's baked plan as `.dot`, no GPU), `hrir` (SADIE II's SOFA file to the HRIR set `ae_audio` embeds), `sounds` (each sound's level at a range of camera distances), `music` (the music table checked, its pools listed), `pictures` (the particles' pictures of `games/skirmish/pictures` to the game's textures), `hooks install` | new |
 | `spikes/parallel_guest` | M0 risk spikes (three binaries) | new |
 | `vendor/` | RmlUi source archive | ecs_sim `vendor/` |
 
@@ -417,7 +418,7 @@ cargo build --release -p ae-tool
 cargo bench -p ae_framegraph -p ae_nav     # criterion micro benches
 ./target/release/ae-client --bench all --label mychange          # GPU scenes (needs a GPU), one process each, ~1.5 min: bench/results/mychange/gpu-*.json
 ./target/release/ae-client --bench battle --bench-output hdr10 --bench-size 2560x1440 --label hdr-check   # the readback in HDR10 at 1440p (sdr|hdr10|scrgb)
-./target/release/ae-client --bench near-fox,battle2-mech --bench-shadow-pages   # diagnostic: shadow pages backed and read per level (no record, times not comparable)
+./target/release/ae-client --bench battle-mech,battle2-mech --bench-shadow-pages   # diagnostic: shadow pages backed and read per level (no record, times not comparable)
 ./target/release/ae-client --bench army,live-mech --bench-vision --label fog   # with the observer's fog of war, which the scenes and the baselines are without
 
 # Profiling
@@ -430,7 +431,7 @@ cargo run --release -p spike_parallel_guest --bin multi_module   # two separatel
 # Sim (M1)
 cargo build --release -p ae-headless
 ./target/release/ae-headless --game sandbox --units 10000 --ticks 300 --workers 1 --fuel            # guest fuel per system
-# Skirmish with 5,000 foxes a side (--param-hi: map side 2,048 m >> 8 | foxes a side << 8)
+# Skirmish with 5,000 units a side (--param-hi: map side 2,048 m >> 8 | units a side << 8)
 ./target/release/ae-headless --game skirmish --content games/skirmish/content --nav land --map-cells 256 --units 0 --param-hi 1280008 --ticks 600 --workers 1,4 --digest
 ./target/release/ae-headless --game skirmish --content games/skirmish/content --nav land --map-cells 256 --units 0 --param-hi 1280008 --ticks 600 --workers 4,8 --teams 2 --observers 1 --par-stats   # the same, with parallel sections and thread CPU per worker count
 ./target/release/ae-tool bench sim-dispatch --threads 16 --no-save
@@ -439,7 +440,7 @@ cargo build --release -p ae-headless
 cargo test --release -p ae_sim --test parallel_commands -- --nocapture   # 1..8 workers, same world
 cargo test -p ae_sim --test sandbox                                      # whole runtime, pinned digest
 cargo test --release -p ae_sim --test guest_alloc -- --nocapture         # guest heap from parallel systems
-cargo test --release -p ae_services --test skirmish -- --nocapture       # the bot match golden, 10,000 foxes aiming
+cargo test --release -p ae_services --test skirmish -- --nocapture       # the bot match golden, 10,000 units aiming
 cargo test -p ae_nav --test golden                                       # pinned nav values (terrain, paths, crowd)
 cargo test -p ae_nav --test reference_sim --test service_vs_reference    # the service equals the reference sim, pinned
 cargo test --release -p ae_nav --test water                              # movement classes on water maps; the lakes' banks passable at 2560 cells
@@ -458,7 +459,12 @@ cargo test -p ae_render --test golden                                    # the m
 ./target/release/ae-tool render-graph --out mesas.dot                    # the plan as .dot without a GPU (--map DIR: another map package; AE_RENDER_TRACE=1 in the client: with GPU times)
 ./target/release/ae-tool hrir D1_48K_24bit_256tap_FIR_SOFA.sofa 'assets/hrtf/SADIE_II_D1_48k_15+cube.bin'   # the HRIR set (input from SADIE II's Zenodo record; md5s in assets/hrtf/NOTICE)
 ./target/release/ae-tool model wreck robot_shred_to_pieces --deform 30 --shred 60 --preview wreck.ppm games/skirmish/content/models/stan.aemodel stan_wreck.aemodel   # a model's wreck: deform 30% of its surface, break off 60% of the rest (`model wreck list`: the workflows; docs/wrecks.md)
-cargo run --release -p ae-client                                         # Skirmish on the mesas (games/skirmish/maps/mesas), 10,000 foxes a side (arrows, wheel, middle-drag)
+cargo run --release -p ae-client                                         # Skirmish on the mesas (games/skirmish/maps/mesas), 10,000 units a side (arrows, wheel, middle-drag)
+cargo run --release -p ae-effects -- explosion                           # the effect editor: plays and edits an effect of games/skirmish/content/data/effects.json; the file can be edited by hand beside it
+cargo run --release -p ae-effects -- piece:cannon_hit                    # the same with a piece: layers of pictures, to put on a weapon (weapon:heavy_gun)
+cargo run --release -p ae-effects -- scout_laser --range 100               # a shot over 100 m (the panel has 14, 50, 100 and 160)
+cargo run --release -p ae-effects -- steady_beam --hits water            # at a shore, into the water (--hits unit: at a second unit)
+cargo run --release -p ae-tool -- pictures                               # after a change in games/skirmish/pictures (256x256 PNGs: grey, or alpha for how much is there and grey for how hot)
 cargo run --release -p ae-client -- --package path/to/map                # Skirmish on another map package (a directory or an .aemap)
 ./target/release/ae-tool map-export coast 768 target/coast                # one of the sim tests' generated maps as a package (land, water or coast; they name no tileset: plain colours)
 cargo run --release -p ae-client -- --capture mesas.ppm                  # 300 sim ticks, then an offscreen frame + GPU ms per pass
@@ -485,7 +491,7 @@ cargo run --release -p ae-client -- --battle --set icons.spacing=2 --set icons.d
 cargo run --release -p ae-client -- --battle --units 10000 --set icons.crowd=0   # every icon is moved off those of its side's other roles it overlaps (default 8: one with more than 8 of them around it stays in place; icons.few=1000: none stays with no more icons than that)
 cargo run --release -p ae-client -- --battle --units 10000 --prepare-early never   # every frame waits for its slot before it prepares, and the swapchain has an image fewer (default tick: a frame that takes a new sim tick prepares first; always: every frame)
 cargo run --release -p ae-client -- --battle --set icons=0               # no icons: every unit drawn at every distance
-cargo run --release -p ae-client -- --battle --ticks 0 --capture-seconds 8 --capture-zoom 3000,zoom --capture zoom.ppm   # every frame of a zoom out to 3 km and back, into zoom/
+cargo run --release -p ae-client -- --battle --ticks 0 --capture-seconds 8 --capture-zoom 3000,zoom --capture zoom.ppm   # every frame of a zoom out to 3 km and back, into zoom/ (3000,zoom,90: and a turn of 90 degrees)
 cargo run --release -p ae-client -- --battle --units 300 --ticks 2300 --camera 3140,2084,120,0.6,0.35 --capture-seconds 2 --capture mechs.ppm   # the mechs running, aiming their arms and firing, close up
 AE_CHANNEL_STATS=10 cargo run --release -p ae-client -- --battle --seconds 120   # also each channel's turns every 10 s: waits, holds, buffer bytes (PLAN.md § Events and effects redesign)
 AE_PAR_STATS=1650-2050 cargo run --release -p ae-client -- --battle --seconds 100   # parallel sections per call site and each thread group's CPU and CPU wait over ticks 1,650-2,050 (PLAN.md § Parallel sections and thread pools measured)

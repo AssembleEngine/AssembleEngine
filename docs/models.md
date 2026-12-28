@@ -149,7 +149,7 @@ and factory has a part in it, and keeps its own colours elsewhere:
   and the altar's pillars.
 
 The wrecks of the mechs and the factories have their textures; their class is a dark grey (`BURNT` in
-`bins/ae-client/src/main.rs`), so that paint shows burnt, of no side.
+`bins/ae-client/src/lib.rs`), so that paint shows burnt, of no side.
 
 GPU-driven and bindless, after RecoilEngine's GL4 model path (one global geometry buffer,
 per-unit transform ranges, multi-draw) without its per-vertex quaternion interpolation:
@@ -292,18 +292,19 @@ client-side clip choice) is gone.
 
 ## Benches
 
-`ae-client --bench army-fox,live-fox,near-fox` (`bins/ae-client/src/bench.rs`) run Skirmish
-with 10 000 Foxes under the `army` camera, animated by the sim; `near-fox` has a closer camera.
-`army-fox` and `near-fox` draw one tick. `live-fox` keeps the sim running, a tick every second
-frame. They also report `model_setup` (`ModelSet::new` for the Fox: geometry, texture upload, cull
-spheres). The sim ticks in the `--warmup` frames and the measured ones only, so the workload does
-not follow the frame rate.
+`ae-client --bench battle-mech,battle2-mech,live-mech` (`bins/ae-client/src/bench.rs`) run Skirmish
+with its own models, animated by the sim. `battle-mech` and `battle2-mech` draw one tick of 10 000
+units a side; `live-mech` keeps the sim of 1 000 a side running, a tick every second frame. The sim
+ticks in the `--warmup` frames and the measured ones only, so the workload does not follow the
+frame rate.
+
+The numbers below are of scenes that put the Fox on every unit (`army-fox`, `near-fox`, `live-fox`,
+`army-model-lights`); they were removed with their baselines on 2026-12-28, and git history has them.
 
 The pose of docs/animation.md, against the commit before it (2026-12-04, RTX 3060 Ti, medians
 of two alternated rounds): `units pose` 398 → 292 µs in `live-fox`, 338 → 180 µs in `near-fox`
 (only the rows the culls keep are posed), `units cull` 1–2 µs more, `live-fox`'s `cpu_frame`
-3.20 → 2.82 ms. The table and its conditions: docs/PLAN.md § Animation redesign. The committed
-baselines (`bench/results/baseline/gpu-*-fox.json`) predate it.
+3.20 → 2.82 ms. The table and its conditions: docs/PLAN.md § Animation redesign.
 
 The M11 numbers (the crossing army playing `--clip`):
 

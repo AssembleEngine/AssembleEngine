@@ -178,5 +178,5 @@ footprints.
 | --- | --- |
 | Atlas preprocessing and overlap clearance | `crates/ae_render/src/decals.rs`, `decals_relief.rs`, `shaders/decal_cones.comp`, `shaders/mipgen.comp` |
 | Drawing and live selection | `crates/ae_render/src/terrain/app.rs`, `terrain/renderer.rs`, `shaders/terrain_decals.glsl`, `shaders/decal_relief.glsl`, `shaders/terrain.frag` |
-| Client controls and measurement | `bins/ae-client/src/main.rs`, `bench.rs`, `crates/ae_render/src/window.rs` |
+| Client controls and measurement | `bins/ae-client/src/lib.rs`, `bench.rs`, `crates/ae_render/src/window.rs` |
 | Validation | `crates/ae_render/tests/gpu.rs`, the oracle in `decals_relief.rs`, `shaders/decal_relief_probe.comp`, and the updated SPIR-V pins |

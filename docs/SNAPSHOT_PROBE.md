@@ -33,7 +33,7 @@ An image's header says what its world was made of, and a load, a resume and a jo
 | Engine build | The version and the source's commit, `0.1.0+47e96aff1234` (`ae_version::ENGINE`). With uncommitted changes a hash of the changed files follows: `0.1.0+47e96aff1234.dirty.0123456789abcdef` |
 | Module, schema | xxh3-128 of the WASM and of its schema section |
 | Game parameters | Both |
-| Content | `Vfs::content_hash`: xxh3-128 over the path and bytes of every file in the mounted directories and packages, a map package included, without `ui/`, `client/`, `audio/` and `decals/` |
+| Content | `Vfs::content_hash`: xxh3-128 over the path and bytes of every file in the mounted directories and packages, a map package included, without `ui/`, `client/`, `audio/`, `decals/` and `particles/` |
 | Map | Its kind and cells a side, and the allyteams |
 | `starts`, `own_models` | Only in a game the window plays alone: `--battle`'s start points and `--model`'s files |
 

@@ -849,7 +849,7 @@ Three rules keep this from tangling:
 | how the output reaches the display (colour space, HDR) | `crates/ae_render/src/swapchain.rs`, `display.rs`, `scene/app.rs` |
 | the working space, the gamut map and its compression | `crates/ae_render/src/colorspace.rs`, `encode.rs` |
 | the exposure and bloom (`tonemap`, no curve), the display intermediate and the encode | `client/skirmish/src/post.rs`, `crates/ae_render/src/encode.rs` |
-| HDR levels, the swapchain's colour space and its metadata | `crates/ae_render/src/swapchain.rs`, `display.rs`, `bins/ae-client/src/main.rs` |
+| HDR levels, the swapchain's colour space and its metadata | `crates/ae_render/src/swapchain.rs`, `display.rs`, `bins/ae-client/src/lib.rs` |
 | a particle effect's look, or the gamut an authored colour is in | `client/skirmish/src/effects.rs`, `client/skirmish/src/colorspace.rs` |
 | graph validation | `crates/ae_framegraph/src/{descriptor,bake,barriers}.rs` |
 | the render module contract (version 12) | `crates/ae_render_abi/src/{module,table,commands}.rs`, `sdk/ae-render-sdk/src/scene.rs`, `crates/ae_render/src/{module.rs,scene/}`; the plan as `.dot`: `ae-tool render-graph` |
@@ -860,6 +860,7 @@ Three rules keep this from tangling:
 | reading another entity's component (`get`, `ae_get`) | `sdk/ae-sdk-macros/src/lib.rs`, `crates/ae_sim/src/{schema,imports,runtime}.rs` |
 | a killed unit, its exclusion (`Dying`, `without`) and the death script | `sdk/ae-sdk/src/life.rs`, `crates/ae_store/src/backend.rs`, `crates/ae_services/src/{spatial,nav}.rs` |
 | effects (the game's `data/weapons.json` and `data/effects.json`; a record on the `fx` channel or a lasting entity; `view_fx` and `view_fx_lasting` put what the player sees on the channel, and what it has only on radar as radar records (`FX_RADAR`), which the module hears and does not draw; the module acknowledges and starts each once) | `crates/ae_store/src/channel.rs`, `sdk/ae-sdk/src/{channel,content,expire,fx}.rs`, `games/skirmish/src/{data,effect,view}.rs`, `games/skirmish/components/src/lib.rs` (`FxRecord`, `FxHeld`), `client/skirmish/src/{effects,fx,particles,wave_sources}.rs` |
+| the effect editor (`ae-effects`: an effect played with no match, its panels, what they change of a layer, undo and saving) | `bins/ae-client/src/effects.rs`, `client/skirmish/src/{stage,stage_ui,knobs,edit}.rs`, `games/skirmish/content/ui/effects.{rml,rcss}` |
 | animation: clip layers, custom bones, waits, the GPU pose | `sdk/ae-sdk/src/anim/`, `sdk/ae-sdk/src/{aim,script}.rs`, `games/skirmish/src/lib.rs` (`animate`, `bones`), `client/skirmish/src/{pose,feed}.rs`, `client/skirmish/shaders/units_pose.comp` (docs/animation.md) |
 | the model API (sim and client) | `crates/ae_model/src/api.rs`, `crates/ae_services/src/model.rs`, `crates/ae_render/src/module.rs` (`ae_model` imports) |
 

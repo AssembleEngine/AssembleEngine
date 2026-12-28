@@ -9,7 +9,7 @@ one is designed properly. The comparison sheet is `docs/map-edges/all_looks.jpg`
 The map is a slab: 1024 x 1024 cells of 8 m (8,192 m a side), heights 5 to 113 m, water at 12 m,
 a river that leaves through two opposite edges. The camera's orbit point is clamped to the map,
 its pitch goes down to 0.08 rad (about 5°) and its distance out to twice the map's extent
-(`bins/ae-client/src/main.rs`, `steer`). So near an edge, or zoomed out, the view sees past it.
+(`bins/ae-client/src/lib.rs`, `steer`). So near an edge, or zoomed out, the view sees past it.
 
 - From inside, looking out, ground and water stop at a straight line against the haze (the sky
   below the horizon is the fog's colour, `atmosphere.glsl`).

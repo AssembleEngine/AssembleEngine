@@ -2424,7 +2424,7 @@ until 2026-12-16):
 - Not built: free pages that fault; save and load controls in the HUD (saves are
   `--save`, `AE_AUTOSAVE` and `AE_LOAD_SNAPSHOT`); recording a resumed game (a replay file has
   no first world), and a join by a player's image in one; a hash of the client-only files (`ui/`,
-  `client/`, `audio/`, `decals/`) in the log, so that players who differ there can be told; a save the game asks for itself (the
+  `client/`, `audio/`, `decals/`, `particles/`) in the log, so that players who differ there can be told; a save the game asks for itself (the
   autosave is the client's timer, `AE_SNAPSHOT_EVERY`); a recording on the client (the relay
   sends a joiner every bundle from tick 0 ahead of the image, and the joiner drops those before
   the image's tick).
@@ -7509,7 +7509,7 @@ overlay split. `afe4e62`, before M15 and the water, ran about 126 fps.
 ## Skirmish foxes (2026-11-29)
 
 > Since 2026-12-05 the units wear mechs and there is a fourth kind: "Skirmish mechs (2026-12-05)".
-> What follows describes the Fox, which tests and the bench's fox scenes still use.
+> What follows describes the Fox, which left the game on 2026-12-28.
 
 Skirmish's units are three kinds of scripted Fox (`games/skirmish/content/defs/units.json`), each
 on its own movement class and drawn at its own size, since the renderer fits the model to
@@ -8471,7 +8471,6 @@ an observer; `SKIRMISH_LOOKS` gained a fifth colour).
   - `HitRecieve_1`/`_2` clips are left out; a hit mech jerks its head as the Fox does.
   - The death smoke sits on the ground at the unit's position, not where the clip lays the body.
   - The gait constants are measured once in Blender; the client has no foot-slide check.
-  - The defs still carry the foxes' names (`fox`, `big_fox`, `marsh_fox`).
 
 ## Mechs in the battle: the full water tier and the reflection's units (2026-12-05)
 
@@ -14757,7 +14756,7 @@ works and its settings.
   depth, each at its mean depth. A pixel's list is walked twice at most.
 - **Lights**: 512 beams and 512 flares (64 and 64 before), nearest to the orbit target. A cluster lists up to 1,024
   lights, as a tile does, where 256 cut the lists of many beams at one place.
-- **Looks**: the steady beam's is `heavy_sweep`, with blur and a 220 ms wake; flashes and flares follow the units they
+- **Looks**: the steady beam's is `heavy_sweep` (`gamma` since 2026-12-28), with blur and a 220 ms wake; flashes and flares follow the units they
   touch; instant lasers last 230 ms and fade over 130.
 - **Zooming** (2026-12-14). The flares, beams and bolts took a whole number of steps by their size on the screen, so
   each change of it moved every sample and the noise jumped. `march.glsl` keeps the places, a power of two apart, and
@@ -16802,6 +16801,294 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
     - Of the process's CPU in the recording, the sim's pool takes 5.4 cores, the render thread
       0.70 and nav's workers 0.22.
 
+## The effect editor (2026-12-27, branch `weapon-effects`)
+
+`ae-effects [EFFECT]` opens a window that plays one effect of `games/skirmish/content/data/effects.json`
+over and over, with the client's renderer and the game's own scene, and no match. The effect is
+edited in the window's panel or in a text editor; the window plays either as it changes.
+
+- **Pieces and weapons** (2026-12-27). An effect can be made from nothing in the editor and put on a
+  weapon:
+  - **A layer that is a picture** says all of itself: `{"picture": "smoke", "count": 10, "size": [2, 8],
+    …}`. What it leaves out is `effects::blank`'s, so no other layer or kind changes with it. Its values
+    are those of a kind and four more: how the quad is turned (`facing`: `any`, `upright`, `along` its
+    way), `spin` (degrees a second, the least and the most), and how much size and brightness vary from
+    particle to particle (`size_vary`, `bright_vary`, shares).
+  - **A piece** (`pieces` of `effects.json`) is a named list of layers. An effect has it as a layer,
+    `{"piece": "cannon_hit", "delay": 0.1, "scale": 1.5, "on": ["ground"]}`; the parser puts the piece's
+    layers in its place, so the renderer knows nothing of pieces. Their lengths are metres: the scale
+    that the sim gives a hit (its blast's radius) or a unit's wound does not count for them, unless the
+    use says at which scale the piece is right as it is (`"sized_for": 6`): then it is larger and smaller
+    with the sim's. `seed` on a use gives its particles another pattern. A piece with a layer that never
+    ends (a `rate` with no `duration`) may be only in an effect that is `held`; elsewhere it is an error.
+    Pieces follow the effects in the module's list, so the sim's indices stay.
+  - **The game's effects are pieces** (2026-12-27): 22 beside `cannon_hit`. `shell_hit` is in `impact`
+    and `rocket_hit`, `gun_flash` in `muzzle_flash` and `rocket_launch`; the others have one effect each,
+    so that each can be changed alone. They look as before. Every burst of every effect, at each scale the
+    game plays it at, over land and water and on a unit, was compared with the old file's (9,070: size,
+    speed, colour, curves, times, count and pattern are the same), and 25 moments were captured with both
+    files: 22 are the same picture, to 4 of 255. The other three (`damage_sparks` twice, `unit_blast`)
+    differ in how long a small light lasts, which goes with the root of a burst's scale. For all effects
+    that is at most 0.14 s: `impact` and `rocket_hit` at scale 1, 0.46 s where it was 0.60; the rest at
+    most 0.07 s. 13 kinds of particles that nothing plays any more left the file. Still kinds: what
+    the rockets' trails, the shells, the vapour and the water's own spray name. Not pieces: the lasers, the
+    burn and the fires of a wound, which have shaders of their own, and the scars and stains that an effect
+    has beside its pieces. A layer of a kind (`"particles": NAME`) still works; no effect has one.
+  - **Three pictures are the shader's own** and take no texture: `puff`, `streak` and `splash`, what the
+    kinds were drawn with. The editor shows them after the content's 19.
+  - **A weapon** in the editor's list is its hit on the ground: `explosion.effect.ground` of
+    `weapons.json`. The first change there gives the weapon an effect of its own, `<weapon>_hit`, at the
+    end of the file's list, which sounds as the old one (`"sounds": "impact"`); what others play stays.
+    Listed are the weapons whose hit is seen by itself: `heavy_gun` and `amphibian_rockets`. Both files are one document with one undo. A weapon that names a missing effect
+    stops the game, so of the two files the one is written first that the other can do without, and the
+    second once the first is on the disk.
+  - **The timeline** under the picture has a line for each layer: its picture, how many, on and solo,
+    and a bar from its start to its last particle's end in the colours it goes through. The pointer drags
+    a bar to start later. The panel on the right has the selected layer: the pictures to pick from,
+    then colour, size, how many, how they fly, how they are turned, and the light they give. A piece in an
+    effect has only what is of its use there (when, how large, on what, the pattern), a button that opens
+    the piece and one that makes this effect a copy of its own. The list on the left is the weapons, then
+    the pieces or the effects, by two tabs.
+  - **Pictures** are PNGs of 256², in `games/skirmish/pictures`: the alpha is how much of the particle is
+    there and the grey how hot that is; one with no alpha says both by its grey. Its colour and cd/m² are
+    the layer's. `ae-tool pictures` makes `content/particles/NAME.ktx2` of each
+    (BC5, 85 KB on the GPU with mips; 19 pictures are 1.7 MB) and the editor's thumbnail. `NAME.0.png`,
+    `NAME.1.png` and on are versions of one picture, of which each particle has one. It refuses one
+    that is not dark outside the circle that fits in it, where a particle is cut. The 19 there are
+    drawn by `tools/pictures/draw.py`; one drawn by hand goes beside them.
+  - `cannon_hit` in the file is such a piece, seven layers, on no weapon: something to open and copy.
+  - **How a picture is shaded** is three more values of a layer, shares of 0 to 1 (`pictureShade` in
+    `particles_common.glsl`): `heat` (what is thick is white-hot, what is thin is dark and hides what is
+    behind it), `wear` (by the end of its life it is worn away from its thin parts) and `relief` (it is
+    brighter on the side of the sun). The panel has no rows for them yet: they are written in the file.
+- **The looks on the weapons** (2026-12-27), picked by the user from labelled variants:
+
+  | Weapon | At the gun and in flight | Where it hits |
+  |---|---|---|
+  | `scout_gun` | `scout_laser`: `laser_shot`, a blue beam of 0.34 s (reload 0.4 s) with its glow, gas and sparks | in the same piece |
+  | `heavy_mg` | `heavy_bolts`: three `gun_bolt`, 0.067 s apart | in the same piece |
+  | `heavy_gun` | `muzzle_flash`: `rail_flash`; the shell is the bolt of `torpedo` | `heavy_hit`: `torpedo_blast` |
+  | `amphibian_rockets` | `rocket_launch`: `gun_flash`; the rocket as before | `amphibian_hit`: `cannon_blast` |
+  | `amphibian_gun` | `railgun`: `rail_flash` and `rail_shot`, a slug of 450 m/s | in the same piece |
+
+  - A layer of a piece with a line may wait for the shot to get there (`"arrives": true`); its `y` is
+    then above the point that the shot met, high on a unit or on the ground.
+  - The sim keeps the index of a shell's `fire` effect (`ShotLook`), which is digested. So
+    `muzzle_flash` and `rocket_launch` changed in place, the new effects are at the end of the list, and
+    `laser_flash`, `laser_bolts` and `rocket_hit`, which no weapon names now, stay in the file. The golden
+    match's digest is as it was. The new effects sound as the old ones (`sounds`).
+  - Each layer of the new pieces was muted by itself and the picture compared at two moments of its life.
+    What could not be seen left (the laser's second sparks, the torpedo's outer glow, the machine gun's
+    smoke) or was made to show (the laser's sparks). Of the older pieces, the drips of `bleeding` and
+    `bleeding_hard`, the sparks of `fire_smoke` and `flare_up` and the stain of `blood_spurt` hardly show; they are as they were.
+  - Fixed on the way: every lot of a layer with a `rate` had one seed, so all its particles flew one way
+    at one size. That was so for the game's smoke, fire and sparks too; they look a little different now.
+  - **A shell flies as a bolt** (2026-12-28): `"flies": "torpedo"` on a gun's `fire` effect names the effect
+    whose bolt its shot is while the sim flies it: that line's width, length, colour and plasma, turned
+    along the shot's velocity, growing out of the gun (`client/skirmish/src/shells.rs`). The sim's speed
+    and arc are kept (the heavy's: 100 m/s, falling), so the 70 m/s of `torpedo` is the editor's alone.
+    A gun's effect without `flies` has the streak of particles as before. The parser refuses one that
+    names no effect with a bolt. The panel has no row for it.
+  - `torpedo` as a whole (its flash, bolt and hit) is on no weapon: it is where the bolt is edited and seen.
+  - What they cost is in the table under the next point (`this branch, green beam`).
+- **The beam that stays on is violet** (2026-12-28; picked by the user from green and violet
+  variants). Its look is `gamma`: a thin white-hot core, a soft glow and swellings that
+  run along it, with no threads round it (`heavy_sweep`, the look before it, is still in the file). At the
+  gun (`steady_muzzle`) is a steady white-hot ball. At the hit (`steady_impact`) is a fireball that churns:
+  soft puffs, flames, torn bursts, a faint ring and shards, all violet, in place of the plasma's tongues
+  and the orange sparks. It is content alone: a burst's `vapors` may name any kind of particles, so also
+  one with a picture (`gamma_body`, `gamma_fire`, `gamma_torn`, `gamma_ring`, `gamma_shard`,
+  `gamma_breath`). Each lives under 0.6 s, so those out of view or under 1.5 pixels are not started
+  (`seen.rs`). A gun with no reload keeps one beam on, so the flash as it starts comes once.
+  - Its light has little red, or the red ground would turn pink. Where dozens of beams cross the ground
+    still does.
+  - What it costs (2026-12-28, RTX 3060 Ti, 3840x1600, the passes' sum, means of three interleaved runs,
+    two for the last; master: 9b2dc64d):
+
+    | | master | this branch, green beam | this branch, violet |
+    |---|---|---|---|
+    | `live-mech`, 1,000 a side, 500 m off | 11.45 ms | 11.80 ms | 11.76 ms |
+    | the same, 260 m off, dozens of beams in view | 14.77 ms | 14.79 ms | 14.93 ms |
+    | `lasers`, 100 beams, 130 m off | 9.40 ms | 9.43 ms | 9.28 ms |
+    | the same, 30 m off | 11.66 ms | 11.48 ms | 11.44 ms |
+
+    The hit's puffs cost up to 0.26 ms more, and the beam's simpler look gives up to 0.48 ms back. The
+    render thread's CPU takes 0.1 to 0.2 ms more than master's in the battle, 0.1 of it the violet beam's
+    at most.
+- **No foxes in the game** (2026-12-28). The mechs' defs, weapons and effects had kept the names of the foxes
+  they replaced: `fox` is `scout`, `big_fox` `heavy`, `marsh_fox` `amphibian`; the weapons are `scout_gun`,
+  `heavy_gun`, `heavy_mg`, `amphibian_gun` and `amphibian_rockets`; the effects `scout_laser`, `heavy_bolts`,
+  `heavy_hit` and `amphibian_hit`. Older sections of this file have the old names. Ids are hashes of names
+  and a weapon's place is by name, so the golden match was pinned again: the same winner at the same tick,
+  and of its digest's parts only the five that hold ids differ (`Arms`, `Shot`, `Factory`, `Def`,
+  `Loadout`). The Fox's model left the game's content for `assets/models/khronos/Fox`, a sample model
+  for tests of the engine. The bench's scenes that put it on every unit (`army-fox`, `army-model-lights`,
+  `live-fox`, `near-fox`) went with their baselines, and the scripts' code for its bones (`names`, the kick
+  of its head, the fall on its side) with them (the golden match's `Script`, the scripts' saved state, is
+  smaller for it, and was pinned again; no other part changed); numbers from those scenes in older sections cannot be
+  measured again without an older commit. The mech scenes take their place: `battle-mech`, `battle2-mech`
+  and `live-mech`, each with a baseline. No scene measures lights on the units' models now.
+- **Flames** (2026-12-28). Fire made of a few large pictures that face the camera was tried and rejected by
+  the user: turning the camera shows them. Fire and its smoke are many soft puffs with a pattern in space
+  inside (`flamesIn` in `particles_common.glsl`: noise in 3D, of which a puff shows the near side of a
+  ball), so turning the camera turns them. Five values of a layer:
+  `flames` (how much of the puff is flames, a share), `flame_size` (in the puff's radii, or metres with
+  `flames_stay`), `flame_rise` (how many of them they rise by a second), `flame_fine` (two finer octaves,
+  each only where the pixels show it) and `flames_stay` (the pattern stays in the air as the puff flies
+  through). On a layer that does not glow they are the smoke's billows. They are in `cannon_blast`,
+  `wreck_fire` and `flare_up`, with `flame_fine` 0.7, picked by the user from captures; 1.0 costs the same.
+  - Of a layer with flames the puffs are fewer where they are small on the screen, down to a third at a
+    radius of 10 pixels, each as dense as those it stands for (`standsFor` in `particles_puff.glsl`).
+    From 40 pixels on all are there.
+  - Lights of bursts that differ in intensity alone are one light (`seen::add_up`): each puff of a fire
+    brings one, all at one place. The picture is the same.
+  - What it costs (2026-12-28, RTX 3060 Ti, 3840x1600, `live-mech`, 1,000 a side, the passes' sum, means of two
+    interleaved runs; master: 9b2dc64d):
+
+    | | master | this branch |
+    |---|---|---|
+    | the whole battle, 500 m off | 11.48 ms | 12.03 ms |
+    | 25 m from burning wrecks | 23.73 ms | 23.90 ms |
+    | 10 m from a fire that fills the view (100 frames from tick 2640) | 16.36 ms | 16.50 ms |
+
+    The fires' puffs cost up to 1.3 ms more than master's in the last, and the lights that became one give
+    most of it back. The render thread's CPU takes about 0.1 ms more. 10,000 a side is measured only at
+    1920x1080, before the puffs were thinned and the lights added up: 11.12 ms with 533b0551's fires, 11.79 with these.
+- **What starts** (`client/skirmish/src/seen.rs`). On paper 10,000 foxes that fire at once start 400,000
+  bursts a second, of which 61,000 fit (1,024 a frame at 60 frames a second), with 218,000 particles in
+  the air for a pool of 65,536 and 17,000 lights for a store of 8,192. So a burst that is over within
+  0.6 s does not start where it is out of view (its light's reach included) or under 1.5 pixels across. When more are left
+  than a frame takes, the largest on the screen start, and the short ones that found no place are dropped,
+  not queued: before, they came later and later. What lasts longer always starts, or waits. The
+  bursts' lights are at most 2,048, those that reach farthest on the screen.
+- **What it costs** (2026-12-27, RTX 3060 Ti, 1920x1080, medians of three interleaved runs of 300 frames;
+  before: 108c3960's effects and code; `live-mech` and the same scene with 10,000 a side at tick 2000):
+
+  | | 1,000 a side, before | after | 10,000 a side, before | after |
+  |---|---|---|---|---|
+  | GPU, the passes' sum | 6.12 ms | 6.43 ms | 10.27 ms | 10.53 ms |
+  | of it `particles packets` | 0.75 ms | 1.05 ms | 1.03 ms | 1.32 ms |
+  | render thread's CPU | 2.96 ms | 2.76 ms | 13.27 ms | 13.39 ms |
+
+  The new code with the old effects costs what the old did (6.11 and 10.26 ms), so the 0.3 ms are the
+  looks'. The CPU times are within the runs' spread. The camera was 500 m off; a close view of thick smoke
+  is not measured.
+  - Tests: `stage::tests::a_hit_is_made_from_nothing_and_put_on_a_gun` (the whole way, both files after
+    every write, and back by undo) and `hud::tests::the_effect_editor_makes_a_hit_from_nothing` (the same
+    by clicks on the real module). Nine effects that name no picture draw as they did, to
+    4 of 255, and a piece on the cannon as the piece alone. The sim
+    takes the two files with the cannon's hit on a piece: a match of 1,000 has equal digests at 1 and 4
+    workers. What a picture costs on the
+    GPU against the puff is not measured.
+- **The program** is `ae-client`'s code (now a library) with options of its own
+  (`bins/ae-client/src/effects.rs`): no units, no sound, and the module's `stage.*` settings. The sim's
+  module is built for its component schema and never runs. Options: `--at X,Z`, `--distance`, `--range R` (how
+  far a shot goes, metres: beside the 14, 50, 100 and 160 of the panel's buttons), `--speed`, `--size`, `--crowd`, `--time T` (stop at T seconds; with `--capture`, a picture of that moment), then
+  any of `ae-client`'s.
+- **What plays and how is the game's** (`client/skirmish/src/stage.rs`; the panels: `stage_ui.rs`,
+  `ui/effects.rml`). It is on only with the `stage.at` setting. The effects run on the stage's own
+  clock: pause, restart, a step of 1/30 s, four speeds. Layers go off or play alone. An effect's
+  place and scale are the game's: the cannon's hit at its blast's 6 m, a muzzle flash where the
+  sim has the muzzle, damage on the body of the unit that stands by. A lever scales it from 10 to
+  400%; 50 at once show it as in a battle.
+- **The file** is looked at every 0.4 s. A change plays from the start, or, when paused, gets back
+  to the age it stood at. A file that does not parse shows its error and the last good one goes on.
+  What the file said at the start can be shown again, to compare.
+- **A layer's own look.** A layer of particles may have any value of its kind (`life`, `color_start`,
+  `light`, … `effects::LOOK_KEYS`) for itself:
+  `{"particles": "fire", "count": 6, "life": [0.2, 0.5], "light": {"range": 12}}`. The rest stays the
+  kind's, and a change to the kind reaches it; `"light": null` is no light. The parser makes such a
+  layer a kind of its own after the named ones (the sim's and the module's indices stay), one for all
+  layers of a kind that say the same. A misspelt name, or one on a layer that is not of particles, is
+  an error that names the effect and the layer.
+- **Curves over a particle's life.** A colour, an opacity, a size and an emission go from what they are
+  at birth to what they are at death: straight, or by a curve (`color_curve`, `opacity_curve`,
+  `size_curve`, `emission_curve`, of a kind or of a layer's own): value = born + (dying - born) x curve.
+  A curve is 2 to 8 points of `[time, share]`, each 0 to 1, with straight lines between them, or the name
+  of one of the file's `curves` (`quick`, `late`, `pop`, `bump`, `flicker`):
+  `"size_curve": "pop", "opacity_curve": [[0, 0], [0.7, 0.1], [1, 1]]`. `null` is straight where the kind
+  has one. One function each in `particles_common.glsl` (`lookRadius`, `lookColor`, `lookEmission`) serves
+  the simulation, the draw and the coloured shadows, which each had the formula to themselves.
+- **What a layer's particles fly toward**: `"aim"` is `up` (the default), `forward` (the way the gun
+  points or the shot flies; off the ground where it hits that) or `back` (where the shot came from).
+  They are drawn there loosely by the kind's `up`, as before, or keep within `"cone": [least, most]`,
+  degrees off it (`[0, 20]` a jet, `[35, 45]` a ring), evenly. Where an effect has no way they fly up.
+  It has one at a gun (the barrel's), along a shot's line, and where a shot hits: there it is level, from
+  where the shooter stands to the hit (`effect::came`), so a shell's fall is not in it, and it is none
+  once the shooter is gone. Deaths, wrecks and what a script holds have none. The effects of the game's
+  hits have no `life`, so it is in their records (`FxRecord::dir`) alone and the golden match's digest is
+  as it was; one that lasts would have it in its `Fx`, which is digested. A record tells the client the
+  bearing of a shooter that its player may not see, not how far off it is nor what.
+- **The GPU's table of kinds** left the particles' frame block, which held 32, for a storage buffer of
+  512 (`particles.kinds`, 272 bytes a kind, 128 of them its curves; the frame writes the ones in use).
+  What the move and the curves cost is not measured.
+- **The panel** (`client/skirmish/src/knobs.rs`) edits the selected layer: a lever and a number to type
+  for each value, the colours as raw linear numbers with a palette, hue and saturation (they keep the
+  colour's luminance: brightness is cd/m² and has its own levers), choices for the rest. Values that
+  are the layer's own are told from the kind's, and go back to them with a click. Layers are added,
+  copied (in another pattern: a new `seed`), removed and moved. A curve has a graph: a click makes a
+  point, the pointer drags it, levers and numbers set it, and the file's curves are there to pick (one is
+  the layer's own from the first point moved). Colours, sizes, brightness and their curves change
+  on the particles in the air; what is decided as they leave (life, speed, gravity, how many) starts
+  the effect again 0.3 s after the lever rests. Each state that played is kept until the editor
+  closes: 32 KB for the game's file, so 0.65 MB for each second that a lever moves (twice that with
+  a layer off).
+- **The ends of the lasers** (`client/skirmish/src/bursts.rs`). What happens at the gun and where a laser
+  hits is one of the file's `bursts`. A button beside the line's `At the gun` and `Where it hits` opens it:
+  its glow, each of its sprays of sparks (with the spark's own values), its vapour and its burn mark take
+  the place of the layers, to turn off, play alone, add, copy, remove and change. A burst that is `like`
+  another has only its own values in the file; the panel tells them apart and gives the other's back, and
+  a list (`sprays`, `vapors`) is one's own whole from the first change in it. A line says who else has the
+  burst: the effects and the weapons that fire them, and the bursts that are like it. `Make a copy` gives
+  the effect that plays a burst of its own, `{"like": "<the old one>"}`, so that the old one's later
+  changes still reach what the copy does not say; a kind of spark is copied whole. The rows are those that
+  count for what plays: a shot has a life and a first size, a beam that stays on what stays of its size and
+  how many sparks a second. The file may have 16 bursts and 24 kinds of sparks (8 and 12 before).
+- **The beam that stays on** is in the list as `steady_beam` (the file's `steady`, which no effect names):
+  on for 4 s, still at first, then its far end goes 4 m aside and back (1.5 m on a unit). It is drawn as the sim's are, from
+  one line a frame. Its colour, width, look and ends are changed as it goes on.
+- **What it hits**: the ground, a unit or water.
+  - `On a unit`: a second unit stands where the shot goes and faces the gun, and is hit on its chest. A
+    layer with a height of its own (`y`) is that high over the ground there too, as in the game: the
+    torpedo's hit is at a large unit's feet. The host puts the unit in the stage's world, and the module
+    shows it where it is hit (`Stage::lay`).
+  - `On water`: the stage and the camera go to the shore closest to it (`shore` in
+    `bins/ae-client/src/effects.rs`): the unit on dry, even ground, its shots into water at least 1 m deep,
+    at the ranges that the lake is wide enough for. On a map with no water the layers for water play on
+    the ground.
+  - `--hits unit` (or `water`) starts it so, and `--set stage.end=line.impact` (or `line.muzzle`) opens an end.
+- **Undo and saving** (`client/skirmish/src/edit.rs`): 200 steps, a lever's way being one. Saving
+  writes the file's own text with only what changed written anew, so that its layout and the diff
+  stay; a new entry too long for a line is broken over several. A step may be of any part of the file,
+  and goes back to where it was made. The module hands it to the host (`Command::Save`), which writes only over a file that the
+  content directory has, and only in the editor. A file that someone else changed, or broke, is not
+  written over: theirs is taken, and the edits are an undo away.
+- **The panel's text** is shaped once: `ae_ui` keeps the shapes of up to 4,096 texts
+  (`crates/ae_ui/src/layouts.rs`), and `ae_text` holds on to a font whose glyphs are in the atlas. Before,
+  each redraw shaped all 1,044 texts and drew 19 glyphs anew, 20 times a second while an effect plays. In a
+  window of 3072x1208 a redraw takes 1.8 ms where it took 14.3.
+- `ae-ui-sdk` is at version 12: `Command::Zoom { distance, at }`, the camera's distance and what it looks at
+  (the view and range buttons),
+  and `Command::Save { file, text }`. Enter in a text field of one line gives the keyboard back.
+- Tests: the stage's rules, the rows, the edits and the saved text on the host (`stage::tests`,
+  `knobs::tests`, `bursts::tests`, `edit::tests`; one tries every choice and three places of every lever on every layer of
+  the game against the parser), and the controls on the real module (`hud::tests::the_effect_editor*`,
+  `#[ignore]`d with the other HUD tests). With the file as it was, all effects at 0.1 and 0.5 s draw
+  the same pictures as before the table moved.
+
+Not built yet:
+
+- rows of the panel for `heat`, `wear` and `relief`;
+- a flying look of its own for the rockets;
+- a weapon's flash, its shot and its hits on water and on a unit in the weapon's view, and the lasers';
+- more than two colours over a life; quads that lie on the ground; pictures with more than one frame;
+- the special looks (plasma, sparks, fire) as layers, with the values their shader takes declared once;
+- in the panel: the other looks that layers share (particle kinds, the vapour's among them, beams and
+  plasmas),
+  a warning before the window closes with edits not saved;
+- the effects' sounds, and a readout of what an effect costs;
+- `ae-effects` in the release archives.
+
 ## TODO (open, not a priority now)
 
 - **Unit commands** (§ Unit commands):
@@ -17162,10 +17449,6 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
   explosion about 90 and a light). Measure the stream, the lock's waits and the frame in `--battle`
   against `1623e30`, with the user's consent.
 
-- **Re-record the baselines** (2026-12-04): the fox scenes are measured against `53ba988` (§
-  Animation redesign), but `bench/results/baseline/` still holds the fox scenes from before the
-  client module (with `cpu_anim_pack`, which no run reports now); re-record them with the user's
-  consent.
 - **A culled unit's custom bones**: the pose runs for the rows the cull keeps, and the cull uses
   the clip frame's sphere (the turned sphere was removed), so a head turned far outside it could
   be culled while visible. Not seen on the fox; check on a model with long custom chains.
@@ -17425,13 +17708,13 @@ decisions are in `docs/COMMANDS.md` and `docs/research/commands-*.md`.
   `NavPlugin::used_groups` keeps every group id ever used (66,000 after 80 s).
 - **`--observer all` looks.** Without an observer the stream classes units by nav profile, not
   `Look`, and has no enemy tint, so both armies are drawn alike.
-- **Measure the unit placement and overlay changes.** `near-fox` at `m7` against `afe4e62`
-  (6.63 ms) and `5fb47ed` (7.65 ms), and the windowed 10k-Fox fps, with the
-  user's consent. If the size's per-vertex cost shows, the cull could store
+- **Measure the unit placement and overlay changes.** `battle-mech` at `m7`, before and
+  after them, with the user's consent (`near-fox`, which gave 6.63 ms at `afe4e62` and 7.65 ms at
+  `5fb47ed`, is gone). If the size's per-vertex cost shows, the cull could store
   the final size for non-wave lists.
-- **Bench the client's default water tier.** `near-fox` and `live-fox` default to `m7`
+- **Bench the client's default water tier.** `battle-mech` and `live-mech` default to `m7`
   while `ae-client` defaults to `full`, so `bench-diff` cannot catch a regression in
-  `full` with dense units. Add a `full` fox scene, or make those scenes use `full`.
+  `full` with dense units. Add a `full` mech scene, or make those scenes use `full`.
 - **Low cameras and the mirror cull.** A widened screen box that reaches the horizon keeps
   the unit, so a low camera keeps the units near the top of the screen. Bounding those
   rays by the far distance or the map edge would tighten the test.

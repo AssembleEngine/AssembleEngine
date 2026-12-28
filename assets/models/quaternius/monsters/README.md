@@ -8,8 +8,8 @@ licence.
 |---|---|---|---|
 | `alien.glb` | Alien | `alien` | `fox` (Scout) |
 | `demon.glb` | Demon (a trident in its left hand) | `demon` | `gunner` (Scout) |
-| `orc.glb` | Orc (an axe in its left hand) | `orc` | `big_fox` (Heavy) |
-| `frog.glb` | Frog | `frog` | `marsh_fox` (Amphibious) |
+| `orc.glb` | Orc (an axe in its left hand) | `orc` | `heavy` (Heavy) |
+| `frog.glb` | Frog | `frog` | `amphibian` (Amphibious) |
 
 Each is the `.glb` Quaternius published on Poly Pizza (the URLs are in `LICENSE.md`), with only
 the animations the game plays kept and renamed by `tools/glb_clips.py` (the buffer repacked
