@@ -35,7 +35,9 @@ fn relay_exe() -> PathBuf {
     // Same profile as this test's binaries.
     let release = headless.components().any(|c| c.as_os_str() == "release");
     let mut cargo = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-    cargo.args(["build", "-q", "-p", "ae-relay"]);
+    // Of the whole workspace, with a test target: the dependencies then have the
+    // features `cargo test --workspace` gives them, and only the relay is linked.
+    cargo.args(["build", "-q", "--workspace", "--bin", "ae-relay", "--test", "packages"]);
     if release {
         cargo.arg("--release");
     }

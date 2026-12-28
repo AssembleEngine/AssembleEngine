@@ -259,6 +259,8 @@ struct Game {
     workers: usize,
     /// What stands on a [`fight`]'s spot.
     rocks: Vec<Rock>,
+    /// A [`fight`]'s bases are the map's own, not nearer ones ([`bases_near`]).
+    own_bases: bool,
 }
 
 /// A prop of a [`fight`]: its kind, its place (metres east and south of the
@@ -304,12 +306,23 @@ impl Game {
             nav: shared.nav.clone(),
             workers: 1,
             rocks: Vec::new(),
+            own_bases: false,
         })
     }
 
     fn with_rocks(self, rocks: &[Rock]) -> Self {
         Self {
             rocks: rocks.to_vec(),
+            ..self
+        }
+    }
+
+    /// With a [`fight`]'s bases where the map has them: for one whose numbers
+    /// turn on the very tick and heading its fighters arrive with. The walk
+    /// takes longer.
+    fn with_own_bases(self) -> Self {
+        Self {
+            own_bases: true,
             ..self
         }
     }
@@ -1642,6 +1655,42 @@ fn apart(a: [f32; 2], b: [f32; 2]) -> f32 {
     ae_sdk::math::sqrt(x * x + y * y)
 }
 
+/// Start points for a [`fight`] at cell `at`: each allyteam's own base, or
+/// where that is further off, open dry ground about 600 m along the way to
+/// it. The fighters walk from there, up to 1.7 km from the map's own: most of
+/// a fight's ticks. They come from the same side, so they face the same way as
+/// it begins. Nearer, those that stay at the bases would have fighters in range.
+fn bases_near(g: &GroundVersion, at: (i32, i32)) -> Result<Vec<[f32; 2]>> {
+    const CELL: f32 = 8.0;
+    /// How near a base may be, cells.
+    const NEAR: f32 = 75.0;
+    /// Room for a factory and its units ([`UNITS`] a side), cells.
+    const ROOM: i32 = 9;
+    let open = |x: i32, y: i32| {
+        (-ROOM..=ROOM).all(|j| (-ROOM..=ROOM).all(|i| !g.blocked(x + i, y + j) && g.depth(x + i, y + j) == 0))
+    };
+    [0.15, 0.85]
+        .into_iter()
+        .map(|own| {
+            // The game's own bases without start points (its `bases`).
+            let own = own * EXTENT as f32;
+            let from = [(at.0 as f32 + 0.5) * CELL, (at.1 as f32 + 0.5) * CELL];
+            let far = apart(from, [own, own]) / CELL;
+            if far <= NEAR {
+                return Ok([own, own]);
+            }
+            let to = from.map(|c| (c + (own - c) * NEAR / far) / CELL);
+            (ROOM..g.cells_y - ROOM)
+                .flat_map(|y| (ROOM..g.cells_x - ROOM).map(move |x| (x, y)))
+                .map(|(x, y)| (apart(to, [x as f32 + 0.5, y as f32 + 0.5]), x, y))
+                .filter(|&(off, x, y)| off < 40.0 && open(x, y))
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, x, y)| [(x as f32 + 0.5) * CELL, (y as f32 + 0.5) * CELL])
+                .ok_or_else(|| anyhow::anyhow!("no room for a base by {at:?}"))
+        })
+        .collect()
+}
+
 /// `fighters` at their places on `spot` for `ticks` ticks (the bot match's
 /// armies rarely meet across a hill), from their starting units, the rest
 /// of which stay at the bases: all walk there holding their fire, then take
@@ -1756,6 +1805,10 @@ fn fight_with(
             };
             terrain.ground = Arc::new((*terrain.ground).clone().with_hardness(hard));
             game.nav = NavPlugin {
+                starts: match game.own_bases {
+                    true => Vec::new(),
+                    false => bases_near(&terrain.ground, at)?,
+                },
                 terrain: Some(Arc::new(terrain)),
                 ..NavPlugin::new(map, cells)
             };
@@ -1775,6 +1828,11 @@ fn fight_with(
                 game.nav.props = Some(Arc::new(props));
             }
             places.extend(fighters.iter().map(|f| (c.0 + f.at.0, c.1 + f.at.1)));
+            // Who stays at a base (within 43 m of it) shoots 240 m at most.
+            for (base, p) in game.nav.starts.iter().flat_map(|b| places.iter().map(move |p| (b, p))) {
+                let off = apart(*base, [p.0, p.1]);
+                ensure!(off > 300.0, "a base {off} m from a fighter's place {p:?}");
+            }
             at
         }
         Spot::Bank(deep) => {
@@ -1908,10 +1966,11 @@ fn fight_with(
     rt.tick_with(&mut world, workers, &bundle)?;
     for k in 0.. {
         rt.tick(&mut world, workers)?;
-        let there = frames(&rt, &world, None)?
-            .iter()
-            .zip(&places)
-            .all(|(f, p)| apart(f.at, [p.0, p.1]) < 8.0);
+        let at: BTreeMap<u64, Vec<u8>> = rt.rows(&world, "Position")?.into_iter().collect();
+        let there = who.iter().zip(&places).all(|(e, p)| {
+            let at = at.get(e).expect("a fighter is gone before the fight");
+            apart(decode(at), [p.0, p.1]) < 8.0
+        });
         let mut idle = true;
         for &e in &who {
             idle &= decode::<u32>(&row(&rt, &world, "Queue", e)?.unwrap()[640..]) == 0;
@@ -2496,7 +2555,8 @@ fn shots_end_on_rocks() -> Result<()> {
                 }
             }
             wide(w);
-        })?;
+        })?
+        .with_own_bases();
         let f = fight(game.with_rocks(&rocks), Spot::Level(0.0, 0.0), &who, false, 600)?;
         let shots = f.shots(0);
         let met = shots.iter().filter(|s| s.1 == outcome::NEUTRAL).count();
@@ -2520,7 +2580,8 @@ fn shots_end_on_rocks() -> Result<()> {
     // A beam that follows its target behind one.
     let game = Game::with_weapons("beam_on_rock", |w| {
         beam(w, serde_json::json!({"duration": 4.0, "sweep": 3.0, "damage": 60}));
-    })?;
+    })?
+    .with_own_bases();
     let who = [
         Fighter::new("gunner_gun", 0, (-60.0, 0.0)).rooted().passive(),
         Fighter::new("scout_gun", 1, (60.0, -60.0)).passive(),
@@ -4829,7 +4890,8 @@ fn rockets_are_shot_down() -> Result<()> {
                 }
                 _ => guard["targets"] = serde_json::json!(["underwater"]),
             }
-        })?;
+        })?
+        .with_own_bases();
         // The rockets go across the last one's line of fire.
         let (target, guard) = match by {
             "shell" => ((10.0, 0.0), (30.0, 70.0)),
@@ -4988,7 +5050,7 @@ fn a_blocked_shell_gun_looks_again_while_it_turns() -> Result<()> {
         Fighter::new("scout_gun", 1, (36.0, -44.0)).passive(),
     ];
     let f = fight_with(
-        Game::with_weapons("shells", shells)?,
+        Game::with_weapons("shells", shells)?.with_own_bases(),
         Spot::Level(20.0, 40.0),
         &who,
         false,

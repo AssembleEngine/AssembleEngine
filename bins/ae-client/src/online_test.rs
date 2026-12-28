@@ -29,7 +29,7 @@ use ae_ui_sdk::{Connection, Player, Seat};
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
 const CONTENT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content");
@@ -38,16 +38,36 @@ const CONTENT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish
 const UNITS: u32 = 400;
 const FEW: u32 = 50;
 
-/// A workspace binary of this test's profile.
+/// A workspace binary of this test's profile, both built once a process.
+///
+/// `--workspace` and a test target give the dependencies the features that
+/// `cargo test --workspace` gives them, so that after it only the binaries
+/// are linked. With `-p ae-headless` alone they have others, and a hundred
+/// crates, wasmtime and Cranelift among them, compile a second time.
 fn built(name: &str) -> Command {
+    static BUILT: Once = Once::new();
     let me = std::env::current_exe().unwrap();
     let dir = me.parent().unwrap().parent().unwrap();
-    let mut cargo = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
-    cargo.args(["build", "-q", "-p", name]);
-    if dir.ends_with("release") {
-        cargo.arg("--release");
-    }
-    assert!(cargo.status().expect("cargo").success(), "building {name}");
+    BUILT.call_once(|| {
+        let mut cargo = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+        cargo.args([
+            "build",
+            "-q",
+            "--workspace",
+            "--bin",
+            "ae-relay",
+            "--bin",
+            "ae-headless",
+        ]);
+        cargo.args(["--test", "packages"]);
+        if dir.ends_with("release") {
+            cargo.arg("--release");
+        }
+        assert!(
+            cargo.status().expect("cargo").success(),
+            "building ae-relay and ae-headless"
+        );
+    });
     Command::new(dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
 }
 

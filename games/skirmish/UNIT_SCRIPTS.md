@@ -128,8 +128,9 @@ Between two `await`s everything happens in the same tick. So:
 
 - **`turn` only starts a turn.** Without `u.turned(..).await` the script goes straight on, and the second turn replaces
   the first before it is seen.
-- **Every way round a `loop` needs an `await`.** One without never ends, and the game stops with an error
-  ([When it goes wrong](#when-it-goes-wrong)).
+- **Every way round a `loop` needs an `await`.** Otherwise the script would run for ever within one tick. The engine
+  catches that: it stops the simulation with an error, which in most cases names the unit and the line of your script
+  ([When it goes wrong](#when-it-goes-wrong)). A wait whose `.await` you forgot does not even compile.
 - **The world changes while you wait.** What you read before an `await` may be out of date after it: read it again.
 
 ## 4. When something happens

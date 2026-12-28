@@ -37,7 +37,7 @@ jobs:
           submodules: true
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
-          target: wasm32-wasip1-threads,wasm32-unknown-unknown
+          target: wasm32-wasip1-threads
           build-warnings: ""
       - name: Install Homebrew dependencies
         env:
@@ -46,15 +46,13 @@ jobs:
         run: |
           brew install sdl3 shaderc
           echo "PKG_CONFIG_PATH=$(brew --prefix)/lib/pkgconfig" >> "$GITHUB_ENV"
-      - name: Build the in-repo client modules
-        run: |
-          for manifest in client/*/Cargo.toml; do
-            cargo build --locked --release --target wasm32-unknown-unknown \
-              --manifest-path "$manifest" --target-dir target/client-modules
-          done
       - name: Test
         run: cargo test --locked --workspace
       - name: Check the converted models
-        run: cargo test --locked -p ae_gltf --test content -- --ignored
+        run: cargo test --locked --workspace --test content -- --ignored
       - name: Check the sim's native math
-        run: cargo run --locked -p ae-tool -- check-math
+        # Built with a test target, so that ae-tool takes the dependencies
+        # `cargo test --workspace` compiled.
+        run: |
+          cargo build --locked --workspace --bin ae-tool --test packages
+          ./target/debug/ae-tool check-math

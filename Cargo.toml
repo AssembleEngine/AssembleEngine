@@ -75,6 +75,9 @@ debug = "line-tables-only"
 # Lifted numeric code is far too slow to test unoptimised.
 [profile.dev]
 opt-level = 1
+# A backtrace has its lines; a debugger has no variables (`CARGO_PROFILE_DEV_DEBUG=full`
+# brings them back).
+debug = "line-tables-only"
 
 # Cranelift compiles the WASM modules the tests load. Its output does not depend
 # on its own level. The sim's crates stay at 1: the pinned digests compare dev
@@ -82,6 +85,16 @@ opt-level = 1
 [profile.dev.package.cranelift-codegen]
 opt-level = 3
 [profile.dev.package.regalloc2]
+opt-level = 3
+
+# The model converter and the wreck maker, which the tests run on whole models.
+# Neither is in the sim or the client: ae-tool, ae_render's build script and
+# tests use them.
+[profile.dev.package.ae_wreck]
+opt-level = 3
+[profile.dev.package.ae_gltf]
+opt-level = 3
+[profile.dev.package.meshopt]
 opt-level = 3
 
 # wasmtime with `Config::cranelift_nan_trap`: the sim's WASM traps on every NaN

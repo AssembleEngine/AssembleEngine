@@ -57,6 +57,7 @@ cargo test -p ae_sim --test sandbox                      # one integration test 
 cargo test -p ae_sim --test sandbox -- some_test_name    # one test
 cargo test -p ae_render --test gpu -- --ignored --test-threads=1   # engine GPU tests (see below)
 cargo test -p ae_render --test skirmish -- --ignored --test-threads=1   # scene GPU tests on the module
+tools/gpu-tests.sh                                       # the same scene tests in 3 processes: half the time
 AE_UPDATE_GOLDEN=1 cargo test -p ae_render --test golden # regenerate the module's .dot goldens
 cargo test --profile host-test --manifest-path client/skirmish/Cargo.toml --target-dir target/client-modules-host   # the module's host tests (decal list vs a full rebuild, light store, the pose's CPU reference)
 cargo run --release -p ae-client                         # window: Skirmish

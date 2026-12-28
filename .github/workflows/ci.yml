@@ -106,10 +106,9 @@ jobs:
           submodules: true
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
-          # Both wasm targets from `rust-toolchain.toml`: the tests build their
-          # guests for `wasm32-wasip1-threads` and `render/*` for
-          # `wasm32-unknown-unknown`.
-          target: wasm32-wasip1-threads,wasm32-unknown-unknown
+          # As in `rust-toolchain.toml`: the tests build their guests and the
+          # client modules for it.
+          target: wasm32-wasip1-threads
           build-warnings: ""
 
       - name: Install Linux dependencies
@@ -154,31 +153,25 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value "LIB=$($sdl)\lib\x64;$env:LIB" -Encoding ascii
           Add-Content -Path $env:GITHUB_ENV -Value "INCLUDE=$($sdl)\include;$env:INCLUDE" -Encoding ascii
 
-      - name: Build the in-repo client modules
-        # `client/<name>` are not workspace members; tests build them on demand
-        # through `ae_render::module::build`. Building them here reports a
-        # module that no longer compiles as a step of its own, before the
-        # 10 minute test run.
-        shell: bash
-        run: |
-          for manifest in client/*/Cargo.toml; do
-            cargo build --locked --release --target wasm32-unknown-unknown \
-              --manifest-path "$manifest" --target-dir target/client-modules
-          done
-
       - name: Test
         # The `#[ignore]`d GPU tests are skipped; everything else in the
         # workspace runs. Tests build their wasm guests through
-        # `ae_sim::build::game`, so the guest crates are compiled here too.
+        # `ae_sim::build::game` and the client module through
+        # `ae_render::module::build`, so those crates are compiled here too.
         run: cargo test --locked --workspace
 
       - name: Check the converted models
         # `#[ignore]`d for local runs: each of Skirmish's models is its source
         # converted now, byte for byte on every platform.
-        run: cargo test --locked -p ae_gltf --test content -- --ignored
+        run: cargo test --locked --workspace --test content -- --ignored
 
       - name: Check the sim's native math
         # No sim crate, and nothing `ae-headless` links, calls the platform's
         # libm transcendentals (`sinf`, `pow`, `fma`, ...): their results differ
         # by OS and CPU. Reads the compiled code on each platform.
-        run: cargo run --locked -p ae-tool -- check-math
+        # Built with a test target, so that ae-tool takes the dependencies
+        # `cargo test --workspace` compiled.
+        shell: bash
+        run: |
+          cargo build --locked --workspace --bin ae-tool --test packages
+          ./target/debug/ae-tool check-math

@@ -55,6 +55,7 @@ cargo test --release -p ae-client -- --ignored --nocapture battle2_census   # --
 # Rendering (needs a Vulkan 1.3 GPU)
 cargo test -p ae_render --test gpu -- --ignored --test-threads=1         # the engine: executor, bindless, encode, text; validation must stay silent
 cargo test -p ae_render --test skirmish -- --ignored --test-threads=1    # the scene on Skirmish's render module
+tools/gpu-tests.sh                                       # the same scene tests in 3 processes: half the time
 cargo test -p ae_render --test golden                                    # the module's baked plans (.dot); AE_UPDATE_GOLDEN=1 re-pins
 ./target/release/ae-tool render-graph --out mesas.dot                    # the plan as .dot without a GPU (--map DIR: another map package; AE_RENDER_TRACE=1 in the client: with GPU times)
 ./target/release/ae-tool hrir D1_48K_24bit_256tap_FIR_SOFA.sofa 'assets/hrtf/SADIE_II_D1_48k_15+cube.bin'   # the HRIR set (input from SADIE II's Zenodo record; md5s in assets/hrtf/NOTICE)

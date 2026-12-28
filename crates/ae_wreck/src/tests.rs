@@ -2,6 +2,8 @@ use super::*;
 use ae_model::TextureRef;
 use glam::Vec2;
 use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn vertex(p: Vec3, n: Vec3, joint: u16) -> Vertex {
     Vertex {
@@ -688,7 +690,20 @@ fn props_wreck() {
     }
 }
 
-/// The game's models through every workflow.
+/// The workflows for what the game's model `name` is made of.
+fn workflows_of(name: &str) -> &'static [&'static str] {
+    match name {
+        "alien" | "demon" | "frog" | "orc" => &["bloody_organic", "shot_organic", "seared_organic"],
+        "george" | "leela" | "mike" | "stan" => &["robot_deformation", "robot_shred_to_pieces"],
+        "station" => &["metal_building_damaged", "metal_building_destroyed"],
+        "altar" => &["stone_building_damaged", "stone_building_destroyed"],
+        _ => panic!("{name}: say here what it is made of"),
+    }
+}
+
+/// The game's models through the workflows made for them, on every core: each
+/// pair alone. ([`every_workflow_makes_a_model`] and [`props_wreck`] have the
+/// others.)
 #[test]
 fn the_content_models_wreck() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content/models");
@@ -699,26 +714,36 @@ fn the_content_models_wreck() {
         .collect();
     files.sort();
     assert!(!files.is_empty());
-    let mut mechs = (0, 0);
-    for file in files {
-        let source = Model::from_bytes(&std::fs::read(&file).unwrap()).unwrap();
-        for (name, _) in WORKFLOWS {
-            let (model, report) = wreck(&source, &Recipe::workflow(name).unwrap())
+    let sources: Vec<_> = files
+        .iter()
+        .map(|file| (file, Model::from_bytes(&std::fs::read(file).unwrap()).unwrap()))
+        .collect();
+    let pairs: Vec<_> = sources
+        .iter()
+        .flat_map(|source| {
+            let model = source.0.file_stem().unwrap().to_str().unwrap();
+            workflows_of(model).iter().map(move |&name| (source, name))
+        })
+        .collect();
+    let next = AtomicUsize::new(0);
+    let mechs = Mutex::new((0, 0));
+    let work = || {
+        while let Some(&((file, source), name)) = pairs.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let (model, report) = wreck(source, &Recipe::workflow(name).unwrap())
                 .unwrap_or_else(|e| panic!("{}: {name}: {e:#}", file.display()));
             assert_eq!(model.footprint, Some(source.footprint()));
             assert!(report.triangles.1 > 0);
             let (from, to) = report.triangles;
             match name {
-                // A creature's wreck meets its budget. (The fox is textured.)
-                "bloody_organic" | "shot_organic" | "seared_organic" if source.textures.is_empty() => {
+                // A creature's wreck meets its budget.
+                "bloody_organic" | "shot_organic" | "seared_organic" => {
                     assert!(to <= from * 3 / 4, "{}: {name}: {from} to {to}", file.display());
                 }
                 // A machine's hard edges may not: all together, they cost no
                 // more than the living.
-                "robot_deformation" | "robot_shred_to_pieces"
-                    if !source.textures.is_empty() && !source.clips.is_empty() =>
-                {
-                    mechs = (mechs.0 + from, mechs.1 + to);
+                "robot_deformation" | "robot_shred_to_pieces" => {
+                    let mut mechs = mechs.lock().unwrap();
+                    *mechs = (mechs.0 + from, mechs.1 + to);
                 }
                 _ => {}
             }
@@ -731,30 +756,21 @@ fn the_content_models_wreck() {
                 );
             }
             // The altar has no underside: a stone one that falls apart does.
-            if name.starts_with("stone_building") && file.file_stem().is_some_and(|f| f == "altar") {
+            if name.starts_with("stone_building") {
                 assert_eq!(report.closed.open, 0, "{}: {name}: {report:?}", file.display());
                 assert!(report.chips > 0, "{}: {name}", file.display());
             }
             // A building's wreck keeps to its limit, all it is made of counted.
-            let its_own = match file.file_stem().and_then(|f| f.to_str()) {
-                Some("station") => name.starts_with("metal_building"),
-                Some("altar") => name.starts_with("stone_building"),
-                _ => false,
-            };
-            if its_own {
+            if name.contains("_building_") {
                 assert!(to <= from * 3 / 2, "{}: {name}: {from} to {to}", file.display());
             }
             // A wreck can be wrecked again.
-            if name.ends_with("building_damaged") && source.clips.is_empty() {
+            if name.ends_with("building_damaged") {
                 let again = Recipe::workflow(&name.replace("damaged", "destroyed")).unwrap();
                 let (_, twice) =
                     wreck(&model, &again).unwrap_or_else(|e| panic!("{}: {name}, again: {e:#}", file.display()));
                 let (from, to) = twice.triangles;
-                assert!(
-                    !its_own || to <= from * 3 / 2,
-                    "{}: {name}, again: {from} to {to}",
-                    file.display()
-                );
+                assert!(to <= from * 3 / 2, "{}: {name}, again: {from} to {to}", file.display());
             }
             assert!(
                 model.bounds.min[1] > -0.5 * source.footprint(),
@@ -762,7 +778,13 @@ fn the_content_models_wreck() {
                 file.display()
             );
         }
-    }
+    };
+    std::thread::scope(|s| {
+        for _ in 0..std::thread::available_parallelism().map_or(1, |n| n.get()) {
+            s.spawn(work);
+        }
+    });
+    let mechs = mechs.into_inner().unwrap();
     assert!(mechs.1 < mechs.0, "{mechs:?}");
 }
 
