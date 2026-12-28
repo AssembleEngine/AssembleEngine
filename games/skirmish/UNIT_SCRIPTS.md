@@ -145,13 +145,11 @@ the end of `fights`:
 ```rust
 on! {
     LOST => on_lost(u, n),
-    callin::AIM => u.aim(0, |to| on_aim(u, n, to)),
+    callin::AIM => on_aim(u, n),
     callin::HIT if !anim::is_custom(u.entity(), n.spine2) => on_hit(u, n),
 }
 .await;
 ```
-
-(`u.aim` hands `on_aim` the direction to aim in: [step 10](#10-how-a-unit-fights).)
 
 The functions are scripts like any other. This one is the flinch:
 
@@ -184,7 +182,7 @@ runs while none of the others does, over and over, and any callin of the list dr
 ```rust
 on! {
     LOST => on_lost(u, n),
-    callin::AIM => u.aim(0, |to| on_aim(u, n, to)),
+    callin::AIM => on_aim(u, n),
     callin::HIT if !anim::is_custom(u.entity(), n.spine2) => on_hit(u, n),
     _ => look_around(u, n),
 }
@@ -636,7 +634,7 @@ ae_sdk::script_slots!(
 - **The first argument is a number.** Every unit, factory, wreck and burning tree takes one slot while its script runs.
   One more than that, and the game stops with `no script slot for entity ..`.
 - **The others are the scripts**, each the function that a system gives to `script::resume`. This does not start them:
-  the compiler only looks how much memory each needs, and makes the slots as large as the largest (now 576 bytes).
+  the compiler only looks how much memory each needs, and makes the slots as large as the largest (now 544 bytes).
 - **`with_death(life, death)`** stands for the pair that the system `scripts` gives to `resume_with_death`. It can be
   there once, as the first script. `lookout` calls `with_death` itself, so it is listed like any other.
 - **Only whole scripts are listed.** `on_alarm` and `look_around` are parts of `lookout` and counted with it.
@@ -695,35 +693,33 @@ You need this only to change aiming or firing. The systems and the script take t
 
 1. The system `acquire` picks a target, asks the weapon to aim in its direction, and posts `AIM`.
 2. The script turns the chest and the gun arm (or the neck) until the gun points there. That is `on_aim`.
-3. When `on_aim` is done, the weapon counts as aimed.
+3. `on_aim` says that the weapon is aimed.
 4. The system `fire` shoots once the weapon is loaded, and posts `FIRED`.
 5. The script (`on_fired`) plays the recoil. When the last target is gone `LOST` comes, and `on_lost` lowers the gun.
 
-This line connects the script with the request:
+This `on_aim` turns only the chest, to show the idea (what it lacks comes further down):
 
 ```rust
-callin::AIM => u.aim(0, |to| on_aim(u, n, to)),
-```
-
-**`u.aim(weapon, |to| ..)`** gives your function the direction asked for, `to`, as a direction in the world. **Being done
-is the answer:** when the function comes to its end, the weapon may fire. This one turns only the chest, to show
-the idea (the second point below says what it lacks):
-
-```rust
-async fn on_aim(u: Unit, n: Names, to: [f32; 3]) {
-    let angle = aim_angle(Axis::UP, Axis::FORWARD, u.to_unit(to));
+async fn on_aim(u: Unit, n: Names) {
+    let request = u.aim_request(0);
+    let angle = aim_angle(Axis::UP, Axis::FORWARD, u.to_unit(request.to));
     u.anim().turn(n.spine2, Axis::UP, angle, deg(180.0));
     u.turned(n.spine2).await;
-} // aimed: it may fire
+    u.aimed(request); // it may fire
+}
 ```
 
-`u.to_unit(to)` is the direction as the unit sees it, and `aim_angle` the angle to turn by.
+- **`u.aim_request(weapon)`** is what the weapon was asked to do. Its `to` is where to point, as a direction in the world.
+  `u.to_unit(request.to)` is the same direction as the unit sees it, and `aim_angle` the angle to turn by.
+- **`u.aimed(request)`** is the answer: the weapon points there and may fire. Without it the unit aims for ever and never
+  shoots.
+
+Some things to know:
 
 - **A new request starts it again**, with the new direction. The bones go on from where they are. A unit is asked again
   three times a second, and every tick while its body turns.
-- **So first look whether the gun points there already**, as the real `on_aim` does (`points_along`), and be done at once.
-  Every turn takes at least a tick, and a unit that is asked every tick would otherwise never be done.
-- **One that is dropped answers nothing.** If yours never comes to its end, the unit aims for ever and never shoots.
+- **So first look whether the gun points there already**, as the real `on_aim` does (`points_along`), and answer at once.
+  Every turn takes at least a tick, and a unit that is asked every tick would otherwise never answer.
 - **To turn two bones at once**, one of which carries the other, use `anim::after_turn(axis, angle, direction)`: the
   direction as the second one sees it when the first has turned.
 
@@ -754,7 +750,6 @@ updated (`cargo test -p ae_services --test skirmish`), and older snapshots and r
 | `u.callin(kinds)` | One of these callins comes. Takes them, and gives those that came |
 | <code>u.until(&#124;&#124; condition)</code> | The condition holds. It is checked every tick, so prefer a callin |
 | `on! { callin => function, .. }` | Never: it runs the function of each callin as it comes ([step 4](#4-when-something-happens)). `A \| B => ..` is one function for two, `A if condition => ..` only while the condition holds, `_ => ..` while no other runs |
-| `u.aim(weapon, \|to\| function)` | The function is done, which answers the aim request ([step 10](#10-how-a-unit-fights)) |
 | `parallel!(a, b, ..)` | All of them are done |
 | `first!(a, b, ..)` | One is done; the others are dropped. Gives a tuple with `Some` in the place of that one. Up to eight |
 
@@ -824,7 +819,7 @@ All start with `u.anim()`, and none of them waits.
 | `the sim hangs: system ..`, after 10 seconds | The same, in a loop that does not use `u` at all. It names only the system that ran the script |
 | A bone jerks to and fro | Two scripts move it: see [step 4](#4-when-something-happens) |
 | A bone stays bent | It was never given back with `release` |
-| A unit aims but never fires | Its `on_aim` never comes to its end, or is started again before it does: see [step 10](#10-how-a-unit-fights) |
+| A unit aims but never fires | Its `on_aim` lacks `u.aimed(request)`, never gets there, or is started again before it does: see [step 10](#10-how-a-unit-fights) |
 | An effect does not show, or only for a moment | `let _ = effect::hold(..)` instead of `let _smoke = ..` |
 | `system has no query term for T` | The script uses a component that its system does not declare |
 | `the script future does not fit a slot` | The function given to `resume` is not in `script_slots!` |

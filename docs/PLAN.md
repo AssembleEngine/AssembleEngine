@@ -16259,10 +16259,14 @@ and went, and the client made up its fire and blast on its own.
   side in a `parallel!` do not touch each other. `_` runs while no other does.
   - Before, `fights` was a loop that waited for callins and passed on by hand what had cut an action short.
   - The function that runs is polled first, so it gets a callin it waits for itself. Skirmish has no use for that.
-  - It takes the memory of the largest function of a list, not of all. A script slot is 576 bytes (was 528).
-- **`callin::AIM => u.aim(0, |to| on_aim(u, n, to))`** hands `on_aim` the direction asked for, and its end is the answer (as Recoil's `AimWeapon` returning
-  true). A new request starts it again. For that it turns the chest and what it carries at once, no longer one after the other, or an aim started again every
-  tick would not get past the chest: `anim::after_turn` gives the direction as the arm sees it once the chest has turned.
+  - It takes the memory of the largest function of a list, not of all. A script slot is 544 bytes (was 528).
+- **`on_aim` asks and answers itself**: `let request = u.aim_request(0)` at its start is what the weapon was asked to do (`request.to`: the direction), and
+  `u.aimed(request)` at its end lets it fire (as Recoil's `AimWeapon` returning true). The request goes back with the answer, so that one that is out of date
+  does not count. A new request starts the function again. For that it turns the chest and what it carries at once, no longer one after the other, or an aim
+  started again every tick would not get past the chest: `anim::after_turn` gives the direction as the arm sees it once the chest has turned.
+  - The first version was `callin::AIM => u.aim(0, |to| on_aim(u, n, to))`, where the end of the function was the answer. It could not be forgotten, but the
+    line looked like no other, and nothing in `on_aim` said that the unit may fire now (the user's choice). Units do the same with both: only the scripts' size
+    moved the pins.
   - Over the same ticks of `ten_thousand_units_aim_at_circling_enemies` units answered 5,967 aims (4,547 before), at most 2.0° off as before and 0.73° off in
     the mean (0.41° before).
 - **`u.random(3_000..8_000)` and `u.seed()`** replace `between(u, [..], salt)` and, in scripts, `fx::seed`. A draw is a hash of the unit, the tick and how
