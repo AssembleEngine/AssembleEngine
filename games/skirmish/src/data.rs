@@ -14,7 +14,7 @@
 //! first tick ([`check`]).
 //!
 //! ```json
-//! "big_fox_gun": {
+//! "heavy_gun": {
 //!   "family": "instant", "range": 220.0, "damage": 60, "reload": 1.0,
 //!   "fire": "muzzle_flash", "spread_h": 0.006, "spread_v": 0.006,
 //!   "collide": ["enemy", "neutral", "ground", "water"], "avoid": ["ally"], "target_only": false,

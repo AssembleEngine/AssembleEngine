@@ -23,8 +23,8 @@ void main() {
         return;
     }
     float dt = u.step.x;
-    uint e = p.info.x * 6u;
-    vec4 physics = u.effects[e + 4u];
+    uint e = p.info.x * LOOK_VEC4S;
+    vec4 physics = looks[e + 4u];
     p.posAge.w += dt;
     vec3 vel = p.velLife.xyz;
     vel.y -= physics.x * dt;
@@ -41,8 +41,7 @@ void main() {
     }
 #endif
     float t = p.posAge.w / p.velLife.w;
-    vec4 shape = u.effects[e + 2u];
-    float radius = 0.5 * mix(shape.x, shape.y, t) * uintBitsToFloat(p.info.z);
+    float radius = lookRadius(e, t) * uintBitsToFloat(p.info.z) * lookLargest(e);
 #ifdef WATER_SPLIT
     float surface = waterSurfaceAt(p.posAge.xz);
     // Route emissive puffs by their centre. A surface flash can be much

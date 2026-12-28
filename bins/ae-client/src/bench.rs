@@ -70,8 +70,8 @@
 //! Units come from the skirmish game (`games/skirmish` and its content) run
 //! headless to tick 300, as
 //! `--capture` does: the scene's units a side, seen by allyteam 0,
-//! so only allyteam 1 has a bot (its foxes set off toward allyteam 0's
-//! base at once) and allyteam 0's foxes still stand in their disc around
+//! so only allyteam 1 has a bot (its units set off toward allyteam 0's
+//! base at once) and allyteam 0's units still stand in their disc around
 //! its base, under the army camera. A scene with
 //! explosions emits that many every frame (warm-up included, so the
 //! particle pool is in its steady state when measuring) at seeded places
@@ -82,24 +82,19 @@
 //! 300, from `--battle`'s camera; `battle2-mech` the same as
 //! `ae-client --battle2` (the bases across the river's causeway).
 //!
-//! The units are the engine's placeholder model but in the `-fox` scenes and `battle-mech`, which draw the content's
-//! Fox (`content/models/fox.aemodel`) for every unit look, under each
-//! look's model name (the game's units wear mechs), animated by the sim
-//! (the clips the scripts and `face` play, their aim turns): the module uploads
-//! what changed of the units' layers and custom bones from the render
-//! world each new tick (inside `cpu_frame`), and the `units pose` pass
-//! poses the rows a view draws (docs/animation.md). They also report
-//! `model_setup`, the CPU (and upload) time of building the renderer's
-//! model set (`ModelSet::new`: geometry, textures, cull spheres), median
-//! of 5. `live-fox` keeps the sim ticking (every second frame, in
-//! the `--warmup` frames and the measured ones), each tick streamed into
-//! the module's render world on the bench's thread. Info `units`: the rows
-//! streamed.
+//! The units are the engine's placeholder model but in the mech scenes
+//! (`battle-mech`, `battle2-mech`, `live-mech`), which draw the game's own
+//! models, animated by the sim (the clips the scripts and `face` play, their
+//! aim turns): the module uploads what changed of the units' layers and
+//! custom bones from the render world each new tick (inside `cpu_frame`), and
+//! the `units pose` pass poses the rows a view draws (docs/animation.md).
+//! `live-mech` keeps the sim ticking (every second frame, in the `--warmup`
+//! frames and the measured ones), each tick streamed into the module's render
+//! world on the bench's thread. Info `units`: the rows streamed.
 //!
 //! `--bench-vision` draws the observer's fog of war, which the scenes and
 //! their baselines are without (and gives the mech scenes an observer).
 
-use super::models::{self, ClassModel};
 use super::shadow_pages::{self, Probed};
 use super::{Options, sim_options, terrain_source, units_setup};
 use ae_bench::Report;
@@ -229,7 +224,7 @@ const CHILD_ENV: &str = "AE_BENCH_SCENE_PROCESS";
 
 /// Several scenes run one process each, with this process's arguments and
 /// `--bench <scene>`. In one process the scenes after the heavy ones (the
-/// fox and model scenes) measured up to 3x slow in some runs and not in
+/// model scenes) measured up to 3x slow in some runs and not in
 /// others (`lights-200` 0.75-2.3 ms, its terrain 0.30-0.62 ms), at full
 /// clocks and with VRAM to spare; the same scene in a fresh process right
 /// after the heavy ones measures 0.76 ms. Two whole runs of one binary
@@ -295,17 +290,12 @@ struct Scene {
     explosions: u32,
     /// The side of the square around the target they scatter over (metres).
     spread: f32,
-    /// Every unit the Fox, playing a clip.
-    fox: bool,
     /// The sim keeps ticking: a fresh tick every [`LIVE_FRAMES`] frames,
     /// posed and uploaded as when playing.
     live: bool,
     /// Fixed point lights scattered around the target (the clusters'
     /// measure).
     lights: u32,
-    /// The Fox models carry a point light each: the pass appends one light
-    /// per unit (the models' lights' measure).
-    model_lights: bool,
 }
 
 /// The ground at allyteam 0's base close up, and nothing else: what the
@@ -321,19 +311,12 @@ const CLOSE: Scene = Scene {
     path: Path::Fixed,
     explosions: 0,
     spread: 600.0,
-    fox: false,
     live: false,
     lights: 0,
-    model_lights: false,
 };
 
 /// Frames a tick in the `live` scenes (a 30 Hz sim at 60 frames a second).
 const LIVE_FRAMES: usize = 2;
-
-/// The bases of `live-fox`: 1,465 m apart, so the two discs of 10,000 foxes
-/// start 50 m apart and by tick 300 fight along their edges around
-/// (1800, 1360): every tick foxes aim, fire, flinch and fall.
-const CLASH_BASES: [[f32; 2]; 2] = [[1412.0, 740.0], [2180.0, 1988.0]];
 
 /// The passes the offscreen graph adds to copy the image to the host
 /// (`TerrainOutput::Readback`): left out of `gpu_total`, since their time
@@ -357,7 +340,7 @@ const SMALL_PASS_NS: f64 = 2_048.0;
 /// Minimum warm-up per scene, after the `--warmup` frames.
 const WARMUP_SECONDS: f32 = 1.0;
 
-/// Allyteam 0's base (its x and z), the centre of its disc of 10,000 foxes
+/// Allyteam 0's base (its x and z), the centre of its disc of 10,000 units
 /// (about 710 m in radius).
 const BASE: f32 = 1500.0;
 const ARMY: [f32; 5] = [BASE, BASE, 1700.0, 0.4, 0.85];
@@ -380,7 +363,7 @@ const WATER: Scene = Scene {
     ..CLOSE
 };
 
-const SCENES: [Scene; 26] = [
+const SCENES: [Scene; 22] = [
     SCAR_CLOSE,
     Scene {
         name: "scar-orbit",
@@ -440,33 +423,6 @@ const SCENES: [Scene; 26] = [
         ..CLOSE
     },
     Scene {
-        name: "army-fox",
-        about: "as army, the 10,000 Foxes (1,728 vertices, 24 joints) animated by the sim",
-        units: 10_000,
-        camera: ARMY,
-        fox: true,
-        ..CLOSE
-    },
-    Scene {
-        name: "army-model-lights",
-        about: "as army-fox, each Fox carrying a point light: the pass appends one light per unit in view",
-        units: 10_000,
-        camera: ARMY,
-        fox: true,
-        model_lights: true,
-        ..CLOSE
-    },
-    Scene {
-        name: "live-fox",
-        about: "the battle: 10,000 foxes a side, the bases closer, the two discs meeting; the sim running, a tick every second frame, its animation records packed and uploaded",
-        units: 10_000,
-        starts: Some(CLASH_BASES),
-        camera: [1796.0, 1364.0, 1800.0, 0.4, 0.85],
-        fox: true,
-        live: true,
-        ..CLOSE
-    },
-    Scene {
         name: "battle-mech",
         about: "as ae-client --battle: 10,000 mechs a side (the skirmish models) at tick 300, every unit in its own look, the sim still; from --battle's camera",
         units: 10_000,
@@ -480,14 +436,6 @@ const SCENES: [Scene; 26] = [
         units: 10_000,
         starts: Some(super::BRIDGE_BASES),
         camera: super::BRIDGE_CAMERA,
-        ..CLOSE
-    },
-    Scene {
-        name: "near-fox",
-        about: "as army-fox, closer (fewer units, larger on screen)",
-        units: 10_000,
-        camera: [BASE, BASE, 600.0, 0.4, 0.7],
-        fox: true,
         ..CLOSE
     },
     Scene {
@@ -566,7 +514,7 @@ const LIVE_MECH: &str = "live-mech";
 /// The tick `live-mech` starts at: the two sides are in range.
 const LIVE_MECH_TICK: u64 = 2600;
 
-fn options_for(scene: &Scene, b: &BenchOptions, fox: Option<Vec<ClassModel>>) -> Result<Options> {
+fn options_for(scene: &Scene, b: &BenchOptions) -> Result<Options> {
     let mut o = Options {
         units: scene.units,
         client_module: b.client_module.clone(),
@@ -589,9 +537,6 @@ fn options_for(scene: &Scene, b: &BenchOptions, fox: Option<Vec<ClassModel>>) ->
         // Seen by allyteam 0: only allyteam 1 has a bot.
         super::skirmish_defaults(&mut o, false, true)?;
         o.observer = Some(0);
-        if let Some(models) = fox.filter(|_| scene.fox) {
-            o.models = models;
-        }
     }
     o.particles_full = b.particles_full;
     o.msaa = b.msaa;
@@ -635,9 +580,6 @@ type SimKey = (u32, Vec<[u32; 2]>, bool);
 struct Cache {
     source: Option<Arc<TerrainSource>>,
     sims: BTreeMap<SimKey, super::sim::Sim>,
-    /// The content's fox for the skirmish looks, and the same with a light.
-    fox: Option<Vec<ClassModel>>,
-    fox_light: Option<Vec<ClassModel>>,
 }
 
 impl Cache {
@@ -735,31 +677,7 @@ fn ns(sample_ms: &mut [f64]) -> Sample {
 }
 
 fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOptions) -> Result<Report> {
-    if scene.fox && cache.fox.is_none() {
-        let mut content = ae_vfs::Vfs::new();
-        content.mount(concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content"))?;
-        cache.fox = Some(super::fox_looks(&content)?);
-    }
-    if scene.model_lights && cache.fox_light.is_none() {
-        // One lit model, shared by the looks.
-        let looks = cache.fox.clone().unwrap_or_default();
-        let lit = models::with_light(looks.first().context("no content fox")?.clone())?.model;
-        cache.fox_light = Some(
-            looks
-                .into_iter()
-                .map(|m| ClassModel {
-                    model: lit.clone(),
-                    ..m
-                })
-                .collect(),
-        );
-    }
-    let fox = if scene.model_lights {
-        cache.fox_light.clone()
-    } else {
-        cache.fox.clone()
-    };
-    let mut o = options_for(scene, b, fox)?;
+    let mut o = options_for(scene, b)?;
     let source = cache.source(&o)?;
     // The explosions are the module's (`particles.*` settings): the scene's
     // per frame, seeded as this bench's were, or the scars once. Particles
@@ -925,9 +843,6 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
         String::new()
     };
     let mut report = Report::new(&format!("gpu-{}{suffix}{samples}", scene.name));
-    if let Some(s) = sim_options(&o)?.filter(|_| scene.fox) {
-        report.time_with_tolerance("model_setup", model_setup(gpu, &s)?, CPU_TOLERANCE);
-    }
     if units > 0 {
         report.info("units", units as u64, "");
     }
@@ -1032,30 +947,6 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
     Ok(report)
 }
 
-/// `ModelSet::new` for the scene's classes and units, 5 times.
-fn model_setup(gpu: &Arc<GpuDevice>, s: &super::sim::SimOptions) -> Result<Sample> {
-    let classes = s.classes().len();
-    let per_class = models::per_class(&s.models, classes, s.observer.map(|_| classes - 2));
-    // The textures register in a registry of their own, made outside the
-    // timing (its queued writes are never flushed: nothing draws).
-    let mut bindless = ae_render::bindless::Bindless::new(gpu, 1)?;
-    let mut times = Vec::new();
-    for _ in 0..5 {
-        let started = Instant::now();
-        let mut set = ae_render::models::ModelSet::new(
-            gpu,
-            &mut bindless,
-            &per_class,
-            &vec![s.unit_capacity(); classes],
-            ae_render::units::MAX_CLASSES,
-        )?;
-        times.push(started.elapsed().as_secs_f64() * 1e3);
-        set.destroy(gpu);
-    }
-    bindless.destroy(gpu);
-    Ok(ns(&mut times))
-}
-
 #[cfg(test)]
 mod water_scenes {
     use super::*;
@@ -1069,7 +960,7 @@ mod water_scenes {
         let cameras = scenes
             .iter()
             .map(|scene| {
-                let o = options_for(scene, &options, None).unwrap();
+                let o = options_for(scene, &options).unwrap();
                 assert_eq!(o.water_quality, crate::WaterQuality::Full);
                 assert_eq!(o.camera_focus.is_some(), scene.name == "water-under");
                 if scene.name == "water-under" {

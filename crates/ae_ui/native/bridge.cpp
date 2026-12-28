@@ -600,7 +600,8 @@ bool ae_ui_text_focus(Ui* ui) noexcept {
 }
 
 // A key press or release, to the focused element (or the root). Enter also
-// types a newline, as in RmlUi's SDL backend.
+// types a newline, as in RmlUi's SDL backend; a field of one line is done with
+// then, and lets go of the keyboard.
 void ae_ui_key(Ui* ui, int key, bool down, int modifiers) noexcept {
     const auto id = Rml::Input::KeyIdentifier(key);
     if (!down) {
@@ -608,8 +609,12 @@ void ae_ui_key(Ui* ui, int key, bool down, int modifiers) noexcept {
         return;
     }
     ui->context->ProcessKeyDown(id, modifiers);
-    if (id == Rml::Input::KI_RETURN || id == Rml::Input::KI_NUMPADENTER)
+    if (id == Rml::Input::KI_RETURN || id == Rml::Input::KI_NUMPADENTER) {
         ui->context->ProcessTextInput('\n');
+        auto* focus = ui->context->GetFocusElement();
+        if (focus && focus->GetTagName() == "input" && ae_ui_text_focus(ui))
+            focus->Blur();
+    }
 }
 
 void ae_ui_text(Ui* ui, const char* text, size_t len) noexcept {

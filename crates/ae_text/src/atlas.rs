@@ -5,7 +5,7 @@ use anyhow::{Context as _, Result, ensure};
 use glyphux::{
     Bitmap, Contour, DEFAULT_ANGLE_THRESHOLD, Edge, FillRule, GeneratorConfig, Projection, Shape, Transform, Vec2,
 };
-use parley::layout::PositionedLayoutItem;
+use parley::{fontique::Blob, layout::PositionedLayoutItem};
 use skrifa::{
     FontRef, GlyphId, MetadataProvider,
     instance::{LocationRef, NormalizedCoord, Size},
@@ -61,6 +61,13 @@ struct FontInstance {
     coords: Vec<NormalizedCoord>,
     skew: Option<u32>,
     embolden: bool,
+}
+
+/// A font's tiles, by glyph.
+struct Glyphs {
+    /// Held so that the font keeps its `data_id` while its tiles are here.
+    _font: Blob<u8>,
+    tiles: HashMap<u32, Option<Tile>>,
 }
 
 struct Packing {
@@ -217,7 +224,7 @@ fn tile(mut shape: Shape, embolden: bool, packing: &mut Packing) -> Result<Optio
 /// and atlas texel coordinates. Unchanged text can keep its GPU batch.
 pub struct Atlas {
     packing: Packing,
-    glyphs: HashMap<FontInstance, HashMap<u32, Option<Tile>>>,
+    glyphs: HashMap<FontInstance, Glyphs>,
     solid_uv: [f32; 4],
     quads: Vec<Quad>,
 }
@@ -304,7 +311,10 @@ impl Atlas {
                 skew: synthesis.skew().map(f32::to_bits),
                 embolden: synthesis.embolden(),
             };
-            let cache = self.glyphs.entry(key).or_default();
+            let cache = self.glyphs.entry(key).or_insert_with(|| Glyphs {
+                _font: font.data.clone(),
+                tiles: HashMap::new(),
+            });
             let face = FontRef::from_index(font.data.as_ref(), font.index).context("invalid font face for MSDF")?;
             let outlines = face.outline_glyphs();
             let units = face.head().context("font head table")?.units_per_em();
@@ -314,7 +324,7 @@ impl Atlas {
             let size = run.font_size();
             let style = glyph_run.style();
             for glyph in glyph_run.positioned_glyphs() {
-                let sprite = match cache.entry(glyph.id) {
+                let sprite = match cache.tiles.entry(glyph.id) {
                     std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
                     std::collections::hash_map::Entry::Vacant(entry) => {
                         let sprite = if let Some(outline) = outlines.get(GlyphId::new(glyph.id)) {
@@ -377,6 +387,28 @@ impl Atlas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_font_out_of_use_for_long_keeps_its_glyphs() -> Result<()> {
+        let mut text = crate::TextSystem::new(true);
+        let mut atlas = Atlas::new(1024)?;
+        let mut layout = |family: &str| {
+            let mut builder = text.builder("Laser", true);
+            builder.push_default(parley::style::StyleProperty::FontFamily(family.into()));
+            let mut layout = builder.build("Laser");
+            layout.break_all_lines(None);
+            layout
+        };
+        atlas.prepare_quads(&layout("sans-serif"))?;
+        atlas.prepare_quads(&layout("monospace"))?;
+        let packed = atlas.revision();
+        for _ in 0..300 {
+            layout("monospace");
+        }
+        atlas.prepare_quads(&layout("sans-serif"))?;
+        assert_eq!(atlas.revision(), packed, "its glyphs were packed again");
+        Ok(())
+    }
 
     #[test]
     fn faux_bold_expands_distance_field_coverage() -> Result<()> {

@@ -832,7 +832,7 @@ pub fn read() -> (Vec<Row<'static>>, Vec<BoneRow<'static>>) {
     // than sorting the rows themselves).
     let mut order: Vec<(u64, u32)> = rows.iter().enumerate().map(|(i, r)| (r.entity, i as u32)).collect();
     // Stable: it finds the ascending runs each chunk gives (an unstable
-    // sort took about twice as long on `live-fox`).
+    // sort took about twice as long in a battle).
     order.sort();
     let rows = order.iter().map(|&(_, i)| rows[i as usize]).collect();
     // The custom bones, each with its unit (its parent in R), by unit and

@@ -44,6 +44,8 @@ pub const AUDIO_PREFIX: &str = "audio/";
 /// A game's decal textures (its scars, `decals/scars`): client-only, as its
 /// sounds are.
 pub const DECALS_PREFIX: &str = "decals/";
+/// A game's pictures for its particles: client-only, as its decals are.
+pub const PARTICLES_PREFIX: &str = "particles/";
 /// The engine's version. `ae-tool pack` writes it into a package that holds
 /// WASM modules ([`Manifest::engine`]).
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -266,11 +268,11 @@ impl Vfs {
     }
 
     /// xxh3-128 over visible synced files, excluding the client-only UI,
-    /// client module, audio and decal namespaces.
+    /// client module, audio, decal and particle namespaces.
     pub fn content_hash(&self) -> Result<u128> {
         let mut h = xxhash_rust::xxh3::Xxh3::new();
         for p in self.files()? {
-            if [UI_PREFIX, CLIENT_PREFIX, AUDIO_PREFIX, DECALS_PREFIX]
+            if [UI_PREFIX, CLIENT_PREFIX, AUDIO_PREFIX, DECALS_PREFIX, PARTICLES_PREFIX]
                 .iter()
                 .any(|client| p.starts_with(client))
             {
@@ -761,7 +763,7 @@ mod tests {
         Ok(())
     }
 
-    /// Decal textures are the client's too.
+    /// Decal textures and the particles' pictures are the client's too.
     #[test]
     fn decals_are_excluded_from_the_synced_hash() -> Result<()> {
         let base = dir("game-decals", &[("data/effects.json", "{}")]);
@@ -771,6 +773,8 @@ mod tests {
         std::fs::create_dir_all(base.join("decals/scars"))?;
         std::fs::write(base.join("decals/scars/scar1.tga"), "TGA")?;
         assert_eq!(v.read("decals/scars/scar1.tga")?, "TGA");
+        std::fs::create_dir_all(base.join("particles"))?;
+        std::fs::write(base.join("particles/glow.ktx2"), "KTX")?;
         assert_eq!(v.content_hash()?, hash);
         std::fs::remove_dir_all(base)?;
         Ok(())

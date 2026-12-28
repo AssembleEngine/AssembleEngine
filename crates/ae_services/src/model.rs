@@ -51,8 +51,8 @@ impl ModelPlugin {
         }
     }
 
-    /// The content's models: every `models/*.aemodel` (`models/fox.aemodel`
-    /// is model `fox`), but not those in folders of it (the props', which
+    /// The content's models: every `models/*.aemodel` (`models/stan.aemodel`
+    /// is model `stan`), but not those in folders of it (the props', which
     /// only the client draws); none without any.
     pub fn from_content(vfs: &ae_vfs::Vfs) -> Result<Self> {
         let mut models = Vec::new();

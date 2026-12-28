@@ -34,9 +34,15 @@ fn first_off<T: PartialEq + std::fmt::Debug>(part: &str, a: &[T], b: &[T], off: 
     }
 }
 
-/// Content model `name`, converted from `source` as `ae-tool model convert
-/// [--stance STANCE] [--footprint F]` does, is the content's file.
+/// [`converted_to`] of the content's model `name`.
 fn converted(name: &str, source: &str, stance: Option<&str>, footprint: Option<f32>) -> Result<()> {
+    let file = format!("games/skirmish/content/models/{name}.aemodel");
+    converted_to(&file, source, stance, footprint)
+}
+
+/// `source`, converted as `ae-tool model convert [--stance STANCE]
+/// [--footprint F]` does, is `file`.
+fn converted_to(file: &str, source: &str, stance: Option<&str>, footprint: Option<f32>) -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut fresh = ae_gltf::convert_file(&root.join(source))?.model;
     if let Some(clip) = stance {
@@ -44,7 +50,7 @@ fn converted(name: &str, source: &str, stance: Option<&str>, footprint: Option<f
         fresh.stance = Some(ae_model::pose::clip_bounds(&fresh, clip));
     }
     fresh.footprint = footprint;
-    let path = root.join(format!("games/skirmish/content/models/{name}.aemodel"));
+    let path = root.join(file);
     let bytes = std::fs::read(&path).with_context(|| path.display().to_string())?;
     if fresh.to_bytes() == bytes {
         return Ok(());
@@ -65,7 +71,7 @@ fn converted(name: &str, source: &str, stance: Option<&str>, footprint: Option<f
     first_off("stance", &[fresh.stance], &[disk.stance], &mut off);
     first_off("footprint", &[fresh.footprint], &[disk.footprint], &mut off);
     bail!(
-        "{}-{}: {name}.aemodel is stale (or the converter differs on this platform): {off:#?}",
+        "{}-{}: {file} is stale (or the converter differs on this platform): {off:#?}",
         std::env::consts::OS,
         std::env::consts::ARCH,
     )
@@ -76,7 +82,8 @@ const Q: &str = "assets/models/quaternius";
 #[test]
 #[ignore = "converts a whole model: run after a converter, format or model change"]
 fn fox() -> Result<()> {
-    converted("fox", "assets/models/khronos/Fox/Fox.glb", None, None)
+    let dir = "assets/models/khronos/Fox";
+    converted_to(&format!("{dir}/fox.aemodel"), &format!("{dir}/Fox.glb"), None, None)
 }
 
 #[test]

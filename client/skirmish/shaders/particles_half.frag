@@ -16,11 +16,12 @@ layout(location = 1) out vec4 outGlow;
 
 void main() {
     float front;
-    float k = coverage(front);
+    vec2 shape;
+    float k = coverage(front, shape);
     if (k <= 0.0) {
         discard;
     }
-    vec4 c = inColor * k;
+    vec4 c = shaded(k, shape);
     outColor = c;
     // The bloom's light sources: only emissive particles. Smoke writes
     // black and keeps its coverage, so a puff hides the glints

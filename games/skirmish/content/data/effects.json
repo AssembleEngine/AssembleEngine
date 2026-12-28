@@ -2,227 +2,6 @@
   "version": 1,
   "particles": [
     {
-      "name": "flash",
-      "gamut": "bt709",
-      "color_start": [
-        1.352,
-        0.946,
-        0.496,
-        1.0
-      ],
-      "color_end": [
-        1.881,
-        0.784,
-        0.235,
-        0.0
-      ],
-      "size": [
-        14.0,
-        26.0
-      ],
-      "life": [
-        0.12,
-        0.2
-      ],
-      "speed": [
-        0.0,
-        1.0
-      ],
-      "up": 0.0,
-      "spread": 1.0,
-      "gravity": 0.0,
-      "drag": 0.0,
-      "emissive": true,
-      "emission": [
-        87268.0,
-        12543.0
-      ],
-      "cover": 0.3,
-      "fade_in": 0.0,
-      "light": {
-        "color": [
-          1.402,
-          0.935,
-          0.467
-        ],
-        "intensity": 32500000.0,
-        "range": 70.0,
-        "size": 16.0,
-        "height": 6.0,
-        "life": 0.3,
-        "flicker": 0.0
-      }
-    },
-    {
-      "name": "fire",
-      "gamut": "p3",
-      "color_start": [
-        2.125,
-        0.726,
-        0.145,
-        0.9
-      ],
-      "color_end": [
-        3.784,
-        0.189,
-        0.032,
-        0.0
-      ],
-      "size": [
-        5.0,
-        11.0
-      ],
-      "life": [
-        0.35,
-        0.9
-      ],
-      "speed": [
-        3.0,
-        14.0
-      ],
-      "up": 0.55,
-      "spread": 3.0,
-      "gravity": -9.0,
-      "drag": 2.0,
-      "emissive": true,
-      "emission": [
-        20205.0,
-        3244.0
-      ],
-      "cover": 0.5,
-      "fade_in": 0.08,
-      "light": {
-        "color": [
-          1.95,
-          0.72,
-          0.2
-        ],
-        "intensity": 3170000.0,
-        "range": 40.0,
-        "size": 10.0,
-        "height": 4.0,
-        "life": 1.2,
-        "flicker": 0.35
-      }
-    },
-    {
-      "name": "sparks",
-      "gamut": "bt709",
-      "color_start": [
-        1.332,
-        0.959,
-        0.426,
-        1.0
-      ],
-      "color_end": [
-        2.54,
-        0.635,
-        0.079,
-        0.0
-      ],
-      "size": [
-        0.9,
-        0.5
-      ],
-      "life": [
-        0.5,
-        1.3
-      ],
-      "speed": [
-        25.0,
-        60.0
-      ],
-      "up": 0.35,
-      "spread": 0.5,
-      "gravity": 22.0,
-      "drag": 0.6,
-      "emissive": true,
-      "emission": [
-        73800.0,
-        12386.0
-      ],
-      "cover": 0.0,
-      "fade_in": 0.0
-    },
-    {
-      "name": "smoke",
-      "gamut": "bt709",
-      "color_start": [
-        0.09,
-        0.085,
-        0.08,
-        0.8
-      ],
-      "color_end": [
-        0.36,
-        0.36,
-        0.36,
-        0.0
-      ],
-      "size": [
-        7.0,
-        30.0
-      ],
-      "life": [
-        2.5,
-        5.5
-      ],
-      "speed": [
-        3.0,
-        10.0
-      ],
-      "up": 0.45,
-      "spread": 6.0,
-      "gravity": -2.5,
-      "drag": 0.7,
-      "emissive": false,
-      "emission": [
-        0.0,
-        0.0
-      ],
-      "cover": 0.0,
-      "fade_in": 0.1
-    },
-    {
-      "name": "dust",
-      "gamut": "bt709",
-      "color_start": [
-        0.42,
-        0.36,
-        0.27,
-        0.45
-      ],
-      "color_end": [
-        0.55,
-        0.5,
-        0.42,
-        0.0
-      ],
-      "size": [
-        4.0,
-        15.0
-      ],
-      "life": [
-        1.2,
-        2.8
-      ],
-      "speed": [
-        2.0,
-        7.0
-      ],
-      "up": 0.25,
-      "spread": 2.0,
-      "gravity": -0.4,
-      "drag": 1.2,
-      "emissive": false,
-      "emission": [
-        0.0,
-        0.0
-      ],
-      "cover": 0.0,
-      "fade_in": 0.05
-    },
-    {
       "name": "bubble",
       "gamut": "bt709",
       "color_start": [
@@ -340,45 +119,6 @@
       "fade_in": 0.04
     },
     {
-      "name": "water_column",
-      "gamut": "bt709",
-      "color_start": [
-        0.93,
-        0.97,
-        1.0,
-        0.7
-      ],
-      "color_end": [
-        0.75,
-        0.86,
-        0.92,
-        0.0
-      ],
-      "size": [
-        1.6,
-        4.5
-      ],
-      "life": [
-        1.4,
-        3.4
-      ],
-      "speed": [
-        4.0,
-        16.0
-      ],
-      "up": 0.97,
-      "spread": 0.5,
-      "gravity": 9.81,
-      "drag": 0.35,
-      "emissive": false,
-      "emission": [
-        0.0,
-        0.0
-      ],
-      "cover": 0.0,
-      "fade_in": 0.03
-    },
-    {
       "name": "rocket_flame",
       "gamut": "bt709",
       "color_start": [1.6, 0.89, 0.29, 1.0],
@@ -439,273 +179,57 @@
     },
     {"name": "vapor", "gamut": "bt709", "color_start": [0.1, 0.085, 0.075, 0.14], "color_end": [0.2, 0.195, 0.19, 0.0], "size": [0.8, 4.2], "life": [0.35, 0.9], "speed": [3.0, 8.0], "up": 0.8, "spread": 0.3, "gravity": -2.5, "drag": 1.6, "emissive": false, "emission": [0.0, 0.0], "cover": 0.0, "fade_in": 0.45},
     {
-      "name": "red_dust",
-      "gamut": "bt709",
-      "color_start": [
-        0.5,
-        0.21,
-        0.13,
-        0.5
-      ],
-      "color_end": [
-        0.56,
-        0.27,
-        0.18,
-        0.0
-      ],
-      "size": [
-        4.0,
-        15.0
-      ],
-      "life": [
-        1.2,
-        2.8
-      ],
-      "speed": [
-        2.0,
-        7.0
-      ],
-      "up": 0.25,
-      "spread": 2.0,
-      "gravity": -0.4,
-      "drag": 1.2,
-      "emissive": false,
-      "emission": [
-        0.0,
-        0.0
-      ],
-      "cover": 0.0,
-      "fade_in": 0.05
+      "name": "gamma_body", "gamut": "bt709", "picture": "puff",
+      "color_start": [0.25, 0.035, 1, 1], "color_end": [0.13, 0.01, 0.8, 0],
+      "size": [1.1, 2.3], "size_vary": 0.5, "life": [0.16, 0.38], "fade_in": 0.05,
+      "speed": [0.3, 4], "up": 0.3, "spread": 0.45, "drag": 3, "gravity": -1.5,
+      "emissive": true, "emission": [26000, 2500], "bright_vary": 0.4, "cover": 0.05
     },
     {
-      "name": "black_smoke",
-      "gamut": "bt709",
-      "color_start": [
-        0.03,
-        0.028,
-        0.026,
-        0.9
-      ],
-      "color_end": [
-        0.11,
-        0.105,
-        0.1,
-        0.0
-      ],
-      "size": [
-        3.0,
-        12.0
-      ],
-      "life": [
-        3.0,
-        6.0
-      ],
-      "speed": [
-        2.0,
-        6.0
-      ],
-      "up": 0.9,
-      "spread": 0.6,
-      "gravity": -3.5,
-      "drag": 0.8,
-      "emissive": false,
-      "emission": [
-        0.0,
-        0.0
-      ],
-      "cover": 0.0,
-      "fade_in": 0.1
+      "name": "gamma_fire", "gamut": "bt709", "picture": "puff",
+      "color_start": [0.4, 0.13, 1, 1], "color_end": [0.25, 0.035, 1, 0],
+      "size": [0.7, 1.8], "size_vary": 0.5, "life": [0.14, 0.38], "fade_in": 0.05,
+      "speed": [0.4, 5.5], "up": 0.3, "spread": 0.5, "drag": 3, "gravity": -1.5,
+      "emissive": true, "emission": [48000, 8000], "bright_vary": 0.5, "cover": 0.05, "wear": 0.3,
+      "flames": 0.55, "flame_size": 0.42, "flame_rise": 2.5, "flame_fine": 0.7
     },
     {
-      "name": "wreck_flame",
-      "gamut": "p3",
-      "color_start": [
-        2.125,
-        0.726,
-        0.145,
-        0.9
-      ],
-      "color_end": [
-        3.784,
-        0.189,
-        0.032,
-        0.0
-      ],
-      "size": [
-        5.0,
-        11.0
-      ],
-      "life": [
-        0.35,
-        0.9
-      ],
-      "speed": [
-        3.0,
-        14.0
-      ],
-      "up": 0.55,
-      "spread": 3.0,
-      "gravity": -9.0,
-      "drag": 2.0,
-      "emissive": true,
-      "emission": [
-        20205.0,
-        3244.0
-      ],
-      "cover": 0.5,
-      "fade_in": 0.08,
-      "light": {
-        "color": [
-          1.95,
-          0.72,
-          0.2
-        ],
-        "intensity": 320000.0,
-        "range": 15.0,
-        "size": 10.0,
-        "height": 4.0,
-        "life": 1.2,
-        "flicker": 0.35
-      }
+      "name": "gamma_torn", "gamut": "bt709", "picture": "burst",
+      "color_start": [0.4, 0.13, 1, 1], "color_end": [0.25, 0.035, 1, 0],
+      "size": [1.4, 4], "size_curve": "quick", "size_vary": 0.4, "life": [0.1, 0.24], "fade_in": 0,
+      "speed": [0, 1], "up": 0, "spread": 0, "drag": 0, "gravity": 0, "spin": [-160, 160],
+      "emissive": true, "emission": [100000, 9000], "bright_vary": 0.4, "cover": 0, "wear": 0.5
     },
     {
-      "name": "damage_soot",
-      "gamut": "bt709",
-      "color_start": [0.05, 0.047, 0.044, 0.3],
-      "color_end": [0.16, 0.154, 0.147, 0.0],
-      "size": [0.9, 4.6],
-      "life": [1.8, 3.2],
-      "speed": [1.8, 4.0],
-      "up": 0.78,
-      "spread": 0.45,
-      "gravity": -1.6,
-      "drag": 0.6,
-      "emissive": false,
-      "emission": [0.0, 0.0],
-      "cover": 0.0,
-      "fade_in": 0.04
+      "name": "gamma_ring", "gamut": "bt709", "picture": "shock",
+      "color_start": [0.25, 0.035, 1, 1], "color_end": [0.13, 0.01, 0.8, 0],
+      "size": [1.5, 6.5], "size_curve": "quick", "life": [0.3, 0.45], "fade_in": 0,
+      "speed": [0, 0], "up": 0, "spread": 0, "drag": 0, "gravity": 0,
+      "emissive": true, "emission": [11000, 200], "cover": 0
     },
     {
-      "name": "blood_sheet",
-      "gamut": "bt709",
-      "color_start": [
-        0.042,
-        0.003,
-        0.04,
-        1.0
-      ],
-      "color_end": [
-        0.042,
-        0.003,
-        0.04,
-        1.0
-      ],
-      "size": [
-        1.3,
-        4.2
-      ],
-      "life": [
-        0.3,
-        0.55
-      ],
-      "speed": [
-        2.0,
-        5.0
-      ],
-      "up": 0.35,
-      "spread": 0.3,
-      "gravity": 7.0,
-      "drag": 2.5,
-      "emissive": false,
-      "emission": [
-        0,
-        0
-      ],
-      "cover": 0.0,
-      "fade_in": 0.0,
-      "shape": "splash"
+      "name": "gamma_shard", "gamut": "bt709", "picture": "spark", "facing": "along",
+      "color_start": [0.78, 0.68, 1, 1], "color_end": [0.25, 0.035, 1, 0],
+      "size": [0.55, 0.2], "size_vary": 0.6, "life": [0.15, 0.45], "fade_in": 0,
+      "speed": [9, 30], "up": 0.4, "spread": 0.3, "drag": 2, "gravity": 12,
+      "emissive": true, "emission": [260000, 30000], "bright_vary": 0.6, "cover": 0
     },
     {
-      "name": "blood_streak",
-      "gamut": "bt709",
-      "color_start": [
-        0.042,
-        0.003,
-        0.04,
-        1.0
-      ],
-      "color_end": [
-        0.042,
-        0.003,
-        0.04,
-        1.0
-      ],
-      "size": [
-        0.55,
-        0.4
-      ],
-      "life": [
-        0.45,
-        0.95
-      ],
-      "speed": [
-        2.5,
-        9.0
-      ],
-      "up": 0.45,
-      "spread": 0.2,
-      "gravity": 9.8,
-      "drag": 0.3,
-      "emissive": false,
-      "emission": [
-        0,
-        0
-      ],
-      "cover": 0.0,
-      "fade_in": 0.0,
-      "shape": "streak"
-    },
-    {
-      "name": "blood_drip",
-      "gamut": "bt709",
-      "color_start": [
-        0.042,
-        0.003,
-        0.04,
-        1.0
-      ],
-      "color_end": [
-        0.042,
-        0.003,
-        0.04,
-        1.0
-      ],
-      "size": [
-        0.42,
-        0.42
-      ],
-      "life": [
-        0.7,
-        1.0
-      ],
-      "speed": [
-        0.0,
-        0.2
-      ],
-      "up": 0.0,
-      "spread": 0.4,
-      "gravity": 9.8,
-      "drag": 0.05,
-      "emissive": false,
-      "emission": [
-        0,
-        0
-      ],
-      "cover": 0.0,
-      "fade_in": 0.0,
-      "shape": "streak"
+      "name": "gamma_breath", "gamut": "bt709", "picture": "puff",
+      "color_start": [0.4, 0.13, 1, 0.8], "color_end": [0.13, 0.01, 0.8, 0],
+      "size": [0.75, 0.3], "size_vary": 0.4, "life": [0.1, 0.22], "fade_in": 0.05,
+      "speed": [0, 2], "up": 0, "spread": 0, "drag": 0, "gravity": 0,
+      "emissive": true, "emission": [70000, 14000], "bright_vary": 0.4, "cover": 0.05,
+      "flames": 0.7, "flame_size": 0.18, "flame_rise": 1, "flame_fine": 0.7
     }
   ],
+  "curves": {
+    "quick": [[0, 0], [0.08, 0.42], [0.22, 0.72], [0.5, 0.92], [1, 1]],
+    "late": [[0, 0], [0.5, 0.08], [0.78, 0.35], [1, 1]],
+    "pop": [[0, 0], [0.12, 1], [0.3, 0.72], [1, 0.6]],
+    "bump": [[0, 0], [0.15, 0.8], [0.3, 1], [0.55, 0.75], [1, 0]],
+    "flicker": [[0, 0], [0.12, 0.5], [0.24, 0.15], [0.4, 0.7], [0.52, 0.35], [0.7, 0.85], [1, 1]]
+  },
   "plasmas": {
     "blaster": {
       "core": {
@@ -752,12 +276,57 @@
         "spin": 9.0,
         "breakup": 0.8
       }
+    },
+    "slug": {
+      "core": {"color": [1, 0.93, 0.82], "nits": 200000, "falloff": 60, "tail": 0.35, "nose": 20},
+      "envelope": {"nits": 26000, "falloff": 6, "tail": 0.46, "nose": 16},
+      "corona": {"nits": 9000, "falloff": 0.7, "tail": 0.6, "nose": 24},
+      "hot": [1, 0.14, 0.02],
+      "hot_nits": 17000,
+      "head": 0.85,
+      "head_length": 0.12,
+      "wake": 1.2,
+      "wake_bright": 0.3,
+      "cover": 0.4,
+      "bloom": 1.6,
+      "turbulence": {"amount": 0.25, "along": 0.17, "across": 2.2, "warp": 0.5, "flow": 30},
+      "filaments": {"count": 0, "color": [1, 0.15, 0.04], "nits": 20000, "radius": 0.52, "width": 0.065, "pitch": 0.23, "spin": 9, "breakup": 0.8}
+    },
+    "rail": {
+      "core": {"color": [0.82, 1, 0.92], "nits": 230000, "falloff": 16, "tail": 0.3, "nose": 20},
+      "envelope": {"nits": 30000, "falloff": 3.5, "tail": 0.46, "nose": 16},
+      "corona": {"nits": 9000, "falloff": 0.8, "tail": 0.6, "nose": 24},
+      "hot": [0.53, 0.69, 1],
+      "hot_nits": 17000,
+      "head": 0.85,
+      "head_length": 0.12,
+      "wake": 0.35,
+      "wake_bright": 0.12,
+      "cover": 0.35,
+      "bloom": 1.4,
+      "turbulence": {"amount": 0.1, "along": 0.17, "across": 2.2, "warp": 0.5, "flow": 30},
+      "filaments": {"count": 0, "color": [1, 0.15, 0.04], "nits": 20000, "radius": 0.52, "width": 0.065, "pitch": 0.23, "spin": 9, "breakup": 0.8}
+    },
+    "torpedo": {
+      "core": {"color": [0.82, 1, 0.92], "nits": 240000, "falloff": 11, "tail": 0.2, "nose": 5},
+      "envelope": {"nits": 36000, "falloff": 1.7, "tail": 0.46, "nose": 3.5},
+      "corona": {"nits": 12000, "falloff": 0.35, "tail": 0.6, "nose": 3.5},
+      "hot": [0.5, 1, 0.75],
+      "hot_nits": 17000,
+      "head": 0.85,
+      "head_length": 0.12,
+      "wake": 1.4,
+      "wake_bright": 0.3,
+      "cover": 0.4,
+      "bloom": 2,
+      "turbulence": {"amount": 0.7, "along": 0.17, "across": 2.2, "warp": 0.5, "flow": 30},
+      "filaments": {"count": 0, "color": [1, 0.15, 0.04], "nits": 20000, "radius": 0.52, "width": 0.065, "pitch": 0.23, "spin": 9, "breakup": 0.8}
     }
   },
   "steady": {
-    "beam": "heavy_sweep",
+    "beam": "gamma",
     "width": 0.53,
-    "color": [0.03, 0.6, 0.08],
+    "color": [0.13, 0.035, 1],
     "muzzle": "steady_muzzle",
     "impact": "steady_impact"
   },
@@ -789,12 +358,6 @@
     "blue_shreds": {
       "part": "fragments",
       "colors": [[0.7, 0.93, 1.0], [0.06, 0.5, 1.0], [0.0, 0.08, 1.0]], "nits": [50000.0, 22000.0, 8000.0],
-      "size": [0.035, 0.14], "speed": [8.0, 50.0], "life": [0.09, 0.22],
-      "gravity": 0.0, "drag": 8.0, "exposure": 0.02, "ragged": 0.7, "lands": false, "ways": [0.2, 0.7, 0.45, 0.0]
-    },
-    "green_shreds": {
-      "part": "fragments",
-      "colors": [[0.75, 1.0, 0.7], [0.1, 0.75, 0.15], [0.0, 0.4, 0.04]], "nits": [40000.0, 18000.0, 6000.0],
       "size": [0.035, 0.14], "speed": [8.0, 50.0], "life": [0.09, 0.22],
       "gravity": 0.0, "drag": 8.0, "exposure": 0.02, "ragged": 0.7, "lands": false, "ways": [0.2, 0.7, 0.45, 0.0]
     }
@@ -880,28 +443,44 @@
       ],
       "heat": {"radius": 0.8, "shot": 0.75, "rate": 0.6, "cools": 3.0, "stays": 20.0}
     },
+    "laser_touch": {
+      "like": "beam_impact",
+      "flare": {"nits": 0, "amount": 0, "core": {"nits": 0}, "corona": {"nits": 0}, "arcs": {"count": 0, "nits": 0}, "light": 0, "ember_share": 0, "bloom": 0, "cover": 0},
+      "sprays": [],
+      "vapors": [],
+      "heat": {"radius": 0.55, "shot": 0.75, "rate": 0.6, "cools": 3, "stays": 20}
+    },
     "steady_muzzle": {
       "like": "beam_muzzle",
       "flare": {
-        "core": {"color": [0.85, 1.0, 0.85], "nits": 60000.0, "radius": 0.17},
-        "cold": [0.0, 0.35, 0.03], "hot": [0.2, 0.9, 0.2],
-        "corona": {"color": [0.01, 0.5, 0.04], "nits": 2000.0, "radius": 0.6}
+        "core": {"color": [0.78, 0.68, 1], "nits": 110000, "radius": 0.2},
+        "cold": [0.13, 0.01, 0.8], "color": [0.25, 0.035, 1], "hot": [0.4, 0.13, 1], "nits": 12000,
+        "cover": 0.1, "stretch": 1.2, "light": 700000,
+        "corona": {"color": [0.25, 0.035, 1], "nits": 6000, "radius": 0.95},
+        "arcs": {"count": 0, "nits": 22000, "reach": 0.9, "life": 0.07}
       },
-      "sprays": [{"of": "green_shreds", "count": 10, "rate": 110.0}]
+      "sprays": [],
+      "vapors": [
+        {"of": "gamma_breath", "count": 6, "rate": 50, "scale": 1.887}
+      ]
     },
     "steady_impact": {
       "like": "beam_impact",
       "flare": {
-        "cold": [0.0, 0.35, 0.03], "hot": [0.25, 0.9, 0.2],
-        "corona": {"color": [0.02, 0.5, 0.05], "nits": 1600.0, "radius": 0.6}
+        "core": {"color": [0.78, 0.68, 1], "nits": 110000, "radius": 0.17},
+        "cold": [0.13, 0.01, 0.8], "color": [0.25, 0.035, 1], "hot": [0.4, 0.13, 1], "nits": 16000,
+        "cover": 0.06, "stretch": 0.75, "ember_share": 0, "light_ember": 0, "light": 700000,
+        "corona": {"color": [0.25, 0.035, 1], "nits": 6000, "radius": 0.95},
+        "arcs": {"count": 0, "nits": 22000, "reach": 1, "life": 0.08}
       },
-      "sprays": [
-        {"of": "streaks", "count": 18, "rate": 150.0, "on": ["unit"]},
-        {"of": "streaks", "count": 12, "rate": 90.0, "on": ["ground"]},
-        {"of": "fine", "count": 24, "rate": 300.0, "on": ["unit", "ground"]},
-        {"of": "molten", "count": 5, "rate": 22.0, "on": ["unit"]},
-        {"of": "molten", "count": 8, "rate": 45.0, "on": ["ground"]},
-        {"of": "green_shreds", "count": 5, "rate": 30.0}
+      "sprays": [],
+      "vapors": [
+        {"of": "gamma_body", "count": 8, "rate": 60, "scale": 1.887, "on": ["ground", "unit"]},
+        {"of": "gamma_fire", "count": 14, "rate": 130, "scale": 1.887, "on": ["ground", "unit"]},
+        {"of": "gamma_torn", "count": 4, "rate": 26, "scale": 1.887, "on": ["ground", "unit"]},
+        {"of": "gamma_ring", "count": 1, "rate": 4, "scale": 1.887, "on": ["ground", "unit"]},
+        {"of": "gamma_shard", "count": 14, "rate": 60, "scale": 1.887, "on": ["ground", "unit"]},
+        {"of": "splash", "count": 5, "rate": 40, "scale": 0.6, "on": ["water"]}
       ]
     }
   },
@@ -927,6 +506,20 @@
       "life": {"ignite": 0.04, "flash": 1.0, "settle": 0.07, "shutdown": 0.09, "residual": 0.13},
       "sweep": {"exposure": 0.05, "extent": 12.0, "blur": 0.0, "trail": 0.0, "trail_bright": 0.0},
       "light": {"intensity": 360000.0, "range": 14.0, "stir": 0.2}
+    },
+    "laser": {
+      "like": "confined",
+      "core": {"color": [0.03, 0.3, 1], "nits": 110000, "radius": 0.075, "stir": 0.04},
+      "sheath": {"cold": [0, 0.2, 1], "hot": [0.1, 0.48, 1], "nits": 42000, "radius": 0.2, "amount": 0.3},
+      "waves": {"widen": 0.03, "brighten": 0.1},
+      "packets": {"bright": 0},
+      "corona": {"color": [0.015, 0.26, 1], "nits": 14000, "radius": 0.8, "torn": 0.35},
+      "halo": {"color": [0.02, 0.28, 1], "nits": 5200, "radius": 1.7},
+      "filaments": {"count": 0},
+      "ends": {"muzzle": 1.5, "impact": 2.5, "length": 1.5},
+      "cover": 0.6,
+      "bloom": 1.6,
+      "life": {"ignite": 0.015, "flash": 4.5, "settle": 0.1, "shutdown": 0.05, "residual": 0.01}
     },
     "classic": {
       "like": "confined",
@@ -972,126 +565,57 @@
       "filaments": {"count": 3, "color": [0.3, 0.9, 0.3], "nits": 22000.0},
       "life": {"flash": 1.6, "settle": 0.09, "shutdown": 0.08},
       "sweep": {"blur": 0.4, "trail": 0.22, "trail_bright": 0.32}
+    },
+    "gamma": {
+      "like": "laser",
+      "core": {"color": [0.78, 0.68, 1], "nits": 120000, "radius": 0.07, "stir": 0.05},
+      "sheath": {"cold": [0.13, 0.01, 0.8], "hot": [0.4, 0.13, 1], "nits": 34000, "radius": 0.3, "amount": 0.45, "flow": 70},
+      "waves": {"length": 38, "speed": 55, "widen": 0.55, "brighten": 0.8, "uneven": 0.8},
+      "corona": {"color": [0.25, 0.035, 1], "nits": 12000, "radius": 0.8, "torn": 0.3},
+      "halo": {"color": [0.25, 0.035, 1], "nits": 5000, "radius": 1.7},
+      "life": {"ignite": 0.03, "flash": 1.3, "settle": 0.3, "shutdown": 0.08, "residual": 0.13},
+      "light": {"intensity": 190000, "range": 14, "stir": 0.2},
+      "sweep": {"blur": 0.4, "trail": 0.22, "trail_bright": 0.32}
     }
   },
   "effects": [
     {
       "name": "muzzle_flash",
       "life": 0.0,
+      "flies": "torpedo",
       "layers": [
-        {
-          "particles": "flash",
-          "count": 2,
-          "scale": 0.05
-        }
+        {"piece": "rail_flash", "sized_for": 5}
       ]
     },
     {
       "name": "impact",
       "life": 0.0,
       "layers": [
-        {
-          "particles": "fire",
-          "count": 6,
-          "scale": 0.1
-        },
-        {
-          "particles": "sparks",
-          "count": 12,
-          "scale": 0.15
-        }
+        {"piece": "shell_hit", "sized_for": 6}
       ]
     },
     {
       "name": "wreck_smoke",
       "life": 0.0,
       "layers": [
-        {
-          "particles": "smoke",
-          "count": 8,
-          "scale": 0.15
-        }
+        {"piece": "wreck_smoke", "sized_for": 3}
       ]
     },
     {
       "name": "explosion",
       "life": 1.5,
       "layers": [
-        {
-          "particles": "flash",
-          "count": 2
-        },
-        {
-          "particles": "fire",
-          "count": 24,
-          "scaled": true,
-          "seed": 2654435769
-        },
-        {
-          "particles": "sparks",
-          "count": 40,
-          "scaled": true,
-          "seed": 2135587861
-        },
-        {
-          "particles": "smoke",
-          "count": 20,
-          "scaled": true,
-          "seed": 625341585
-        },
-        {
-          "particles": "bubble",
-          "count": 12,
-          "scaled": true,
-          "seed": 768142951,
-          "on": [
-            "underwater"
-          ]
-        },
-        {
-          "particles": "splash",
-          "count": 12,
-          "scaled": true,
-          "seed": 768142951,
-          "y": 0.7,
-          "on": [
-            "water"
-          ]
-        },
-        {
-          "blast": 3.5,
-          "on": [
-            "water"
-          ]
-        },
-        {
-          "scar": 1.0,
-          "on": [
-            "ground"
-          ]
-        }
+        {"piece": "blast", "sized_for": 1},
+        {"piece": "blast_smoke", "sized_for": 1},
+        {"piece": "blast_in_water", "sized_for": 1},
+        {"scar": 1.0, "on": ["ground"]}
       ]
     },
     {
       "name": "water_hit",
       "life": 0.0,
       "layers": [
-        {
-          "particles": "water_column",
-          "count": 36,
-          "scale": 0.15,
-          "y": 0.5
-        },
-        {
-          "particles": "splash",
-          "count": 24,
-          "scale": 0.15,
-          "seed": 768142951,
-          "y": 0.7
-        },
-        {
-          "blast": 0.58
-        }
+        {"piece": "water_hit", "sized_for": 6}
       ]
     },
     {
@@ -1185,82 +709,36 @@
       "name": "rocket_launch",
       "life": 0.0,
       "layers": [
-        {
-          "particles": "flash",
-          "count": 2,
-          "scale": 0.05
-        }
+        {"piece": "gun_flash", "sized_for": 5}
       ]
     },
     {
       "name": "rocket_hit",
       "life": 0.0,
       "layers": [
-        {
-          "particles": "fire",
-          "count": 6,
-          "scale": 0.1
-        },
-        {
-          "particles": "sparks",
-          "count": 12,
-          "scale": 0.15
-        },
-        {
-          "scar": 0.4,
-          "on": [
-            "ground"
-          ]
-        }
+        {"piece": "shell_hit", "sized_for": 6},
+        {"scar": 0.4, "on": ["ground"]}
       ]
     },
     {
       "name": "rock_crushed",
       "life": 0.0,
       "layers": [
-        {
-          "particles": "red_dust",
-          "count": 14,
-          "scale": 0.22
-        },
-        {
-          "particles": "red_dust",
-          "count": 6,
-          "scale": 0.4,
-          "seed": 2135587861
-        }
+        {"piece": "rock_dust", "sized_for": 3}
       ]
     },
     {
       "name": "wood_crushed",
       "life": 0.0,
       "layers": [
-        {
-          "particles": "red_dust",
-          "count": 7,
-          "scale": 0.16
-        }
+        {"piece": "wood_dust", "sized_for": 6}
       ]
     },
     {
       "name": "wound_spurt",
       "life": 0.0,
       "layers": [
-        {
-          "particles": "blood_sheet",
-          "count": 9
-        },
-        {
-          "particles": "blood_streak",
-          "count": 44
-        },
-        {
-          "stain": {"radius": 2.3, "color": [0.075, 0.004, 0.062], "life": 25.0},
-          "on": [
-            "ground"
-          ],
-          "delay": 0.35
-        }
+        {"piece": "blood_spurt", "sized_for": 1}
       ]
     },
     {
@@ -1271,21 +749,7 @@
         {
           "fire": {"width": 0.3, "height": 0.4, "wound": 1.0, "glow": 0.0, "light": 0.0, "range": 6.0, "look": "flesh", "tint": [0.5, 0.04, 0.42]}
         },
-        {
-          "particles": "blood_drip",
-          "rate": 2.5,
-          "seed": 5,
-          "uneven": true
-        },
-        {
-          "stain": {"radius": 1.2, "color": [0.075, 0.004, 0.062], "life": 25.0},
-          "on": [
-            "ground"
-          ],
-          "rate": 0.8,
-          "uneven": true,
-          "seed": 5
-        }
+        {"piece": "bleeding", "sized_for": 1}
       ]
     },
     {
@@ -1296,58 +760,16 @@
         {
           "fire": {"width": 0.3, "height": 0.4, "wound": 1.3, "glow": 0.0, "light": 0.0, "range": 6.0, "look": "flesh", "tint": [0.5, 0.04, 0.42]}
         },
-        {
-          "particles": "blood_drip",
-          "rate": 4.5,
-          "seed": 5,
-          "uneven": true
-        },
-        {
-          "stain": {"radius": 1.6, "color": [0.075, 0.004, 0.062], "life": 25.0},
-          "on": [
-            "ground"
-          ],
-          "rate": 1.0,
-          "uneven": true,
-          "seed": 5
-        }
+        {"piece": "bleeding_hard", "sized_for": 1}
       ]
     },
     {
       "name": "damage_sparks",
       "life": 0.0,
       "layers": [
-        {
-          "particles": "flash",
-          "count": 1,
-          "scale": 0.1
-        },
-        {
-          "particles": "sparks",
-          "count": 14,
-          "scale": 0.22
-        },
-        {
-          "particles": "sparks",
-          "count": 8,
-          "scale": 0.18,
-          "delay": 0.18,
-          "seed": 2135587861
-        },
-        {
-          "particles": "flash",
-          "count": 1,
-          "scale": 0.1,
-          "delay": 0.55,
-          "seed": 2654435769
-        },
-        {
-          "particles": "sparks",
-          "count": 14,
-          "scale": 0.22,
-          "delay": 0.55,
-          "seed": 2654435769
-        }
+        {"piece": "short_circuit", "sized_for": 1},
+        {"piece": "crackle", "sized_for": 1, "delay": 0.18, "seed": 2135587861},
+        {"piece": "short_circuit", "sized_for": 1, "delay": 0.55, "seed": 2654435769}
       ]
     },
     {
@@ -1355,11 +777,7 @@
       "life": 0.0,
       "held": true,
       "layers": [
-        {
-          "particles": "damage_soot",
-          "rate": 24.0,
-          "scale": 1.1
-        }
+        {"piece": "thin_smoke", "sized_for": 1}
       ]
     },
     {
@@ -1367,20 +785,8 @@
       "life": 0.0,
       "held": true,
       "layers": [
-        {
-          "fire": {"width": 0.3, "height": 1.0, "wound": 1.0, "glow": 1.0, "light": 30000.0, "range": 8.0}
-        },
-        {
-          "particles": "damage_soot",
-          "rate": 26.0,
-          "seed": 625341585
-        },
-        {
-          "particles": "sparks",
-          "rate": 3.0,
-          "scale": 0.08,
-          "seed": 2135587861
-        }
+        {"fire": {"width": 0.3, "height": 1.0, "wound": 1.0, "glow": 1.0, "light": 30000.0, "range": 8.0}},
+        {"piece": "fire_smoke", "sized_for": 1}
       ]
     },
     {
@@ -1388,17 +794,7 @@
       "life": 0.0,
       "held": true,
       "layers": [
-        {
-          "particles": "wreck_flame",
-          "rate": 9.0,
-          "scale": 0.32
-        },
-        {
-          "particles": "smoke",
-          "rate": 3.0,
-          "scale": 0.2,
-          "seed": 625341585
-        }
+        {"piece": "wood_fire", "sized_for": 1}
       ]
     },
     {
@@ -1406,131 +802,826 @@
       "life": 3.4,
       "held": true,
       "layers": [
-        {
-          "particles": "wreck_flame",
-          "rate": 8.0,
-          "duration": 3.4,
-          "scale": 0.45
-        },
-        {
-          "particles": "black_smoke",
-          "rate": 8.0,
-          "duration": 3.4,
-          "scale": 0.5,
-          "seed": 625341585
-        },
-        {
-          "particles": "wreck_flame",
-          "rate": 18.0,
-          "delay": 1.8,
-          "duration": 1.6,
-          "scale": 0.55,
-          "seed": 2654435769
-        },
-        {
-          "particles": "sparks",
-          "rate": 10.0,
-          "delay": 2.2,
-          "duration": 1.2,
-          "scale": 0.2,
-          "seed": 2135587861
-        }
+        {"piece": "wreck_fire", "sized_for": 1},
+        {"piece": "flare_up", "sized_for": 1, "delay": 1.8}
       ]
     },
     {
       "name": "wreck_burst",
       "life": 0.0,
       "layers": [
-        {
-          "particles": "flash",
-          "count": 1,
-          "scale": 0.3
-        },
-        {
-          "particles": "fire",
-          "count": 10,
-          "scale": 0.3,
-          "seed": 2654435769
-        },
-        {
-          "particles": "sparks",
-          "count": 16,
-          "scale": 0.3,
-          "seed": 2135587861
-        },
-        {
-          "particles": "smoke",
-          "count": 3,
-          "scale": 0.3,
-          "seed": 625341585
-        },
-        {
-          "scar": 0.75,
-          "on": [
-            "ground"
-          ]
-        }
+        {"piece": "cook_off", "sized_for": 3},
+        {"scar": 0.75, "on": ["ground"]}
       ]
     },
     {
       "name": "unit_blast",
       "life": 1.5,
       "layers": [
-        {
-          "particles": "flash",
-          "count": 2,
-          "scale": 0.4
-        },
-        {
-          "particles": "fire",
-          "count": 24,
-          "seed": 2654435769,
-          "scale": 0.4
-        },
-        {
-          "particles": "sparks",
-          "count": 40,
-          "seed": 2135587861,
-          "scale": 0.4
-        },
-        {
-          "particles": "smoke",
-          "count": 8,
-          "seed": 625341585,
-          "scale": 0.4
-        },
-        {
-          "particles": "bubble",
-          "count": 12,
-          "seed": 768142951,
-          "on": [
-            "underwater"
-          ],
-          "scale": 0.4
-        },
-        {
-          "particles": "splash",
-          "count": 12,
-          "seed": 768142951,
-          "y": 0.7,
-          "on": [
-            "water"
-          ],
-          "scale": 0.4
-        },
-        {
-          "blast": 1.4,
-          "on": [
-            "water"
-          ]
-        },
-        {
-          "scar": 1.0,
-          "on": [
-            "ground"
-          ]
-        }
+        {"piece": "unit_blast", "sized_for": 0.6},
+        {"piece": "unit_blast_in_water", "sized_for": 0.6},
+        {"scar": 1.0, "on": ["ground"]}
+      ]
+    },
+    {
+      "name": "scout_laser",
+      "life": 0.0,
+      "sounds": "laser_flash",
+      "layers": [
+        {"piece": "laser_shot"}
+      ]
+    },
+    {
+      "name": "heavy_bolts",
+      "life": 0.0,
+      "sounds": "laser_bolts",
+      "layers": [
+        {"piece": "gun_bolt"},
+        {"piece": "gun_bolt", "delay": 0.067, "seed": 77},
+        {"piece": "gun_bolt", "delay": 0.133, "seed": 154}
+      ]
+    },
+    {
+      "name": "heavy_hit",
+      "life": 0.0,
+      "sounds": "impact",
+      "layers": [
+        {"piece": "torpedo_blast", "sized_for": 6}
+      ]
+    },
+    {
+      "name": "amphibian_hit",
+      "life": 0.0,
+      "sounds": "rocket_hit",
+      "layers": [
+        {"piece": "cannon_blast", "sized_for": 6}
+      ]
+    },
+    {
+      "name": "railgun",
+      "life": 0.0,
+      "sounds": "muzzle_flash",
+      "layers": [
+        {"piece": "rail_flash"},
+        {"piece": "rail_shot"}
+      ]
+    },
+    {
+      "name": "torpedo",
+      "life": 0.0,
+      "sounds": "rocket_launch",
+      "layers": [
+        {"piece": "rail_flash"},
+        {"piece": "torpedo_shot"}
       ]
     }
-  ]
+  ],
+  "pieces": {
+    "cannon_hit": {
+      "layers": [
+        {
+          "name": "flash", "picture": "flash", "count": 1, "y": 1.0, "size": [6, 11], "life": [0.1, 0.1],
+          "emission": [70000, 6000], "color_start": [1, 0.82, 0.55, 1], "color_end": [1, 0.5, 0.2, 0],
+          "light": {"color": [1.9, 0.95, 0.4], "intensity": 1500000, "range": 30, "size": 6, "height": 2.5, "life": 0.35, "flicker": 0.1}
+        },
+        {
+          "name": "fireball", "picture": "fireball", "count": 9, "y": 1.2, "size": [2.2, 5.5],
+          "life": [0.35, 0.7], "speed": [2, 8], "up": 0.55, "spread": 0.8, "drag": 3.5, "gravity": -4,
+          "emission": [26000, 1200], "color_start": [1, 0.5, 0.16, 1], "color_end": [1, 0.13, 0.02, 0],
+          "cover": 0.6, "spin": [-90, 90], "size_vary": 0.35, "bright_vary": 0.45
+        },
+        {
+          "name": "sparks", "picture": "spark", "count": 28, "y": 0.5, "facing": "along", "size": [1.1, 0.4],
+          "life": [0.35, 1.0], "speed": [14, 40], "up": 0.55, "gravity": 18, "drag": 1.2,
+          "emission": [60000, 8000], "color_start": [1, 0.7, 0.35, 1], "color_end": [1, 0.3, 0.08, 0],
+          "size_vary": 0.5, "bright_vary": 0.5
+        },
+        {
+          "name": "dirt", "picture": "dirt", "count": 6, "delay": 0.03, "y": 0.3, "aim": "up", "cone": [15, 55],
+          "facing": "upright", "size": [1.2, 5.0], "life": [0.6, 1.1], "speed": [6, 14], "gravity": 14,
+          "drag": 0.8, "emissive": false, "emission": [0, 0], "color_start": [0.11, 0.055, 0.035, 0.9],
+          "color_end": [0.2, 0.11, 0.07, 0], "size_vary": 0.35
+        },
+        {
+          "name": "smoke", "picture": "smoke", "count": 10, "delay": 0.12, "y": 1.5, "size": [2.2, 8.0],
+          "life": [1.4, 3.0], "speed": [1.5, 5.5], "up": 0.5, "spread": 1.2, "drag": 1.6, "gravity": -1.6,
+          "emissive": false, "emission": [0, 0], "color_start": [0.045, 0.04, 0.038, 0.8],
+          "color_end": [0.24, 0.21, 0.19, 0], "fade_in": 0.12, "spin": [-25, 25], "size_vary": 0.4
+        },
+        {
+          "name": "dust ring", "picture": "dust", "count": 10, "y": 0.4, "aim": "up", "cone": [80, 90],
+          "size": [1.5, 5.0], "life": [0.6, 1.3], "speed": [7, 12], "drag": 3.0, "emissive": false,
+          "emission": [0, 0], "color_start": [0.45, 0.2, 0.12, 0.45], "color_end": [0.5, 0.26, 0.17, 0],
+          "spin": [-30, 30], "size_vary": 0.3
+        },
+        {"name": "scorch", "scar": 1.8, "on": ["ground"]}
+      ]
+    },
+    "gun_flash": {
+      "layers": [
+        {
+          "name": "flash", "picture": "puff", "count": 2, "size": [3.5, 6.5], "life": [0.12, 0.2],
+          "speed": [0, 0.25], "spread": 0.25, "emission": [87268, 12543], "bright_vary": 0.2,
+          "color_start": [1.352, 0.946, 0.496, 1], "color_end": [1.881, 0.784, 0.235, 0], "cover": 0.3,
+          "light": {"color": [1.402, 0.935, 0.467], "intensity": 32500000, "range": 17.5, "size": 4, "height": 1.5, "life": 0.15, "flicker": 0}
+        }
+      ]
+    },
+    "shell_hit": {
+      "layers": [
+        {
+          "name": "fire", "picture": "puff", "count": 6, "size": [3, 6.6], "life": [0.35, 0.9],
+          "speed": [1.8, 8.4], "up": 0.55, "spread": 1.8, "gravity": -9, "drag": 2, "gamut": "p3",
+          "emission": [20205, 3244], "bright_vary": 0.2, "color_start": [2.125, 0.726, 0.145, 0.9],
+          "color_end": [3.784, 0.189, 0.032, 0], "cover": 0.5, "fade_in": 0.08,
+          "light": {"color": [1.95, 0.72, 0.2], "intensity": 3170000, "range": 24, "size": 6, "height": 2.4, "life": 0.92952, "flicker": 0.35}
+        },
+        {
+          "name": "sparks", "picture": "puff", "count": 12, "size": [0.81, 0.45], "life": [0.5, 1.3],
+          "speed": [22.5, 54], "up": 0.35, "spread": 0.45, "gravity": 22, "drag": 0.6,
+          "emission": [73800, 12386], "bright_vary": 0.2, "color_start": [1.332, 0.959, 0.426, 1],
+          "color_end": [2.54, 0.635, 0.079, 0]
+        }
+      ]
+    },
+    "wreck_smoke": {
+      "layers": [
+        {
+          "name": "smoke", "picture": "puff", "count": 8, "size": [3.15, 13.5], "life": [2.5, 5.5],
+          "speed": [1.35, 4.5], "up": 0.45, "spread": 2.7, "gravity": -2.5, "drag": 0.7, "emissive": false,
+          "emission": [0, 0], "bright_vary": 0.2, "color_start": [0.09, 0.085, 0.08, 0.8],
+          "color_end": [0.36, 0.36, 0.36, 0], "fade_in": 0.1
+        }
+      ]
+    },
+    "blast": {
+      "layers": [
+        {
+          "name": "flash", "picture": "puff", "count": 2, "size": [14, 26], "life": [0.12, 0.2], "speed": [0, 1],
+          "spread": 1, "emission": [87268, 12543], "bright_vary": 0.2, "color_start": [1.352, 0.946, 0.496, 1],
+          "color_end": [1.881, 0.784, 0.235, 0], "cover": 0.3,
+          "light": {"color": [1.402, 0.935, 0.467], "intensity": 32500000, "range": 70, "size": 16, "height": 6, "life": 0.3, "flicker": 0}
+        },
+        {
+          "name": "fire", "picture": "puff", "count": 24, "scaled": true, "seed": 2654435769, "size": [5, 11],
+          "life": [0.35, 0.9], "speed": [3, 14], "up": 0.55, "spread": 3, "gravity": -9, "drag": 2,
+          "gamut": "p3", "emission": [20205, 3244], "bright_vary": 0.2,
+          "color_start": [2.125, 0.726, 0.145, 0.9], "color_end": [3.784, 0.189, 0.032, 0], "cover": 0.5,
+          "fade_in": 0.08,
+          "light": {"color": [1.95, 0.72, 0.2], "intensity": 3170000, "range": 40, "size": 10, "height": 4, "life": 1.2, "flicker": 0.35}
+        },
+        {
+          "name": "sparks", "picture": "puff", "count": 40, "scaled": true, "seed": 2135587861,
+          "size": [0.9, 0.5], "life": [0.5, 1.3], "speed": [25, 60], "up": 0.35, "spread": 0.5, "gravity": 22,
+          "drag": 0.6, "emission": [73800, 12386], "bright_vary": 0.2, "color_start": [1.332, 0.959, 0.426, 1],
+          "color_end": [2.54, 0.635, 0.079, 0]
+        }
+      ]
+    },
+    "blast_smoke": {
+      "layers": [
+        {
+          "name": "smoke", "picture": "puff", "count": 20, "scaled": true, "seed": 625341585, "size": [7, 30],
+          "life": [2.5, 5.5], "speed": [3, 10], "up": 0.45, "spread": 6, "gravity": -2.5, "drag": 0.7,
+          "emissive": false, "emission": [0, 0], "bright_vary": 0.2, "color_start": [0.09, 0.085, 0.08, 0.8],
+          "color_end": [0.36, 0.36, 0.36, 0], "fade_in": 0.1
+        }
+      ]
+    },
+    "blast_in_water": {
+      "layers": [
+        {
+          "name": "bubbles", "picture": "puff", "count": 12, "scaled": true, "seed": 768142951,
+          "on": ["underwater"], "size": [0.7, 1.4], "life": [0.55, 1.35], "speed": [0.2, 1], "up": 0.66,
+          "spread": 0.7, "gravity": -1.7, "drag": 0.5, "emissive": false, "emission": [0, 0], "bright_vary": 0.2,
+          "color_start": [0.64, 0.84, 0.93, 0.55], "color_end": [0.56, 0.72, 0.82, 0], "fade_in": 0.04
+        },
+        {
+          "name": "splash", "picture": "puff", "count": 12, "scaled": true, "seed": 768142951, "y": 0.7,
+          "on": ["water"], "size": [2.4, 4.1], "life": [0.36, 0.9], "speed": [3, 12], "up": 0.83, "spread": 1.2,
+          "gravity": 13, "drag": 2.1, "emissive": false, "emission": [0, 0], "bright_vary": 0.2,
+          "color_start": [0.92, 0.96, 1, 0.62], "color_end": [0.7, 0.83, 0.9, 0], "fade_in": 0.04
+        },
+        {"name": "wave", "blast": 3.5, "on": ["water"]}
+      ]
+    },
+    "water_hit": {
+      "layers": [
+        {
+          "name": "column", "picture": "puff", "count": 36, "y": 0.5, "size": [1.44, 4.05], "life": [1.4, 3.4],
+          "speed": [3.6, 14.4], "up": 0.97, "spread": 0.45, "gravity": 9.81, "drag": 0.35, "emissive": false,
+          "emission": [0, 0], "bright_vary": 0.2, "color_start": [0.93, 0.97, 1, 0.7],
+          "color_end": [0.75, 0.86, 0.92, 0], "fade_in": 0.03
+        },
+        {
+          "name": "splash", "picture": "puff", "count": 24, "seed": 768142951, "y": 0.7, "size": [2.16, 3.69],
+          "life": [0.36, 0.9], "speed": [2.7, 10.8], "up": 0.83, "spread": 1.08, "gravity": 13, "drag": 2.1,
+          "emissive": false, "emission": [0, 0], "bright_vary": 0.2, "color_start": [0.92, 0.96, 1, 0.62],
+          "color_end": [0.7, 0.83, 0.9, 0], "fade_in": 0.04
+        },
+        {"name": "wave", "blast": 3.48}
+      ]
+    },
+    "rock_dust": {
+      "layers": [
+        {
+          "name": "dust", "picture": "puff", "count": 14, "size": [2.64, 9.9], "life": [1.2, 2.8],
+          "speed": [1.32, 4.62], "up": 0.25, "spread": 1.32, "gravity": -0.4, "drag": 1.2, "emissive": false,
+          "emission": [0, 0], "bright_vary": 0.2, "color_start": [0.5, 0.21, 0.13, 0.5],
+          "color_end": [0.56, 0.27, 0.18, 0], "fade_in": 0.05
+        },
+        {
+          "name": "dust, wide", "picture": "puff", "count": 6, "seed": 2135587861, "size": [4.8, 18],
+          "life": [1.2, 2.8], "speed": [2.4, 8.4], "up": 0.25, "spread": 2.4, "gravity": -0.4, "drag": 1.2,
+          "emissive": false, "emission": [0, 0], "bright_vary": 0.2, "color_start": [0.5, 0.21, 0.13, 0.5],
+          "color_end": [0.56, 0.27, 0.18, 0], "fade_in": 0.05
+        }
+      ]
+    },
+    "wood_dust": {
+      "layers": [
+        {
+          "name": "dust", "picture": "puff", "count": 7, "size": [3.84, 14.4], "life": [1.2, 2.8],
+          "speed": [1.92, 6.72], "up": 0.25, "spread": 1.92, "gravity": -0.4, "drag": 1.2, "emissive": false,
+          "emission": [0, 0], "bright_vary": 0.2, "color_start": [0.5, 0.21, 0.13, 0.5],
+          "color_end": [0.56, 0.27, 0.18, 0], "fade_in": 0.05
+        }
+      ]
+    },
+    "blood_spurt": {
+      "layers": [
+        {
+          "name": "sheets", "picture": "splash", "count": 9, "size": [0.91, 2.94], "size_vary": 0.42857,
+          "life": [0.3, 0.55], "speed": [2, 5], "up": 0.35, "spread": 0.3, "gravity": 7, "drag": 2.5,
+          "emissive": false, "emission": [0, 0], "bright_vary": 0.2, "color_start": [0.042, 0.003, 0.04, 1],
+          "color_end": [0.042, 0.003, 0.04, 1]
+        },
+        {
+          "name": "drops", "picture": "streak", "count": 44, "size": [0.385, 0.28], "size_vary": 0.42857,
+          "life": [0.45, 0.95], "speed": [2.5, 9], "up": 0.45, "spread": 0.2, "gravity": 9.8, "drag": 0.3,
+          "emissive": false, "emission": [0, 0], "bright_vary": 0.2, "color_start": [0.042, 0.003, 0.04, 1],
+          "color_end": [0.042, 0.003, 0.04, 1]
+        },
+        {
+          "name": "stain", "stain": {"radius": 2.3, "color": [0.075, 0.004, 0.062], "life": 25.0},
+          "on": ["ground"], "delay": 0.35
+        }
+      ]
+    },
+    "bleeding": {
+      "layers": [
+        {
+          "name": "drips", "picture": "streak", "rate": 2.5, "uneven": true, "seed": 5, "size": [0.294, 0.294],
+          "size_vary": 0.42857, "life": [0.7, 1], "speed": [0, 0.2], "spread": 0.4, "gravity": 9.8, "drag": 0.05,
+          "emissive": false, "emission": [0, 0], "bright_vary": 0.2, "color_start": [0.042, 0.003, 0.04, 1],
+          "color_end": [0.042, 0.003, 0.04, 1]
+        },
+        {
+          "name": "stains", "stain": {"radius": 1.2, "color": [0.075, 0.004, 0.062], "life": 25.0},
+          "on": ["ground"], "rate": 0.8, "uneven": true, "seed": 5
+        }
+      ]
+    },
+    "bleeding_hard": {
+      "layers": [
+        {
+          "name": "drips", "picture": "streak", "rate": 4.5, "uneven": true, "seed": 5, "size": [0.294, 0.294],
+          "size_vary": 0.42857, "life": [0.7, 1], "speed": [0, 0.2], "spread": 0.4, "gravity": 9.8, "drag": 0.05,
+          "emissive": false, "emission": [0, 0], "bright_vary": 0.2, "color_start": [0.042, 0.003, 0.04, 1],
+          "color_end": [0.042, 0.003, 0.04, 1]
+        },
+        {
+          "name": "stains", "stain": {"radius": 1.6, "color": [0.075, 0.004, 0.062], "life": 25.0},
+          "on": ["ground"], "rate": 1.0, "uneven": true, "seed": 5
+        }
+      ]
+    },
+    "short_circuit": {
+      "layers": [
+        {
+          "name": "flash", "picture": "puff", "count": 1, "size": [1.4, 2.6], "life": [0.12, 0.2],
+          "speed": [0, 0.1], "spread": 0.1, "emission": [87268, 12543], "bright_vary": 0.2,
+          "color_start": [1.352, 0.946, 0.496, 1], "color_end": [1.881, 0.784, 0.235, 0], "cover": 0.3,
+          "light": {"color": [1.402, 0.935, 0.467], "intensity": 32500000, "range": 7, "size": 1.6, "height": 0.6, "life": 0.15, "flicker": 0}
+        },
+        {
+          "name": "sparks", "picture": "puff", "count": 14, "size": [0.198, 0.11], "life": [0.5, 1.3],
+          "speed": [5.5, 13.2], "up": 0.35, "spread": 0.11, "gravity": 22, "drag": 0.6,
+          "emission": [73800, 12386], "bright_vary": 0.2, "color_start": [1.332, 0.959, 0.426, 1],
+          "color_end": [2.54, 0.635, 0.079, 0]
+        }
+      ]
+    },
+    "crackle": {
+      "layers": [
+        {
+          "name": "sparks", "picture": "puff", "count": 8, "size": [0.162, 0.09], "life": [0.5, 1.3],
+          "speed": [4.5, 10.8], "up": 0.35, "spread": 0.09, "gravity": 22, "drag": 0.6,
+          "emission": [73800, 12386], "bright_vary": 0.2, "color_start": [1.332, 0.959, 0.426, 1],
+          "color_end": [2.54, 0.635, 0.079, 0]
+        }
+      ]
+    },
+    "thin_smoke": {
+      "layers": [
+        {
+          "name": "smoke", "picture": "puff", "rate": 24.0, "size": [0.99, 5.06], "life": [1.8, 3.2],
+          "speed": [1.98, 4.4], "up": 0.78, "spread": 0.495, "gravity": -1.6, "drag": 0.6, "emissive": false,
+          "emission": [0, 0], "bright_vary": 0.2, "color_start": [0.05, 0.047, 0.044, 0.3],
+          "color_end": [0.16, 0.154, 0.147, 0], "fade_in": 0.04
+        }
+      ]
+    },
+    "fire_smoke": {
+      "layers": [
+        {
+          "name": "smoke", "picture": "puff", "rate": 26.0, "seed": 625341585, "size": [0.9, 4.6],
+          "life": [1.8, 3.2], "speed": [1.8, 4], "up": 0.78, "spread": 0.45, "gravity": -1.6, "drag": 0.6,
+          "emissive": false, "emission": [0, 0], "bright_vary": 0.2, "color_start": [0.05, 0.047, 0.044, 0.3],
+          "color_end": [0.16, 0.154, 0.147, 0], "fade_in": 0.04
+        },
+        {
+          "name": "sparks", "picture": "puff", "rate": 3.0, "seed": 2135587861, "size": [0.072, 0.04],
+          "life": [0.5, 1.3], "speed": [2, 4.8], "up": 0.35, "spread": 0.04, "gravity": 22, "drag": 0.6,
+          "emission": [73800, 12386], "bright_vary": 0.2, "color_start": [1.332, 0.959, 0.426, 1],
+          "color_end": [2.54, 0.635, 0.079, 0]
+        }
+      ]
+    },
+    "wood_fire": {
+      "layers": [
+        {
+          "name": "flames", "picture": "puff", "rate": 9.0, "size": [1.6, 3.52], "life": [0.35, 0.9],
+          "speed": [0.96, 4.48], "up": 0.55, "spread": 0.96, "gravity": -9, "drag": 2, "gamut": "p3",
+          "emission": [20205, 3244], "bright_vary": 0.2, "color_start": [2.125, 0.726, 0.145, 0.9],
+          "color_end": [3.784, 0.189, 0.032, 0], "cover": 0.5, "fade_in": 0.08,
+          "light": {"color": [1.95, 0.72, 0.2], "intensity": 320000, "range": 4.8, "size": 3.2, "height": 1.28, "life": 0.67882, "flicker": 0.35}
+        },
+        {
+          "name": "smoke", "picture": "puff", "rate": 3.0, "seed": 625341585, "size": [1.4, 6],
+          "life": [2.5, 5.5], "speed": [0.6, 2], "up": 0.45, "spread": 1.2, "gravity": -2.5, "drag": 0.7,
+          "emissive": false, "emission": [0, 0], "bright_vary": 0.2, "color_start": [0.09, 0.085, 0.08, 0.8],
+          "color_end": [0.36, 0.36, 0.36, 0], "fade_in": 0.1
+        }
+      ]
+    },
+    "wreck_fire": {
+      "layers": [
+        {
+          "name": "flames", "picture": "puff", "rate": 16, "duration": 3.4, "size": [2.25, 4.95],
+          "life": [0.35, 0.9], "speed": [1.35, 6.3], "up": 0.55, "spread": 1.35, "gravity": -9, "drag": 2,
+          "gamut": "p3", "emission": [20205, 3244], "bright_vary": 0.2,
+          "color_start": [2.125, 0.726, 0.145, 0.9], "color_end": [3.784, 0.189, 0.032, 0], "cover": 0.5,
+          "fade_in": 0.08,
+          "light": {"color": [1.95, 0.72, 0.2], "intensity": 160000, "range": 6.75, "size": 4.5, "height": 1.8, "life": 0.805, "flicker": 0.35},
+          "flames": 0.7, "flame_size": 0.6, "flame_rise": 3, "flame_fine": 0.7, "wear": 0.35, "flames_stay": true
+        },
+        {
+          "name": "smoke", "picture": "puff", "rate": 14, "duration": 3.4, "seed": 625341585, "y": 1.6,
+          "size": [1.4, 6.5], "life": [3, 6], "speed": [1, 3], "up": 0.9, "spread": 0.7, "gravity": -3.5,
+          "drag": 0.8, "emissive": false, "emission": [0, 0], "bright_vary": 0.2,
+          "color_start": [0.022, 0.02, 0.019, 1], "color_end": [0.07, 0.066, 0.062, 0], "fade_in": 0.1,
+          "flames": 0.6, "flame_size": 0.4, "flame_rise": 0.2, "flame_fine": 0.7, "wear": 0.1, "size_vary": 0.4,
+          "opacity_curve": [[0, 0], [0.45, 0.12], [1, 1]]
+        },
+        {
+          "name": "soft body", "picture": "puff", "rate": 7.2, "duration": 3.4, "size": [2.25, 4.95],
+          "life": [0.35, 0.9], "speed": [1.35, 6.3], "up": 0.55, "spread": 1.35, "gravity": -9, "drag": 2,
+          "gamut": "p3", "emission": [9000, 1400], "bright_vary": 0.2,
+          "color_start": [2.125, 0.726, 0.145, 0.9], "color_end": [3.784, 0.189, 0.032, 0], "cover": 0.3,
+          "fade_in": 0.08, "seed": 77
+        }
+      ]
+    },
+    "flare_up": {
+      "layers": [
+        {
+          "name": "flames", "picture": "puff", "rate": 30, "duration": 1.6, "seed": 2654435769,
+          "size": [2.75, 6.05], "life": [0.35, 0.9], "speed": [1.65, 7.7], "up": 0.55, "spread": 1.65,
+          "gravity": -9, "drag": 2, "gamut": "p3", "emission": [20205, 3244], "bright_vary": 0.2,
+          "color_start": [2.125, 0.726, 0.145, 0.9], "color_end": [3.784, 0.189, 0.032, 0], "cover": 0.5,
+          "fade_in": 0.08,
+          "light": {"color": [1.95, 0.72, 0.2], "intensity": 192000, "range": 8.25, "size": 5.5, "height": 2.2, "life": 0.8899, "flicker": 0.35},
+          "flames": 0.7, "flame_size": 0.6, "flame_rise": 3, "flame_fine": 0.7, "wear": 0.35, "flames_stay": true
+        },
+        {
+          "name": "sparks", "picture": "puff", "rate": 10, "duration": 1.2, "seed": 2135587861, "delay": 0.4,
+          "size": [0.18, 0.1], "life": [0.5, 1.3], "speed": [5, 12], "up": 0.35, "spread": 0.1, "gravity": 22,
+          "drag": 0.6, "emission": [73800, 12386], "bright_vary": 0.2, "color_start": [1.332, 0.959, 0.426, 1],
+          "color_end": [2.54, 0.635, 0.079, 0]
+        },
+        {
+          "name": "soft body", "picture": "puff", "rate": 13.5, "duration": 1.6, "seed": 77,
+          "size": [2.75, 6.05], "life": [0.35, 0.9], "speed": [1.65, 7.7], "up": 0.55, "spread": 1.65,
+          "gravity": -9, "drag": 2, "gamut": "p3", "emission": [9000, 1400], "bright_vary": 0.2,
+          "color_start": [2.125, 0.726, 0.145, 0.9], "color_end": [3.784, 0.189, 0.032, 0], "cover": 0.3,
+          "fade_in": 0.08
+        }
+      ]
+    },
+    "cook_off": {
+      "layers": [
+        {
+          "name": "flash", "picture": "puff", "count": 1, "size": [12.6, 23.4], "life": [0.12, 0.2],
+          "speed": [0, 0.9], "spread": 0.9, "emission": [87268, 12543], "bright_vary": 0.2,
+          "color_start": [1.352, 0.946, 0.496, 1], "color_end": [1.881, 0.784, 0.235, 0], "cover": 0.3,
+          "light": {"color": [1.402, 0.935, 0.467], "intensity": 32500000, "range": 63, "size": 14.4, "height": 5.4, "life": 0.2846, "flicker": 0}
+        },
+        {
+          "name": "fire", "picture": "puff", "count": 10, "seed": 2654435769, "size": [4.5, 9.9],
+          "life": [0.35, 0.9], "speed": [2.7, 12.6], "up": 0.55, "spread": 2.7, "gravity": -9, "drag": 2,
+          "gamut": "p3", "emission": [20205, 3244], "bright_vary": 0.2,
+          "color_start": [2.125, 0.726, 0.145, 0.9], "color_end": [3.784, 0.189, 0.032, 0], "cover": 0.5,
+          "fade_in": 0.08,
+          "light": {"color": [1.95, 0.72, 0.2], "intensity": 3170000, "range": 36, "size": 9, "height": 3.6, "life": 1.1384, "flicker": 0.35}
+        },
+        {
+          "name": "sparks", "picture": "puff", "count": 16, "seed": 2135587861, "size": [0.81, 0.45],
+          "life": [0.5, 1.3], "speed": [22.5, 54], "up": 0.35, "spread": 0.45, "gravity": 22, "drag": 0.6,
+          "emission": [73800, 12386], "bright_vary": 0.2, "color_start": [1.332, 0.959, 0.426, 1],
+          "color_end": [2.54, 0.635, 0.079, 0]
+        },
+        {
+          "name": "smoke", "picture": "puff", "count": 3, "seed": 625341585, "size": [6.3, 27],
+          "life": [2.5, 5.5], "speed": [2.7, 9], "up": 0.45, "spread": 5.4, "gravity": -2.5, "drag": 0.7,
+          "emissive": false, "emission": [0, 0], "bright_vary": 0.2, "color_start": [0.09, 0.085, 0.08, 0.8],
+          "color_end": [0.36, 0.36, 0.36, 0], "fade_in": 0.1
+        }
+      ]
+    },
+    "unit_blast": {
+      "layers": [
+        {
+          "name": "flash", "picture": "puff", "count": 2, "size": [3.36, 6.24], "life": [0.12, 0.2],
+          "speed": [0, 0.24], "spread": 0.24, "emission": [87268, 12543], "bright_vary": 0.2,
+          "color_start": [1.352, 0.946, 0.496, 1], "color_end": [1.881, 0.784, 0.235, 0], "cover": 0.3,
+          "light": {"color": [1.402, 0.935, 0.467], "intensity": 32500000, "range": 16.8, "size": 3.84, "height": 1.44, "life": 0.15, "flicker": 0}
+        },
+        {
+          "name": "fire", "picture": "puff", "count": 24, "seed": 2654435769, "size": [1.2, 2.64],
+          "life": [0.35, 0.9], "speed": [0.72, 3.36], "up": 0.55, "spread": 0.72, "gravity": -9, "drag": 2,
+          "gamut": "p3", "emission": [20205, 3244], "bright_vary": 0.2,
+          "color_start": [2.125, 0.726, 0.145, 0.9], "color_end": [3.784, 0.189, 0.032, 0], "cover": 0.5,
+          "fade_in": 0.08,
+          "light": {"color": [1.95, 0.72, 0.2], "intensity": 3170000, "range": 9.6, "size": 2.4, "height": 0.96, "life": 0.6, "flicker": 0.35}
+        },
+        {
+          "name": "sparks", "picture": "puff", "count": 40, "seed": 2135587861, "size": [0.216, 0.12],
+          "life": [0.5, 1.3], "speed": [6, 14.4], "up": 0.35, "spread": 0.12, "gravity": 22, "drag": 0.6,
+          "emission": [73800, 12386], "bright_vary": 0.2, "color_start": [1.332, 0.959, 0.426, 1],
+          "color_end": [2.54, 0.635, 0.079, 0]
+        },
+        {
+          "name": "smoke", "picture": "puff", "count": 8, "seed": 625341585, "size": [1.68, 7.2],
+          "life": [2.5, 5.5], "speed": [0.72, 2.4], "up": 0.45, "spread": 1.44, "gravity": -2.5, "drag": 0.7,
+          "emissive": false, "emission": [0, 0], "bright_vary": 0.2, "color_start": [0.09, 0.085, 0.08, 0.8],
+          "color_end": [0.36, 0.36, 0.36, 0], "fade_in": 0.1
+        }
+      ]
+    },
+    "unit_blast_in_water": {
+      "layers": [
+        {
+          "name": "bubbles", "picture": "puff", "count": 12, "seed": 768142951, "on": ["underwater"],
+          "size": [0.168, 0.336], "life": [0.55, 1.35], "speed": [0.048, 0.24], "up": 0.66, "spread": 0.168,
+          "gravity": -1.7, "drag": 0.5, "emissive": false, "emission": [0, 0], "bright_vary": 0.2,
+          "color_start": [0.64, 0.84, 0.93, 0.55], "color_end": [0.56, 0.72, 0.82, 0], "fade_in": 0.04
+        },
+        {
+          "name": "splash", "picture": "puff", "count": 12, "seed": 768142951, "y": 0.7, "on": ["water"],
+          "size": [0.576, 0.984], "life": [0.36, 0.9], "speed": [0.72, 2.88], "up": 0.83, "spread": 0.288,
+          "gravity": 13, "drag": 2.1, "emissive": false, "emission": [0, 0], "bright_vary": 0.2,
+          "color_start": [0.92, 0.96, 1, 0.62], "color_end": [0.7, 0.83, 0.9, 0], "fade_in": 0.04
+        },
+        {"name": "wave", "blast": 0.84, "on": ["water"]}
+      ]
+    },
+    "laser_shot": {
+      "layers": [
+        {"line": {"width": 0.5, "life": 0.34, "beam": "laser", "impact": "laser_touch"}},
+        {
+          "name": "hot point", "picture": "glow", "count": 1, "size": [0.712, 0.57], "life": [0.34, 0.34],
+          "emission": [260000, 156000], "color_start": [0.8, 0.93, 1, 1], "color_end": [0.8, 0.93, 1, 0],
+          "opacity_curve": [[0, 0], [0.8, 0.12], [1, 1]]
+        },
+        {
+          "name": "round it", "picture": "glow", "count": 1, "size": [2.4, 1.92], "life": [0.34, 0.34],
+          "emission": [22000, 13200], "color_start": [0.04, 0.34, 1, 1], "color_end": [0.04, 0.34, 1, 0],
+          "opacity_curve": [[0, 0], [0.8, 0.12], [1, 1]],
+          "light": {"color": [0.3, 0.65, 1.5], "intensity": 260000, "range": 9, "size": 1.5, "height": 0, "life": 0.34, "flicker": 0.15}
+        },
+        {
+          "name": "flare", "picture": "flare", "count": 1, "facing": "upright", "size": [3.45, 2.76],
+          "life": [0.34, 0.34], "emission": [62000, 37200], "color_start": [0.04, 0.34, 1, 1],
+          "color_end": [0.04, 0.34, 1, 0], "opacity_curve": [[0, 0], [0.8, 0.12], [1, 1]]
+        },
+        {
+          "name": "hot point", "picture": "glow", "count": 1, "arrives": true, "y": 0.25, "size": [0.95, 0.76],
+          "life": [0.34, 0.34], "emission": [260000, 156000], "color_start": [0.8, 0.93, 1, 1],
+          "color_end": [0.8, 0.93, 1, 0], "opacity_curve": [[0, 0], [0.8, 0.12], [1, 1]]
+        },
+        {
+          "name": "round it", "picture": "glow", "count": 1, "arrives": true, "y": 0.25, "size": [3.2, 2.56],
+          "life": [0.34, 0.34], "emission": [22000, 13200], "color_start": [0.04, 0.34, 1, 1],
+          "color_end": [0.04, 0.34, 1, 0], "opacity_curve": [[0, 0], [0.8, 0.12], [1, 1]],
+          "light": {"color": [0.3, 0.65, 1.5], "intensity": 260000, "range": 9, "size": 1.5, "height": 0.8, "life": 0.34, "flicker": 0.15}
+        },
+        {
+          "name": "flare", "picture": "flare", "count": 1, "arrives": true, "y": 0.25, "facing": "upright",
+          "size": [4.6, 3.68], "life": [0.34, 0.34], "emission": [62000, 37200],
+          "color_start": [0.04, 0.34, 1, 1], "color_end": [0.04, 0.34, 1, 0],
+          "opacity_curve": [[0, 0], [0.8, 0.12], [1, 1]]
+        },
+        {
+          "name": "torn gas", "picture": "burst", "count": 1, "rate": 30, "duration": 0.306, "arrives": true,
+          "y": 0.25, "size": [1.6, 4.4], "life": [0.12, 0.2], "speed": [0.5, 3], "up": 0.5,
+          "emission": [150000, 6000], "color_start": [0.12, 0.5, 1, 1], "color_end": [0, 0.2, 1, 0],
+          "cover": 0.3, "wear": 0.4, "size_vary": 0.35, "bright_vary": 0.3
+        },
+        {
+          "name": "sparks", "picture": "spark", "count": 18, "arrives": true, "y": 0.25, "aim": "up",
+          "cone": [15, 80], "facing": "along", "size": [1.15, 0.4], "life": [0.16, 0.42], "speed": [14, 40],
+          "gravity": 18, "drag": 2.2, "emission": [120000, 14000], "color_start": [0.3, 0.66, 1, 1],
+          "color_end": [0.06, 0.4, 1, 0], "size_vary": 0.6, "bright_vary": 0.6
+        }
+      ]
+    },
+    "gun_bolt": {
+      "layers": [
+        {"line": {"width": 0.36, "speed": 350, "length": 7, "plasma": "slug", "color": [1, 0.06, 0.008]}},
+        {
+          "name": "flame", "picture": "jet", "count": 2, "aim": "forward", "cone": [0, 5], "facing": "along",
+          "size": [3.12, 4.08], "life": [0.045, 0.075], "speed": [2, 7], "emission": [85000, 12000],
+          "color_start": [1, 0.86, 0.6, 1], "color_end": [1, 0.32, 0.05, 0], "cover": 0.15, "size_vary": 0.35,
+          "bright_vary": 0.3
+        },
+        {
+          "name": "gun glow", "picture": "glow", "count": 1, "size": [4.08, 3.12], "life": [0.06, 0.06],
+          "emission": [16000, 2500], "color_start": [1, 0.32, 0.05, 1], "color_end": [1, 0.32, 0.05, 0],
+          "light": {"color": [1.6, 0.512, 0.08], "intensity": 500000, "range": 11, "size": 2, "height": 0.5, "life": 0.07, "flicker": 0}
+        },
+        {
+          "name": "hit point", "picture": "glow", "count": 1, "arrives": true, "y": 0.35, "size": [1.7, 1.1],
+          "life": [0.07, 0.07], "emission": [190000, 30000], "color_start": [1, 0.86, 0.6, 1],
+          "color_end": [1, 0.86, 0.6, 0]
+        },
+        {
+          "name": "hit glow", "picture": "glow", "count": 1, "arrives": true, "y": 0.35, "size": [4.2, 3.2],
+          "life": [0.1, 0.1], "emission": [9000, 900], "color_start": [1, 0.32, 0.05, 1],
+          "color_end": [1, 0.32, 0.05, 0],
+          "light": {"color": [1.2, 0.708, 0.39], "intensity": 260000, "range": 9, "size": 2, "height": 0.6, "life": 0.1, "flicker": 0}
+        },
+        {
+          "name": "grit", "picture": "spark", "count": 12, "arrives": true, "y": 0.3, "aim": "up",
+          "cone": [5, 70], "facing": "along", "size": [0.75, 0.25], "life": [0.12, 0.34], "speed": [9, 26],
+          "gravity": 16, "drag": 2, "emission": [110000, 9000], "color_start": [1, 0.86, 0.6, 1],
+          "color_end": [1, 0.32, 0.05, 0], "size_vary": 0.5, "bright_vary": 0.5
+        },
+        {
+          "name": "puff", "picture": "billow_dust", "count": 3, "arrives": true, "y": 0.4, "size": [0.7, 2.9],
+          "life": [0.35, 0.8], "speed": [1, 3.5], "up": 0.8, "drag": 2.5, "emissive": false, "emission": [0, 0],
+          "color_start": [0.3, 0.16, 0.11, 0.55], "color_end": [0.42, 0.25, 0.18, 0], "relief": 0.9, "wear": 0.5,
+          "spin": [-40, 40], "size_vary": 0.35
+        }
+      ]
+    },
+    "rail_flash": {
+      "layers": [
+        {
+          "name": "white-out", "picture": "glow", "count": 1, "size": [3.4, 4.6], "life": [0.13, 0.13],
+          "emission": [150000, 9000], "color_start": [0.82, 1, 0.92, 1], "color_end": [0.82, 1, 0.92, 0],
+          "light": {"color": [0.075, 1.27, 0.63], "intensity": 3000000, "range": 26, "size": 4, "height": 1, "life": 0.2, "flicker": 0}
+        },
+        {
+          "name": "flame", "picture": "jet", "count": 4, "aim": "forward", "cone": [0, 7], "facing": "along",
+          "size": [4.2, 7.6], "life": [0.09, 0.18], "speed": [3, 12], "emission": [110000, 7000],
+          "color_start": [0.82, 1, 0.92, 1], "color_end": [0.05, 0.85, 0.42, 0], "cover": 0.1, "size_vary": 0.35,
+          "bright_vary": 0.3
+        },
+        {
+          "name": "torn gas", "picture": "burst", "count": 2, "size": [2.5, 7.5], "life": [0.1, 0.18],
+          "speed": [0, 2], "emission": [45000, 3000], "color_start": [0.05, 0.85, 0.42, 1],
+          "color_end": [0.05, 0.85, 0.42, 0], "wear": 0.35, "size_curve": "quick", "size_vary": 0.2
+        },
+        {
+          "name": "gun smoke", "picture": "billow_dark", "count": 6, "delay": 0.05, "aim": "forward",
+          "cone": [0, 16], "size": [1, 4], "life": [0.5, 1.1], "speed": [5, 17], "drag": 3.5, "emissive": false,
+          "emission": [0, 0], "color_start": [0.24, 0.24, 0.23, 0.55], "color_end": [0.4, 0.38, 0.36, 0],
+          "relief": 0.9, "wear": 0.5, "spin": [-30, 30], "size_vary": 0.3
+        }
+      ]
+    },
+    "cannon_blast": {
+      "layers": [
+        {
+          "name": "glow", "picture": "glow", "count": 1, "y": 1.2, "size": [16, 26], "life": [0.22, 0.22],
+          "emission": [9000, 300], "color_start": [1, 0.5, 0.18, 1], "color_end": [1, 0.3, 0.06, 0],
+          "light": {"color": [1.9, 0.95, 0.4], "intensity": 2200000, "range": 32, "size": 6, "height": 2.5, "life": 0.4, "flicker": 0.1}
+        },
+        {
+          "name": "core", "picture": "glow", "count": 1, "y": 1.1, "size": [3.2, 4.2], "life": [0.28, 0.28],
+          "emission": [180000, 20000], "color_start": [1, 0.86, 0.62, 1], "color_end": [1, 0.5, 0.18, 0],
+          "opacity_curve": [[0, 0], [0.5, 0.15], [1, 1]]
+        },
+        {
+          "name": "flash", "picture": "flash", "count": 1, "y": 1.1, "size": [7, 12], "life": [0.07, 0.07],
+          "emission": [90000, 9000], "color_start": [1, 0.82, 0.55, 1], "color_end": [1, 0.5, 0.2, 0]
+        },
+        {
+          "name": "soft body", "gamut": "p3", "color_start": [2.125, 0.726, 0.145, 0.9],
+          "color_end": [3.784, 0.189, 0.032, 0], "emission": [12000, 1500], "cover": 0.3, "fade_in": 0.08,
+          "picture": "puff", "count": 14, "delay": 0.02, "seed": 5, "y": 1.3, "size": [2.2, 5],
+          "life": [0.3, 0.95], "speed": [1, 18], "up": 0.45, "spread": 1.3, "drag": 3, "gravity": -5,
+          "size_vary": 0.5, "bright_vary": 0.4
+        },
+        {
+          "name": "flames", "gamut": "p3", "color_start": [2.125, 0.726, 0.145, 0.9],
+          "color_end": [3.784, 0.189, 0.032, 0], "emission": [26000, 3600], "cover": 0.5, "fade_in": 0.08,
+          "picture": "puff", "count": 34, "delay": 0.02, "seed": 5, "y": 1.3, "size": [2, 5],
+          "life": [0.3, 0.95], "speed": [1, 18], "up": 0.45, "spread": 1.3, "drag": 3, "gravity": -5,
+          "size_vary": 0.5, "bright_vary": 0.4, "flames": 0.7, "flame_size": 0.27, "flame_rise": 1.6, "flame_fine": 0.7,
+          "wear": 0.4
+        },
+        {
+          "name": "dark smoke", "picture": "puff", "count": 36, "delay": 0.16, "y": 2, "size": [1.56, 6.24],
+          "life": [1, 2.8], "speed": [0.6, 11], "up": 0.42, "spread": 2, "drag": 1.7, "gravity": -1.3,
+          "emissive": false, "emission": [0, 0], "color_start": [0.035, 0.03, 0.028, 0.7],
+          "color_end": [0.17, 0.14, 0.125, 0], "opacity_curve": [[0, 0], [0.5, 0.1], [1, 1]],
+          "size_curve": [[0, 0], [0.25, 0.5], [1, 1]], "fade_in": 0.16, "size_vary": 0.6, "flames": 0.6,
+          "flame_size": 0.4, "flame_rise": 0.25, "flame_fine": 0.7, "wear": 0.25
+        },
+        {
+          "name": "low smoke", "picture": "puff", "count": 16, "delay": 0.18, "y": 0.9, "size": [1.3, 4.68],
+          "life": [0.8, 2], "speed": [1, 9], "up": 0.05, "spread": 2, "drag": 1.7, "gravity": -0.4,
+          "emissive": false, "emission": [0, 0], "color_start": [0.035, 0.03, 0.028, 0.7],
+          "color_end": [0.17, 0.14, 0.125, 0], "opacity_curve": [[0, 0], [0.5, 0.1], [1, 1]],
+          "size_curve": [[0, 0], [0.25, 0.5], [1, 1]], "fade_in": 0.18, "size_vary": 0.6, "flames": 0.6,
+          "flame_size": 0.4, "flame_rise": 0.25, "flame_fine": 0.7, "wear": 0.25
+        },
+        {
+          "name": "sparks", "picture": "spark", "count": 34, "y": 0.6, "facing": "along", "size": [1, 0.3],
+          "life": [0.3, 1.1], "speed": [14, 46], "up": 0.6, "gravity": 20, "drag": 1.4,
+          "emission": [90000, 9000], "color_start": [1, 0.7, 0.35, 1], "color_end": [1, 0.3, 0.08, 0],
+          "size_vary": 0.6, "bright_vary": 0.6
+        },
+        {
+          "name": "dust ring", "picture": "billow_dust", "count": 12, "y": 0.3, "aim": "up", "cone": [82, 90],
+          "size": [1.4, 4.6], "life": [0.5, 1.1], "speed": [9, 14], "drag": 3.4, "emissive": false,
+          "emission": [0, 0], "color_start": [0.36, 0.17, 0.11, 0.6], "color_end": [0.45, 0.24, 0.16, 0],
+          "relief": 0.9, "wear": 0.6, "spin": [-30, 30], "size_vary": 0.3
+        },
+        {
+          "name": "scorch", "on": ["ground"], "scar": 1.8
+        }
+      ]
+    },
+    "torpedo_blast": {
+      "layers": [
+        {
+          "name": "white ball", "picture": "glow", "count": 1, "y": 1.25, "size": [4.25, 7],
+          "life": [0.26, 0.26], "emission": [200000, 9000], "color_start": [0.82, 1, 0.92, 1],
+          "color_end": [0.82, 1, 0.92, 0], "opacity_curve": [[0, 0], [0.5, 0.2], [1, 1]],
+          "light": {"color": [0.075, 1.27, 0.63], "intensity": 3200000, "range": 30, "size": 5, "height": 2, "life": 0.45, "flicker": 0}
+        },
+        {
+          "name": "flare", "picture": "flare", "count": 1, "y": 1.25, "facing": "upright", "size": [16.2, 22.5],
+          "life": [0.2, 0.2], "emission": [60000, 3000], "color_start": [0.05, 0.85, 0.42, 1],
+          "color_end": [0.05, 0.85, 0.42, 0]
+        },
+        {
+          "name": "torn gas", "picture": "burst", "count": 4, "y": 1.25, "size": [3.75, 11.9],
+          "life": [0.2, 0.4], "speed": [0, 3], "emission": [55000, 2500], "color_start": [0.435, 0.925, 0.67, 1],
+          "color_end": [0.05, 0.85, 0.42, 0], "cover": 0.15, "wear": 0.45, "size_curve": "quick",
+          "spin": [-20, 20], "size_vary": 0.3, "bright_vary": 0.2
+        },
+        {
+          "name": "shock", "picture": "shock", "count": 1, "y": 1.12, "size": [2.5, 21.2], "life": [0.22, 0.22],
+          "emission": [12000, 500], "color_start": [0.05, 0.85, 0.42, 0.8], "color_end": [0.05, 0.85, 0.42, 0],
+          "size_curve": "quick"
+        },
+        {
+          "name": "splinters", "picture": "spark", "count": 26, "y": 0.5, "facing": "along", "size": [1, 0.3],
+          "life": [0.3, 1], "speed": [14, 44], "up": 0.6, "gravity": 20, "drag": 1.4, "emission": [100000, 7000],
+          "color_start": [0.82, 1, 0.92, 1], "color_end": [0.05, 0.85, 0.42, 0], "size_vary": 0.6,
+          "bright_vary": 0.6
+        },
+        {
+          "name": "dark smoke", "picture": "billow_dark", "count": 6, "delay": 0.16, "y": 1.88,
+          "size": [1.75, 7.25], "life": [0.9, 1.9], "speed": [2, 6.5], "up": 0.5, "spread": 2.2, "drag": 1.7,
+          "gravity": -1.6, "emissive": false, "emission": [0, 0], "color_start": [0.035, 0.03, 0.028, 1],
+          "color_end": [0.17, 0.14, 0.125, 0], "opacity_curve": [[0, 0], [0.5, 0.1], [1, 1]],
+          "size_curve": [[0, 0], [0.25, 0.5], [1, 1]], "fade_in": 0.06, "relief": 1, "wear": 0.45,
+          "spin": [-20, 20], "size_vary": 0.3
+        },
+        {
+          "name": "dust ring", "picture": "billow_dust", "count": 9, "y": 0.3, "aim": "up", "cone": [82, 90],
+          "size": [1.4, 4.6], "life": [0.5, 1.1], "speed": [9, 14], "drag": 3.4, "emissive": false,
+          "emission": [0, 0], "color_start": [0.36, 0.17, 0.11, 0.6], "color_end": [0.45, 0.24, 0.16, 0],
+          "relief": 0.9, "wear": 0.6, "spin": [-30, 30], "size_vary": 0.3
+        },
+        {"name": "scorch", "on": ["ground"], "scar": 1.2}
+      ]
+    },
+    "rail_shot": {
+      "layers": [
+        {"line": {"width": 0.3, "speed": 450, "length": 9, "plasma": "rail", "color": [0.05, 0.85, 0.42]}},
+        {
+          "name": "white ball", "picture": "glow", "count": 1, "arrives": true, "y": 0.85, "size": [2.89, 4.76],
+          "life": [0.26, 0.26], "emission": [200000, 9000], "color_start": [0.82, 1, 0.92, 1],
+          "color_end": [0.82, 1, 0.92, 0], "opacity_curve": [[0, 0], [0.5, 0.2], [1, 1]],
+          "light": {"color": [0.075, 1.27, 0.63], "intensity": 3200000, "range": 30, "size": 5, "height": 2, "life": 0.45, "flicker": 0}
+        },
+        {
+          "name": "glow", "picture": "glow", "count": 1, "arrives": true, "y": 0.85, "size": [9.35, 12.8],
+          "life": [0.3, 0.3], "emission": [8000, 500], "color_start": [0.05, 0.85, 0.42, 1],
+          "color_end": [0.05, 0.85, 0.42, 0]
+        },
+        {
+          "name": "flare", "picture": "flare", "count": 1, "arrives": true, "y": 0.85, "facing": "upright",
+          "size": [11, 15.3], "life": [0.2, 0.2], "emission": [60000, 3000],
+          "color_start": [0.05, 0.85, 0.42, 1], "color_end": [0.05, 0.85, 0.42, 0]
+        },
+        {
+          "name": "torn gas", "picture": "burst", "count": 4, "arrives": true, "y": 0.85, "size": [2.55, 8.07],
+          "life": [0.2, 0.4], "speed": [0, 3], "emission": [55000, 2500], "color_start": [0.435, 0.925, 0.67, 1],
+          "color_end": [0.05, 0.85, 0.42, 0], "cover": 0.15, "wear": 0.45, "size_curve": "quick",
+          "spin": [-20, 20], "size_vary": 0.3, "bright_vary": 0.2
+        },
+        {
+          "name": "shock", "picture": "shock", "count": 1, "arrives": true, "y": 0.765, "size": [1.7, 14.4],
+          "life": [0.22, 0.22], "emission": [12000, 500], "color_start": [0.05, 0.85, 0.42, 0.8],
+          "color_end": [0.05, 0.85, 0.42, 0], "size_curve": "quick"
+        },
+        {
+          "name": "splinters", "picture": "spark", "count": 26, "arrives": true, "y": 0.5, "facing": "along",
+          "size": [1, 0.3], "life": [0.3, 1], "speed": [14, 44], "up": 0.6, "gravity": 20, "drag": 1.4,
+          "emission": [100000, 7000], "color_start": [0.82, 1, 0.92, 1], "color_end": [0.05, 0.85, 0.42, 0],
+          "size_vary": 0.6, "bright_vary": 0.6
+        },
+        {
+          "name": "dark smoke", "picture": "billow_dark", "count": 6, "delay": 0.16, "arrives": true, "y": 1.27,
+          "size": [1.19, 4.93], "life": [0.9, 1.9], "speed": [2, 6.5], "up": 0.5, "spread": 2.2, "drag": 1.7,
+          "gravity": -1.6, "emissive": false, "emission": [0, 0], "color_start": [0.035, 0.03, 0.028, 1],
+          "color_end": [0.17, 0.14, 0.125, 0], "opacity_curve": [[0, 0], [0.5, 0.1], [1, 1]],
+          "size_curve": [[0, 0], [0.25, 0.5], [1, 1]], "fade_in": 0.06, "relief": 1, "wear": 0.45,
+          "spin": [-20, 20], "size_vary": 0.3
+        },
+        {
+          "name": "dust ring", "picture": "billow_dust", "count": 9, "arrives": true, "y": 0.3, "aim": "up",
+          "cone": [82, 90], "size": [1.4, 4.6], "life": [0.5, 1.1], "speed": [9, 14], "drag": 3.4,
+          "emissive": false, "emission": [0, 0], "color_start": [0.36, 0.17, 0.11, 0.6],
+          "color_end": [0.45, 0.24, 0.16, 0], "relief": 0.9, "wear": 0.6, "spin": [-30, 30], "size_vary": 0.3
+        },
+        {"name": "scorch", "arrives": true, "on": ["ground"], "scar": 1.2}
+      ]
+    },
+    "torpedo_shot": {
+      "layers": [
+        {"line": {"width": 0.8, "speed": 70, "length": 3.2, "plasma": "torpedo", "color": [0.05, 0.85, 0.42]}},
+        {
+          "name": "white ball", "picture": "glow", "count": 1, "arrives": true, "y": 1.25, "size": [4.25, 7],
+          "life": [0.26, 0.26], "emission": [200000, 9000], "color_start": [0.82, 1, 0.92, 1],
+          "color_end": [0.82, 1, 0.92, 0], "opacity_curve": [[0, 0], [0.5, 0.2], [1, 1]],
+          "light": {"color": [0.075, 1.27, 0.63], "intensity": 3200000, "range": 30, "size": 5, "height": 2, "life": 0.45, "flicker": 0}
+        },
+        {
+          "name": "flare", "picture": "flare", "count": 1, "arrives": true, "y": 1.25, "facing": "upright",
+          "size": [16.2, 22.5], "life": [0.2, 0.2], "emission": [60000, 3000],
+          "color_start": [0.05, 0.85, 0.42, 1], "color_end": [0.05, 0.85, 0.42, 0]
+        },
+        {
+          "name": "torn gas", "picture": "burst", "count": 4, "arrives": true, "y": 1.25, "size": [3.75, 11.9],
+          "life": [0.2, 0.4], "speed": [0, 3], "emission": [55000, 2500], "color_start": [0.435, 0.925, 0.67, 1],
+          "color_end": [0.05, 0.85, 0.42, 0], "cover": 0.15, "wear": 0.45, "size_curve": "quick",
+          "spin": [-20, 20], "size_vary": 0.3, "bright_vary": 0.2
+        },
+        {
+          "name": "shock", "picture": "shock", "count": 1, "arrives": true, "y": 1.12, "size": [2.5, 21.2],
+          "life": [0.22, 0.22], "emission": [12000, 500], "color_start": [0.05, 0.85, 0.42, 0.8],
+          "color_end": [0.05, 0.85, 0.42, 0], "size_curve": "quick"
+        },
+        {
+          "name": "splinters", "picture": "spark", "count": 26, "arrives": true, "y": 0.5, "facing": "along",
+          "size": [1, 0.3], "life": [0.3, 1], "speed": [14, 44], "up": 0.6, "gravity": 20, "drag": 1.4,
+          "emission": [100000, 7000], "color_start": [0.82, 1, 0.92, 1], "color_end": [0.05, 0.85, 0.42, 0],
+          "size_vary": 0.6, "bright_vary": 0.6
+        },
+        {
+          "name": "dark smoke", "picture": "billow_dark", "count": 6, "delay": 0.16, "arrives": true, "y": 1.88,
+          "size": [1.75, 7.25], "life": [0.9, 1.9], "speed": [2, 6.5], "up": 0.5, "spread": 2.2, "drag": 1.7,
+          "gravity": -1.6, "emissive": false, "emission": [0, 0], "color_start": [0.035, 0.03, 0.028, 1],
+          "color_end": [0.17, 0.14, 0.125, 0], "opacity_curve": [[0, 0], [0.5, 0.1], [1, 1]],
+          "size_curve": [[0, 0], [0.25, 0.5], [1, 1]], "fade_in": 0.06, "relief": 1, "wear": 0.45,
+          "spin": [-20, 20], "size_vary": 0.3
+        },
+        {
+          "name": "dust ring", "picture": "billow_dust", "count": 9, "arrives": true, "y": 0.3, "aim": "up",
+          "cone": [82, 90], "size": [1.4, 4.6], "life": [0.5, 1.1], "speed": [9, 14], "drag": 3.4,
+          "emissive": false, "emission": [0, 0], "color_start": [0.36, 0.17, 0.11, 0.6],
+          "color_end": [0.45, 0.24, 0.16, 0], "relief": 0.9, "wear": 0.6, "spin": [-30, 30], "size_vary": 0.3
+        },
+        {"name": "scorch", "arrives": true, "on": ["ground"], "scar": 1.2}
+      ]
+    }
+  }
 }

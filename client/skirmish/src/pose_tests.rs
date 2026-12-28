@@ -16,7 +16,7 @@ const FS: f32 = 1.0 / 30.0;
 fn fox() -> Model {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../games/skirmish/content/models/fox.aemodel"
+        "/../../assets/models/khronos/Fox/fox.aemodel"
     );
     Model::from_bytes(&std::fs::read(path).expect("fox.aemodel")).expect("a model")
 }

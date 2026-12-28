@@ -27,10 +27,11 @@
 //! A burst's light (its effect's `light`) is a point light in the frame's
 //! list while it lasts; on the ground it is lifted on the GPU.
 
-use crate::effects::EffectDef;
+use crate::effects::{EffectDef, KIND_VEC4S, MOST_KINDS};
 use crate::frame::{CascadeUniforms, frustum_planes, mat, sun_direction};
 use crate::lights::{Light, LightBuffers};
 use crate::program::{bytes_of, slice_bytes};
+use crate::seen::{MOST_LIGHTS, Seen, add_up};
 use crate::settings::Config;
 use crate::terrain::{GLOW_FORMAT, GroundInputs, SCENE_FORMAT, Samplers, Targets};
 use crate::waves::Patch;
@@ -42,7 +43,8 @@ use ae_render_sdk::{spirv, vk};
 use glam::{Vec2, Vec3};
 
 pub const MAX_CAPACITY: u32 = 1 << 16;
-pub const MAX_EFFECTS: usize = crate::effects::MOST_KINDS;
+/// The bytes of a kind in the GPU's table ([`EffectDef::words`]).
+const KIND_BYTES: usize = size_of::<[[f32; 4]; KIND_VEC4S]>();
 pub const MAX_BURSTS: usize = 1024;
 const STATE_BYTES: u64 = 48;
 const SORT_BLOCKS: u32 = 4;
@@ -99,6 +101,26 @@ pub struct Burst {
     pub scale: f32,
     pub seed: u32,
     pub age: f32,
+    pub toward: Toward,
+}
+
+/// What a burst's particles fly toward: a unit vector, and within which cone
+/// about it (degrees off it, the least and the most). `None`: every way, drawn
+/// there by their kind's `up`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Toward {
+    pub way: [f32; 3],
+    pub cone: Option<[f32; 2]>,
+}
+
+impl Default for Toward {
+    /// Up, loosely.
+    fn default() -> Self {
+        Self {
+            way: [0.0, 1.0, 0.0],
+            cone: None,
+        }
+    }
 }
 
 /// `count` explosion sites scattered around `target` (x, z, scale, seed),
@@ -142,6 +164,7 @@ fn parse_bursts(text: &str) -> Vec<Burst> {
                 scale: f(6)?,
                 seed: u(7)?,
                 age: 0.0,
+                toward: Toward::default(),
             })
         })
         .collect()
@@ -182,6 +205,21 @@ fn parse_effects(text: &str) -> Vec<EffectDef> {
                 cover: v[22],
                 fade_in: v[23],
                 shape: Default::default(),
+                picture: 0,
+                versions: 1,
+                facing: Default::default(),
+                spin: [0.0; 2],
+                size_vary: None,
+                bright_vary: None,
+                heat: 0.0,
+                wear: 0.0,
+                relief: 0.0,
+                flames: 0.0,
+                flame_size: 0.4,
+                flame_rise: 0.0,
+                flame_fine: 0.0,
+                flames_stay: false,
+                curves: Default::default(),
                 light: (v.len() == 33).then(|| EffectLight {
                     color: [v[24], v[25], v[26]],
                     intensity: v[27],
@@ -228,6 +266,28 @@ fn packet_bin_layout(extent: (u32, u32), capacity: u32) -> (u32, u32, u32, u32) 
         bin_size *= 2;
     }
     (bin_size, extent.0.div_ceil(bin_size), summary_words, mask_words)
+}
+
+/// The kinds as the GPU's table has them: their colours in the scene's
+/// working space.
+fn working_kinds(kinds: &[EffectDef], working: crate::colorspace::WorkingSpace) -> Vec<EffectDef> {
+    kinds
+        .iter()
+        .take(MOST_KINDS)
+        .map(|def| {
+            let colour = |c4: [f32; 4]| {
+                let w = working.from_gamut(def.gamut, [c4[0], c4[1], c4[2]]);
+                [w[0], w[1], w[2], c4[3]]
+            };
+            let mut def = *def;
+            def.color_start = colour(def.color_start);
+            def.color_end = colour(def.color_end);
+            if let Some(light) = &mut def.light {
+                light.color = working.unit_tint_from(def.gamut, light.color);
+            }
+            def
+        })
+        .collect()
 }
 
 /// The puff every particle is drawn with: a soft ball of value noise
@@ -288,7 +348,6 @@ struct FrameUbo {
     sun: [f32; 4],
     fog: [f32; 4],
     shadow: CascadeUniforms,
-    effects: [[[f32; 4]; 6]; MAX_EFFECTS],
     photometry: [f32; 4],
     clouds: crate::clouds::CloudUniforms,
 }
@@ -299,8 +358,10 @@ struct SpawnRecord {
     pos: [f32; 4],
     info: [u32; 4],
     /// The burst's age (seconds), then where its ground is taken (x, z;
-    /// with info bit 17), then padding.
+    /// with info bit 17), then the cosine of its cone's outer edge.
     age: [f32; 4],
+    /// [`Toward::way`], and the cosine of its cone's inner edge (2: no cone).
+    way: [f32; 4],
 }
 
 /// The pool's buffers and the frame's uploads.
@@ -312,6 +373,7 @@ struct Buffers {
     histograms: BufferId,
     indirect: BufferId,
     spawns: BufferId,
+    kinds: BufferId,
     frame: BufferId,
     table: BufferId,
 }
@@ -321,6 +383,7 @@ impl Buffers {
     fn draw_reads<M>(&self, pass: Pass<M>) -> Pass<M> {
         pass.read(self.state, ShaderStage::Vertex)
             .read(self.keys, ShaderStage::Vertex)
+            .read(self.kinds, ShaderStage::Vertex)
             .indirect(self.indirect)
             .uniform(self.frame, ShaderStage::Graphics)
             .uniform(self.table, ShaderStage::Graphics)
@@ -386,8 +449,12 @@ pub struct Particles {
     b: Buffers,
     p: Pipelines,
     puff: AssetId,
+    /// The content's pictures ([`crate::effects::pictures`]), a layer each.
+    pictures: AssetId,
     depth_sampler: SamplerId,
     puff_sampler: SamplerId,
+    /// The flames' (`flamesIn`).
+    noise: crate::beams::Noise,
     samplers: Samplers,
     ground: GroundInputs,
     lights: LightBuffers,
@@ -432,6 +499,7 @@ impl Particles {
         samplers: Samplers,
         lights: LightBuffers,
         targets: Targets,
+        noise: crate::beams::Noise,
         split: bool,
     ) -> Self {
         // The packets at full resolution by default; sorted where the
@@ -455,23 +523,7 @@ impl Particles {
         let catalogue = env
             .setting("particles.effects")
             .map_or_else(|| crate::fx::catalogue().kinds.clone(), parse_effects);
-        let effects: Vec<EffectDef> = catalogue
-            .iter()
-            .take(MAX_EFFECTS)
-            .map(|def| {
-                let colour = |c4: [f32; 4]| {
-                    let w = c.working.from_gamut(def.gamut, [c4[0], c4[1], c4[2]]);
-                    [w[0], w[1], w[2], c4[3]]
-                };
-                let mut def = *def;
-                def.color_start = colour(def.color_start);
-                def.color_end = colour(def.color_end);
-                if let Some(light) = &mut def.light {
-                    light.color = c.working.unit_tint_from(def.gamut, light.color);
-                }
-                def
-            })
-            .collect();
+        let effects = working_kinds(&catalogue, c.working);
         let storage = vk::BUFFER_STORAGE;
         let groups = sort_groups(capacity);
         let b = Buffers {
@@ -496,6 +548,12 @@ impl Particles {
                 storage,
                 Class::Upload,
             ),
+            kinds: g.buffer(
+                "particles.kinds",
+                (MOST_KINDS * KIND_BYTES) as u64,
+                storage,
+                Class::Upload,
+            ),
             frame: g.buffer(
                 "particles.frame",
                 size_of::<FrameUbo>() as u64,
@@ -510,6 +568,12 @@ impl Particles {
             ),
         };
         let puff = g.texels("particles.puff", R8_UNORM, PUFF as u32, PUFF as u32, 0, &puff_texels());
+        let pictures = g.asset(&Asset {
+            kind: AssetKind::TextureArray,
+            path: crate::effects::PICTURES,
+            flags: ASSET_OPTIONAL,
+            data: &[],
+        });
         let depth_sampler = g.sampler(&Sampler {
             mag: tvk::FILTER_NEAREST,
             min: tvk::FILTER_NEAREST,
@@ -665,8 +729,10 @@ impl Particles {
             b,
             p,
             puff,
+            pictures,
             depth_sampler,
             puff_sampler,
+            noise,
             samplers,
             ground,
             lights,
@@ -716,6 +782,12 @@ impl Particles {
         self.pending.clear();
     }
 
+    /// Draw these kinds from now on (the effect editor's: another file). The
+    /// live particles are of the old ones: [`Self::wipe`] them.
+    pub fn set_kinds(&mut self, kinds: &[EffectDef], working: crate::colorspace::WorkingSpace) {
+        self.effects = working_kinds(kinds, working);
+    }
+
     /// Queue bursts for the next frame.
     pub fn emit(&mut self, bursts: &[Burst]) {
         self.pending.extend_from_slice(bursts);
@@ -738,6 +810,7 @@ impl Particles {
             .discard(b.keys_tmp, Role::StorageBufferWrite(cs))
             .discard(b.histograms, Role::StorageBufferWrite(cs))
             .read(b.spawns, cs)
+            .read(b.kinds, cs)
             .uniform(b.frame, cs)
             .uniform(b.table, cs)
             .sampled(self.ground.heights, cs)
@@ -817,6 +890,7 @@ impl Particles {
                 .read(b.state, cs)
                 .read(b.keys, cs)
                 .read(b.indirect, cs)
+                .read(b.kinds, cs)
                 .uniform(b.frame, cs)
                 .uniform(b.table, cs)
                 .discard(pk.masks, rw)
@@ -1191,8 +1265,8 @@ impl Particles {
             self.alive_until = f32::NEG_INFINITY;
             self.head = 0;
         }
-        let n = self.pending.len().min(MAX_BURSTS);
-        let bursts: Vec<Burst> = self.pending.drain(..n).collect();
+        let seen = Seen::new(f);
+        let bursts = seen.first(&mut self.pending, &self.effects, MAX_BURSTS);
         let mut records = Vec::with_capacity(bursts.len());
         let mut total = 0u32;
         for b in &bursts {
@@ -1206,6 +1280,8 @@ impl Particles {
             if def.light.is_some() {
                 self.burst_lights.push((*b, self.sim_time - b.age));
             }
+            let [inner, outer] = (b.toward.cone).map_or([2.0, 0.0], |c| c.map(|d| d.to_radians().cos()));
+            let [x, y, z] = b.toward.way;
             records.push(SpawnRecord {
                 pos: [b.pos[0], b.pos[1], b.pos[2], b.scale],
                 info: [
@@ -1215,9 +1291,10 @@ impl Particles {
                     b.seed,
                 ],
                 age: match b.ground_at {
-                    Some([x, z]) => [b.age, x, z, 0.0],
-                    None => [b.age, 0.0, 0.0, 0.0],
+                    Some([x, z]) => [b.age, x, z, outer],
+                    None => [b.age, 0.0, 0.0, outer],
                 },
+                way: [x, y, z, inner],
             });
             total += count;
             self.alive_until = self.alive_until.max(self.sim_time + def.max_life() - b.age);
@@ -1230,9 +1307,24 @@ impl Particles {
         self.spawned = (records.len() as u32, total);
         self.active = self.clear || total > 0 || self.sim_time <= self.alive_until + 0.2;
         let g = &c.ground;
-        let mut effects = [[[0.0; 4]; 6]; MAX_EFFECTS];
-        for (slot, def) in effects.iter_mut().zip(&self.effects) {
-            *slot = def.words();
+        let [pictures, .., layers] = ix.asset(self.pictures);
+        let has = if pictures == ae_render_sdk::abi::table::NO_INDEX {
+            0
+        } else {
+            layers
+        };
+        let words = |def: &EffectDef| {
+            // (A picture that is not there: the puff.)
+            let picture = if def.picture + def.versions.max(1) - 1 <= has {
+                def.picture
+            } else {
+                0
+            };
+            EffectDef { picture, ..*def }.words()
+        };
+        let kinds: Vec<_> = self.effects.iter().map(words).collect();
+        if !kinds.is_empty() {
+            up.write(self.b.kinds, 0, slice_bytes(&kinds));
         }
         let view = mat(&f.view);
         let axes = [view.row(0).truncate(), view.row(1).truncate(), -view.row(2).truncate()];
@@ -1277,7 +1369,6 @@ impl Particles {
             sun: sun_direction().extend(0.0).to_array(),
             fog: [sky[0], sky[1], sky[2], fog],
             shadow: tinted.unwrap_or_default(),
-            effects,
             photometry: c.photometry(),
             clouds,
         };
@@ -1287,7 +1378,7 @@ impl Particles {
         let none = ae_render_sdk::abi::table::NO_INDEX;
         let mut table = [none; crate::program::TABLE_WORDS];
         let b = self.b;
-        table[..7].copy_from_slice(&[
+        table[..8].copy_from_slice(&[
             ix.uniform(b.frame),
             ix.storage_buffer(b.state),
             ix.storage_buffer(b.keys),
@@ -1295,6 +1386,7 @@ impl Particles {
             ix.storage_buffer(b.spawns),
             ix.storage_buffer(b.keys_tmp),
             ix.storage_buffer(b.histograms),
+            ix.storage_buffer(b.kinds),
         ]);
         if let Some(pk) = &self.packets {
             table[10] = ix.storage_buffer(pk.masks);
@@ -1310,13 +1402,19 @@ impl Particles {
         let mut push = Push::default();
         push.image(7, ix.sampled(self.ground.shadows))
             .image(8, ix.sampled(self.ground.heights))
-            .image(9, self.puff_index(ix));
+            .image(9, self.puff_index(ix))
+            .image(10, pictures)
+            .image(11, ix.asset(self.noise.tile)[0]);
         push.sampler(0, ix.sampler(self.depth_sampler))
             .sampler(1, ix.sampler(self.puff_sampler))
-            .sampler(2, self.samplers.index(ix, 1));
+            .sampler(2, self.samplers.index(ix, 1))
+            .sampler(3, ix.sampler(self.noise.sampler));
         push.table(ix.uniform(b.table));
         self.push = push;
+        let from = lights.len();
         self.burst_lights_into(c, lights);
+        add_up(lights, from);
+        seen.lights(lights, from, MOST_LIGHTS);
     }
 
     /// The bursts' lights that still last (master's `lights`).

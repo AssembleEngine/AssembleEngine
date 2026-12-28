@@ -15,6 +15,10 @@ pub struct Format(pub u32);
 impl Format {
     pub const RGBA8_UNORM: Format = Format(37);
     pub const RGBA8_SRGB: Format = Format(43);
+    /// One channel, half a byte a texel.
+    pub const BC4_UNORM: Format = Format(139);
+    /// Two channels, a byte a texel: two of BC4's blocks.
+    pub const BC5_UNORM: Format = Format(141);
     pub const BC7_UNORM: Format = Format(145);
     pub const BC7_SRGB: Format = Format(146);
 
@@ -152,7 +156,8 @@ fn dfd(format: Format, zstd: bool) -> Vec<u8> {
             (MODEL_RGBSDA, 0, 4, s)
         }
         _ => {
-            // One sample covering the 64 or 128-bit block; the colour
+            // One sample covering the 64 or 128-bit block (BC5: one a channel,
+            // half of it each); the colour
             // models KHR_DF_MODEL_BC1A 128, BC2 129, BC3 130, BC4 131,
             // BC5 132, BC6H 133, BC7 134.
             let (model, bits) = match format.0 {
@@ -164,7 +169,12 @@ fn dfd(format: Format, zstd: bool) -> Vec<u8> {
                 143 | 144 => (133, 128),
                 _ => (134, 128),
             };
-            (model, 3 | (3 << 8), bits / 8, vec![[(bits - 1) << 16, 0, 0, u32::MAX]])
+            let samples = if model == 132 {
+                vec![[63 << 16, 0, 0, u32::MAX], [64 | 63 << 16 | 1 << 24, 0, 0, u32::MAX]]
+            } else {
+                vec![[(bits - 1) << 16, 0, 0, u32::MAX]]
+            };
+            (model, 3 | (3 << 8), bits / 8, samples)
         }
     };
     let block_size = 24 + 16 * samples.len() as u32;

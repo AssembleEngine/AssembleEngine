@@ -9,8 +9,32 @@
 //!   each a burst or an emitter of a kind, a scorch mark or a blast in the
 //!   waves, with an optional delay and the surfaces it shows on.
 //!
+//! A layer of particles may say how they differ from its kind: any of a
+//! kind's values ([`LOOK_KEYS`]) written in the layer is that layer's alone
+//! (`{"particles": "fire", "count": 6, "life": [0.2, 0.5]}`), the rest stays
+//! the kind's. What it makes is a kind of its own, after the named ones.
+//!
+//! A colour, an opacity, a size and an emission go from what they are at a
+//! particle's birth to what they are at its death: straight, or as their curve
+//! says ([`Curve`]; `size_curve` and the others of [`CURVE_KEYS`]): points of
+//! `[time, share]`, or the name of one of the file's `curves`. A layer's
+//! particles fly up (`up`), the way of the shot or back at the gun ([`Aim`]),
+//! drawn there loosely by the kind's `up`, or within a `cone`.
+//!
 //! An effect a script holds (`held`) may have emitters with no `duration`:
 //! they run until it lets go of it.
+//!
+//! A layer that names no kind but a `picture` (one of the content's `particles`,
+//! [`pictures`]) says all of itself: what it leaves out is [`blank`]'s. Such
+//! layers make **pieces** (the file's `pieces`, by name), and an effect may have a
+//! piece whole for a layer: `{"piece": "fireball", "delay": 0.1, "scale": 2, "on":
+//! ["ground"]}`. A piece's lengths are metres wherever it plays: the scale that
+//! the sim gives the effect does not count for it, unless the effect says what
+//! scale the piece is as it should be at (`"sized_for": 6`): then it is larger and
+//! smaller with the sim's. Each piece is an effect too, after the file's
+//! ([`PIECE`]), for the editor to play.
+//!
+//! Three pictures are none of the content's: the shader draws them ([`DRAWN`]).
 //!
 //! The sim reads the same file for each effect's name, `life` and `held`.
 
@@ -38,7 +62,120 @@ pub struct EffectDef {
     pub cover: f32,
     pub fade_in: f32,
     pub shape: Shape,
+    /// The first of its picture's layers ([`Picture::first`]) from 1; 0: the puff's
+    /// own.
+    pub picture: u32,
+    /// How many versions its picture has: each particle is one of them.
+    pub versions: u32,
+    pub facing: Facing,
+    /// Degrees a second, the least and the most.
+    pub spin: [f32; 2],
+    /// How much larger or smaller, and brighter or darker, one may be than the
+    /// kind says: shares. `None`: as [`Self::varies`] has it.
+    pub size_vary: Option<f32>,
+    pub bright_vary: Option<f32>,
+    /// How its picture is shaded (`pictureShade`), shares: by heat (what is thick is
+    /// white-hot, what is thin is dark and hides), worn away from its thin parts by
+    /// the end of its life, and brighter on the side of the sun.
+    pub heat: f32,
+    pub wear: f32,
+    pub relief: f32,
+    /// How much of a soft puff is flames (`flamesIn`), a share; how large one is, in
+    /// the puff's radii, or in metres of those that stay where they are in the air
+    /// as the puff flies through; how many of them they rise by a second.
+    pub flames: f32,
+    pub flame_size: f32,
+    pub flame_rise: f32,
+    /// How strong the finer flames in them are, a share.
+    pub flame_fine: f32,
+    pub flames_stay: bool,
     pub light: Option<EffectLight>,
+    /// By [`CURVE_KEYS`].
+    pub curves: [Curve; 4],
+}
+
+/// The most points of a curve.
+pub const MOST_POINTS: usize = 8;
+
+/// How a value gets from what it is at a particle's birth (0) to what it is at
+/// its death (1): points of (how much of its life is over, how far the value
+/// is), straight lines between them. None: straight all the way.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Curve {
+    points: [[f32; 2]; MOST_POINTS],
+    count: usize,
+}
+
+impl Curve {
+    /// `v` of the file: points, or one of the `named`.
+    pub fn read(v: &serde_json::Value, named: &Curves) -> Result<Self, String> {
+        let v = match v.as_str() {
+            Some(name) => named.get(name).ok_or_else(|| format!("no curve `{name}`"))?,
+            None => v,
+        };
+        let points: Vec<[f32; 2]> = Vec::deserialize(v).map_err(|e| format!("a curve: {e}"))?;
+        if !(2..=MOST_POINTS).contains(&points.len()) {
+            return Err(format!("a curve has 2 to {MOST_POINTS} points"));
+        }
+        let inside = points.iter().flatten().all(|v| (0.0..=1.0).contains(v));
+        if !inside || points.windows(2).any(|p| p[0][0] >= p[1][0]) {
+            return Err("a curve's points are `[time, share]`, each from 0 to 1, one later than the other".into());
+        }
+        let mut curve = Self {
+            count: points.len(),
+            ..Self::default()
+        };
+        curve.points[..points.len()].copy_from_slice(&points);
+        Ok(curve)
+    }
+
+    pub fn points(&self) -> &[[f32; 2]] {
+        &self.points[..self.count]
+    }
+
+    /// How far the value is, `t` of the way through a life (as `curveAt` of
+    /// `particles_common.glsl`).
+    pub fn at(&self, t: f32) -> f32 {
+        let points = self.points();
+        let Some(next) = points.iter().position(|p| t < p[0]) else {
+            return points.last().map_or(t, |p| p[1]);
+        };
+        if next == 0 {
+            return points[0][1];
+        }
+        let ([t0, a], [t1, b]) = (points[next - 1], points[next]);
+        a + (b - a) * (t - t0) / (t1 - t0)
+    }
+
+    /// The points as the GPU has them, a word each, 0 for none.
+    fn words(&self) -> [[f32; 4]; 2] {
+        let mut out = [[0.0; 4]; 2];
+        for (k, [t, v]) in self.points().iter().enumerate() {
+            // (Bit 29 tells one from none, and no such word is a NaN.)
+            let word = 1 << 29 | ((v * 8191.0).round() as u32) << 16 | (t * 65535.0).round() as u32;
+            out[k / 4][k % 4] = f32::from_bits(word);
+        }
+        out
+    }
+}
+
+/// The curves that the file names.
+pub type Curves = std::collections::BTreeMap<String, serde_json::Value>;
+
+/// What has a curve: what a colour, an opacity, a size and an emission do, in
+/// the order of the GPU's table (`CURVE_*`).
+pub const CURVE_KEYS: [&str; 4] = ["color_curve", "opacity_curve", "size_curve", "emission_curve"];
+
+/// What the particles of a layer fly toward.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Aim {
+    #[default]
+    Up,
+    /// The way the gun points or the shot flies; off the ground that it hits.
+    Forward,
+    /// Back the way the shot came.
+    Back,
 }
 
 /// What a particle is drawn as.
@@ -54,6 +191,86 @@ pub enum Shape {
     Splash,
 }
 
+/// How a particle's quad is turned at the start ([`EffectDef::spin`] goes on from
+/// there), as `FACING_*` counts them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Facing {
+    /// Each its own way.
+    #[default]
+    Any,
+    /// The picture's top is up.
+    Upright,
+    /// The picture's right is the way it flies.
+    Along,
+}
+
+/// The pictures that the shader draws itself, by their [`Shape`].
+pub const DRAWN: [(&str, Shape); 3] = [
+    ("puff", Shape::Puff),
+    ("streak", Shape::Streak),
+    ("splash", Shape::Splash),
+];
+
+/// The directory of the content with the particles' pictures.
+pub const PICTURES: &str = "particles";
+
+/// A picture of the content's: its files, `NAME.ktx2` or, of one with several
+/// versions, `NAME.0.ktx2`, `NAME.1.ktx2` and on, are layers of the one array.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+    pub name: String,
+    /// Its first layer.
+    pub first: u32,
+    pub versions: u32,
+}
+
+/// The pictures, in the order the engine has them in (the files' own).
+pub fn pictures() -> &'static [Picture] {
+    static ALL: std::sync::OnceLock<Vec<Picture>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| pictures_of(&picture_files()))
+}
+
+/// The picture that has layer `layer`.
+pub fn picture_at(layer: u32) -> Option<&'static Picture> {
+    pictures()
+        .iter()
+        .find(|p| (p.first..p.first + p.versions).contains(&layer))
+}
+
+/// (The files are sorted, so those of a name follow one another.)
+fn pictures_of(files: &[String]) -> Vec<Picture> {
+    let mut all: Vec<Picture> = Vec::new();
+    for (k, file) in files.iter().enumerate() {
+        let file = file.rsplit('/').next().unwrap_or(file);
+        let name = file.split('.').next().unwrap_or(file);
+        match all.last_mut() {
+            Some(p) if p.name == name => p.versions += 1,
+            _ => all.push(Picture {
+                name: name.to_owned(),
+                first: k as u32,
+                versions: 1,
+            }),
+        }
+    }
+    all
+}
+
+#[cfg(not(test))]
+fn picture_files() -> Vec<String> {
+    ae_render_sdk::content::list(PICTURES)
+}
+
+/// The game's, on the host.
+#[cfg(test)]
+fn picture_files() -> Vec<String> {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content/particles");
+    let files = std::fs::read_dir(dir).unwrap();
+    let mut files: Vec<_> = files.map(|f| f.unwrap().path().display().to_string()).collect();
+    files.sort();
+    files
+}
+
 /// The light a burst gives while it lasts (master's `EffectLight`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EffectLight {
@@ -66,9 +283,14 @@ pub struct EffectLight {
     pub flicker: f32,
 }
 
+/// The vec4s of a kind in the GPU's table (`LOOK_VEC4S`).
+pub const KIND_VEC4S: usize = 18;
+
 impl EffectDef {
-    /// The six vec4s `particles_common.glsl` reads per effect.
-    pub fn words(&self) -> [[f32; 4]; 6] {
+    /// What `particles_common.glsl` reads per effect.
+    pub fn words(&self) -> [[f32; 4]; KIND_VEC4S] {
+        let [color, opacity, size, emission] = self.curves.map(|c| c.words());
+        let [least, most] = self.spin.map(f32::to_radians);
         [
             self.color_start,
             self.color_end,
@@ -76,7 +298,50 @@ impl EffectDef {
             [self.speed[0], self.speed[1], self.up, self.spread],
             [self.gravity, self.drag, self.emissive as u32 as f32, self.fade_in],
             [self.emission[0], self.emission[1], self.cover, self.shape as u32 as f32],
+            color[0],
+            color[1],
+            opacity[0],
+            opacity[1],
+            size[0],
+            size[1],
+            emission[0],
+            emission[1],
+            [self.picture as f32, least, most, self.facing as u32 as f32],
+            self.varies(),
+            [self.heat, self.wear, self.relief, self.versions as f32],
+            [
+                self.flames,
+                1.0 / self.flame_size,
+                self.flame_rise,
+                self.flame_fine + 2.0 * self.flames_stay as u32 as f32,
+            ],
         ]
+    }
+
+    /// What a particle's size and brightness are times: each a least, and up to
+    /// how much more. Where the kind does not say, no two wet ones are of a size
+    /// and each particle is a little brighter or darker than its neighbours.
+    fn varies(&self) -> [f32; 4] {
+        let about = |v: f32| [1.0 - v, 2.0 * v];
+        let [size, more] = match self.size_vary {
+            Some(v) => about(v),
+            None if self.shape == Shape::Puff => [1.0, 0.0],
+            None => [0.4, 0.6],
+        };
+        let [bright, brighter] = self.bright_vary.map_or([0.8, 0.4], about);
+        [size, more, bright, brighter]
+    }
+
+    /// Its colour `t` of the way through a life, and how much of it is seen: how
+    /// bright it is, where it glows, times its opacity.
+    pub fn shown(&self, t: f32) -> ([f32; 3], f32) {
+        let mix = |k: usize, a: f32, b: f32| a + (b - a) * self.curves[k].at(t);
+        let color = [0, 1, 2].map(|k| mix(0, self.color_start[k], self.color_end[k]));
+        let bright = match self.emissive {
+            true => mix(3, self.emission[0], self.emission[1]),
+            false => 1.0,
+        };
+        (color, bright * mix(1, self.color_start[3], self.color_end[3]))
     }
 
     pub fn max_life(&self) -> f32 {
@@ -565,12 +830,12 @@ pub struct Burst {
     pub heat: Option<Heat>,
 }
 
-/// The most kinds of particles the catalogue names (the size of the GPU's
-/// table: `MAX_EFFECTS` in `particles_common.glsl`).
-pub const MOST_KINDS: usize = 32;
+/// The most kinds of particles the catalogue has, those its layers make of
+/// their own among them (the size of the GPU's table).
+pub const MOST_KINDS: usize = 512;
 /// The most bursts and kinds of spark the catalogue names.
-pub const MOST_BURSTS: usize = 8;
-pub const MOST_SPARKS: usize = 12;
+pub const MOST_BURSTS: usize = 16;
+pub const MOST_SPARKS: usize = 24;
 
 impl Flare {
     fn check(&self) -> Result<(), &'static str> {
@@ -626,18 +891,18 @@ fn lay(base: &mut serde_json::Value, over: serde_json::Value) {
     }
 }
 
-/// The look (or the burst) `name` of `all`: with `"like": "other"`, that one's but for what
-/// it has itself.
-fn look(
-    all: &std::collections::BTreeMap<String, serde_json::Value>,
+/// The look (or the burst) `name`, of those `get` finds: with `"like": "other"`, that one's
+/// but for what it has itself.
+pub(crate) fn look<'a>(
+    get: &impl Fn(&str) -> Option<&'a serde_json::Value>,
     name: &str,
     depth: u32,
 ) -> Result<serde_json::Value, String> {
-    let mut own = all.get(name).cloned().ok_or_else(|| format!("no `{name}`"))?;
+    let mut own = get(name).cloned().ok_or_else(|| format!("no `{name}`"))?;
     let like = own.as_object_mut().and_then(|o| o.remove("like"));
     let Some(like) = like else { return Ok(own) };
     let like = like.as_str().filter(|_| depth < 8).ok_or("`like` names another")?;
-    let mut base = look(all, like, depth + 1)?;
+    let mut base = look(get, like, depth + 1)?;
     lay(&mut base, own);
     Ok(base)
 }
@@ -726,22 +991,112 @@ pub struct Layer {
     pub follow: bool,
     /// Spread from the effect's `from` entity to its `to` (a beam).
     pub along: bool,
-    /// Where and when the effect's first bolt ([`Shows::Bolt`]) arrives, if
+    /// Where and when the effect's first line ([`Effect::arrival`]) arrives, if
     /// its shot met something.
     pub arrives: bool,
     /// An emitter's particles come at uneven times, `rate` a second on the whole.
     pub uneven: bool,
+    /// Its particles fly there, where the effect has a way (else up), within the
+    /// `cone`: degrees off it, the least and the most. `None`: every way, drawn
+    /// there by their `up`.
+    pub aim: Aim,
+    pub cone: Option<[f32; 2]>,
+    /// Its lengths are metres: the effect's scale does not count (a piece's),
+    /// but for how much more or less it is than what it is `sized_for`.
+    pub metres: bool,
+    pub sized_for: Option<f32>,
+    /// Which of the effect's layers in the file it is, or is of.
+    pub row: u16,
 }
+
+impl Layer {
+    /// The scale it has in an effect that the sim gives `scale`, without its own.
+    pub fn of(&self, scale: f32) -> f32 {
+        match (self.metres, self.sized_for) {
+            (false, _) => scale,
+            (true, None) => 1.0,
+            (true, Some(usual)) => scale / usual,
+        }
+    }
+
+    /// Whether it goes on for as long as a script holds its effect.
+    pub fn is_endless(&self) -> bool {
+        self.duration.is_infinite() || matches!(self.kind, LayerKind::Fire(_))
+    }
+
+    /// It, `times` as large.
+    fn sized(self, times: f32) -> Self {
+        let kind = match self.kind {
+            LayerKind::Scar(size) => LayerKind::Scar(size * times),
+            LayerKind::Blast(size) => LayerKind::Blast(size * times),
+            kind => kind,
+        };
+        Self {
+            kind,
+            scale: self.scale * times,
+            y: self.y.map(|y| y * times),
+            ..self
+        }
+    }
+}
+
+/// What the file calls one of an effect's layers, and the piece it is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Named {
+    pub name: Option<String>,
+    pub piece: Option<String>,
+}
+
+fn named(layers: &[serde_json::Value]) -> Vec<Named> {
+    let text = |l: &serde_json::Value, key: &str| Some(l.get(key)?.as_str()?.to_owned());
+    let of = |l| Named {
+        name: text(l, "name"),
+        piece: text(l, "piece"),
+    };
+    layers.iter().map(of).collect()
+}
+
+/// What an effect's name starts with that is a piece of the file.
+pub const PIECE: &str = "piece:";
 
 /// An effect: its name, how long it lasts (seconds; the sim's), its layers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Effect {
     pub name: String,
     pub life: f32,
+    /// The effect whose sounds it has, where that is another.
+    pub sounds: Option<String>,
+    /// Of a gun's: the effect whose bolt its shot is while it flies.
+    pub flies: Option<u32>,
     pub layers: Vec<Layer>,
+    /// By [`Layer::row`].
+    pub rows: Vec<Named>,
 }
 
 impl Effect {
+    /// Its first bolt: the line, how long it is and its plasma.
+    pub fn bolt_line(&self) -> Option<(Line, f32, u8)> {
+        self.layers.iter().find_map(|l| match l.kind {
+            LayerKind::Line(line) => match line.shows {
+                Shows::Bolt { length, plasma, .. } => Some((line, length, plasma)),
+                Shows::Flash { .. } => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// How fast its first line gets where it goes, metres a second: a flash is
+    /// there at once.
+    pub fn arrival(&self) -> Option<f32> {
+        self.layers.iter().find_map(|l| match l.kind {
+            LayerKind::Line(line) => Some(match line.shows {
+                Shows::Flash { .. } => f32::INFINITY,
+                Shows::Bolt { speed, .. } => speed,
+            }),
+            _ => None,
+        })
+    }
+
     /// The speed of its first bolt, metres a second.
     pub fn bolt(&self) -> Option<f32> {
         self.layers.iter().find_map(|l| match l.kind {
@@ -757,6 +1112,8 @@ impl Effect {
 /// The parsed file.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Catalogue {
+    /// The named kinds, then the ones layers make of them for themselves,
+    /// each with the name of the one it is of.
     pub kinds: Vec<EffectDef>,
     pub kind_names: Vec<String>,
     pub plasmas: Vec<Plasma>,
@@ -764,6 +1121,7 @@ pub struct Catalogue {
     pub look_names: Vec<String>,
     pub steady: Steady,
     pub sparks: Vec<Spark>,
+    pub spark_names: Vec<String>,
     pub bursts: Vec<Burst>,
     pub burst_names: Vec<String>,
     pub effects: Vec<Effect>,
@@ -771,7 +1129,10 @@ pub struct Catalogue {
 
 #[derive(Deserialize)]
 struct FileSpec {
-    particles: Vec<KindSpec>,
+    /// [`KindSpec`]s, whole: a layer may start from one.
+    particles: Vec<serde_json::Value>,
+    #[serde(default)]
+    curves: Curves,
     #[serde(default)]
     plasmas: std::collections::BTreeMap<String, Plasma>,
     #[serde(default)]
@@ -781,7 +1142,30 @@ struct FileSpec {
     sparks: std::collections::BTreeMap<String, Spark>,
     #[serde(default)]
     bursts: std::collections::BTreeMap<String, serde_json::Value>,
+    /// Layers by the piece's name.
+    #[serde(default)]
+    pieces: std::collections::BTreeMap<String, PieceSpec>,
     effects: Vec<EffectSpec>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PieceSpec {
+    layers: Vec<serde_json::Value>,
+}
+
+/// What a layer with a picture and no kind has where it does not say.
+pub fn blank() -> &'static serde_json::Value {
+    static BLANK: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+    BLANK.get_or_init(|| {
+        serde_json::json!({
+            "name": "picture", "gamut": "bt709",
+            "color_start": [1.0, 1.0, 1.0, 1.0], "color_end": [1.0, 1.0, 1.0, 0.0],
+            "size": [1.0, 1.0], "life": [0.5, 0.5], "speed": [0.0, 0.0], "up": 0.0, "spread": 0.0,
+            "gravity": 0.0, "drag": 0.0, "emissive": true, "emission": [10000.0, 1000.0], "cover": 0.0,
+            "fade_in": 0.0, "facing": "any", "spin": [0.0, 0.0], "size_vary": 0.0, "bright_vary": 0.0,
+        })
+    })
 }
 
 #[derive(Deserialize)]
@@ -821,7 +1205,60 @@ fn met_bits(on: &Option<Vec<String>>) -> Result<u8, String> {
     })
 }
 
+/// What a kind says of its particles (all of [`KindSpec`] but its name), and
+/// a layer may say of its own.
+pub const LOOK_KEYS: [&str; 33] = [
+    "picture",
+    "gamut",
+    "color_start",
+    "color_end",
+    "size",
+    "life",
+    "speed",
+    "up",
+    "spread",
+    "gravity",
+    "drag",
+    "emissive",
+    "emission",
+    "cover",
+    "fade_in",
+    "shape",
+    "light",
+    "color_curve",
+    "opacity_curve",
+    "size_curve",
+    "emission_curve",
+    "facing",
+    "spin",
+    "size_vary",
+    "bright_vary",
+    "heat",
+    "wear",
+    "relief",
+    "flames",
+    "flame_size",
+    "flame_rise",
+    "flame_fine",
+    "flames_stay",
+];
+
+/// `flame_size` where a layer does not say.
+pub const FLAME_SIZE: f64 = 0.4;
+
+fn flame_size() -> f32 {
+    FLAME_SIZE as f32
+}
+
+/// `flame_fine` where a layer does not say.
+pub const FLAME_FINE: f64 = 0.5;
+
+fn flame_fine() -> f32 {
+    FLAME_FINE as f32
+}
+
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct KindSpec {
     name: String,
     gamut: String,
@@ -840,10 +1277,38 @@ struct KindSpec {
     fade_in: f32,
     #[serde(default)]
     shape: Shape,
+    picture: Option<String>,
+    #[serde(default)]
+    facing: Facing,
+    #[serde(default)]
+    spin: [f32; 2],
+    size_vary: Option<f32>,
+    bright_vary: Option<f32>,
+    #[serde(default)]
+    heat: f32,
+    #[serde(default)]
+    wear: f32,
+    #[serde(default)]
+    relief: f32,
+    #[serde(default)]
+    flames: f32,
+    #[serde(default = "flame_size")]
+    flame_size: f32,
+    #[serde(default)]
+    flame_rise: f32,
+    #[serde(default = "flame_fine")]
+    flame_fine: f32,
+    #[serde(default)]
+    flames_stay: bool,
     light: Option<LightSpec>,
+    color_curve: Option<serde_json::Value>,
+    opacity_curve: Option<serde_json::Value>,
+    size_curve: Option<serde_json::Value>,
+    emission_curve: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LightSpec {
     color: [f32; 3],
     intensity: f32,
@@ -861,7 +1326,111 @@ struct EffectSpec {
     life: f32,
     #[serde(default)]
     held: bool,
-    layers: Vec<LayerSpec>,
+    sounds: Option<String>,
+    flies: Option<String>,
+    /// [`LayerSpec`]s, a kind's values among them.
+    layers: Vec<serde_json::Value>,
+}
+
+impl KindSpec {
+    fn def(&self, named: &Curves) -> Result<EffectDef, String> {
+        let mut curves = [Curve::default(); 4];
+        let all = [
+            &self.color_curve,
+            &self.opacity_curve,
+            &self.size_curve,
+            &self.emission_curve,
+        ];
+        for ((curve, key), v) in curves.iter_mut().zip(CURVE_KEYS).zip(all) {
+            if let Some(v) = v {
+                *curve = Curve::read(v, named).map_err(|e| format!("`{key}`: {e}"))?;
+            }
+        }
+        let gamut = match self.gamut.as_str() {
+            "bt709" => Gamut::Bt709,
+            "p3" => Gamut::P3,
+            "bt2020" => Gamut::Bt2020,
+            g => return Err(format!("gamut `{g}`")),
+        };
+        let drawn = |name: &str| DRAWN.iter().find(|d| d.0 == name).map(|d| d.1);
+        let (picture, versions, shape) = match &self.picture {
+            None => (0, 1, self.shape),
+            Some(_) if self.shape != Shape::Puff => return Err("a `picture` or a `shape`, not both".into()),
+            Some(name) if let Some(shape) = drawn(name) => (0, 1, shape),
+            Some(name) => match pictures().iter().find(|p| p.name == *name) {
+                Some(p) => (p.first + 1, p.versions, Shape::Puff),
+                None => {
+                    let all: Vec<_> = DRAWN
+                        .iter()
+                        .map(|d| d.0)
+                        .chain(pictures().iter().map(|p| &*p.name))
+                        .collect();
+                    return Err(format!("no picture `{name}`: it has {}", all.join(", ")));
+                }
+            },
+        };
+        for (key, v) in [("size_vary", self.size_vary), ("bright_vary", self.bright_vary)] {
+            if v.is_some_and(|v| !(0.0..=1.0).contains(&v)) {
+                return Err(format!("`{key}` is a share, 0 to 1"));
+            }
+        }
+        for (key, v) in [("heat", self.heat), ("wear", self.wear), ("relief", self.relief)] {
+            if !(0.0..=1.0).contains(&v) {
+                return Err(format!("`{key}` is a share, 0 to 1"));
+            }
+            // (A soft puff's flames wear too.)
+            if v > 0.0 && picture == 0 && key != "wear" {
+                return Err(format!("`{key}` is of a picture of the content's"));
+            }
+        }
+        if !(0.0..=1.0).contains(&self.flames) {
+            return Err("`flames` is a share, 0 to 1".into());
+        }
+        if self.flames > 0.0 && (picture != 0 || shape != Shape::Puff) {
+            return Err("`flames` are of a soft puff, of no picture".into());
+        }
+        Ok(EffectDef {
+            gamut,
+            color_start: self.color_start,
+            color_end: self.color_end,
+            size: self.size,
+            life: self.life,
+            speed: self.speed,
+            up: self.up,
+            spread: self.spread,
+            gravity: self.gravity,
+            drag: self.drag,
+            emissive: self.emissive,
+            emission: self.emission,
+            cover: self.cover,
+            fade_in: self.fade_in,
+            shape,
+            picture,
+            versions,
+            facing: self.facing,
+            spin: self.spin,
+            size_vary: self.size_vary,
+            bright_vary: self.bright_vary,
+            heat: self.heat,
+            wear: self.wear,
+            relief: self.relief,
+            flames: self.flames,
+            flame_size: self.flame_size.clamp(0.0625, 4.0),
+            flame_rise: self.flame_rise.clamp(0.0, 20.0),
+            flame_fine: self.flame_fine.clamp(0.0, 1.0),
+            flames_stay: self.flames_stay,
+            light: self.light.as_ref().map(|l| EffectLight {
+                color: l.color,
+                intensity: l.intensity,
+                range: l.range,
+                size: l.size,
+                height: l.height,
+                life: l.life,
+                flicker: l.flicker,
+            }),
+            curves,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -891,6 +1460,9 @@ struct LineSpec {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LayerSpec {
+    /// What the editor calls it ([`Named`]).
+    #[serde(default, rename = "name")]
+    _name: Option<String>,
     particles: Option<String>,
     scar: Option<f32>,
     blast: Option<f32>,
@@ -921,50 +1493,81 @@ struct LayerSpec {
     uneven: bool,
     #[serde(default)]
     burns: bool,
+    aim: Option<Aim>,
+    cone: Option<[f32; 2]>,
+}
+
+/// A piece as a layer of an effect.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PieceUse {
+    piece: String,
+    #[serde(default)]
+    delay: f32,
+    #[serde(default = "whole")]
+    scale: f32,
+    /// [`Layer::sized_for`].
+    sized_for: Option<f32>,
+    /// XORed into its layers' seeds: the same piece twice is not the same twice.
+    #[serde(default)]
+    seed: u32,
+    on: Option<Vec<String>>,
+}
+
+fn whole() -> f32 {
+    1.0
+}
+
+/// The bursts of those names, at the gun and where a line hits.
+type BurstsOf<'a> = &'a dyn Fn(&Option<String>, &Option<String>) -> Result<Bursts, String>;
+
+fn surfaces(on: &Option<Vec<String>>) -> Result<u8, String> {
+    let Some(names) = on else { return Ok(surface::ALL) };
+    names.iter().try_fold(0, |bits, n| {
+        Ok(bits
+            | match n.as_str() {
+                "ground" => surface::GROUND,
+                "water" => surface::WATER,
+                "underwater" => surface::UNDERWATER,
+                other => return Err(format!("surface `{other}`")),
+            })
+    })
+}
+
+type Object = serde_json::Map<String, serde_json::Value>;
+
+/// A layer of the file, and the values it has of a kind's ([`LOOK_KEYS`]).
+fn parted(layer: &serde_json::Value) -> Result<(LayerSpec, Object), String> {
+    let mut rest = layer.clone();
+    let mut own = Object::new();
+    if let Some(rest) = rest.as_object_mut() {
+        own.extend(LOOK_KEYS.iter().filter_map(|k| rest.remove_entry(*k)));
+    }
+    let layer = LayerSpec::deserialize(&rest).map_err(|e| e.to_string())?;
+    Ok((layer, own))
 }
 
 impl Catalogue {
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
-        let f: FileSpec = serde_json::from_slice(bytes).map_err(|e| format!("{FILE}: {e}"))?;
+        Self::of(serde_json::from_slice(bytes).map_err(|e| format!("{FILE}: {e}"))?)
+    }
+
+    /// As [`Self::parse`], of the file already read.
+    pub fn read(file: &serde_json::Value) -> Result<Self, String> {
+        Self::of(FileSpec::deserialize(file).map_err(|e| format!("{FILE}: {e}"))?)
+    }
+
+    fn of(f: FileSpec) -> Result<Self, String> {
         let mut c = Catalogue::default();
-        let most = MOST_KINDS;
-        if f.particles.len() > most {
-            return Err(format!("{FILE}: more than {most} kinds of particles"));
+        for (name, points) in &f.curves {
+            Curve::read(points, &Curves::new()).map_err(|e| format!("{FILE}: curve `{name}`: {e}"))?;
         }
         for k in &f.particles {
-            let gamut = match k.gamut.as_str() {
-                "bt709" => Gamut::Bt709,
-                "p3" => Gamut::P3,
-                "bt2020" => Gamut::Bt2020,
-                g => return Err(format!("{FILE}: particles `{}`: gamut `{g}`", k.name)),
-            };
-            c.kind_names.push(k.name.clone());
-            c.kinds.push(EffectDef {
-                gamut,
-                color_start: k.color_start,
-                color_end: k.color_end,
-                size: k.size,
-                life: k.life,
-                speed: k.speed,
-                up: k.up,
-                spread: k.spread,
-                gravity: k.gravity,
-                drag: k.drag,
-                emissive: k.emissive,
-                emission: k.emission,
-                cover: k.cover,
-                fade_in: k.fade_in,
-                shape: k.shape,
-                light: k.light.as_ref().map(|l| EffectLight {
-                    color: l.color,
-                    intensity: l.intensity,
-                    range: l.range,
-                    size: l.size,
-                    height: l.height,
-                    life: l.life,
-                    flicker: l.flicker,
-                }),
-            });
+            let name = k["name"].as_str().unwrap_or("?");
+            let at = |e: String| format!("{FILE}: particles `{name}`: {e}");
+            let k = KindSpec::deserialize(k).map_err(|e| at(e.to_string()))?;
+            c.kinds.push(k.def(&f.curves).map_err(at)?);
+            c.kind_names.push(k.name);
         }
         if f.plasmas.len() > MOST_PLASMAS {
             return Err(format!("{FILE}: more than {MOST_PLASMAS} plasmas"));
@@ -978,7 +1581,7 @@ impl Catalogue {
         }
         for name in f.beams.keys() {
             let at = |e: String| format!("{FILE}: beam `{name}`: {e}");
-            let look = look(&f.beams, name, 0).map_err(at)?;
+            let look = look(&|n| f.beams.get(n), name, 0).map_err(at)?;
             let look: BeamLook = serde_json::from_value(look).map_err(|e| at(e.to_string()))?;
             look.check().map_err(|e| at(e.into()))?;
             c.looks.push(look);
@@ -992,11 +1595,12 @@ impl Catalogue {
         for (name, s) in &f.sparks {
             s.check().map_err(|e| format!("{FILE}: spark `{name}`: {e}"))?;
             c.sparks.push(*s);
+            c.spark_names.push(name.clone());
         }
         for name in f.bursts.keys() {
             let at = |e: String| format!("{FILE}: burst `{name}`: {e}");
-            let b: BurstSpec =
-                serde_json::from_value(look(&f.bursts, name, 0).map_err(at)?).map_err(|e| at(e.to_string()))?;
+            let b = look(&|n| f.bursts.get(n), name, 0).map_err(at)?;
+            let b: BurstSpec = serde_json::from_value(b).map_err(|e| at(e.to_string()))?;
             b.flare.check().map_err(|e| at(e.into()))?;
             let mut burst = Burst {
                 flare: b.flare,
@@ -1049,95 +1653,197 @@ impl Catalogue {
                 color: s.color.unwrap_or(LINE_COLOR),
             };
         }
+        let mut pieces = std::collections::BTreeMap::new();
+        for (name, p) in &f.pieces {
+            let mut layers = Vec::new();
+            for (n, l) in p.layers.iter().enumerate() {
+                let at = |e: String| format!("{FILE}: piece `{name}`, layer {}: {e}", n + 1);
+                if l.get("piece").is_some() {
+                    return Err(at("a piece has no pieces".into()));
+                }
+                // (Whether what has it is held, that says.)
+                let layer = c.layer(&f, l, true, &ends).map_err(at)?;
+                layers.push(Layer {
+                    metres: true,
+                    row: n as u16,
+                    ..layer
+                });
+            }
+            pieces.insert(name.as_str(), layers);
+        }
         for e in &f.effects {
             let mut layers = Vec::new();
-            for l in &e.layers {
-                let at = |what: &str| format!("{FILE}: effect `{}`: {what}", e.name);
-                let kind = match (&l.particles, l.scar, l.blast, &l.line, l.fire) {
-                    (None, None, None, None, None) if l.burns => LayerKind::Burns,
-                    (None, None, None, None, None) if let Some(s) = l.stain => LayerKind::Stain(s),
-                    (Some(p), None, None, None, None) => {
-                        LayerKind::Particles(c.kind(p).ok_or_else(|| at(&format!("no particle kind `{p}`")))?)
-                    }
-                    (None, Some(s), None, None, None) => LayerKind::Scar(s),
-                    (None, None, Some(b), None, None) => LayerKind::Blast(b),
-                    (None, None, None, None, Some(f)) if e.held && f.width > 0.0 && f.height > 0.0 => {
-                        LayerKind::Fire(f)
-                    }
-                    (None, None, None, Some(l), None) => LayerKind::Line(Line {
-                        width: l.width,
-                        color: l.color.unwrap_or(LINE_COLOR),
-                        bursts: ends(&l.muzzle, &l.impact)?,
-                        shows: match (l.life, l.speed, l.length, &l.plasma, &l.beam) {
-                            (Some(life), None, None, None, Some(b)) if life > 0.0 => Shows::Flash {
-                                life,
-                                look: c.look(b).ok_or_else(|| at(&format!("no beam `{b}`")))?,
-                            },
-                            (None, Some(speed), Some(length), Some(p), None) if speed > 0.0 && length > 0.0 => {
-                                let plasma = f.plasmas.keys().position(|n| n == p);
-                                let plasma = plasma.ok_or_else(|| at(&format!("no plasma `{p}`")))? as u8;
-                                Shows::Bolt { speed, length, plasma }
-                            }
-                            _ => {
-                                return Err(at(
-                                    "a `line` has a `life` and a `beam`, or a `speed`, a `length` and a `plasma`, above 0",
-                                ));
-                            }
-                        },
-                    }),
-                    _ => {
-                        return Err(at(
-                            "a layer is one of `particles`, `scar`, `blast`, `stain`, `line` or (held) `fire`",
-                        ));
-                    }
-                };
-                let on = match &l.on {
-                    None => surface::ALL,
-                    Some(names) => names.iter().try_fold(0u8, |bits, n| {
-                        Ok::<u8, String>(
-                            bits | match n.as_str() {
-                                "ground" => surface::GROUND,
-                                "water" => surface::WATER,
-                                "underwater" => surface::UNDERWATER,
-                                other => return Err(at(&format!("surface `{other}`"))),
-                            },
-                        )
-                    })?,
-                };
-                let duration = match l.duration {
-                    _ if l.rate <= 0.0 => 0.0,
-                    Some(d) => d,
-                    None if e.held => f32::INFINITY,
-                    None => {
-                        return Err(at(
-                            "an emitter has a `duration` when no script holds the effect (`held`)",
-                        ));
-                    }
-                };
-                layers.push(Layer {
-                    kind,
-                    count: l.count,
-                    scaled: l.scaled,
-                    scale: l.scale.unwrap_or(1.0),
-                    seed: l.seed,
-                    y: l.y,
-                    delay: l.delay,
-                    rate: l.rate,
-                    duration,
-                    on,
-                    follow: l.follow,
-                    along: l.along,
-                    arrives: l.arrives,
-                    uneven: l.uneven,
-                });
+            for (n, l) in e.layers.iter().enumerate() {
+                let at = |e_: String| format!("{FILE}: effect `{}`, layer {}: {e_}", e.name, n + 1);
+                let row = n as u16;
+                if l.get("piece").is_none() {
+                    let layer = c.layer(&f, l, e.held, &ends).map_err(at)?;
+                    layers.push(Layer { row, ..layer });
+                    continue;
+                }
+                let of = PieceUse::deserialize(l).map_err(|e| at(e.to_string()))?;
+                let whole = pieces.get(&*of.piece);
+                let whole = whole.ok_or_else(|| at(format!("no piece `{}`", of.piece)))?;
+                let on = surfaces(&of.on).map_err(at)?;
+                if of.sized_for.is_some_and(|s| s.is_nan() || s <= 0.0) {
+                    return Err(at("`sized_for` is above 0".into()));
+                }
+                if !e.held && whole.iter().any(Layer::is_endless) {
+                    let name = &of.piece;
+                    return Err(at(format!(
+                        "the piece `{name}` never ends, and no script holds the effect"
+                    )));
+                }
+                layers.extend(whole.iter().map(|l| Layer {
+                    row,
+                    sized_for: of.sized_for,
+                    seed: l.seed ^ of.seed,
+                    delay: l.delay + of.delay,
+                    on: l.on & on,
+                    ..l.sized(of.scale)
+                }));
             }
             c.effects.push(Effect {
                 name: e.name.clone(),
                 life: e.life,
+                sounds: e.sounds.clone(),
+                flies: None,
                 layers,
+                rows: named(&e.layers),
             });
         }
-        Ok(c)
+        for (name, layers) in pieces {
+            c.effects.push(Effect {
+                name: format!("{PIECE}{name}"),
+                life: 0.0,
+                sounds: None,
+                flies: None,
+                layers,
+                rows: named(&f.pieces[name].layers),
+            });
+        }
+        for (n, e) in f.effects.iter().enumerate() {
+            let Some(flies) = &e.flies else { continue };
+            let of = c
+                .effect(flies)
+                .filter(|&of| c.effects[of as usize].bolt_line().is_some());
+            if of.is_none() {
+                return Err(format!("{FILE}: effect `{}`: no effect `{flies}` with a bolt", e.name));
+            }
+            c.effects[n].flies = of;
+        }
+        match c.kinds.len() {
+            0..=MOST_KINDS => Ok(c),
+            n => Err(format!(
+                "{FILE}: {n} kinds of particles, those of the layers' own among them: more than {MOST_KINDS}"
+            )),
+        }
+    }
+
+    /// The layer `l` of the file `f`, of an effect that a script holds (`held`) or
+    /// not; `ends` finds the bursts at the ends of a line.
+    fn layer(&mut self, f: &FileSpec, l: &serde_json::Value, held: bool, ends: BurstsOf) -> Result<Layer, String> {
+        let (l, own) = parted(l)?;
+        let particles = l.particles.is_some() || own.contains_key("picture");
+        if !own.is_empty() && !particles {
+            let named: Vec<_> = own.keys().map(|k| format!("`{k}`")).collect();
+            return Err(format!("only `particles` have {}", named.join(", ")));
+        }
+        if (l.aim.is_some() || l.cone.is_some()) && !particles {
+            return Err("only `particles` have an `aim` and a `cone`".into());
+        }
+        if let Some([least, most]) = l.cone
+            && !(0.0 <= least && least <= most && most <= 180.0)
+        {
+            return Err("a `cone` is the least and the most degrees off its way, 0 to 180".into());
+        }
+        let kind = match (&l.particles, l.scar, l.blast, &l.line, l.fire) {
+            (None, None, None, None, None) if l.burns => LayerKind::Burns,
+            (None, None, None, None, None) if let Some(s) = l.stain => LayerKind::Stain(s),
+            (Some(p), None, None, None, None) => {
+                let k = self.kind(p).ok_or_else(|| format!("no particle kind `{p}`"))?;
+                let k = match own.is_empty() {
+                    true => k,
+                    false => self.own_kind(p, &f.particles[k as usize], own, &f.curves)?,
+                };
+                LayerKind::Particles(k)
+            }
+            (None, None, None, None, None) if own.contains_key("picture") => {
+                LayerKind::Particles(self.own_kind("picture", blank(), own, &f.curves)?)
+            }
+            (None, Some(s), None, None, None) => LayerKind::Scar(s),
+            (None, None, Some(b), None, None) => LayerKind::Blast(b),
+            (None, None, None, None, Some(f)) if held && f.width > 0.0 && f.height > 0.0 => LayerKind::Fire(f),
+            (None, None, None, Some(l), None) => LayerKind::Line(Line {
+                width: l.width,
+                color: l.color.unwrap_or(LINE_COLOR),
+                bursts: ends(&l.muzzle, &l.impact)?,
+                shows: match (l.life, l.speed, l.length, &l.plasma, &l.beam) {
+                    (Some(life), None, None, None, Some(b)) if life > 0.0 => Shows::Flash {
+                        life,
+                        look: self.look(b).ok_or_else(|| format!("no beam `{b}`"))?,
+                    },
+                    (None, Some(speed), Some(length), Some(p), None) if speed > 0.0 && length > 0.0 => {
+                        let plasma = f.plasmas.keys().position(|n| n == p);
+                        let plasma = plasma.ok_or_else(|| format!("no plasma `{p}`"))? as u8;
+                        Shows::Bolt { speed, length, plasma }
+                    }
+                    _ => {
+                        return Err(
+                            "a `line` has a `life` and a `beam`, or a `speed`, a `length` and a `plasma`, above 0"
+                                .into(),
+                        );
+                    }
+                },
+            }),
+            _ => {
+                return Err("a layer has a `picture` or is one of `particles`, `scar`, `blast`, `stain`, `line` or (held) `fire`".into());
+            }
+        };
+        let on = surfaces(&l.on)?;
+        let duration = match l.duration {
+            _ if l.rate <= 0.0 => 0.0,
+            Some(d) => d,
+            None if held => f32::INFINITY,
+            None => {
+                return Err("an emitter has a `duration` when no script holds the effect (`held`)".into());
+            }
+        };
+        Ok(Layer {
+            kind,
+            count: l.count,
+            scaled: l.scaled,
+            scale: l.scale.unwrap_or(1.0),
+            seed: l.seed,
+            y: l.y,
+            delay: l.delay,
+            rate: l.rate,
+            duration,
+            on,
+            follow: l.follow,
+            along: l.along,
+            arrives: l.arrives,
+            uneven: l.uneven,
+            aim: l.aim.unwrap_or_default(),
+            cone: l.cone,
+            metres: false,
+            sized_for: None,
+            row: 0,
+        })
+    }
+
+    /// The kind `name` (`base` in the file) but for what a layer has of its `own`.
+    /// Layers that have the same share it.
+    fn own_kind(&mut self, name: &str, base: &serde_json::Value, own: Object, named: &Curves) -> Result<u32, String> {
+        let mut spec = base.clone();
+        lay(&mut spec, own.into());
+        let def = KindSpec::deserialize(&spec).map_err(|e| e.to_string())?.def(named)?;
+        let same = (self.kinds.iter().zip(&self.kind_names)).position(|(d, n)| *d == def && n == name);
+        Ok(same.unwrap_or_else(|| {
+            self.kinds.push(def);
+            self.kind_names.push(name.into());
+            self.kinds.len() - 1
+        }) as u32)
     }
 
     /// A particle kind's index by name.
@@ -1175,29 +1881,257 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_of_several_files_is_one_with_versions() {
+        let files = ["a.ktx2", "b.0.ktx2", "b.1.ktx2", "b.2.ktx2", "b_dark.ktx2"];
+        let all = pictures_of(&files.map(|f| format!("particles/{f}")));
+        let all: Vec<_> = all.iter().map(|p| (&*p.name, p.first, p.versions)).collect();
+        assert_eq!(all, [("a", 0, 1), ("b", 1, 3), ("b_dark", 4, 1)]);
+    }
+
+    #[test]
     fn the_games_file_parses_with_its_kinds_and_layers() {
         let c = game();
-        assert_eq!(c.kinds.len(), 20);
-        assert_eq!(c.kind("flash"), Some(0));
+        // (Each layer that is a picture has a kind of its own, after the named.)
+        let own = c.kind_names.iter().position(|n| n == "picture").unwrap();
+        assert_eq!(own, 13);
+        // Those that code or a laser's ends name.
+        for kind in [
+            "bubble",
+            "bow_spray",
+            "shell",
+            "rocket_flame",
+            "rocket_smoke",
+            "vapor",
+            "splash",
+        ] {
+            assert!(c.kind(kind).is_some(), "{kind}");
+        }
+        let hit = &c.effects[c.effect("piece:cannon_hit").unwrap() as usize];
+        assert!(hit.layers.len() == hit.rows.len() && hit.layers.iter().all(|l| l.metres));
+        // The shader's own pictures, and the content's.
+        let looks = |name: &str| -> Vec<_> {
+            let e = &c.effects[c.effect(name).unwrap() as usize];
+            let kinds = e.layers.iter().filter_map(|l| match l.kind {
+                LayerKind::Particles(k) => Some(&c.kinds[k as usize]),
+                _ => None,
+            });
+            kinds.map(|k| (k.picture > 0, k.shape)).collect()
+        };
+        assert_eq!(looks("impact"), [(false, Shape::Puff); 2]);
+        assert_eq!(looks("wound_spurt"), [(false, Shape::Splash), (false, Shape::Streak)]);
+        assert!(looks("piece:cannon_hit").iter().all(|l| *l == (true, Shape::Puff)));
         let e = &c.effects[c.effect("explosion").unwrap() as usize];
         assert_eq!(e.life, 1.5);
-        assert_eq!(e.layers[0].kind, LayerKind::Particles(0));
+        let LayerKind::Particles(flash) = e.layers[0].kind else {
+            panic!("a flash")
+        };
         assert_eq!(e.layers.last().unwrap().kind, LayerKind::Scar(1.0));
         assert_eq!(e.layers.last().unwrap().on, surface::GROUND);
-        assert!(c.kinds[0].light.is_some());
+        assert!(c.kinds[flash as usize].light.is_some());
         // The beams' looks, each from the one it is like.
-        assert_eq!(c.looks.len(), 6);
+        assert_eq!(c.looks.len(), 8);
         let of = |n: &str| c.looks[c.look(n).unwrap() as usize];
         let (plain, confined) = (of("classic"), of("confined"));
         assert_eq!((plain.filaments.count, confined.filaments.count), (0, 4));
         assert_eq!(plain.core.color, confined.core.color);
-        assert_eq!(c.steady.look, c.look("heavy_sweep").unwrap());
+        assert_eq!(c.steady.look, c.look("gamma").unwrap());
         // The machine gun's bolts are of its plasma, in their own colour.
         let LayerKind::Line(l) = c.effects[c.effect("laser_bolts").unwrap() as usize].layers[0].kind else {
             panic!("a line")
         };
         assert_eq!(l.color, [1.0, 0.01, 0.0]);
         assert!(matches!(l.shows, Shows::Bolt { plasma: 0, .. }));
+    }
+
+    /// `edit` done to the game's file with two effects whose layers are of a kind,
+    /// and what it parses to.
+    fn edited(edit: impl FnOnce(&mut serde_json::Value)) -> Result<Catalogue, String> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../games/skirmish/content/data/effects.json"
+        );
+        let mut file: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        file["particles"].as_array_mut().unwrap().insert(
+            1,
+            serde_json::json!({
+                "name": "fire", "gamut": "p3", "color_start": [2.1, 0.7, 0.1, 0.9], "color_end": [3.8, 0.2, 0.0, 0.0],
+                "size": [5.0, 11.0], "life": [0.35, 0.9], "speed": [3.0, 14.0], "up": 0.55, "spread": 3.0,
+                "gravity": -9.0, "drag": 2.0, "emissive": true, "emission": [20205.0, 3244.0], "cover": 0.5,
+                "fade_in": 0.08, "light": {"color": [1.9, 0.7, 0.2], "intensity": 3e6, "range": 40.0, "size": 10.0,
+                    "height": 4.0, "life": 1.2, "flicker": 0.35}
+            }),
+        );
+        for effect in ["impact", "rocket_hit"] {
+            *first(&mut file, effect) = serde_json::json!({"particles": "fire", "count": 6, "scale": 0.1});
+        }
+        edit(&mut file);
+        Catalogue::parse(&serde_json::to_vec(&file).unwrap())
+    }
+
+    /// The first layer of the file's `effect`.
+    fn first<'a>(file: &'a mut serde_json::Value, effect: &str) -> &'a mut serde_json::Value {
+        let effects = file["effects"].as_array_mut().unwrap();
+        &mut effects.iter_mut().find(|e| e["name"] == effect).unwrap()["layers"][0]
+    }
+
+    /// The kind of the first layer of `c`'s `effect`.
+    fn kind_of(c: &Catalogue, effect: &str) -> u32 {
+        match c.effects[c.effect(effect).unwrap() as usize].layers[0].kind {
+            LayerKind::Particles(k) => k,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_layers_own_values_are_its_alone() {
+        let was = edited(|_| {}).unwrap();
+        let fire = was.kind("fire").unwrap();
+        assert_eq!((kind_of(&was, "impact"), kind_of(&was, "rocket_hit")), (fire, fire));
+        let c = edited(|f| {
+            first(f, "impact")["life"] = serde_json::json!([0.2, 0.5]);
+            first(f, "impact")["light"] = serde_json::json!({"range": 12.0});
+        })
+        .unwrap();
+        // One kind more, after the named ones, which stay as they were.
+        let named = was.kind_names.iter().position(|n| n == "picture").unwrap();
+        assert_eq!(c.kinds.len(), was.kinds.len() + 1);
+        assert_eq!(c.kinds[..named], was.kinds[..named]);
+        let own = kind_of(&c, "impact");
+        assert_eq!((own as usize >= named, kind_of(&c, "rocket_hit")), (true, fire));
+        assert_eq!((c.kind("fire"), &*c.kind_names[own as usize]), (Some(fire), "fire"));
+        let mut like = was.kinds[fire as usize];
+        like.life = [0.2, 0.5];
+        like.light.as_mut().unwrap().range = 12.0;
+        assert_eq!(c.kinds[own as usize], like);
+        // A change to the kind reaches what the layer does not say itself.
+        let c = edited(|f| {
+            first(f, "impact")["life"] = serde_json::json!([0.2, 0.5]);
+            f["particles"][fire as usize]["gravity"] = 3.0.into();
+            f["particles"][fire as usize]["life"] = serde_json::json!([5.0, 6.0]);
+        })
+        .unwrap();
+        let own = c.kinds[kind_of(&c, "impact") as usize];
+        assert_eq!((own.gravity, own.life), (3.0, [0.2, 0.5]));
+    }
+
+    #[test]
+    fn layers_with_the_same_values_share_a_kind() {
+        let was = edited(|_| {}).unwrap();
+        let life = |v: serde_json::Value| {
+            edited(|f| {
+                first(f, "impact")["life"] = v.clone();
+                first(f, "rocket_hit")["life"] = v;
+            })
+            .unwrap()
+        };
+        let c = life(serde_json::json!([0.2, 0.5]));
+        assert_eq!(c.kinds.len(), was.kinds.len() + 1);
+        assert_eq!(kind_of(&c, "impact"), kind_of(&c, "rocket_hit"));
+        // What the kind says anyway makes none.
+        assert_eq!(life(serde_json::json!([0.35, 0.9])), was);
+        // No light where the kind has one.
+        let c = edited(|f| first(f, "impact")["light"] = serde_json::Value::Null).unwrap();
+        assert!(c.kinds[kind_of(&c, "impact") as usize].light.is_none());
+    }
+
+    #[test]
+    fn bad_values_of_a_layers_own_are_errors() {
+        let bad = |effect: &str, key: &str, v: serde_json::Value| edited(|f| first(f, effect)[key] = v).unwrap_err();
+        let e = bad("impact", "lief", 1.into());
+        assert!(e.contains("effect `impact`, layer 1") && e.contains("lief"), "{e}");
+        assert!(bad("impact", "life", 1.into()).contains("layer 1"));
+        assert!(bad("impact", "gamut", "srgb".into()).contains("gamut `srgb`"));
+        assert!(bad("impact", "light", serde_json::json!({"rnage": 1})).contains("rnage"));
+        let e = bad("laser_flash", "size", serde_json::json!([1, 2]));
+        assert!(e.contains("only `particles` have `size`"), "{e}");
+        let many = edited(|f| {
+            let layer = first(f, "impact").clone();
+            let layers = (0..MOST_KINDS).map(|k| {
+                let mut l = layer.clone();
+                l["gravity"] = (k + 1).into();
+                l
+            });
+            let effects = f["effects"].as_array_mut().unwrap();
+            effects[1]["layers"] = layers.collect();
+        });
+        assert!(many.unwrap_err().contains("more than 512"));
+        assert!(edited(|f| f["particles"][1]["fdae_in"] = 1.into()).is_err_and(|e| e.contains("particles `fire`")));
+    }
+
+    #[test]
+    fn a_curve_says_how_a_value_gets_there() {
+        let curve = |v: serde_json::Value| {
+            let named = Curves::from([("pop".to_owned(), serde_json::json!([[0, 0], [0.2, 1], [1, 0.5]]))]);
+            Curve::read(&v, &named)
+        };
+        let straight = Curve::default();
+        assert_eq!([0.0, 0.3, 1.0].map(|t| straight.at(t)), [0.0, 0.3, 1.0]);
+        assert_eq!(straight.words(), [[0.0; 4]; 2]);
+        let pop = curve("pop".into()).unwrap();
+        let near = |t: f32, v: f32| assert!((pop.at(t) - v).abs() < 1e-6, "{t}: {}", pop.at(t));
+        for (t, v) in [(0.0, 0.0), (0.1, 0.5), (0.2, 1.0), (0.6, 0.75), (1.0, 0.5)] {
+            near(t, v);
+        }
+        // It stays at its first point before that, and at its last after.
+        let late = curve(serde_json::json!([[0.5, 0.2], [0.6, 0.8]])).unwrap();
+        assert_eq!((late.at(0.0), late.at(1.0)), (0.2, 0.8));
+        // Each point is a word that the shader takes apart, never a NaN.
+        let full: Vec<_> = (0..8).map(|k| [k as f32 / 7.0, 1.0 - k as f32 / 7.0]).collect();
+        let words = curve(serde_json::json!(full)).unwrap().words();
+        for (w, [t, v]) in words.as_flattened().iter().zip(&full) {
+            assert!(w.is_normal());
+            let w = w.to_bits();
+            assert!(((w & 0xffff) as f32 / 65535.0 - t).abs() < 1e-4 && w >> 29 == 1);
+            assert!(((w >> 16 & 0x1fff) as f32 / 8191.0 - v).abs() < 1e-4);
+        }
+        for (bad, why) in [
+            (serde_json::json!("nope"), "no curve `nope`"),
+            (serde_json::json!([[0, 1]]), "2 to 8"),
+            (serde_json::json!([[0, 1], [0, 0]]), "one later"),
+            (serde_json::json!([[0, 1], [1, 1.5]]), "from 0 to 1"),
+            (serde_json::json!([0, 1]), "a curve"),
+        ] {
+            let e = curve(bad).unwrap_err();
+            assert!(e.contains(why), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_layer_has_curves_and_a_way_of_its_own() {
+        let json = |t: &str| -> serde_json::Value { serde_json::from_str(t).unwrap() };
+        let c = edited(|f| {
+            f["curves"]["pop"] = json("[[0, 0], [1, 0.5]]");
+            f["particles"][1]["size_curve"] = "pop".into();
+            first(f, "impact")["opacity_curve"] = json("[[0, 1], [0.5, 1], [1, 0]]");
+            first(f, "impact")["aim"] = "back".into();
+            first(f, "impact")["cone"] = json("[10, 35]");
+            first(f, "rocket_hit")["size_curve"] = serde_json::Value::Null;
+        })
+        .unwrap();
+        let of = |effect: &str| {
+            let l = c.effects[c.effect(effect).unwrap() as usize].layers[0];
+            (l.aim, l.cone, c.kinds[kind_of(&c, effect) as usize].curves)
+        };
+        let (aim, cone, [color, opacity, size, emission]) = of("impact");
+        assert_eq!((aim, cone), (Aim::Back, Some([10.0, 35.0])));
+        assert_eq!(size, c.kinds[1].curves[2], "its kind's");
+        assert_eq!((size.points().len(), opacity.points().len()), (2, 3));
+        assert_eq!([color, emission], [Curve::default(); 2]);
+        assert_eq!(of("rocket_hit"), (Aim::Up, None, [Curve::default(); 4]), "none");
+        // The shader finds each where it looks for it.
+        let shader = include_str!("../shaders/particles_common.glsl");
+        assert!(shader.contains(&format!("const uint LOOK_VEC4S = {KIND_VEC4S}u;")));
+        let words = c.kinds[kind_of(&c, "impact") as usize].words();
+        let used: Vec<_> = (6..14).filter(|k| words[*k] != [0.0; 4]).collect();
+        assert_eq!(used, [8, 10]);
+
+        let bad = |effect: &str, key: &str, v: &str| edited(|f| first(f, effect)[key] = json(v)).unwrap_err();
+        assert!(bad("impact", "size_curve", r#""nope""#).contains("layer 1: `size_curve`: no curve `nope`"));
+        assert!(bad("impact", "cone", "[40, 20]").contains("a `cone`"));
+        assert!(bad("impact", "aim", r#""left""#).contains("left"));
+        assert!(bad("laser_flash", "aim", r#""back""#).contains("only `particles`"));
+        let e = edited(|f| f["curves"] = json(r#"{"pop": [[0, 2], [1, 1]]}"#)).unwrap_err();
+        assert!(e.contains("curve `pop`"), "{e}");
     }
 
     #[test]
@@ -1213,5 +2147,30 @@ mod tests {
         assert!(with(r#"{"width": 1, "speed": 9, "length": 2, "plasma": "p"}"#).contains("no plasma `p`"));
         assert!(with(r#"{"width": 1, "life": 1, "plasma": "p"}"#).contains("a `line` has"));
         assert!(with(r#"{"width": 1, "speed": 9, "length": 2}"#).contains("a `plasma`"));
+    }
+
+    #[test]
+    fn a_piece_is_as_large_as_it_was_made_or_as_what_plays_it() {
+        let parse = |more: &str, held: bool, layer: &str| {
+            let text = format!(
+                r#"{{"particles": [], "effects": [{{"name": "x", "held": {held}, "layers": [
+                    {{"piece": "p"}}, {{"piece": "p", "scale": 0.5, "seed": 6, "delay": 0.25 {more}}}]}}],
+                    "pieces": {{"p": {{"layers": [{layer}]}}}}}}"#
+            );
+            Catalogue::parse(text.as_bytes())
+        };
+        let puffs = r#"{"picture": "puff", "count": 3, "seed": 5}"#;
+        let c = parse(r#", "sized_for": 6"#, false, puffs).unwrap();
+        let [one, two] = c.effects[0].layers[..] else {
+            panic!("two")
+        };
+        assert_eq!([one, two].map(|l| l.of(3.0) * l.scale), [1.0, 0.25]);
+        assert_eq!((one.seed, two.seed, two.delay), (5, 5 ^ 6, 0.25));
+        assert!(parse(r#", "sized_for": 0"#, false, puffs).is_err_and(|e| e.contains("`sized_for`")));
+        // One that never ends is for what a script holds.
+        let endless = r#"{"picture": "streak", "rate": 3}"#;
+        assert!(parse("", true, endless).is_ok());
+        assert!(parse("", false, endless).is_err_and(|e| e.contains("`p` never ends")));
+        assert!(parse("", false, r#"{"picture": "nope"}"#).is_err_and(|e| e.contains("puff, streak, splash")));
     }
 }

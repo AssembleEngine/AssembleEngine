@@ -508,8 +508,7 @@ pub struct Beams {
     table: BufferId,
     list: BufferId,
     sampler: SamplerId,
-    noise: AssetId,
-    noise_sampler: SamplerId,
+    noise: Noise,
     depth: ImageId,
     slopes: ImageId,
     exposure: ImageId,
@@ -517,6 +516,10 @@ pub struct Beams {
     /// fly, after it.
     drawn: [u32; KINDS],
     sprays: Vec<(u32, u32)>,
+    /// The beams that the effect editor has on, and the height of the water its
+    /// shots meet.
+    pub staged: Vec<(u64, [f32; 3], [f32; 3])>,
+    pub wet: Option<f32>,
 }
 
 // Two independent fields in RG. BA is the same pair one slice ahead:
@@ -543,7 +546,41 @@ fn plasma_noise() -> Vec<u8> {
     pixels
 }
 
+/// The noise's tile and its sampler: the beams' and the particles'.
+#[derive(Clone, Copy)]
+pub struct Noise {
+    pub tile: AssetId,
+    pub sampler: SamplerId,
+}
+
+impl Noise {
+    pub fn declare<M>(g: &mut Graph<M>) -> Self {
+        Self {
+            tile: g.texels(
+                "beams.noise",
+                vk::FORMAT_R8G8B8A8_UNORM,
+                NOISE_SIDE,
+                NOISE_SIDE,
+                0,
+                &plasma_noise(),
+            ),
+            sampler: g.sampler(&Sampler {
+                mag: tvk::FILTER_LINEAR,
+                min: tvk::FILTER_LINEAR,
+                mipmap: tvk::MIPMAP_NEAREST,
+                address: [tvk::ADDRESS_REPEAT; 3],
+                compare: None,
+                anisotropy: 0.0,
+                min_lod: 0.0,
+                max_lod: 0.0,
+                border: tvk::BORDER_FLOAT_TRANSPARENT_BLACK,
+            }),
+        }
+    }
+}
+
 impl Beams {
+    #[allow(clippy::too_many_arguments)]
     pub fn declare<M: 'static>(
         g: &mut Graph<M>,
         targets: Targets,
@@ -551,6 +588,7 @@ impl Beams {
         exposure: ImageId,
         capture: Option<Capture>,
         fires: Fires,
+        noise: Noise,
         get: impl Fn(&mut M) -> &Beams + Copy + 'static,
     ) -> Self {
         let mut draws = |name, vertex, fragment, topology, cull| {
@@ -672,25 +710,6 @@ impl Beams {
             max_lod: 0.0,
             border: tvk::BORDER_FLOAT_TRANSPARENT_BLACK,
         });
-        let noise = g.texels(
-            "beams.noise",
-            vk::FORMAT_R8G8B8A8_UNORM,
-            NOISE_SIDE,
-            NOISE_SIDE,
-            0,
-            &plasma_noise(),
-        );
-        let noise_sampler = g.sampler(&Sampler {
-            mag: tvk::FILTER_LINEAR,
-            min: tvk::FILTER_LINEAR,
-            mipmap: tvk::MIPMAP_NEAREST,
-            address: [tvk::ADDRESS_REPEAT; 3],
-            compare: None,
-            anisotropy: 0.0,
-            min_lod: 0.0,
-            max_lod: 0.0,
-            border: tvk::BORDER_FLOAT_TRANSPARENT_BLACK,
-        });
         let mut pass = Pass::raster("beams")
             .color(targets.scene, LoadOp::Load)
             .color(targets.glow, LoadOp::Load)
@@ -800,13 +819,20 @@ impl Beams {
             list,
             sampler,
             noise,
-            noise_sampler,
             depth: targets.depth,
             slopes,
             exposure,
             drawn: [0; KINDS],
             sprays: Vec::new(),
+            staged: Vec::new(),
+            wet: None,
         }
+    }
+
+    /// Nothing of the beams and the shots there were stays.
+    pub fn clear(&mut self) {
+        self.rays.clear();
+        self.flares.clear();
     }
 
     /// This frame's beams, `alpha` into its tick as `observer` sees them at
@@ -828,14 +854,15 @@ impl Beams {
             0 => Vec::new(),
             n => rays::show(n, Vec3::from_slice(&f.focus), now, c.converge),
         };
+        let shown = shown.into_iter().chain(self.staged.iter().copied());
         if self.rays.follow(now, observer, self.rows.at(alpha).chain(shown)) {
             self.flares.clear();
         }
         let tall = mat(&f.view_proj).row(1).truncate().length();
         let eye = Vec3::new(f.eye[0], f.eye[1], f.eye[2]);
         let pixels = 0.5 * tall * f.height.max(1) as f32;
-        self.flares
-            .begin(now, eye, pixels, c.ground.water_level.filter(|_| c.water));
+        let water = self.wet.or(c.ground.water_level.filter(|_| c.water));
+        self.flares.begin(now, eye, pixels, water);
         for shot in shots {
             self.flares.shot(cat, &t, *shot);
         }
@@ -954,8 +981,8 @@ impl Beams {
             table[5] = c.nodes;
             table[6] = ix.storage_image(self.exposure);
         }
-        table[7] = ix.asset(self.noise)[0];
-        table[8] = ix.sampler(self.noise_sampler);
+        table[7] = ix.asset(self.noise.tile)[0];
+        table[8] = ix.sampler(self.noise.sampler);
         table[9] = ix.storage_buffer(self.fires.placed);
         up.write_pod(self.table, 0, &table);
     }

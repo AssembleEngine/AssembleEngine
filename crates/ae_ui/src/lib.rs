@@ -2,6 +2,7 @@
 //! of the ordered UI triangles, the engine's MSDF atlas and the images the
 //! documents use.
 
+mod layouts;
 mod model;
 pub mod module;
 
@@ -16,6 +17,7 @@ use std::ffi::{CStr, CString, c_char, c_void};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::ptr::NonNull;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 static RUNTIME: Mutex<()> = Mutex::new(());
@@ -126,6 +128,7 @@ pub struct Context {
 
 struct State {
     text: TextSystem,
+    layouts: layouts::Layouts,
     atlas: Atlas,
     image: Option<(u64, Arc<Image>)>,
     /// RmlUi's live textures by handle. Handles are never reused; 1 is the
@@ -161,6 +164,7 @@ impl Context {
             .map_err(|_| anyhow::anyhow!("RmlUi is already in use"))?;
         let state = leak(State {
             text: TextSystem::new(true),
+            layouts: Default::default(),
             atlas: Atlas::new(2048)?,
             image: None,
             textures: HashMap::new(),
@@ -262,7 +266,9 @@ impl Context {
             | Command::Select { .. }
             | Command::Cursor { .. }
             | Command::Leave
-            | Command::Rematch => {
+            | Command::Rematch
+            | Command::Zoom { .. }
+            | Command::Save { .. } => {
                 bail!("not a document command; the client applies it")
             }
         };
@@ -419,6 +425,7 @@ impl Context {
     pub fn clear_fonts(&mut self) -> Result<()> {
         let state = unsafe { &mut *self.state.as_ptr() };
         state.text = TextSystem::new(true);
+        state.layouts.clear();
         state.fonts.clear();
         self.reset_atlas()
     }
@@ -441,6 +448,7 @@ impl Context {
             .collect();
         ensure!(!names.is_empty(), "not a font file");
         // Faces already resolved fell back to another family.
+        state.layouts.clear();
         unsafe { ae_ui_invalidate_fonts() };
         Ok(names)
     }
@@ -776,6 +784,7 @@ unsafe extern "C" fn ae_ui_texture_release(state: *mut c_void, texture: u64) {
     unsafe { &mut *state.cast::<State>() }.textures.remove(&texture);
 }
 
+#[derive(Clone, Copy, PartialEq)]
 struct TextStyle<'a> {
     family: &'a str,
     size: f32,
@@ -787,7 +796,35 @@ struct TextStyle<'a> {
     spacing: f32,
 }
 
-fn shape(system: &mut TextSystem, text: &str, style: &TextStyle<'_>) -> Layout {
+impl<'a> TextStyle<'a> {
+    fn plain(family: &'a str, size: f32) -> Self {
+        Self {
+            family,
+            size,
+            weight: FontWeight::NORMAL,
+            style: FontStyle::Normal,
+            language: "",
+            direction: BaseDirection::Auto,
+            kerning: true,
+            spacing: 0.0,
+        }
+    }
+
+    fn unnamed(self) -> TextStyle<'static> {
+        TextStyle {
+            family: "",
+            language: "",
+            ..self
+        }
+    }
+}
+
+/// `text` in `style`, shaped now or before.
+fn shape(state: &mut State, text: &str, style: &TextStyle<'_>) -> Rc<Layout> {
+    state.layouts.get(&mut state.text, text, style, shape_new)
+}
+
+fn shape_new(system: &mut TextSystem, text: &str, style: &TextStyle<'_>) -> Layout {
     let mut builder = system.builder(text, true);
     builder.set_base_direction(style.direction);
     builder.push_default(StyleProperty::FontFamily(style.family.into()));
@@ -816,16 +853,11 @@ unsafe extern "C" fn ae_ui_font_metrics(
     let state = unsafe { &mut *state.cast::<State>() };
     let family = unsafe { CStr::from_ptr(family) }.to_str().unwrap_or("sans-serif");
     let style = TextStyle {
-        family,
-        size: size as f32,
         weight: FontWeight::new(weight as f32),
         style: if italic { FontStyle::Italic } else { FontStyle::Normal },
-        language: "",
-        direction: BaseDirection::Auto,
-        kerning: true,
-        spacing: 0.0,
+        ..TextStyle::plain(family, size as f32)
     };
-    let layout = shape(&mut state.text, "x", &style);
+    let layout = shape(state, "x", &style);
     let metrics = layout
         .get(0)
         .and_then(|line| line.runs().next())
@@ -893,13 +925,13 @@ unsafe extern "C" fn ae_ui_layout(
     {
         let mut prefix = [0; 4];
         let prefix = prior.encode_utf8(&mut prefix);
-        let prior_width = shape(&mut state.text, prefix, &style).full_width();
+        let prior_width = shape(state, prefix, &style).full_width();
         let mut combined = String::with_capacity(prefix.len() + text.len());
         combined.push_str(prefix);
         combined.push_str(text);
-        return (shape(&mut state.text, &combined, &style).full_width() - prior_width).round() as i32;
+        return (shape(state, &combined, &style).full_width() - prior_width).round() as i32;
     }
-    let layout = shape(&mut state.text, text, &style);
+    let layout = shape(state, text, &style);
     if !mesh.is_null()
         && let Err(error) = emit_quads(state, &layout, mesh, x, y, color)
     {

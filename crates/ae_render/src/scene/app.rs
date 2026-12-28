@@ -278,12 +278,16 @@ impl SceneApp {
         }
     }
 
-    /// The content files and the sim's channels each module load gets.
+    /// The content files and the sim's channels each module load gets. The
+    /// module's assets come from the same files.
     pub fn with_content(
         mut self,
         content: Option<ae_store::channel::Content>,
         channels: ae_store::channel::Channels,
     ) -> Self {
+        if let Some(content) = &content {
+            self.assets = Box::new(super::ContentAssets::new(content.clone()));
+        }
         self.content = content;
         self.channels = channels;
         self
@@ -665,6 +669,7 @@ impl RenderApp for SceneApp {
         if let Some(scene) = self.scene.as_mut() {
             scene.destroy_gpu(gpu);
         }
+        self.assets.destroy(gpu);
         self.inputs.destroy(gpu);
         self.tail.destroy(gpu);
         self.cached = None;

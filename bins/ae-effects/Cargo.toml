@@ -1,0 +1,9 @@
+[package]
+name = "ae-effects"
+description = "The effect editor: one of the game's effects at a time, drawn by the game's own renderer with no match running."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ae-client = { path = "../ae-client" }

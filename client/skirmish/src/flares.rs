@@ -533,6 +533,7 @@ impl Flares {
                     scale: v.scale * s.site.width,
                     seed,
                     age: (self.now - s.born).max(0.0),
+                    toward: Default::default(),
                 });
             }
         }
@@ -959,7 +960,7 @@ mod tests {
         }
         let s = shown(&cat.looks[0].life, now, None);
         let h = Held {
-            burst: cat.steady.bursts.impact.unwrap(),
+            burst: cat.burst_names.iter().position(|b| b == "beam_impact").unwrap() as u8,
             site: Site {
                 met: end.met(now),
                 ..at(x)

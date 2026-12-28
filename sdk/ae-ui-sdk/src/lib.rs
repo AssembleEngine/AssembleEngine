@@ -20,8 +20,9 @@ pub use serde_json::{Value, json};
 /// the `players` event; version 8 the `leave` and `rematch` commands and
 /// a player's `rematch`; version 9 removed the `target` command (the
 /// module sends its orders itself, `guest::send`) and added `ground`; version 10
-/// added the `cursor` command. A module of another version is refused.
-pub const VERSION: u32 = 10;
+/// added the `cursor` command, version 11 `zoom`, version 12 `save`. A module of another
+/// version is refused.
+pub const VERSION: u32 = 12;
 pub const MAX_MODULE_BYTES: usize = 16 * 1024 * 1024;
 /// The largest event batch or command list, in encoded bytes.
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
@@ -123,6 +124,19 @@ pub enum Command {
     /// game when every player has asked ([`Player::rematch`]). The module
     /// starts again with it.
     Rematch,
+    /// The camera glides to this distance from what it looks at, metres
+    /// (within the wheel's limits); first it looks at `at` (x, z), if that is said.
+    Zoom {
+        distance: f32,
+        #[serde(default)]
+        at: Option<[f32; 2]>,
+    },
+    /// Write `text` over the content's `file`. Only an editor's host does, and
+    /// only a file its content directory has; else [`Event::Failed`].
+    Save {
+        file: String,
+        text: String,
+    },
 }
 
 impl Command {
@@ -198,6 +212,7 @@ pub enum Action {
     Show,
     Hide,
     Set,
+    Save,
 }
 
 /// Who a connection is in a network game.
@@ -307,7 +322,8 @@ pub enum Event {
     },
     /// Wheel steps no element took; `dy` is positive away from the user.
     Wheel { x: f32, y: f32, dx: f32, dy: f32, mods: u8 },
-    /// A key while no text field has focus, numbered as in [`key`]. A
+    /// A key while no text field has focus (Enter leaves one of a single
+    /// line), numbered as in [`key`]. A
     /// release is sent only for a press that was.
     Key {
         key: u8,

@@ -166,6 +166,8 @@ pub struct FxRecord {
     /// Multiplies the layers' sizes, speeds and spreads (the effect's
     /// `scale` from game code, such as a unit's radius).
     pub scale: f32,
+    /// Which way the gun points or the shot came, of any length; 0: not known.
+    /// (Not so with [`FX_LINE`] and [`FX_JOINT`].)
     pub dir: [f32; 3],
     /// Metres below the water's surface (0 at or above it).
     pub depth: f32,

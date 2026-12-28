@@ -1,7 +1,7 @@
 //! Ground versions (`NavPlugin::ground`, a `GroundOut`) on the skirmish
 //! game.
 //!
-//! * Publishing them (the killed foxes' craters) leaves the world exactly
+//! * Publishing them (the killed units' craters) leaves the world exactly
 //!   as without it: the same final digest through a fight (the armies
 //!   start in range), deaths, removals and the factories' first units,
 //!   which take removed units' indices with a later generation.
@@ -28,7 +28,7 @@ use ae_sim::runtime::{Runtime, RuntimeConfig};
 use anyhow::{Result, ensure};
 use std::sync::Arc;
 
-/// Foxes a side.
+/// Units a side.
 const UNITS: u64 = 200;
 const MAP_CELLS: i32 = 256;
 /// Past the factories' first units (they start a minute in), until one takes the index of
@@ -49,7 +49,7 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
     vfs.mount_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/skirmish/content"))?;
     let catalog = Arc::new(ae_catalog::Catalog::load(&vfs, "defs", &schema)?);
     let models = ModelPlugin::from_content(&vfs)?;
-    assert!(!models.is_empty(), "the content's fox");
+    assert!(!models.is_empty(), "the content's models");
     let nav = NavPlugin::new(Map::LandCrossing, MAP_CELLS);
     let spatial = SpatialPlugin::square(nav.extent(), 64.0);
     let hosts = |nav: NavPlugin| -> Vec<Arc<dyn ae_sim::host::HostPlugin>> {

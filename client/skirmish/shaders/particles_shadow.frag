@@ -19,12 +19,20 @@ layout(location = 1) flat in vec4 inColor;
 layout(location = 2) flat in vec2 inDepth;
 layout(location = 3) in vec2 inTent;
 layout(location = 4) flat in vec4 inSplat;
+layout(location = 5) flat in uint inPicture;
 
 layout(location = 0) out vec4 outColor;
 
 void main() {
     float r2 = dot(inCorner, inCorner);
-    float a = r2 < 1.0 ? inColor.a * texture(puffTex, inCorner * 0.5 + 0.5).r : 0.0;
+    // (Each is read inside its disc only: a read outside it changes the mip that
+    // the pixels at the edge get.)
+    float a = 0.0;
+    if (inPicture != 0u) {
+        a = r2 < 1.0 ? inColor.a * texture(picturesTex, pictureAt(inCorner, inPicture)).r : 0.0;
+    } else {
+        a = r2 < 1.0 ? inColor.a * texture(puffTex, inCorner * 0.5 + 0.5).r : 0.0;
+    }
     vec2 tent = max(1.0 - abs(inTent), 0.0);
     vec3 splat = inSplat.rgb * (tent.x * tent.y);
     // Transparent corners would raise the max depth without shading.

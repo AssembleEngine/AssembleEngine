@@ -202,6 +202,12 @@ fn renders_bound_values_and_raises_markup_events() -> Result<()> {
         ui.text("c");
         ui.blur();
         assert!(!ui.typing());
+        // Enter is the end of a field of one line.
+        ensure!(ui.click([(x + w / 2.0) as i32, (y + h / 2.0) as i32], Button::Left));
+        ensure!(ui.typing());
+        ui.key(72, true, 0); // Return
+        ui.key(72, false, 0);
+        assert!(!ui.typing());
         // A hidden document's field does not keep the keyboard.
         ensure!(ui.click([(x + w / 2.0) as i32, (y + h / 2.0) as i32], Button::Left));
         ensure!(ui.typing());

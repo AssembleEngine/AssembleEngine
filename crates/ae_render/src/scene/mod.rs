@@ -38,6 +38,7 @@ use ae_framegraph::{FrameGraph, ImageDesc, Pass, PassId, PassKind, ResourceDesc,
 use ae_render_abi::Class;
 use ae_render_abi::module::FrameData;
 use ae_render_abi::table::{self as t, Asset, IndexTable, NO_INDEX, Table};
+use ae_store::channel::Content;
 use anyhow::{Context as _, Result, bail, ensure};
 pub use app::{ClientStep, EngineSide, MakeClientStep, ModuleUi, SceneApp};
 use ash::vk;
@@ -118,6 +119,9 @@ pub trait AssetLoader {
     /// The asset's indices ([`t::AssetKind`] says what they are), `None` when
     /// it is missing and optional.
     fn load(&mut self, gpu: &Arc<GpuDevice>, bindless: &mut Bindless, asset: &Asset<'_>) -> Result<Option<[u32; 4]>>;
+
+    /// The device goes, and what was loaded with it.
+    fn destroy(&mut self, _gpu: &GpuDevice) {}
 }
 
 /// Loads nothing: every asset is missing.
@@ -131,6 +135,85 @@ impl AssetLoader for NoAssets {
             asset.path
         );
         Ok(None)
+    }
+}
+
+/// Loads assets from the content: a directory of KTX2 files, all of one format,
+/// size and count of mips, as a texture array ([`t::AssetKind::TextureArray`]).
+/// Each is loaded once and kept: a module declares again whenever a setting or
+/// the window's size changes.
+pub struct ContentAssets {
+    content: Content,
+    arrays: BTreeMap<String, (OwnedImage, [u32; 4])>,
+}
+
+impl ContentAssets {
+    pub fn new(content: Content) -> Self {
+        Self {
+            content,
+            arrays: BTreeMap::new(),
+        }
+    }
+
+    /// The files of the array at `dir`, by name; none: there is no such
+    /// directory.
+    fn layers(&self, dir: &str) -> Result<Vec<ae_model::ktx::Image>> {
+        let files = (self.content.list)(dir);
+        let read = |file: &String| {
+            let bytes = (self.content.read)(file).with_context(|| format!("{file} is gone"))?;
+            ae_model::ktx::read(&bytes).with_context(|| file.clone())
+        };
+        let layers = files.iter().map(read).collect::<Result<Vec<_>>>()?;
+        let shape = |i: &ae_model::ktx::Image| (i.format, i.width, i.height, i.levels.len());
+        for (file, layer) in files.iter().zip(&layers) {
+            ensure!(
+                shape(layer) == shape(&layers[0]),
+                "{file} is not of the format, the size and the mips of {}",
+                files[0]
+            );
+        }
+        Ok(layers)
+    }
+}
+
+impl AssetLoader for ContentAssets {
+    fn load(&mut self, gpu: &Arc<GpuDevice>, bindless: &mut Bindless, asset: &Asset<'_>) -> Result<Option<[u32; 4]>> {
+        ensure!(
+            asset.kind == t::AssetKind::TextureArray,
+            "only directories of textures are loaded from the content"
+        );
+        if let Some((_, indices)) = self.arrays.get(asset.path) {
+            return Ok(Some(*indices));
+        }
+        let layers = self.layers(asset.path)?;
+        let Some(first) = layers.first() else {
+            ensure!(asset.flags & t::ASSET_OPTIONAL != 0, "no files in the content");
+            return Ok(None);
+        };
+        let mips: Vec<Vec<&[u8]>> = (layers.iter())
+            .map(|l| l.levels.iter().map(Vec::as_slice).collect())
+            .collect();
+        let image = crate::upload::image_layers(
+            gpu,
+            vk::Format::from_raw(first.format.0 as i32),
+            first.width,
+            first.height,
+            &mips,
+            vk::ImageViewType::TYPE_2D_ARRAY,
+            asset.path,
+        )?;
+        let handle = bindless
+            .sampled_2d_array(image.view, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)?
+            .0;
+        let indices = [handle.index, first.width, first.height, layers.len() as u32];
+        self.arrays.insert(asset.path.to_owned(), (image, indices));
+        Ok(Some(indices))
+    }
+
+    fn destroy(&mut self, gpu: &GpuDevice) {
+        for (_, (mut image, _)) in std::mem::take(&mut self.arrays) {
+            image.destroy(gpu);
+        }
     }
 }
 

@@ -56,9 +56,9 @@ const SIDES: [[f32; 3]; 6] = [
 /// they belong in the content's definitions.
 const ROLES: [Role; 10] = [
     Role::Building,   // the factory
-    Role::Light,      // fox
-    Role::Heavy,      // big_fox
-    Role::Amphibious, // marsh_fox
+    Role::Light,      // scout
+    Role::Heavy,      // heavy
+    Role::Amphibious, // amphibian
     Role::Gunner,     // gunner
     Role::Light,      // alien
     Role::Heavy,      // orc

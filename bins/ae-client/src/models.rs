@@ -109,26 +109,6 @@ pub fn load(path: &Path) -> Result<Model> {
     Ok(model)
 }
 
-/// `fox` with a point light on its first bone: the bench scene of the
-/// models' lights, one appended light per unit.
-pub fn with_light(mut fox: ClassModel) -> Result<ClassModel> {
-    let mut model = (*fox.model).clone();
-    ensure!(!model.joints.is_empty(), "the Fox has no joints to carry a light");
-    model.lights.push(ae_model::ModelLight {
-        name: "bench".into(),
-        joint: 0,
-        kind: ae_model::LightKind::Point,
-        color: [6.0, 3.0, 1.5],
-        intensity: 10_000.0,
-        range: 15.0,
-        inner_angle: 0.0,
-        outer_angle: 0.0,
-        size: 3.0,
-    });
-    fox.model = Arc::new(model);
-    Ok(fox)
-}
-
 /// Content model `name` (`models/<name>.aemodel`, with its rig file
 /// beside it) in `vfs` for each of `classes`, or nothing if
 /// the content has no such model.

@@ -21,6 +21,8 @@ pub struct At {
     /// World nav x, the height above the ground point, nav y (under the
     /// water, with `depth`: added to the height `depth` below the surface).
     pub pos: [f32; 3],
+    /// Which way the gun points or the shot came ([`came`]), for the layers
+    /// that are aimed; 0: none.
     pub dir: [f32; 3],
     /// Metres below the water's surface (0: at or above it).
     pub depth: f32,
@@ -77,6 +79,21 @@ impl At {
         let on = if self.local.is_some() { FX_ATTACHED } else { 0 };
         on | self.bone.map_or(0, |b| FX_JOINT | (b as u32) << FX_BONE_SHIFT)
     }
+}
+
+/// Which way what `owner` shot came to `to` (x, z), for a hit's effect: level,
+/// from where it stands now, and 1 long (how far off it stands is not for
+/// everyone who sees the hit). 0 once it is gone.
+pub fn came(run: &Run, owner: Entity, to: [f32; 2]) -> [f32; 3] {
+    let Some(p) = run.get_of::<Position>(owner) else {
+        return [0.0; 3];
+    };
+    let (x, z) = (to[0] - p.x, to[1] - p.y);
+    let long = ae_sdk::math::sqrt(x * x + z * z);
+    if long < 0.01 {
+        return [0.0; 3];
+    }
+    [x / long, 0.0, z / long]
 }
 
 /// Show a shot's line, effect `effect` (one of no lifetime), from `from` to

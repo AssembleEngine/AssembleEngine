@@ -71,9 +71,9 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform BeamF
                   // w: the EV100 the scene is stored at
     Plasma plasmas[8];
     Look looks[8];
-    Flare flares[8];
+    Flare flares[16];
     vec4 flareParts[2];  // what is on of one at the gun, at the target: core, plasma, corona, arcs
-    Spark sparks[12];
+    Spark sparks[24];
     vec4 ground;         // the ground's cell, 1 / its corners
 } ae_uniforms[];
 #define u AE_UNIFORMS

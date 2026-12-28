@@ -966,6 +966,15 @@ impl Decals {
         self.pending = old.pending;
     }
 
+    /// Every decal goes, those not placed yet too.
+    pub fn clear(&mut self) {
+        self.set = DecalSet::new(self.set.capacity as u32);
+        self.set.set_debug(self.debug);
+        self.pending.clear();
+        self.burns.clear();
+        self.stains.clear();
+    }
+
     /// Place a decal at effect time `time` (the frame's `lod[1]`); its id
     /// removes it early. `None` without capacity.
     pub fn add(&mut self, decal: Decal, time: f32) -> Option<DecalId> {

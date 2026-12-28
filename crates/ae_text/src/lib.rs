@@ -29,7 +29,10 @@ impl TextSystem {
                     system_fonts,
                     ..Default::default()
                 }),
-                source_cache: SourceCache::default(),
+                // Parley drops a font file that 128 layouts did without. A shared
+                // cache finds it again as long as somebody holds it (the atlas
+                // does), where another would read it as a new font.
+                source_cache: SourceCache::new_shared(),
             },
             scratch: LayoutContext::new(),
         }

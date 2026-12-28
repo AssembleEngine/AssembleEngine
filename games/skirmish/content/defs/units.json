@@ -2,7 +2,7 @@
   "version": 1,
   "defs": {
     "alien": {
-      "extends": "fox",
+      "extends": "scout",
       "components": {
         "Death": {
           "script": "beast"
@@ -19,36 +19,36 @@
         }
       }
     },
-    "big_fox": {
+    "amphibian": {
       "extends": "unit",
       "components": {
         "Armor": {
-          "value": 8
+          "value": 4
         },
         "Body": {
-          "radius": 5.0
+          "radius": 3.5
         },
         "Health": {
-          "hp": 520,
-          "max": 520
+          "hp": 260,
+          "max": 260
         },
         "Layers": {
-          "model": "mike"
+          "model": "george"
         },
         "Loadout": {
-          "w0": "big_fox_gun",
-          "w1": "big_fox_mg"
+          "w0": "amphibian_gun",
+          "w1": "amphibian_rockets"
         },
         "Look": {
-          "class": 2
+          "class": 3
         },
         "NavAgent": {
-          "max_speed": 16.0,
-          "profile": 1
+          "max_speed": 18.0,
+          "profile": 4
         },
         "Remains": {
           "blast": "unit_death",
-          "wreck": "mike"
+          "wreck": "george"
         }
       }
     },
@@ -98,9 +98,9 @@
         },
         "Factory": {
           "build_ticks": 60,
-          "builds": "fox",
-          "builds_2": "big_fox",
-          "builds_3": "marsh_fox",
+          "builds": "scout",
+          "builds_2": "heavy",
+          "builds_3": "amphibian",
           "builds_4": "gunner",
           "cost": 600,
           "income": 10,
@@ -128,40 +128,8 @@
         }
       }
     },
-    "fox": {
-      "extends": "unit",
-      "components": {
-        "Armor": {
-          "value": 2
-        },
-        "Body": {
-          "radius": 2.5
-        },
-        "Health": {
-          "hp": 160,
-          "max": 160
-        },
-        "Layers": {
-          "model": "leela"
-        },
-        "Loadout": {
-          "w0": "fox_gun"
-        },
-        "Look": {
-          "class": 1
-        },
-        "NavAgent": {
-          "max_speed": 26.0,
-          "profile": 0
-        },
-        "Remains": {
-          "blast": "unit_death",
-          "wreck": "leela"
-        }
-      }
-    },
     "frog": {
-      "extends": "marsh_fox",
+      "extends": "amphibian",
       "components": {
         "Death": {
           "script": "beast"
@@ -210,41 +178,41 @@
         }
       }
     },
-    "marsh_fox": {
+    "heavy": {
       "extends": "unit",
       "components": {
         "Armor": {
-          "value": 4
+          "value": 8
         },
         "Body": {
-          "radius": 3.5
+          "radius": 5.0
         },
         "Health": {
-          "hp": 260,
-          "max": 260
+          "hp": 520,
+          "max": 520
         },
         "Layers": {
-          "model": "george"
+          "model": "mike"
         },
         "Loadout": {
-          "w0": "marsh_fox_gun",
-          "w1": "marsh_fox_rockets"
+          "w0": "heavy_gun",
+          "w1": "heavy_mg"
         },
         "Look": {
-          "class": 3
+          "class": 2
         },
         "NavAgent": {
-          "max_speed": 18.0,
-          "profile": 4
+          "max_speed": 16.0,
+          "profile": 1
         },
         "Remains": {
           "blast": "unit_death",
-          "wreck": "george"
+          "wreck": "mike"
         }
       }
     },
     "orc": {
-      "extends": "big_fox",
+      "extends": "heavy",
       "components": {
         "Death": {
           "script": "beast"
@@ -258,6 +226,38 @@
         "Remains": {
           "blast": "unit_death",
           "wreck": "orc"
+        }
+      }
+    },
+    "scout": {
+      "extends": "unit",
+      "components": {
+        "Armor": {
+          "value": 2
+        },
+        "Body": {
+          "radius": 2.5
+        },
+        "Health": {
+          "hp": 160,
+          "max": 160
+        },
+        "Layers": {
+          "model": "leela"
+        },
+        "Loadout": {
+          "w0": "scout_gun"
+        },
+        "Look": {
+          "class": 1
+        },
+        "NavAgent": {
+          "max_speed": 26.0,
+          "profile": 0
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "leela"
         }
       }
     },

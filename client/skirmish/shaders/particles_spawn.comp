@@ -41,7 +41,7 @@ void main() {
         }
     }
     Spawn s = spawns[lo];
-    uint e = (s.info.x & 0xffffu) * 6u;
+    uint e = (s.info.x & 0xffffu) * LOOK_VEC4S;
     vec3 origin = s.posScale.xyz;
 #ifdef WATER_SPLIT
     bool surfaceSpawn = false;
@@ -65,13 +65,22 @@ void main() {
     uint j = t - s.info.z;
     uint rng = hash(s.info.w ^ hash(j * 0x632be5abu + 1u));
     float scale = s.posScale.w;
-    vec4 shape = u.effects[e + 2u];
-    vec4 motion = u.effects[e + 3u];
-    // A direction uniform over the sphere, pulled up by `up`.
-    float z = rand01(rng) * 2.0 - 1.0;
+    vec4 shape = looks[e + 2u];
+    vec4 motion = looks[e + 3u];
+    float z = rand01(rng);
     float a = rand01(rng) * 6.2831853;
-    vec3 dir = vec3(sqrt(1.0 - z * z) * cos(a), z, sqrt(1.0 - z * z) * sin(a));
-    dir = normalize(mix(dir, vec3(0.0, 1.0, 0.0), motion.z) + vec3(0.0, 1e-4, 0.0));
+    vec3 way = s.way.xyz, dir;
+    if (s.way.w > 1.0) {
+        // Uniform over the sphere, drawn toward the way by `up`.
+        z = z * 2.0 - 1.0;
+        dir = vec3(sqrt(1.0 - z * z) * cos(a), z, sqrt(1.0 - z * z) * sin(a));
+        dir = normalize(mix(dir, way, motion.z) + way * 1e-4);
+    } else {
+        // Uniform between the cone's edges.
+        z = mix(s.way.w, s.age.w, z);
+        vec3 side = normalize(abs(way.y) < 0.9 ? cross(way, vec3(0.0, 1.0, 0.0)) : cross(way, vec3(1.0, 0.0, 0.0)));
+        dir = way * z + sqrt(max(1.0 - z * z, 0.0)) * (side * cos(a) + cross(way, side) * sin(a));
+    }
     float speed = mix(motion.x, motion.y, rand01(rng)) * scale;
     // A point in the ball of radius `spread`.
     float z2 = rand01(rng) * 2.0 - 1.0;
@@ -85,7 +94,7 @@ void main() {
     vec3 vel = dir * speed;
     vec3 moved = vec3(0.0);
     if (age > 0.0) {
-        vec4 physics = u.effects[e + 4u];
+        vec4 physics = looks[e + 4u];
         float g = physics.x, k = physics.y;
         vec3 down = vec3(0.0, g, 0.0);
         if (k > 1e-4) {
@@ -103,7 +112,7 @@ void main() {
     vec3 position = origin + off;
     // Keep the authored height of a surface flare after applying spawn
     // jitter. The splash itself uses the normal water-intersection rule.
-    if (surfaceSpawn && u.effects[e + 4u].z > 0.5) {
+    if (surfaceSpawn && looks[e + 4u].z > 0.5) {
         position.y = max(position.y, waterSurfaceAt(position.xz) + s.posScale.y);
     }
     particles[slot].posAge = vec4(position + moved, age);

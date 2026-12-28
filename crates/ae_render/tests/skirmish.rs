@@ -45,8 +45,7 @@ mod colorspace {
 mod effects;
 use effects::{Catalogue, EffectDef};
 
-/// The game's particle kinds by index (`content/data/effects.json`'s
-/// order), as the tests start them.
+/// The places of the kinds of the tests' explosion ([`default_effects`]).
 mod effect {
     pub const FLASH: u32 = 0;
     pub const FIRE: u32 = 1;
@@ -71,19 +70,22 @@ mod pyramid_reference;
 #[path = "support/tilesets.rs"]
 mod tilesets;
 
-/// The game's particle kinds (the module's default catalogue).
+/// The kinds of the game's explosion, by [`effect`]'s places: the layers of its
+/// pieces (`content/data/effects.json`).
 fn default_effects() -> Vec<EffectDef> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/skirmish/content/data/effects.json");
     let c = Catalogue::parse(&std::fs::read(path).unwrap()).unwrap();
-    for (name, k) in [
-        ("flash", effect::FLASH),
-        ("fire", effect::FIRE),
-        ("sparks", effect::SPARKS),
-        ("smoke", effect::SMOKE),
-    ] {
-        assert_eq!(c.kind(name), Some(k), "particle kind `{name}`");
-    }
-    c.kinds
+    let blast = |piece: &str| {
+        let e = c.effect(&format!("piece:{piece}")).unwrap();
+        c.effects[e as usize].layers.iter().filter_map(|l| match l.kind {
+            effects::LayerKind::Particles(k) => Some(c.kinds[k as usize]),
+            _ => None,
+        })
+    };
+    let all: Vec<_> = blast("blast").chain(blast("blast_smoke")).collect();
+    let glows = [effect::FLASH, effect::FIRE, effect::SPARKS, effect::SMOKE].map(|k| all[k as usize].emissive);
+    assert_eq!((all.len(), glows), (4, [true, true, true, false]));
+    all
 }
 
 /// `count` particles of `effect` at `pos` (the module's `Burst`).
@@ -3182,6 +3184,21 @@ fn beams_glow_along_their_lines() {
                 cover: 0.0,
                 fade_in: 0.0,
                 shape: Default::default(),
+                picture: 0,
+                versions: 1,
+                facing: effects::Facing::Any,
+                spin: [0.0; 2],
+                size_vary: None,
+                bright_vary: None,
+                heat: 0.0,
+                wear: 0.0,
+                relief: 0.0,
+                flames: 0.0,
+                flame_size: 0.4,
+                flame_rise: 0.0,
+                flame_fine: 0.0,
+                flames_stay: false,
+                curves: Default::default(),
                 light: None,
             };
             app.settings += &format!(
@@ -9351,6 +9368,21 @@ fn still_effect(color: [f32; 4], size: f32, emissive: bool) -> EffectDef {
         cover: 0.0,
         fade_in: 0.0,
         shape: Default::default(),
+        picture: 0,
+        versions: 1,
+        facing: effects::Facing::Any,
+        spin: [0.0; 2],
+        size_vary: None,
+        bright_vary: None,
+        heat: 0.0,
+        wear: 0.0,
+        relief: 0.0,
+        flames: 0.0,
+        flame_size: 0.4,
+        flame_rise: 0.0,
+        flame_fine: 0.0,
+        flames_stay: false,
+        curves: Default::default(),
         light: None,
     }
 }
@@ -9434,6 +9466,21 @@ fn particles_sort_blend_and_soften() {
         cover: 0.0,
         fade_in: 0.0,
         shape: Default::default(),
+        picture: 0,
+        versions: 1,
+        facing: effects::Facing::Any,
+        spin: [0.0; 2],
+        size_vary: None,
+        bright_vary: None,
+        heat: 0.0,
+        wear: 0.0,
+        relief: 0.0,
+        flames: 0.0,
+        flame_size: 0.4,
+        flame_rise: 0.0,
+        flame_fine: 0.0,
+        flames_stay: false,
+        curves: Default::default(),
         light: None,
     };
     // 0 red, 1 blue, 2 a big grey puff, 3 red that dies at once.
@@ -9677,6 +9724,21 @@ fn particles_packets_both_resolutions() {
             cover: 0.0,
             fade_in: 0.0,
             shape: Default::default(),
+            picture: 0,
+            versions: 1,
+            facing: effects::Facing::Any,
+            spin: [0.0; 2],
+            size_vary: None,
+            bright_vary: None,
+            heat: 0.0,
+            wear: 0.0,
+            relief: 0.0,
+            flames: 0.0,
+            flame_size: 0.4,
+            flame_rise: 0.0,
+            flame_fine: 0.0,
+            flames_stay: false,
+            curves: Default::default(),
             light: None,
         }
     };
@@ -9977,6 +10039,21 @@ fn check_particle_reconstruction(quad: bool) {
         cover: 0.0,
         fade_in: 0.0,
         shape: Default::default(),
+        picture: 0,
+        versions: 1,
+        facing: effects::Facing::Any,
+        spin: [0.0; 2],
+        size_vary: None,
+        bright_vary: None,
+        heat: 0.0,
+        wear: 0.0,
+        relief: 0.0,
+        flames: 0.0,
+        flame_size: 0.4,
+        flame_rise: 0.0,
+        flame_fine: 0.0,
+        flames_stay: false,
+        curves: Default::default(),
         light: None,
     };
     let none = render(&[], &[spark], true);

@@ -52,7 +52,7 @@ use anyhow::{Context, Result, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-/// As `view.rs`: the discs at the edge of the foxes' sight, the rest of
+/// As `view.rs`: the discs at the edge of the units' sight, the rest of
 /// the enemy on the factories' radar.
 const UNITS: u64 = 300;
 const PARAM: u64 = 700 << 24 | UNITS << 40;
@@ -185,7 +185,7 @@ fn setup_with(overlay: Option<&std::path::Path>) -> Result<Setup> {
     }
     let catalog = Arc::new(ae_catalog::Catalog::load(&vfs, "defs", &schema)?);
     let models = ModelPlugin::from_content(&vfs)?;
-    assert!(!models.is_empty(), "the content's fox");
+    assert!(!models.is_empty(), "the content's models");
     let nav = NavPlugin::new(Map::LandCrossing, MAP_CELLS);
     let extent = nav.extent();
     let hosts = move |sensors: SensorsPlugin| -> Vec<Arc<dyn ae_sim::host::HostPlugin>> {
@@ -568,7 +568,7 @@ fn shells_come_out_of_the_fog() -> Result<()> {
         "/../../games/skirmish/content/data/weapons.json"
     );
     let mut weapons: serde_json::Value = serde_json::from_slice(&std::fs::read(content)?)?;
-    let gun = &mut weapons["weapons"]["big_fox_gun"];
+    let gun = &mut weapons["weapons"]["heavy_gun"];
     for (k, v) in [("range", 2500.0), ("speed", 250.0), ("gravity", 20.0)] {
         gun[k] = serde_json::json!(v);
     }

@@ -131,6 +131,9 @@ thread_local! {
 }
 
 fn init() -> Declaration {
+    if crate::stage::is_on() {
+        return crate::stage_ui::init();
+    }
     crate::sound::start();
     let layer = Type::record([("id", Type::Int), ("name", Type::String), ("on", Type::Bool)]);
     let player = Type::record([
@@ -290,6 +293,9 @@ fn player_light(p: &Player) -> (&'static str, Vec<String>) {
 }
 
 fn update(events: Vec<Event>) -> Vec<Command> {
+    if crate::stage::is_on() {
+        return crate::stage_ui::update(events);
+    }
     crate::sound::update();
     let view = crate::view();
     STATE.with_borrow_mut(|state| {

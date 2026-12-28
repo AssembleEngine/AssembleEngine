@@ -38,6 +38,7 @@ layout(location = 0) out vec2 outCorner; // in the puff's turned frame, in its r
 layout(location = 1) flat out vec4 outColor; // colour, opacity
 layout(location = 2) flat out vec2 outDepth; // centre's depth toward the sun, radius in depth units
 layout(location = 3) out vec2 outTent; // from the centre, in colour texels
+layout(location = 5) flat out uint outPicture; // 0: the puff
 layout(location = 4) flat out vec4 outSplat; // the tent's optical depth at its peak, the own shape's weight
 
 // A triangle strip per instance: four vertices, not six.
@@ -45,13 +46,12 @@ const vec2 CORNERS[4] = vec2[](vec2(-1, -1), vec2(1, -1), vec2(-1, 1), vec2(1, 1
 
 void main() {
     Particle p = particles[keys[u.pool.x + gl_InstanceIndex]];
-    uint e = p.info.x * 6u;
-    vec4 physics = u.effects[e + 4u];
+    uint e = p.info.x * LOOK_VEC4S;
     float t = clamp(p.posAge.w / max(p.velLife.w, 1e-6), 0.0, 1.0);
-    vec4 shape = u.effects[e + 2u];
-    float radius = 0.5 * mix(shape.x, shape.y, t) * uintBitsToFloat(p.info.z);
-    vec4 color = mix(u.effects[e], u.effects[e + 1u], t);
-    color.a *= physics.w > 0.0 ? clamp(t / physics.w, 0.0, 1.0) : 1.0;
+    float radius = lookRadius(e, t) * uintBitsToFloat(p.info.z);
+    // (Wet ones cast as large as they come.)
+    radius *= looks[e + 5u].w > 0.5 ? lookLargest(e) : lookVaries(e, p.info.y);
+    vec4 color = lookColor(e, t);
 
     uint k = ae.cascade;
     // The colour texel in metres: the cascade's 2 / scale across.
@@ -62,8 +62,8 @@ void main() {
     outSplat = vec4(tent * (1.0 - own), own);
 
     // The quad lies along the texel grid; the puff turns by the same
-    // random angle as the camera's quads.
-    float angle = float(p.info.y & 0xffffu) * (6.2831853 / 65536.0);
+    // angle as the camera's quads (one along its way there: as it comes).
+    float angle = lookAngle(e, p.info.y, p.posAge.w);
     vec2 c = CORNERS[gl_VertexIndex];
     vec2 turned = vec2(c.x * cos(angle) + c.y * sin(angle), c.y * cos(angle) - c.x * sin(angle));
     vec3 l = vec3(dot(u.shadowAxes[0].xyz, p.posAge.xyz), dot(u.shadowAxes[1].xyz, p.posAge.xyz), dot(u.shadowAxes[2].xyz, p.posAge.xyz));
@@ -75,5 +75,6 @@ void main() {
     outCorner = turned * (drawn / max(radius, 1e-6));
     outTent = c * (drawn / texel);
     outColor = color;
+    outPicture = uint(lookVersion(e, p.info.y) + 0.5);
     outDepth = vec2(clip.z, radius * u.shadowScale[k].z);
 }

@@ -8,6 +8,9 @@ layout(location = 0) out vec2 outCorner;
 layout(location = 1) out vec4 outColor;   // premultiplied
 // Centre's view depth, radius, and its look (LOOK_*); the same at every corner.
 layout(location = 2) out vec3 outDepth;
+layout(location = 4) flat out uint outShade;
+layout(location = 5) flat out uvec2 outFlames;
+layout(location = 6) flat out vec3 outCentre;
 #ifdef WATER_SPLIT
 layout(location = 3) out vec3 outWorld;
 #endif
@@ -28,6 +31,9 @@ void main() {
     outWorld = world;
 #endif
     outColor = f.color;
+    outShade = f.shade;
+    outFlames = f.flames;
+    outCentre = f.centre - u.camPos.xyz;
     outCorner = c;
     outDepth = vec3(dot(f.centre - u.camPos.xyz, u.camForward.xyz), f.radius, f.look);
 }

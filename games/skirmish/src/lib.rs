@@ -1,4 +1,4 @@
-//! Skirmish: two allyteams of foxes on a nav map, defined by content.
+//! Skirmish: two allyteams of units on a nav map, defined by content.
 //!
 //! The bases are the map's first two start points (`MapStart`, from a map
 //! package). Game parameter: bits 0..24 = 0 (the map spawns no units of
@@ -17,19 +17,16 @@
 //! The units are four kinds (`content/defs/units.json`) in two factions
 //! ([`FACTIONS`]): allyteam 0 fields mechs, allyteam 1 monsters. Each is
 //! drawn at its own size (the model is fitted to `Body.radius`) and wears
-//! the model its `Layers` names: `fox` (Scout, the mech Leela) and `alien`,
-//! `big_fox` (Heavy, Mike) and `orc`, `marsh_fox` (Amphibious, George) and
+//! the model its `Layers` names: `scout` (Scout, the mech Leela) and `alien`,
+//! `heavy` (Heavy, Mike) and `orc`, `amphibian` (Amphibious, George) and
 //! `frog`, `gunner` (Scout, Stan) and `demon`. A monster def is its mech
-//! def on another model; the mech defs keep the names of the foxes they
-//! were. Each runs a script ([`unit`]) over its model's rig ([`names`]): it
+//! def on another model. Each runs a script ([`unit`]) over its model's rig ([`names`]): it
 //! aims its weapon by turning its chest, then its gun arm (George, Mike,
 //! Stan, and every monster: the left arm, whose hand holds the Demon's
-//! trident and the Orc's axe) or its neck and head (Leela, and the Fox,
-//! `content/models/fox.aemodel`, which tests and the bench's fox scenes
-//! still use); it plays its `Shoot` clip over its gait when it fires (a
-//! monster's is its punch, thrown with the free hand; the Fox kicks its
-//! head), flinches when hit, and on death plays its `Death` clip (the Fox
-//! falls on its side), smokes and is removed.
+//! trident and the Orc's axe) or its neck and head (Leela); it plays its
+//! `Shoot` clip over its gait when it fires (a monster's is its punch,
+//! thrown with the free hand), flinches when hit, and on death plays its
+//! `Death` clip, smokes and is removed.
 //!
 //! Systems, in schedule order:
 //! * `map_starts` (host, tick 0): the map's start points.
@@ -77,8 +74,8 @@
 //! * `face`: a unit turns toward where it moves, or, standing, toward its
 //!   target ([`TURN_RATE`]); it runs (`Run`, its pace following the ground
 //!   speed, its rig's [`Names::run_per_metre`]) while it moves and idles
-//!   (`Survey` or `Idle`) while it stands (`AnimCmd`s).
-//! * `acquire`: each of a fox's weapon slots takes a target by its
+//!   (`Idle`) while it stands (`AnimCmd`s).
+//! * `acquire`: each of a unit's weapon slots takes a target by its
 //!   `Stance` (at will: the nearest enemy in the slot's weapon range that
 //!   its weapon picks, those that will likely die of what is in flight at
 //!   them last; for a while after giving up on one, the nearest it can
@@ -88,7 +85,7 @@
 //!   its aim to point from its aim-from bone at the target's chest, on a
 //!   new target and every [`AIM_EVERY`] ticks (posting `AIM`); the last
 //!   slot to lose its target posts [`LOST`].
-//! * `scripts`: every fox's script and death (`resume_with_death`).
+//! * `scripts`: every unit's script and death (`resume_with_death`).
 //! * `animate`: the tick's `AnimCmd`s folded into each unit's clip layers
 //!   (`Layers`) and its custom bones, child entities with a `BoneId` and a
 //!   `BoneAnim` (`ae_sdk::anim::apply`); `bones` despawns released bones
@@ -119,13 +116,13 @@
 //!   ground) a share falling off linearly to the blast's `edge` at its
 //!   radius, and only where the blast's collide mask lets it hurt the row
 //!   (enemies, by default); each hit does its share less armour (at least
-//!   1), a hit fox shows an impact at its chest and gets `HIT`, and one at
+//!   1), a hit unit shows an impact at its chest and gets `HIT`, and one at
 //!   0 health is killed into its death script (`life::kill`, [`deaths`]), as is a
 //!   building. Either leaves its
 //!   wreck ([`wrecks`]). `blasts` shows each blast's
 //!   effect where it goes off by medium (ground, water, under water, air:
 //!   the map's starting water), and digs its crater where it goes off on
-//!   the ground (`impact_crater`). A killed fox blows a crater where it
+//!   the ground (`impact_crater`). A killed unit blows a crater where it
 //!   fell (a bowl [`CRATER_RADIUS`] times its radius wide, [`CRATER_DEPTH`]
 //!   of that deep times the second parameter's crater scale, a rim and
 //!   ejecta from what it dug; nav evens the ground out so that no step ends
@@ -294,7 +291,8 @@ ae_sdk::declare!(Look);
 // `Ghost`: the stream systems' rows only (none yet).
 ae_sdk::declare!(Ghost);
 
-/// The Fox's `Run` clip seconds a metre, times the radius.
+/// `Run` clip seconds a metre, times the radius, of a model with no gait of
+/// its own here (one given by `--model`).
 pub const RUN_PER_METRE: f32 = 0.6;
 /// The mechs' `Run` clip seconds a metre, times the radius: the clip's
 /// length times the model's footprint over its stride, the ground a cycle
@@ -338,13 +336,13 @@ pub struct Faction {
 
 /// Each allyteam's faction: allyteam 0 fields the mechs, allyteam 1 the
 /// monsters. A monster def is the mech def of its role on a monster's
-/// model (`content/defs/units.json`): `alien` a `fox`, `demon` a
-/// `gunner`, `orc` a `big_fox`, `frog` a `marsh_fox`; the `den` a
+/// model (`content/defs/units.json`): `alien` a `scout`, `demon` a
+/// `gunner`, `orc` a `heavy`, `frog` a `amphibian`; the `den` a
 /// `factory` that builds them.
 pub const FACTIONS: [Faction; ALLIES as usize] = [
     Faction {
         factory: "factory",
-        roster: ["fox", "gunner", "big_fox", "fox", "marsh_fox", "gunner"],
+        roster: ["scout", "gunner", "heavy", "scout", "amphibian", "gunner"],
         classes: [0, 0, 1, 0, 4, 0],
     },
     Faction {
@@ -818,25 +816,23 @@ fn sort_seen(run: &Run) {
     emit_all(&sorted);
 }
 
-/// The model's clips and bones the game uses: the Fox's, a mech's
-/// (Quaternius' mech rig: `Body`, `Torso`, `Chest`, `Neck`, `Head`, arms)
+/// The model's clips and bones the game uses: a mech's (Quaternius'
+/// mech rig: `Body`, `Torso`, `Chest`, `Neck`, `Head`, arms)
 /// or a monster's (the rig of Quaternius' Ultimate Monsters: `Body`,
 /// `Abdomen`, `Torso`, `Neck`, `Head`, arms with fingers).
 #[derive(Clone, Copy)]
 pub struct Names {
-    /// The idle clip (`Survey`, `Idle`).
-    survey: u16,
+    idle: u16,
     run: u16,
-    /// Played over the gait when the unit fires (0: none, the head kicks).
+    /// Played over the gait when the unit fires.
     shoot: u16,
-    /// Played once when it dies (0: none, it falls on its side).
+    /// Played once when it dies.
     death: u16,
     head: u16,
     neck: u16,
     /// The chest: the aim's origin and the target's aim point.
     spine2: u16,
     spine: u16,
-    root: u16,
     /// The gun arm, aimed in place of the neck and head (none: the head
     /// aims and fires).
     arm: Option<Arm>,
@@ -880,21 +876,6 @@ fn rest_dir(model: u64, from: u16, to: u16) -> Option<Axis> {
 fn names(model: u64) -> Option<Names> {
     let clip = |name| anim::clip(model, name);
     let bone = |name| anim::bone(model, name);
-    if let Some(survey) = clip("Survey") {
-        return Some(Names {
-            survey,
-            run: clip("Run")?,
-            shoot: 0,
-            death: 0,
-            head: bone("b_Head_05")?,
-            neck: bone("b_Neck_04")?,
-            spine2: bone("b_Spine02_03")?,
-            spine: bone("b_Spine01_02")?,
-            root: bone("b_Root_00")?,
-            arm: None,
-            run_per_metre: RUN_PER_METRE,
-        });
-    }
     // A mech's chest is `Chest` over `Torso`; a monster's `Torso` over
     // `Abdomen`.
     let (spine2, spine) = match bone("Chest") {
@@ -919,15 +900,14 @@ fn names(model: u64) -> Option<Names> {
         },
     };
     Some(Names {
-        survey: clip("Idle")?,
+        idle: clip("Idle")?,
         run: clip("Run")?,
-        shoot: clip("Shoot").unwrap_or(0),
-        death: clip("Death").unwrap_or(0),
+        shoot: clip("Shoot")?,
+        death: clip("Death")?,
         head: bone("Head")?,
         neck: bone("Neck")?,
         spine2,
         spine,
-        root: bone("Body")?,
         arm,
         run_per_metre: MECH_GAITS
             .iter()
@@ -1127,7 +1107,7 @@ fn face(run: &Run) {
         if !running && speed2 > RUN_FROM * RUN_FROM {
             crossfade(&anim, l, n.run, 200).speed(pace);
         } else if (running && speed2 < STAND_BELOW * STAND_BELOW) || clip == 0 {
-            let _ = crossfade(&anim, l, n.survey, 300);
+            let _ = crossfade(&anim, l, n.idle, 300);
         } else if running && (l.layer[layer].speed - pace).abs() > PACE_SLACK * pace.abs() {
             anim.layer(layer).speed(pace);
         }
@@ -2997,6 +2977,7 @@ fn blasts(run: &Run) {
                 effect,
                 effect::At {
                     depth,
+                    dir: effect::came(run, x.owner, [x.point[0], x.point[2]]),
                     ..effect::At::new([x.point[0], height, x.point[2]], x.radius.max(1.0), seed)
                 },
             );
@@ -3192,16 +3173,9 @@ async fn fights(u: Unit, n: Names) {
             c => c,
         };
         if c & callin::FIRED != 0 {
-            if n.shoot != 0 {
-                // The recoil, added over the gait (an arm the aim holds
-                // keeps its aim).
-                let _ = u.anim().play(SHOOT_LAYER, n.shoot).additive().once();
-            } else {
-                // The kick: the head up and back; the next aim turns it again.
-                u.anim()
-                    .turn_by(n.head, Axis::RIGHT, deg(-6.0), deg(720.0))
-                    .ramp(deg(3600.0));
-            }
+            // The recoil, added over the gait (an arm the aim holds keeps
+            // its aim).
+            let _ = u.anim().play(SHOOT_LAYER, n.shoot).additive().once();
         }
         if c & callin::HIT != 0 && !anim::is_custom(u.entity(), n.spine2) {
             next |= flinch(u, n).await;

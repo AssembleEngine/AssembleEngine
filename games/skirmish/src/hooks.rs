@@ -126,13 +126,17 @@ impl UnitHooks for Standard {
         }
         let (p, b) = (run.read::<Position>()[i], run.read::<Body>()[i]);
         let effect = first.and_then(|(_, _, weapon, _)| data::weapon(weapon).explosion.effect(medium::GROUND));
+        let dir = first.map_or([0.0; 3], |f| effect::came(run, Entity(f.3), [p.x, p.y]));
         // (A building has no chest to show it at.)
         if let (Some(l), Some(o)) = (run.get_of::<Layers>(e), run.get_of::<Orientation>(e))
             && let (Some(n), Some(effect)) = (names(l.model), effect)
         {
             let at = fx::at_bone(e, l.model, tick, n.spine2, [0.0; 3], &p, &b, &o);
             let seed = fx::seed(e, tick, effect as u64, n.spine2);
-            let at = effect::At::new(at.pos, b.radius, seed).on(e, at.local);
+            let at = effect::At {
+                dir,
+                ..effect::At::new(at.pos, b.radius, seed).on(e, at.local)
+            };
             effect::spawn(tick, effect, at);
         }
         let posts: &mut Callins = &mut run.write::<Callins>()[i];

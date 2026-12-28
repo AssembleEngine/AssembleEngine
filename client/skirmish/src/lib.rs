@@ -18,11 +18,13 @@
 #![allow(dead_code)] // the port is in progress: removed when every feature is wired
 
 mod beams;
+mod bursts;
 mod clouds;
 mod clusters;
 mod colorspace;
 mod command;
 mod decals;
+mod edit;
 mod effects;
 mod feed;
 mod flares;
@@ -32,6 +34,7 @@ mod frame;
 mod fx;
 mod hills;
 mod icons;
+mod knobs;
 mod leb;
 mod lighting;
 mod lights;
@@ -52,6 +55,7 @@ mod pyramid;
 mod radar;
 mod rays;
 mod reflect;
+mod seen;
 mod settings;
 mod shadows;
 mod shells;
@@ -59,6 +63,8 @@ mod sky;
 mod slopes;
 mod sound;
 mod sound_table;
+mod stage;
+mod stage_ui;
 mod sun_mask;
 mod terrain;
 mod ui;
@@ -317,6 +323,7 @@ impl SceneModule for Scene {
     fn declare(env: &Env, g: &mut Graph<Self>, previous: Option<Self>) -> Option<Self> {
         let c = Config::new(env);
         crate::music::start(c.music.as_deref());
+        stage::start(env);
         let (w, h) = (env.width, env.height);
         let depth = g.image(
             "depth",
@@ -476,9 +483,10 @@ impl SceneModule for Scene {
             s.lights.record(r, |r| units.is_some_and(|u| u.record_lights(r)));
         }));
         let split = refract && wave_images.is_some();
-        let mut particles = c
-            .particles
-            .then(|| particles::Particles::declare(g, &c, env, ground, samplers, lights.buffers, targets, split));
+        let noise = beams::Noise::declare(g);
+        let mut particles = c.particles.then(|| {
+            particles::Particles::declare(g, &c, env, ground, samplers, lights.buffers, targets, noise, split)
+        });
         // The units' shadows, before anything samples the pool.
         if let (Some(s), Some(u)) = (&shadows, &units) {
             s.declare_casters(g, u, shadows_of);
@@ -617,8 +625,9 @@ impl SceneModule for Scene {
                 (s.units.as_ref().expect("units"), burning)
             });
         }
-        let draw_beams =
-            |g: &mut Graph<Scene>| beams::Beams::declare(g, targets, ground.slopes, exposure, capture, fires, beams_of);
+        let draw_beams = |g: &mut Graph<Scene>| {
+            beams::Beams::declare(g, targets, ground.slopes, exposure, capture, fires, noise, beams_of)
+        };
         let mut beams = capture.map(|_| draw_beams(g));
         if let Some(p) = &particles {
             if refraction.is_none() {
@@ -791,10 +800,12 @@ impl SceneModule for Scene {
                     // R is this frame until the scene's next: the HUD's
                     // next step takes the view of it and reads nothing.
                     SCENE_READ.set(true);
-                    let rebuilt = frame.tick != feed.tick || frame.observer != feed.observer || fresh;
+                    let moved = stage::moved();
+                    let rebuilt = frame.tick != feed.tick || frame.observer != feed.observer || fresh || moved;
                     ticked = rebuilt;
                     if rebuilt {
-                        let (rows, bones) = feed::read();
+                        let (mut rows, bones) = feed::read();
+                        stage::lay(&mut rows);
                         feed.build(frame.tick, frame.observer, &rows, &bones, fresh);
                         set_view(frame.tick, frame.observer, &rows);
                         // The rows the feed takes (at most its capacity):
@@ -811,7 +822,7 @@ impl SceneModule for Scene {
                         let (tick, observer) = (frame.tick, frame.observer);
                         (self.fallen).update(&u.props, tick, observer, felled.into_iter(), whole, &mut props);
                         self.wrecks.update(&u.props, tick, props::wrecks(), whole, &mut props);
-                        self.shells.set(shells::read());
+                        self.shells.set(shells::read(), frame.tick as u32);
                         if let Some(b) = self.beams.as_mut() {
                             b.rows = beams::read();
                         }
@@ -840,6 +851,11 @@ impl SceneModule for Scene {
                 }
             }
         }
+        // The effect editor has a clock of its own, and starts what plays.
+        let turn = stage::frame(f.dt);
+        if let Some(turn) = &turn {
+            f.lod[1] = turn.now;
+        }
         let f = &*f;
         // The effects' clock; the sim's effects the player sees, each once
         // (the `fx` channel).
@@ -850,6 +866,9 @@ impl SceneModule for Scene {
             // A new observer: what it sees starts again, so what the last
             // one saw goes (else it draws twice).
             p.wipe();
+        }
+        if let Some(turn) = turn {
+            self.stage(turn);
         }
         // The sounds: a switch stops the world's, the pause pauses them,
         // the listener sits between the camera's eye and its focus, and
@@ -901,14 +920,16 @@ impl SceneModule for Scene {
         self.fx.shells(&f.shells, now);
         let alpha = shown.map_or(1.0, |s| s.1);
         self.fx.advance(now, self.feed.as_ref(), alpha, &mut self.started);
-        if shown.is_some() {
-            self.shells.models(alpha, &mut self.started.lines);
+        if let Some((tick, ..)) = shown {
+            let lines = &mut self.started.lines;
+            (self.shells).models(fx::catalogue(), tick, alpha, TICKS_PER_SECOND as f32, lines);
         }
         if self.config.bolts_show > 0 {
             let focus = glam::Vec3::new(f.focus[0], f.focus[1], f.focus[2]);
             self.started.lines.extend(fx::hang(self.config.bolts_show, focus, now));
         }
         let started = &self.started;
+        stage::made(started.bursts.iter().map(|b| b.count).sum());
         if let Some(b) = self.beams.as_mut() {
             let observer = shown.map_or(0, |s| s.2);
             let fresh = self.feed.as_ref().filter(|_| ticked);
@@ -917,6 +938,7 @@ impl SceneModule for Scene {
             b.advance(&self.config, f, at, &started.burns, &started.shots, fresh);
         }
         let left = self.beams.as_ref().map(|b| &b.flares.left);
+        stage::made(left.iter().flat_map(|l| &l.vapor).map(|b| b.count).sum());
         if let Some(p) = self.particles.as_mut() {
             p.emit(&started.bursts);
             if let Some(left) = left {
@@ -1059,6 +1081,41 @@ impl SceneModule for Scene {
             _ => false,
         };
         self.post.update(c, f, ix, vision, volume_drawn, up);
+    }
+}
+
+impl Scene {
+    /// The effect editor's turn: what it plays from now on, what goes, what
+    /// starts.
+    fn stage(&mut self, turn: stage::Turn) {
+        if let Some(cat) = turn.cat {
+            fx::show(cat);
+            self.shell_kind = shells::Trails::load(cat);
+            if let Some(p) = self.particles.as_mut() {
+                p.set_kinds(&cat.kinds, self.config.working);
+            }
+            self.fx.recast(cat);
+        }
+        if turn.over {
+            self.fx.stop();
+            if let Some(d) = self.decals.as_mut() {
+                d.clear();
+            }
+        }
+        if turn.wipe {
+            if let Some(p) = self.particles.as_mut() {
+                p.wipe();
+            }
+            if let Some(b) = self.beams.as_mut() {
+                b.clear();
+            }
+        }
+        if let Some(b) = self.beams.as_mut() {
+            (b.staged, b.wet) = (turn.beams, turn.water);
+        }
+        for (effect, at, t0) in turn.starts {
+            self.fx.start(effect, at, t0);
+        }
     }
 }
 

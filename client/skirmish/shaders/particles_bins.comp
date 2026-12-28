@@ -18,7 +18,8 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer TileMasks { u
 struct PackedPuff {
     vec4 geom;  // centre in view axes x, y; view depth; 1 / radius
     vec4 color; // premultiplied (alpha: what it covers)
-    vec4 ext;   // cos(angle), sin(angle), texture lod, its look (LOOK_*)
+    uvec2 turn; // cos(angle), sin(angle) in halves of a word; its picture's shading (packShade); or of no picture and with flames, those's words (packFlames), the second first
+    vec2 ext;   // texture lod, its look (LOOK_*)
 };
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer PackedPuffs { PackedPuff puffs[]; } ae_PackedPuffs[];
 #define puffs ae_PackedPuffs[AE_BUF(11)].puffs
@@ -39,7 +40,7 @@ void main() {
     bool empty = f.color.a <= 0.0 && max(f.color.r, max(f.color.g, f.color.b)) <= 0.0;
     if (empty || z <= 1e-4) {
         // A dead or behind-the-eye entry: a miss whatever the masks say.
-        puffs[rank] = PackedPuff(vec4(0.0), vec4(0.0), vec4(0.0));
+        puffs[rank] = PackedPuff(vec4(0.0), vec4(0.0), uvec2(0u), vec2(0.0));
         return;
     }
     // The texture's mip for this puff's screen size, as the raster path's
@@ -49,10 +50,10 @@ void main() {
     vec4 pu = u.viewProj * vec4(u.camPos.xyz + u.camForward.xyz + u.camUp.xyz, 1.0);
     float projScale = abs(pu.y / pu.w) * float(ae.height) * 0.5;
     float diameter = 2.0 * radius * projScale / z;
-    float lod = max(0.0, log2(128.0 / max(diameter, 1e-6)));
+    float lod = max(lookPicture(f.look) != 0u ? -PICTURE_LOD : 0.0, log2(128.0 / max(diameter, 1e-6)));
     float c = cos(f.angle);
     float s = sin(f.angle);
-    puffs[rank] = PackedPuff(vec4(centre, z, 1.0 / radius), f.color, vec4(c, s, lod, f.look));
+    puffs[rank] = PackedPuff(vec4(centre, z, 1.0 / radius), f.color, f.flames.x != 0u ? f.flames.yx : uvec2(packSnorm2x16(vec2(c, s)), f.shade), vec2(lod, f.look));
 
     // The quad's screen bounds (the rotated square lies inside the
     // unrotated one), from its four corners.

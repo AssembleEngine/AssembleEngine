@@ -2,12 +2,11 @@
 //! (`games/skirmish/content/defs/`) is loaded through the VFS, checked
 //! against the game's schema, and the catalogue service spawns the
 //! `SpawnRequest`s of the game's `start` system; the model service has
-//! the content's models (the four mechs and four monsters the defs name,
-//! and the Fox).
+//! the content's models (the four mechs and four monsters the defs name).
 //! * Each allyteam gets one factory of its faction at its base and its
-//!   starting foxes around it (the roster: two scouts, two gunners, a
-//!   heavy and an amphibian; allyteam 0's the mechs `fox`, `gunner`,
-//!   `big_fox` and `marsh_fox` from a `factory`, allyteam 1's the monsters
+//!   starting units around it (the roster: two scouts, two gunners, a
+//!   heavy and an amphibian; allyteam 0's the mechs `scout`, `gunner`,
+//!   `heavy` and `amphibian` from a `factory`, allyteam 1's the monsters
 //!   `alien`, `demon`, `orc` and `frog` from a `den`), with the def's values (health, radius, sensors, nav agent and its
 //!   movement class) and its `Team`.
 //! * Each allyteam's render world (`Runtime::stream`, Skirmish's stream
@@ -15,14 +14,14 @@
 //!   is far out of sight and radar.
 //! * The world is the same at 1 and 2 workers.
 //! * Two bots play a whole match (`ae_bot::SkirmishBot`): the starting
-//!   foxes hold their places, the factories start a minute in and their
-//!   foxes gather at the rally points, the bots attack-move waves at the
+//!   units hold their places, the factories start a minute in and their
+//!   units gather at the rally points, the bots attack-move waves at the
 //!   enemy base, and the match ends with a winner at a pinned tick and
 //!   digest (the golden), the same at 1 and 4 workers over small row
-//!   ranges. On the way the foxes run and idle, every shot sends its
+//!   ranges. On the way the units run and idle, every shot sends its
 //!   weapon's muzzle flash on the `fx` channel (read here from the
 //!   channel's outbox), a hit its impact, a Heavy's cannon blast its own
-//!   impact where it goes off and digs craters there; a fox at 0 health is killed into
+//!   impact where it goes off and digs craters there; a unit at 0 health is killed into
 //!   its death script (`Dying`, never shooting again), its death weapon's
 //!   explosion a lasting effect entity (`Fx`), and removed when the script
 //!   ends. Of the shots along rays most hit their target, none an ally (the
@@ -35,8 +34,8 @@
 //!   stop shots, wear down and sink with their ground, the spread,
 //!   shots that fly (their hits and splash, lead, arcs, lifetimes);
 //!   and weapon files the game refuses.
-//! * Ten thousand foxes stand in their disc while a few enemies circle it:
-//!   answered aims point where they were asked, fallen foxes lie for the
+//! * Ten thousand units stand in their disc while a few enemies circle it:
+//!   answered aims point where they were asked, fallen units lie for the
 //!   death script's sleep in ticks.
 //!
 //! Runtimes share nothing, so the tests run in parallel, a few at a time for
@@ -179,8 +178,8 @@ impl FxTap {
     }
 
     /// [`Self::take`] with each record's `to` entity (byte 72), its `pos`
-    /// (byte 32) and, when it is on its unit (`FX_ATTACHED` in `flags`,
-    /// byte 88), its `local` (byte 92).
+    /// (byte 32), when it is on its unit (`FX_ATTACHED` in `flags`, byte 88)
+    /// its `local` (byte 92), and its `dir` (byte 48).
     fn take_placed(&self) -> Vec<(&str, u64, u64, Sent)> {
         let f3 = |r: &[u8], at: usize| -> [f32; 3] {
             std::array::from_fn(|k| f32::from_le_bytes(r[at + 4 * k..at + 4 * k + 4].try_into().unwrap()))
@@ -195,14 +194,20 @@ impl FxTap {
                 let effect = u32::from_le_bytes(r[80..84].try_into().unwrap());
                 let flags = u32::from_le_bytes(r[88..92].try_into().unwrap());
                 let local = (flags & 2 != 0).then(|| f3(r, 92));
-                (self.names[effect as usize].as_str(), from, to, (f3(r, 32), local))
+                (
+                    self.names[effect as usize].as_str(),
+                    from,
+                    to,
+                    (f3(r, 32), local, f3(r, 48)),
+                )
             })
             .collect()
     }
 }
 
-/// A sent effect record's `pos`, and its `local` when it is on its unit.
-type Sent = ([f32; 3], Option<[f32; 3]>);
+/// A sent effect record's `pos`, its `local` when it is on its unit, and its
+/// `dir`.
+type Sent = ([f32; 3], Option<[f32; 3]>, [f32; 3]);
 
 /// What every test's [`Game`] shares: the game built, its models read and
 /// its map made once for the process. Not the catalogue: it carries the
@@ -229,7 +234,7 @@ fn shared() -> Result<&'static Shared> {
         };
         let schema = ae_sim::schema::Schema::from_module(&wasm)?;
         let models = ModelPlugin::from_content(&content()?)?;
-        ensure!(!models.is_empty(), "the content's fox");
+        ensure!(!models.is_empty(), "the content's unit");
         Ok(Shared {
             wasm,
             schema,
@@ -367,7 +372,7 @@ impl Game {
         let model = self.models.model(id).expect("a content model").clone();
         let clip = |name: &str| model.clip(name).map(|c| c as u16 + 1);
         let bone = |name: &str| model.bone(name);
-        // Skirmish's `names`: the Fox's head; a mech's gun arm (its right,
+        // Skirmish's `names`: a mech's gun arm (its right,
         // out to the right at rest); a monster's (its left, from the
         // shoulder to the hand at rest: computed here from the file's rest
         // matrices); or a head.
@@ -383,19 +388,17 @@ impl Game {
             [g[3], g[7], g[11]]
         };
         let (muzzle, pointing) = match (
-            bone("b_Head_05"),
             bone("UpperArm.R").zip(bone("PalmR.R")),
             bone("UpperArm.L").zip(bone("Middle1.L")),
             bone("Head"),
         ) {
-            (Some(head), ..) => (head, [1.0, 0.0, 0.0]),
-            (None, Some((arm, _)), ..) => (arm, [0.0, 0.0, 1.0]),
-            (None, None, Some((arm, hand)), _) => (arm, math::norm(math::sub(rest_at(hand), rest_at(arm)))),
-            (None, None, None, Some(head)) => (head, [1.0, 0.0, 0.0]),
+            (Some((arm, _)), ..) => (arm, [0.0, 0.0, 1.0]),
+            (None, Some((arm, hand)), _) => (arm, math::norm(math::sub(rest_at(hand), rest_at(arm)))),
+            (None, None, Some(head)) => (head, [1.0, 0.0, 0.0]),
             _ => panic!("model {id:#x} has no head or gun arm"),
         };
         Rig {
-            idle: clip("Survey").or_else(|| clip("Idle")).expect("an idle clip"),
+            idle: clip("Idle").expect("an idle clip"),
             run: clip("Run").expect("a Run clip"),
             muzzle,
             pointing,
@@ -440,9 +443,10 @@ impl Game {
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 struct Watched {
     /// Effects by name: muzzle flashes, impacts, death smoke, explosions
-    /// (a fox's death, a building's destruction).
+    /// (a unit's death, a building's destruction).
     flashes: u64,
     impacts: u64,
+    aimed: u64,
     smokes: u64,
     /// Effects sent on their unit, each checked against its unit.
     attached: u64,
@@ -550,8 +554,8 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
     );
     let factory_def = game.catalog.get("factory").unwrap().component("Factory").unwrap();
     ensure!(
-        factory_def.bytes[..8] == def_id("fox").to_le_bytes(),
-        "`\"builds\": \"fox\"` is the fox def's id"
+        factory_def.bytes[..8] == def_id("scout").to_le_bytes(),
+        "`\"builds\": \"scout\"` is the scout def's id"
     );
     let den_def = game.catalog.get("den").unwrap().component("Factory").unwrap();
     ensure!(
@@ -561,7 +565,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
     // Each faction's factory and unit kinds: the mechs', then the
     // monsters' (each a mech kind's values on another model).
     let factions = [
-        ["factory", "fox", "big_fox", "marsh_fox", "gunner"],
+        ["factory", "scout", "heavy", "amphibian", "gunner"],
         ["den", "alien", "orc", "frog", "demon"],
     ];
     ensure!(
@@ -571,9 +575,9 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
     );
     // Each kind's size and movement class (Scout, Heavy, Amphibious, Scout).
     let shape: BTreeMap<u64, (f32, u32)> = [
-        ("fox", (2.5, 0)),
-        ("big_fox", (5.0, 1)),
-        ("marsh_fox", (3.5, 4)),
+        ("scout", (2.5, 0)),
+        ("heavy", (5.0, 1)),
+        ("amphibian", (3.5, 4)),
         ("gunner", (3.0, 0)),
         ("alien", (2.5, 0)),
         ("orc", (5.0, 1)),
@@ -642,7 +646,7 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
             let want = shape[&def].0;
             ensure!(
                 d < 130.0 && radius == want,
-                "fox of {ally} {d:.0} m from base, radius {radius} (its def says {want})"
+                "unit of {ally} {d:.0} m from base, radius {radius} (its def says {want})"
             );
         }
     }
@@ -738,7 +742,7 @@ fn a_bot_match_plays_out_to_its_golden() -> Result<()> {
                 aloft
                     .iter()
                     .map(|(e, s)| (*e, decode::<ae_sdk::shots::Shot>(s)))
-                    .filter(|(_, s)| s.weapon == name_id("big_fox_gun"))
+                    .filter(|(_, s)| s.weapon == name_id("heavy_gun"))
                     .map(|(e, s)| (e, s.target.0)),
             );
             for (e, s) in &aloft {
@@ -776,7 +780,7 @@ fn a_bot_match_plays_out_to_its_golden() -> Result<()> {
                         .collect())
                 };
                 let (positions, orientations) = (rows("Position")?, rows("Orientation")?);
-                for (name, from, _, (pos, local)) in &placed {
+                for (name, from, _, (pos, local, _)) in &placed {
                     let Some(l) = local else { continue };
                     let (p, q) = (&positions[from], &orientations[from]);
                     let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
@@ -807,12 +811,22 @@ fn a_bot_match_plays_out_to_its_golden() -> Result<()> {
                 .collect();
             seen.blasts += placed
                 .iter()
-                .filter(|(name, from, _, (_, local))| *name == "impact" && *from == 0 && local.is_none())
+                .filter(|(name, from, _, (_, local, _))| *name == "heavy_hit" && *from == 0 && local.is_none())
                 .count() as u64;
+            // A hit says which way its shot came, while who fired it stands, and
+            // not how far that is.
+            for (name, .., (_, _, dir)) in placed.iter().filter(|p| matches!(p.0, "impact" | "heavy_hit")) {
+                let long = dir.iter().map(|v| v * v).sum::<f32>();
+                ensure!(
+                    long == 0.0 || (long - 1.0).abs() < 1e-3,
+                    "{name}: its shot came {dir:?}"
+                );
+                seen.aimed += u64::from(long > 0.0);
+            }
             for f in &effects {
                 match f.0 {
                     "muzzle_flash" | "laser_muzzle" | "rocket_launch" => seen.flashes += 1,
-                    "impact" | "laser_hit" | "rocket_hit" => seen.impacts += 1,
+                    "impact" | "heavy_hit" | "laser_hit" | "amphibian_hit" => seen.impacts += 1,
                     "wreck_smoke" => seen.smokes += 1,
                     _ => {}
                 }
@@ -879,20 +893,25 @@ fn a_bot_match_plays_out_to_its_golden() -> Result<()> {
     let (winner, at, d, seen, parts) = watched(4)?;
     println!("bot match: winner {winner:#x} at tick {at}, digest {:032x}", d);
     ensure!(
-        seen.flashes > 0 && seen.impacts > 0 && seen.idle > 0 && seen.running > 0 && seen.attached > 0,
-        "the foxes shot, were hit, idled and ran: {seen:?}"
+        seen.flashes > 0
+            && seen.impacts > 0
+            && seen.aimed > 0
+            && seen.idle > 0
+            && seen.running > 0
+            && seen.attached > 0,
+        "the units shot, were hit, idled and ran: {seen:?}"
     );
     ensure!(
         seen.killed > 0 && seen.smokes > 0 && seen.removed > 0 && seen.shot_while_dying == 0,
-        "foxes killed into their death, smoked and removed, none shooting while dying: {seen:?}"
+        "units killed into their death, smoked and removed, none shooting while dying: {seen:?}"
     );
     ensure!(
         seen.explosions > seen.killed,
-        "every killed fox exploded, and the loser's factory: {seen:?}"
+        "every killed unit exploded, and the loser's factory: {seen:?}"
     );
     ensure!(
         seen.craters > 0 && seen.steepened == 0,
-        "killed foxes left craters, none with a step no unit climbs: {seen:?}"
+        "killed units left craters, none with a step no unit climbs: {seen:?}"
     );
     ensure!(
         seen.blasts > 0 && seen.impact_craters > 0,
@@ -1070,7 +1089,7 @@ fn at_the_golden(winner: u32, at: u64, d: u128, parts: &Parts) -> Result<()> {
         parts_table(parts)
     );
     ensure!(
-        (winner, at, d) == (0, 21132, 0xf74f_7fd7_bbc4_c992_842d_3fa5_680e_7bc4),
+        (winner, at, d) == (0, 21132, 0x380d_b0ab_0539_9b8a_011e_4bba_4225_23fd),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     Ok(())
@@ -1082,7 +1101,7 @@ type Parts = Vec<(String, u128, u64)>;
 /// The golden bot match's digest parts, in digest order.
 const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
     ("Stance", 0x58e45ba4554c966b273ad45964e22460, 107),
-    ("Arms", 0x985d633fc9c436ad4fea8002ab50a9b2, 107),
+    ("Arms", 0xa136ef95846b53d608069f10f7359a57, 107),
     ("Fx", 0x06f9b128ef50fae66313a28d7526a43f, 6),
     ("BoneId", 0x7c869a30e497459e7e05d697f9571a22, 3),
     ("NavAgent", 0x203c195c332b30a21dcd9dd3b0daaa5b, 107),
@@ -1098,11 +1117,11 @@ const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
     ("ShotLook", 0x2d8635de628c33d2e0e7c3d76f491190, 7),
     ("Cover", 0x00000000000000000000000000000000, 0),
     ("Obstacle", 0x0157c93da122675f3583922ee6a466cd, 17),
-    ("Shot", 0x2c1d55e9e5cddc71ec5c63849086a908, 7),
+    ("Shot", 0x80fa87645a5207240cb4bb1c75429b6e, 7),
     ("Felled", 0x00000000000000000000000000000000, 0),
     ("Upright", 0xb4bbde6eada6593dbe335ff1bf581b84, 107),
     ("FxSlots", 0x18e30c32c1f2f35a68754b9b8b083556, 125),
-    ("Script", 0x5cbd7eeefe7df54e1fd04d171acad248, 127),
+    ("Script", 0x88d7b8ebe1994e374b8c8ab96dcc20a9, 127),
     ("Wreck", 0xc080c0d55d287f47effaf91660208bdb, 18),
     ("Ground", 0xd258c5bebcaf319ec81f66075009dc00, 127),
     ("Beam", 0x00000000000000000000000000000000, 0),
@@ -1116,14 +1135,14 @@ const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
     ("Remains", 0x3a6a3b22a059da92736878dae301bb03, 109),
     ("Goal", 0x00000000000000000000000000000000, 0),
     ("Queue", 0x0f6d3c6dc16b0dd67f99c510445c06ee, 107),
-    ("Factory", 0x43f7737bbc6aa1a2edc6f07c49c4df6d, 2),
+    ("Factory", 0x9bca0f2613e7017952c314bcb85788f2, 2),
     ("Sensor", 0x69f649e1f3ce34f8f5a0888a24cfdd6c, 109),
     ("Expires", 0xf99be373e4a7abc934824f80a0901192, 4),
     ("Layers", 0x14fe2ea60fc0f77715a26e60a5d5985b, 107),
-    ("Def", 0xb212dab4cafed26d8ae84aebbffe1979, 109),
+    ("Def", 0x8ee0862a62c945f9ec33e4fae3a650e4, 109),
     ("Engage", 0xa29a25975079f441dfd89f5fd0cbba53, 107),
     ("Dying", 0x23cfae75ae7624ec0ac9c0c9fb6cf442, 1),
-    ("Loadout", 0x48b269eaf4f3e646211ecd9f8901505f, 107),
+    ("Loadout", 0xcaff5bd13cdb4416d397671c4d3ae63c, 107),
     ("Blow", 0x1fde0fb49719dd2681b8099e26c83897, 1),
     ("Armor", 0x60438de47674e73337a733932253ccfb, 109),
     ("Body", 0x96b7c539555f2252900a96062e3a4854, 109),
@@ -1189,12 +1208,12 @@ fn steepened(t: &GroundVersion, start: &GroundVersion, limit: i32) -> u64 {
 
 /// `spatial:rays` on a small world (`ae_sdk::spatial::rays`' op, asked
 /// natively of the index `host(spatial)` built in the last tick):
-/// * a fox turned by a move is hit where its box is: straight down onto
+/// * a unit turned by a move is hit where its box is: straight down onto
 ///   its box's far end along its long axis (placed with glam's rotation of
 ///   its `Orientation`), not just past it, nor as far out along its short
-///   axis; a ray that skips the fox goes through to the ground;
+///   axis; a ray that skips the unit goes through to the ground;
 /// * the rays filter units by their relation to the shooter (the ray's
-///   allyteam): the fox (allyteam 0) is passed through by a ray of
+///   allyteam): the unit (allyteam 0) is passed through by a ray of
 ///   allyteam 0 that collides with enemies only, to the same ground hit as
 ///   the skip's, and stops one that collides with allies too, or one of
 ///   allyteam 1;
@@ -1222,7 +1241,7 @@ fn rays_hit_units_and_the_ground() -> Result<()> {
             .map(|r| r.1)
             .ok_or_else(|| anyhow::anyhow!("no {name} on {e:#x}"))
     };
-    // Allyteam 0's fox whose box (a model's) is longest one way across:
+    // Allyteam 0's unit whose box (a model's) is longest one way across:
     // moved off the diagonal so it turns.
     let mut boxes = Vec::new();
     for (e, b) in rt.rows(&world, "Volume")? {
@@ -1234,13 +1253,13 @@ fn rays_hit_units_and_the_ground() -> Result<()> {
         }
     }
     boxes.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let &(_, fox) = boxes.last().expect("a fox with a box");
-    let p: [f32; 2] = decode(&row(&rt, &world, "Position", fox)?);
+    let &(_, unit) = boxes.last().expect("a unit with a box");
+    let p: [f32; 2] = decode(&row(&rt, &world, "Position", unit)?);
     let mut bundle = TickBundle::new(world.tick);
     bundle.commands = vec![ae_bot::unit_command(
         0,
         stream,
-        fox,
+        unit,
         ae_bot::MOVE,
         false,
         p[0] + 30.0,
@@ -1252,21 +1271,21 @@ fn rays_hit_units_and_the_ground() -> Result<()> {
     let mut last = [0.0f32; 6];
     for k in 0.. {
         rt.tick(&mut world, 1)?;
-        let o: [f32; 4] = decode(&row(&rt, &world, "Orientation", fox)?);
-        let q: [f32; 2] = decode(&row(&rt, &world, "Position", fox)?);
+        let o: [f32; 4] = decode(&row(&rt, &world, "Orientation", unit)?);
+        let q: [f32; 2] = decode(&row(&rt, &world, "Position", unit)?);
         let now = [o[0], o[1], o[2], o[3], q[0], q[1]];
         if k > 30 && now.iter().zip(&last).all(|(a, b)| (a - b).abs() < 1e-5) {
             break;
         }
-        ensure!(k < 600, "the fox never stood still: {now:?}");
+        ensure!(k < 600, "the unit never stood still: {now:?}");
         last = now;
     }
-    let p: [f32; 2] = decode(&row(&rt, &world, "Position", fox)?);
-    let ground_y: f32 = decode(&row(&rt, &world, "Ground", fox)?);
-    let rot = Quat::from_array(decode::<[f32; 4]>(&row(&rt, &world, "Orientation", fox)?)).normalize();
-    let v: ae_sdk::spatial::Volume = decode(&row(&rt, &world, "Volume", fox)?);
+    let p: [f32; 2] = decode(&row(&rt, &world, "Position", unit)?);
+    let ground_y: f32 = decode(&row(&rt, &world, "Ground", unit)?);
+    let rot = Quat::from_array(decode::<[f32; 4]>(&row(&rt, &world, "Orientation", unit)?)).normalize();
+    let v: ae_sdk::spatial::Volume = decode(&row(&rt, &world, "Volume", unit)?);
     let (forward, _, _) = rot.to_euler(glam::EulerRot::YXZ);
-    ensure!(forward.abs() > 0.2, "the fox turned: {rot:?}");
+    ensure!(forward.abs() > 0.2, "the unit turned: {rot:?}");
     let base = Vec3::new(p[0], ground_y, p[1]);
     let local = |x: f32, z: f32| base + rot * (Vec3::from(v.centre) + Vec3::new(x, 0.0, z));
     let (hx, hz) = (v.half[0], v.half[2]);
@@ -1275,7 +1294,7 @@ fn rays_hit_units_and_the_ground() -> Result<()> {
         "the box is much longer one way than the other: {v:?}"
     );
     let top = base.y + v.centre[1] + v.half[0].max(v.half[1]).max(v.half[2]) * 2.0 + 5.0;
-    // Rays of allyteam 0, the fox's, unless `ally` says otherwise.
+    // Rays of allyteam 0, the unit's, unless `ally` says otherwise.
     let down_of = |at: Vec3, skip: u64, flags: u32, ally: u32| Ray {
         from: [at.x, top, at.z],
         to: [at.x, base.y - 5.0, at.z],
@@ -1322,15 +1341,15 @@ fn rays_hit_units_and_the_ground() -> Result<()> {
         down(end, 0, all),
         down(past, 0, units),
         down(side, 0, units),
-        down(end, fox, all),
+        down(end, unit, all),
         level,
-        // The fox is an ally: passed through, then stopping the ray.
+        // The unit is an ally: passed through, then stopping the ray.
         down(end, 0, enemies),
         down(end, 0, enemies | collide::ALLY),
         // An enemy to allyteam 1.
         down_of(end, 0, enemies, 1),
         // OWN matches nothing: the shooter is never hit.
-        down(end, fox, collide::OWN | collide::GROUND),
+        down(end, unit, collide::OWN | collide::GROUND),
     ];
     let index = world.spatial().expect("host(spatial) built an index");
     let op = name_id(query::SPATIAL_RAYS);
@@ -1343,19 +1362,19 @@ fn rays_hit_units_and_the_ground() -> Result<()> {
     let hits: Vec<RayHit> = raw.chunks(query::HIT_BYTES).map(decode).collect();
     println!("rays: {hits:?}");
     ensure!(
-        hits[0].kind == HIT_UNIT && hits[0].entity == Entity(fox),
+        hits[0].kind == HIT_UNIT && hits[0].entity == Entity(unit),
         "down onto the box's far end: {:?}",
         hits[0]
     );
     ensure!(
-        hits[1].entity != Entity(fox) && hits[2].entity != Entity(fox),
+        hits[1].entity != Entity(unit) && hits[2].entity != Entity(unit),
         "past the end, and beside the middle as far out, miss it: {:?} {:?}",
         hits[1],
         hits[2]
     );
     ensure!(
         hits[3].kind == HIT_GROUND && hits[3].toi > hits[0].toi,
-        "skipping the fox, the ground under it: {:?}",
+        "skipping the unit, the ground under it: {:?}",
         hits[3]
     );
     let march = ae_ground::ray::march(&version, cell, level.from, level.to, true, true).expect("the hill");
@@ -1379,7 +1398,7 @@ fn rays_hit_units_and_the_ground() -> Result<()> {
         hits[0]
     );
     ensure!(hits[8] == hits[3], "OWN never hits the shooter: {:?}", hits[8]);
-    // Only the fox's own unit is hit by the vertical ray; the hit is on its
+    // Only the unit's own unit is hit by the vertical ray; the hit is on its
     // box's top or above it.
     ensure!(hits[0].point[1] <= top && hits[0].point[1] > base.y);
     ensure!(hits.iter().all(|h| h.kind != HIT_NONE || h.toi == 0.0));
@@ -2046,7 +2065,7 @@ const SETTLE: f32 = 0.5;
 /// Its `LEASH`, metres.
 const LEASH: f32 = 40.0;
 
-/// A fox told to attack one behind a hill is blocked by the ground and holds
+/// A unit told to attack one behind a hill is blocked by the ground and holds
 /// its fire; it goes where its line is clear and hits its target from there,
 /// with no shot into the hill on the way. An ally right before its muzzle,
 /// whom its shots pass, changes nothing: the hill behind is still seen.
@@ -2054,11 +2073,11 @@ const LEASH: f32 = 40.0;
 fn a_unit_blocked_by_a_hill_finds_a_place_and_hits() -> Result<()> {
     for ally in [false, true] {
         let mut who = vec![
-            Fighter::new("fox_gun", 0, (-65.0, 0.0)),
-            Fighter::new("fox_gun", 1, (65.0, 0.0)).passive(),
+            Fighter::new("scout_gun", 0, (-65.0, 0.0)),
+            Fighter::new("scout_gun", 1, (65.0, 0.0)).passive(),
         ];
         if ally {
-            who.push(Fighter::new("big_fox_gun", 0, (-50.0, 0.0)).passive());
+            who.push(Fighter::new("heavy_gun", 0, (-50.0, 0.0)).passive());
         }
         let f = fight(Game::of_rays()?, Spot::Level(9.0, 45.0), &who, true, 400)?;
         let blocked_at = f.when(0, |f| f.arms.blocked[0] == blocked::GROUND);
@@ -2092,8 +2111,8 @@ fn a_unit_blocked_by_a_hill_finds_a_place_and_hits() -> Result<()> {
 #[test]
 fn a_unit_blocked_by_a_rock_finds_a_place_and_hits() -> Result<()> {
     let who = [
-        Fighter::new("fox_gun", 0, (-65.0, 0.0)),
-        Fighter::new("fox_gun", 1, (65.0, 0.0)).passive(),
+        Fighter::new("scout_gun", 0, (-65.0, 0.0)),
+        Fighter::new("scout_gun", 1, (65.0, 0.0)).passive(),
     ];
     // Across the line: 7 m high, 26 m long.
     let game = Game::of_rays()?.with_rocks(&[Rock("outcrop", (0.0, 0.0), 90.0, 14.0)]);
@@ -2121,8 +2140,8 @@ fn a_unit_blocked_by_a_rock_finds_a_place_and_hits() -> Result<()> {
 #[test]
 fn a_dead_unit_gives_way_to_its_wreck() -> Result<()> {
     let who = [
-        Fighter::new("big_fox_gun", 0, (-30.0, 0.0)),
-        Fighter::new("fox_gun", 1, (30.0, 0.0)).passive(),
+        Fighter::new("heavy_gun", 0, (-30.0, 0.0)),
+        Fighter::new("scout_gun", 1, (30.0, 0.0)).passive(),
     ];
     const LASTS: f32 = 4.0;
     let run = |wrecks: bool, workers: usize| -> Result<Fight> {
@@ -2183,8 +2202,8 @@ fn a_dead_unit_gives_way_to_its_wreck() -> Result<()> {
 #[test]
 fn a_wreck_never_lies_off_the_map() -> Result<()> {
     let who = [
-        Fighter::new("big_fox_gun", 0, (-30.0, 0.0)),
-        Fighter::new("fox_gun", 1, (30.0, 0.0)).passive(),
+        Fighter::new("heavy_gun", 0, (-30.0, 0.0)),
+        Fighter::new("scout_gun", 1, (30.0, 0.0)).passive(),
     ];
     // Further off than any map is wide, whichever way it falls.
     let wrecks = serde_json::json!({ "version": 1, "wrecks": { "leela": {
@@ -2208,17 +2227,17 @@ fn a_wreck_never_lies_off_the_map() -> Result<()> {
 #[test]
 fn units_go_round_a_wreck_or_over_it() -> Result<()> {
     let who = [
-        Fighter::new("big_fox_gun", 0, (-70.0, 0.0)).passive(),
-        Fighter::new("big_fox_gun", 1, (0.0, 0.0)).passive().rooted(),
-        Fighter::new("fox_gun", 1, (0.0, 9.0)).passive().rooted(),
-        Fighter::new("fox_gun", 1, (0.0, -60.0)).passive(),
+        Fighter::new("heavy_gun", 0, (-70.0, 0.0)).passive(),
+        Fighter::new("heavy_gun", 1, (0.0, 0.0)).passive().rooted(),
+        Fighter::new("scout_gun", 1, (0.0, 9.0)).passive().rooted(),
+        Fighter::new("scout_gun", 1, (0.0, -60.0)).passive(),
     ];
     let run = |workers: usize| -> Result<(Fight, [usize; 2])> {
         let mut game = Game::with_weapons("one_shot", |w| {
             of_rays(w);
-            w["weapons"]["big_fox_gun"]["damage"] = serde_json::json!(900);
+            w["weapons"]["heavy_gun"]["damage"] = serde_json::json!(900);
             // For the one beside it to live.
-            w["weapons"]["big_fox_gun"]["explosion"]["radius"] = serde_json::json!(0.5);
+            w["weapons"]["heavy_gun"]["explosion"]["radius"] = serde_json::json!(0.5);
         })?
         .with_wrecks("mike", 60_000, 1.0)?;
         game.workers = workers;
@@ -2284,15 +2303,15 @@ fn units_go_round_a_wreck_or_over_it() -> Result<()> {
 #[test]
 fn a_unit_walked_over_as_it_died_leaves_its_wreck_crushed() -> Result<()> {
     let who = [
-        Fighter::new("big_fox_gun", 0, (-9.0, 0.0)).passive(),
-        Fighter::new("fox_gun", 1, (0.0, 0.0)).passive().rooted(),
+        Fighter::new("heavy_gun", 0, (-9.0, 0.0)).passive(),
+        Fighter::new("scout_gun", 1, (0.0, 0.0)).passive().rooted(),
     ];
     let run = |over: bool, workers: usize| -> Result<Fight> {
         let mut game = Game::with_weapons("one_shot", |w| {
             of_rays(w);
-            w["weapons"]["big_fox_gun"]["damage"] = serde_json::json!(900);
+            w["weapons"]["heavy_gun"]["damage"] = serde_json::json!(900);
             // A blast this hard would leave no body to walk over.
-            w["weapons"]["big_fox_gun"]["explosion"]["radius"] = serde_json::json!(0.0);
+            w["weapons"]["heavy_gun"]["explosion"]["radius"] = serde_json::json!(0.0);
         })?
         .with_wrecks("leela", 60_000, 1.0)?;
         game.workers = workers;
@@ -2353,13 +2372,13 @@ fn a_blast_much_too_hard_blows_a_unit_apart() -> Result<()> {
     // Allyteam 0's are machines, 1's are beasts.
     let run = |weapon: &'static str, team: u32, radius: f32, workers: usize| -> Result<(Fight, usize, usize)> {
         let who = [
-            Fighter::new("big_fox_gun", 1 - team, (-30.0, 0.0)).passive(),
+            Fighter::new("heavy_gun", 1 - team, (-30.0, 0.0)).passive(),
             Fighter::new(weapon, team, (30.0, 0.0)).passive().rooted(),
         ];
         let mut game = Game::with_weapons(if radius > 0.0 { "too_hard" } else { "hard_shot" }, |w| {
             of_rays(w);
-            w["weapons"]["big_fox_gun"]["damage"] = serde_json::json!(900);
-            w["weapons"]["big_fox_gun"]["explosion"]["radius"] = serde_json::json!(radius);
+            w["weapons"]["heavy_gun"]["damage"] = serde_json::json!(900);
+            w["weapons"]["heavy_gun"]["explosion"]["radius"] = serde_json::json!(radius);
         })?;
         game.workers = workers;
         let f = fight_with(
@@ -2380,15 +2399,18 @@ fn a_blast_much_too_hard_blows_a_unit_apart() -> Result<()> {
     };
     let first = |f: &Fight, k: usize| *f.wrecks[k].values().next().unwrap();
 
-    let (f, dead, left) = run("fox_gun", 0, 6.0, 1)?;
+    let (f, dead, left) = run("scout_gun", 0, 6.0, 1)?;
     let (w, at) = first(&f, left);
     println!("a machine, dead at {dead}, wreck at {left}: {w:?}");
     ensure!(left <= dead + 2, "no clip plays");
     ensure!(w.model == name_id("leela") && w.breaks == w.tick, "{w:?}");
     ensure!(at == f.ticks[dead][1].at, "where it stood");
-    ensure!(run("fox_gun", 0, 6.0, 4)?.0.wrecks == f.wrecks, "the same on 4 workers");
+    ensure!(
+        run("scout_gun", 0, 6.0, 4)?.0.wrecks == f.wrecks,
+        "the same on 4 workers"
+    );
 
-    let (f, dead, left) = run("fox_gun", 0, 0.0, 1)?;
+    let (f, dead, left) = run("scout_gun", 0, 0.0, 1)?;
     let (w, _) = first(&f, left);
     println!("by a shot, dead at {dead}, wreck at {left}: {w:?}");
     ensure!(left > dead + 10, "it falls first");
@@ -2404,7 +2426,7 @@ fn a_blast_much_too_hard_blows_a_unit_apart() -> Result<()> {
         broke - left
     );
 
-    let (f, dead, left) = run("big_fox_gun", 1, 6.0, 1)?;
+    let (f, dead, left) = run("heavy_gun", 1, 6.0, 1)?;
     let (w, at) = first(&f, left);
     println!("a beast, dead at {dead}, wreck at {left}: {w:?}");
     ensure!(left <= dead + 2 && w.model == name_id("orc_heap"), "{w:?}");
@@ -2417,8 +2439,8 @@ fn a_blast_much_too_hard_blows_a_unit_apart() -> Result<()> {
 #[test]
 fn no_place_to_shoot_from_is_in_a_rock() -> Result<()> {
     let who = [
-        Fighter::new("fox_gun", 0, (-24.0, 0.0)),
-        Fighter::new("fox_gun", 1, (80.0, 0.0)).passive(),
+        Fighter::new("scout_gun", 0, (-24.0, 0.0)),
+        Fighter::new("scout_gun", 1, (80.0, 0.0)).passive(),
     ];
     // 35 m deep on the line, 64 m across it.
     let game = Game::of_rays()?.with_rocks(&[Rock("outcrop", (0.0, 0.0), 90.0, 34.0)]);
@@ -2444,11 +2466,11 @@ fn no_place_to_shoot_from_is_in_a_rock() -> Result<()> {
 #[test]
 fn shots_end_on_rocks() -> Result<()> {
     let who = [
-        Fighter::new("big_fox_gun", 0, (-60.0, 0.0)).rooted(),
+        Fighter::new("heavy_gun", 0, (-60.0, 0.0)).rooted(),
         Fighter::new("gunner_gun", 1, (70.0, 0.0)).passive(),
     ];
     let wide = |w: &mut serde_json::Value| {
-        let gun = &mut w["weapons"]["big_fox_gun"];
+        let gun = &mut w["weapons"]["heavy_gun"];
         (gun["spread_h"], gun["spread_v"]) = (serde_json::json!(0.2), serde_json::json!(0.0));
         (gun["damage"], gun["reload"]) = (serde_json::json!(10), serde_json::json!(0.4));
         gun["explosion"] = serde_json::json!({});
@@ -2463,11 +2485,11 @@ fn shots_end_on_rocks() -> Result<()> {
                 // Flat, or they go over.
                 true => {
                     shells(w);
-                    w["weapons"]["big_fox_gun"]["speed"] = serde_json::json!(300.0);
+                    w["weapons"]["heavy_gun"]["speed"] = serde_json::json!(300.0);
                 }
                 false => {
                     of_rays(w);
-                    w["weapons"]["big_fox_mg"]["range"] = serde_json::json!(0.0);
+                    w["weapons"]["heavy_mg"]["range"] = serde_json::json!(0.0);
                 }
             }
             wide(w);
@@ -2498,7 +2520,7 @@ fn shots_end_on_rocks() -> Result<()> {
     })?;
     let who = [
         Fighter::new("gunner_gun", 0, (-60.0, 0.0)).rooted().passive(),
-        Fighter::new("fox_gun", 1, (60.0, -60.0)).passive(),
+        Fighter::new("scout_gun", 1, (60.0, -60.0)).passive(),
     ];
     let game = game.with_rocks(&[Rock("outcrop", (0.0, 0.0), 90.0, 14.0)]);
     let f = fight_with(
@@ -2529,7 +2551,7 @@ fn shots_end_on_rocks() -> Result<()> {
 #[test]
 fn blasts_fell_props_and_rocks_sink_with_their_ground() -> Result<()> {
     let who = [
-        Fighter::new("big_fox_gun", 0, (-80.0, 0.0)).rooted(),
+        Fighter::new("heavy_gun", 0, (-80.0, 0.0)).rooted(),
         Fighter::new("gunner_gun", 1, (60.0, 0.0)).passive(),
     ];
     let (mut runs, mut small) = (Vec::new(), None);
@@ -2537,7 +2559,7 @@ fn blasts_fell_props_and_rocks_sink_with_their_ground() -> Result<()> {
     for (radius, workers) in [(4.0, 1), (1.2, 1), (1.2, 4)] {
         let game = Game::with_weapons("shells_dig", |w| {
             shells(w);
-            let gun = &mut w["weapons"]["big_fox_gun"];
+            let gun = &mut w["weapons"]["heavy_gun"];
             gun["damage"] = serde_json::json!(15);
             gun["reload"] = serde_json::json!(0.5);
             gun["explosion"]["radius"] = serde_json::json!(14.0);
@@ -2604,17 +2626,17 @@ fn blasts_fell_props_and_rocks_sink_with_their_ground() -> Result<()> {
 #[test]
 fn big_things_are_destroyed_by_degrees() -> Result<()> {
     let who = [
-        Fighter::new("big_fox_gun", 0, (-80.0, 0.0)).rooted(),
-        Fighter::new("big_fox_gun", 1, (60.0, 0.0)).passive().rooted(),
+        Fighter::new("heavy_gun", 0, (-80.0, 0.0)).rooted(),
+        Fighter::new("heavy_gun", 1, (60.0, 0.0)).passive().rooted(),
         Fighter::new("gunner_gun", 1, (78.0, 7.0)).passive().rooted(),
         Fighter::new("gunner_gun", 1, (78.0, -7.0)).passive().rooted(),
-        Fighter::new("fox_gun", 1, (71.0, 10.0)).passive().rooted(),
-        Fighter::new("fox_gun", 1, (71.0, -10.0)).passive().rooted(),
+        Fighter::new("scout_gun", 1, (71.0, 10.0)).passive().rooted(),
+        Fighter::new("scout_gun", 1, (71.0, -10.0)).passive().rooted(),
     ];
     let run = |workers: usize| -> Result<Fight> {
         let game = Game::with_weapons("by_degrees", |w| {
             shells(w);
-            let gun = &mut w["weapons"]["big_fox_gun"];
+            let gun = &mut w["weapons"]["heavy_gun"];
             gun["damage"] = serde_json::json!(60);
             gun["reload"] = serde_json::json!(0.4);
             gun["explosion"]["radius"] = serde_json::json!(16.0);
@@ -2679,8 +2701,8 @@ fn big_things_are_destroyed_by_degrees() -> Result<()> {
 fn a_unit_that_may_not_move_gives_up_and_takes_the_next_target() -> Result<()> {
     for second in [true, false] {
         let mut who = vec![
-            Fighter::new("big_fox_gun", 0, (-65.0, 0.0)).rooted(),
-            Fighter::new("fox_gun", 1, (65.0, 0.0)).passive(),
+            Fighter::new("heavy_gun", 0, (-65.0, 0.0)).rooted(),
+            Fighter::new("scout_gun", 1, (65.0, 0.0)).passive(),
         ];
         if second {
             who.push(Fighter::new("gunner_gun", 1, (-65.0, 145.0)).passive());
@@ -2742,8 +2764,8 @@ fn a_unit_that_may_not_move_gives_up_and_takes_the_next_target() -> Result<()> {
 #[test]
 fn an_idle_unit_goes_for_a_clear_line_and_comes_back() -> Result<()> {
     let who = [
-        Fighter::new("fox_gun", 0, (-50.0, 0.0)),
-        Fighter::new("fox_gun", 1, (50.0, 0.0)).passive(),
+        Fighter::new("scout_gun", 0, (-50.0, 0.0)),
+        Fighter::new("scout_gun", 1, (50.0, 0.0)).passive(),
     ];
     let f = fight(Game::of_rays()?, Spot::Level(9.0, 20.0), &who, false, 900)?;
     let shots = f.shots(0);
@@ -2816,11 +2838,11 @@ fn an_idle_unit_goes_for_a_clear_line_and_comes_back() -> Result<()> {
 /// hill (9 m, 45 m) seen from 65 m west of its middle.
 fn crowd() -> [Fighter; 5] {
     [
-        ("fox_gun", (65.0, 0.0)),
-        ("fox_gun", (64.0, 11.0)),
-        ("big_fox_gun", (64.0, -11.0)),
+        ("scout_gun", (65.0, 0.0)),
+        ("scout_gun", (64.0, 11.0)),
+        ("heavy_gun", (64.0, -11.0)),
         ("gunner_gun", (76.0, 6.0)),
-        ("marsh_fox_gun", (76.0, -6.0)),
+        ("amphibian_gun", (76.0, -6.0)),
     ]
     .map(|(weapon, at)| Fighter::new(weapon, 1, at).passive())
 }
@@ -2831,7 +2853,7 @@ fn crowd() -> [Fighter; 5] {
 /// workers over ranges of two rows.
 #[test]
 fn a_crowd_behind_a_hill_does_not_silence_a_unit() -> Result<()> {
-    let mut who = vec![Fighter::new("big_fox_gun", 0, (-65.0, 0.0)).rooted()];
+    let mut who = vec![Fighter::new("heavy_gun", 0, (-65.0, 0.0)).rooted()];
     who.extend(crowd());
     who.push(Fighter::new("gunner_gun", 1, (-65.0, 145.0)).passive());
     let f = fight(Game::of_rays()?, Spot::Level(9.0, 45.0), &who, false, 900)?;
@@ -2873,9 +2895,9 @@ fn a_crowd_behind_a_hill_does_not_silence_a_unit() -> Result<()> {
 #[test]
 fn a_unit_whose_target_hides_settles_on_one_it_can_shoot() -> Result<()> {
     let who = [
-        Fighter::new("big_fox_gun", 0, (-65.0, 0.0)).rooted(),
-        Fighter::new("fox_gun", 1, (20.0, 0.0)).passive(),
-        Fighter::new("big_fox_gun", 1, (10.0, -70.0)).passive(),
+        Fighter::new("heavy_gun", 0, (-65.0, 0.0)).rooted(),
+        Fighter::new("scout_gun", 1, (20.0, 0.0)).passive(),
+        Fighter::new("heavy_gun", 1, (10.0, -70.0)).passive(),
         Fighter::new("gunner_gun", 1, (-65.0, 145.0)).passive(),
         Fighter::new("gunner_gun", 1, (-65.0, -145.0)).passive(),
     ];
@@ -2923,7 +2945,7 @@ fn a_unit_whose_target_hides_settles_on_one_it_can_shoot() -> Result<()> {
 /// behind a hill, gives up on them and goes on to its point.
 #[test]
 fn an_attack_order_goes_on_past_enemies_it_cannot_shoot() -> Result<()> {
-    let mut who = vec![Fighter::new("big_fox_gun", 0, (-65.0, 0.0)).rooted()];
+    let mut who = vec![Fighter::new("heavy_gun", 0, (-65.0, 0.0)).rooted()];
     who.extend(crowd());
     let f = fight_with(
         Game::of_rays()?,
@@ -2954,8 +2976,8 @@ fn an_attack_order_goes_on_past_enemies_it_cannot_shoot() -> Result<()> {
 #[test]
 fn an_idle_unit_looks_again_from_where_it_went() -> Result<()> {
     let who = [
-        Fighter::new("fox_gun", 0, (-50.0, 0.0)),
-        Fighter::new("big_fox_gun", 1, (50.0, 0.0)).passive(),
+        Fighter::new("scout_gun", 0, (-50.0, 0.0)),
+        Fighter::new("heavy_gun", 1, (50.0, 0.0)).passive(),
     ];
     let mut hidden = None;
     let f = fight_with(
@@ -3002,15 +3024,15 @@ fn an_idle_unit_looks_again_from_where_it_went() -> Result<()> {
 #[test]
 fn an_idle_unit_goes_home_from_a_hidden_crowd() -> Result<()> {
     let mut who = vec![
-        Fighter::new("fox_gun", 0, (-65.0, 0.0)),
-        Fighter::new("fox_gun", 1, (30.0, -65.0)).passive(),
+        Fighter::new("scout_gun", 0, (-65.0, 0.0)),
+        Fighter::new("scout_gun", 1, (30.0, -65.0)).passive(),
     ];
     let hidden = [
-        ("fox_gun", (65.0, 4.0)),
+        ("scout_gun", (65.0, 4.0)),
         ("gunner_gun", (64.0, 14.0)),
         ("gunner_gun", (62.0, 24.0)),
-        ("big_fox_gun", (74.0, 10.0)),
-        ("marsh_fox_gun", (73.0, 21.0)),
+        ("heavy_gun", (74.0, 10.0)),
+        ("amphibian_gun", (73.0, 21.0)),
     ];
     who.extend(hidden.map(|(weapon, at)| Fighter::new(weapon, 1, at).passive()));
     let f = fight(Game::of_rays()?, Spot::Level(14.0, 64.0), &who, false, 900)?;
@@ -3039,8 +3061,8 @@ fn an_idle_unit_goes_home_from_a_hidden_crowd() -> Result<()> {
 #[test]
 fn a_place_no_one_can_reach_is_not_tried_again() -> Result<()> {
     let who = [
-        Fighter::new("fox_gun", 0, (-100.0, 0.0)),
-        Fighter::new("fox_gun", 1, (35.0, 0.0)).passive(),
+        Fighter::new("scout_gun", 0, (-100.0, 0.0)),
+        Fighter::new("scout_gun", 1, (35.0, 0.0)).passive(),
     ];
     let f = fight(Game::of_rays()?, Spot::Shut(9.0, 30.0), &who, true, 300)?;
     let blocked_at = f.when(0, |f| f.arms.blocked[0] == blocked::GROUND);
@@ -3063,8 +3085,8 @@ fn a_place_no_one_can_reach_is_not_tried_again() -> Result<()> {
 #[test]
 fn a_place_under_water_is_judged_from_the_bed() -> Result<()> {
     let who = [
-        Fighter::new("marsh_fox_gun", 0, (-65.0, 0.0)),
-        Fighter::new("fox_gun", 1, (65.0, 0.0)).passive(),
+        Fighter::new("amphibian_gun", 0, (-65.0, 0.0)),
+        Fighter::new("scout_gun", 1, (65.0, 0.0)).passive(),
     ];
     let f = fight(Game::of_rays()?, Spot::Lake(14.0, 64.0, 130), &who, true, 300)?;
     let shots = f.shots(0);
@@ -3102,7 +3124,7 @@ fn a_place_under_water_is_judged_from_the_bed() -> Result<()> {
 fn an_attack_order_stops_only_for_what_its_stance_may_shoot() -> Result<()> {
     for (fire, hit) in [(Stance::HOLD, false), (Stance::RETURN, false), (Stance::RETURN, true)] {
         let mut who = [
-            Fighter::new("big_fox_gun", 0, (-65.0, 60.0)),
+            Fighter::new("heavy_gun", 0, (-65.0, 60.0)),
             Fighter::new("gunner_gun", 1, (65.0, 0.0)).rooted(),
         ];
         who[0].fire = fire;
@@ -3146,7 +3168,7 @@ fn an_attack_order_stops_only_for_what_its_stance_may_shoot() -> Result<()> {
 fn a_target_that_steps_into_the_open_is_taken_again() -> Result<()> {
     for fire in [Stance::AT_WILL, Stance::RETURN] {
         let mut who = [
-            Fighter::new("big_fox_gun", 0, (-65.0, 0.0)).rooted(),
+            Fighter::new("heavy_gun", 0, (-65.0, 0.0)).rooted(),
             Fighter::new("gunner_gun", 1, (55.0, 30.0)).passive(),
         ];
         who[0].fire = fire;
@@ -3214,7 +3236,7 @@ fn a_beam_burns_by_the_second() -> Result<()> {
         })?;
         let who = [
             Fighter::new("gunner_gun", 0, (-95.0, 0.0)).rooted(),
-            Fighter::new("big_fox_gun", 1, (95.0, 0.0)).passive(),
+            Fighter::new("heavy_gun", 1, (95.0, 0.0)).passive(),
         ];
         let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 240)?;
         let lit: Vec<usize> = (0..240).filter(|&k| !f.beams[k].is_empty()).collect();
@@ -3245,8 +3267,8 @@ fn a_beam_sweeps_to_the_next_target() -> Result<()> {
     let game = Game::with_weapons("beam_sweep", |w| beam(w, serde_json::json!({"damage": 200})))?;
     let who = [
         Fighter::new("gunner_gun", 0, (-60.0, 0.0)).rooted(),
-        Fighter::new("fox_gun", 1, (20.0, 0.0)).passive(),
-        Fighter::new("big_fox_gun", 1, (-50.0, 110.0)).passive(),
+        Fighter::new("scout_gun", 1, (20.0, 0.0)).passive(),
+        Fighter::new("heavy_gun", 1, (-50.0, 110.0)).passive(),
     ];
     let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 200)?;
     let first = (0..200).find(|&k| !f.beams[k].is_empty()).expect("a beam");
@@ -3277,11 +3299,11 @@ fn a_beam_goes_off_with_its_shooter() -> Result<()> {
     for dies in [false, true] {
         let game = Game::with_weapons(&format!("beam_off_{dies}"), |w| {
             beam(w, serde_json::json!({"duration": 20.0, "damage": 12}));
-            w["weapons"]["fox_gun"]["damage"] = serde_json::json!(5000);
+            w["weapons"]["scout_gun"]["damage"] = serde_json::json!(5000);
         })?;
         let who = [
             Fighter::new("gunner_gun", 0, (-50.0, 0.0)).rooted(),
-            Fighter::new("fox_gun", 1, (50.0, 0.0)).rooted().passive(),
+            Fighter::new("scout_gun", 1, (50.0, 0.0)).rooted().passive(),
         ];
         let f = fight_with(
             game,
@@ -3335,7 +3357,7 @@ fn a_beam_digs_where_it_burns_the_ground() -> Result<()> {
         })?;
         let who = [
             Fighter::new("gunner_gun", 0, (-75.0, 0.0)).rooted(),
-            Fighter::new("fox_gun", 1, (50.0, 90.0)).passive(),
+            Fighter::new("scout_gun", 1, (50.0, 90.0)).passive(),
         ];
         let f = fight_with(
             game,
@@ -3356,7 +3378,7 @@ fn a_beam_digs_where_it_burns_the_ground() -> Result<()> {
 
 /// The Heavy's cannon hits on the tick it fires.
 fn of_rays(w: &mut serde_json::Value) {
-    let gun = w["weapons"]["big_fox_gun"].as_object_mut().unwrap();
+    let gun = w["weapons"]["heavy_gun"].as_object_mut().unwrap();
     for k in ["speed", "gravity", "arc", "lead"] {
         gun.remove(k);
     }
@@ -3367,7 +3389,7 @@ fn of_rays(w: &mut serde_json::Value) {
 /// The Heavy's cannon fires shells (100 m/s, falling at 20 m/s²), no spread,
 /// and its machine gun is out of the fight.
 fn shells(w: &mut serde_json::Value) {
-    let gun = &mut w["weapons"]["big_fox_gun"];
+    let gun = &mut w["weapons"]["heavy_gun"];
     for (k, v) in [
         ("speed", 100.0),
         ("gravity", 20.0),
@@ -3377,7 +3399,7 @@ fn shells(w: &mut serde_json::Value) {
         gun[k] = serde_json::json!(v);
     }
     gun["family"] = serde_json::json!("projectile");
-    for other in ["big_fox_mg", "marsh_fox_rockets"] {
+    for other in ["heavy_mg", "amphibian_rockets"] {
         w["weapons"][other]["range"] = serde_json::json!(0.0);
     }
 }
@@ -3387,7 +3409,7 @@ fn shells(w: &mut serde_json::Value) {
 #[test]
 fn shells_fly_and_hit() -> Result<()> {
     let who = [
-        Fighter::new("big_fox_gun", 0, (-80.0, 0.0)).rooted(),
+        Fighter::new("heavy_gun", 0, (-80.0, 0.0)).rooted(),
         Fighter::new("gunner_gun", 1, (100.0, 0.0)).passive(),
     ];
     let f = fight(
@@ -3424,12 +3446,12 @@ fn shells_lead_a_moving_target() -> Result<()> {
     for lead in [1.0, 0.0] {
         let game = Game::with_weapons(if lead > 0.0 { "shells_lead" } else { "shells_no_lead" }, |w| {
             shells(w);
-            w["weapons"]["big_fox_gun"]["lead"] = serde_json::json!(lead);
+            w["weapons"]["heavy_gun"]["lead"] = serde_json::json!(lead);
             // It lives through them all.
-            w["weapons"]["big_fox_gun"]["damage"] = serde_json::json!(10);
+            w["weapons"]["heavy_gun"]["damage"] = serde_json::json!(10);
         })?;
         let who = [
-            Fighter::new("big_fox_gun", 0, (-80.0, 0.0)).rooted().passive(),
+            Fighter::new("heavy_gun", 0, (-80.0, 0.0)).rooted().passive(),
             Fighter::new("gunner_gun", 1, (70.0, -110.0)).passive(),
         ];
         let f = fight_with(game, Spot::Level(0.0, 0.0), &who, false, 330, &mut |seen| {
@@ -3462,7 +3484,7 @@ fn shells_lead_a_moving_target() -> Result<()> {
 #[test]
 fn shells_go_over_a_hill() -> Result<()> {
     let who = [
-        Fighter::new("big_fox_gun", 0, (-80.0, 0.0)).rooted(),
+        Fighter::new("heavy_gun", 0, (-80.0, 0.0)).rooted(),
         Fighter::new("gunner_gun", 1, (80.0, 0.0)).passive(),
     ];
     let hill = || Spot::Level(22.0, 64.0);
@@ -3474,7 +3496,7 @@ fn shells_go_over_a_hill() -> Result<()> {
     );
     let lob = |w: &mut serde_json::Value| {
         shells(w);
-        w["weapons"]["big_fox_gun"]["arc"] = serde_json::json!("auto");
+        w["weapons"]["heavy_gun"]["arc"] = serde_json::json!("auto");
     };
     let f = fight(Game::with_weapons("shells_auto", lob)?, hill(), &who, false, 700)?;
     let (shots, hurt) = (f.shots(0), f.when(1, |x| x.health < f.start[1].health));
@@ -3513,13 +3535,13 @@ fn shells_are_not_wasted_on_the_doomed() -> Result<()> {
     let game = |name: &str, damage: u32| {
         Game::with_weapons(name, |w| {
             shells(w);
-            let gun = &mut w["weapons"]["big_fox_gun"];
+            let gun = &mut w["weapons"]["heavy_gun"];
             gun["damage"] = serde_json::json!(damage);
             gun["reload"] = serde_json::json!(0.5);
             gun["explosion"]["radius"] = serde_json::json!(0.0);
         })
     };
-    let heavy = Fighter::new("big_fox_gun", 0, (-90.0, 0.0)).rooted();
+    let heavy = Fighter::new("heavy_gun", 0, (-90.0, 0.0)).rooted();
     let near = Fighter::new("gunner_gun", 1, (70.0, 0.0)).passive();
     let far = Fighter::new("gunner_gun", 1, (95.0, 20.0)).passive();
     // Two that stand, each dead of one shell.
@@ -3576,7 +3598,7 @@ fn shells_are_not_wasted_on_the_doomed() -> Result<()> {
 /// its machine gun is out of the fight.
 fn rockets(w: &mut serde_json::Value, phases: serde_json::Value, extra: serde_json::Value) {
     shells(w);
-    let gun = w["weapons"]["big_fox_gun"].as_object_mut().unwrap();
+    let gun = w["weapons"]["heavy_gun"].as_object_mut().unwrap();
     for k in ["speed", "gravity", "arc", "lead"] {
         gun.remove(k);
     }
@@ -3601,10 +3623,10 @@ fn rockets_follow_a_target_that_turns() -> Result<()> {
                 serde_json::json!([{"speed": 30.0, "time": 0.3}, second]),
                 serde_json::json!({"damage": 10, "reload": 0.5}),
             );
-            w["weapons"]["big_fox_gun"]["explosion"]["radius"] = serde_json::json!(0.0);
+            w["weapons"]["heavy_gun"]["explosion"]["radius"] = serde_json::json!(0.0);
         })?;
         let who = [
-            Fighter::new("big_fox_gun", 0, (-80.0, 0.0)).rooted().passive(),
+            Fighter::new("heavy_gun", 0, (-80.0, 0.0)).rooted().passive(),
             Fighter::new("gunner_gun", 1, (70.0, -60.0)).passive(),
         ];
         // To and fro across the line, a second and a half each way.
@@ -3645,7 +3667,7 @@ fn rockets_climb_over_a_hill() -> Result<()> {
         })
     };
     let who = [
-        Fighter::new("big_fox_gun", 0, (-80.0, 0.0)).rooted(),
+        Fighter::new("heavy_gun", 0, (-80.0, 0.0)).rooted(),
         Fighter::new("gunner_gun", 1, (80.0, 0.0)).passive(),
     ];
     let f = fight(game()?, Spot::Level(22.0, 64.0), &who, false, 400)?;
@@ -3678,11 +3700,11 @@ fn rockets_take_another_target() -> Result<()> {
             },
         )?;
         let who = [
-            Fighter::new("big_fox_gun", 0, (-80.0, 0.0)).rooted(),
+            Fighter::new("heavy_gun", 0, (-80.0, 0.0)).rooted(),
             Fighter::new("gunner_gun", 1, (35.0, 0.0)).passive(),
             Fighter::new("gunner_gun", 1, (85.0, 30.0)).passive(),
             // Farther from the first, nearer than that to the gun's line.
-            Fighter::new("fox_gun", 1, (100.0, -20.0)).passive(),
+            Fighter::new("scout_gun", 1, (100.0, -20.0)).passive(),
         ];
         let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 300)?;
         let dead = f.when(1, |x| x.health == 0);
@@ -3737,8 +3759,8 @@ fn torpedoes_and_depth_charges_reach_a_target_under_water() -> Result<()> {
         }
         let game = Game::with_weapons(name, |w| rockets(w, phases.clone(), extra.clone()))?;
         let who = [
-            Fighter::new("big_fox_gun", 0, (0.0, 0.0)).rooted(),
-            Fighter::new("marsh_fox_gun", 1, (0.0, 110.0)).passive(),
+            Fighter::new("heavy_gun", 0, (0.0, 0.0)).rooted(),
+            Fighter::new("amphibian_gun", 1, (0.0, 110.0)).passive(),
             // Nearer, on land.
             Fighter::new("gunner_gun", 1, (60.0, 0.0)).passive(),
         ];
@@ -3778,7 +3800,7 @@ fn rockets_fall_when_their_fuel_is_out() -> Result<()> {
             )
         })?;
         let who = [
-            Fighter::new("big_fox_gun", 0, (-80.0, 0.0)).rooted(),
+            Fighter::new("heavy_gun", 0, (-80.0, 0.0)).rooted(),
             Fighter::new("gunner_gun", 1, (90.0, 0.0)).passive(),
         ];
         let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 240)?;
@@ -3812,8 +3834,8 @@ fn depth_charges_go_off_by_their_fuse_or_in_time() -> Result<()> {
             rockets(w, phases, extra);
         })?;
         let who = [
-            Fighter::new("big_fox_gun", 0, (0.0, 0.0)).rooted(),
-            Fighter::new("marsh_fox_gun", 1, (0.0, 110.0)).passive(),
+            Fighter::new("heavy_gun", 0, (0.0, 0.0)).rooted(),
+            Fighter::new("amphibian_gun", 1, (0.0, 110.0)).passive(),
         ];
         let f = fight(game, Spot::Lake(0.0, 0.0, 150), &who, false, 300)?;
         let bed = f.flights().iter().map(|f| f.1[1]).fold(f32::MAX, f32::min);
@@ -3851,7 +3873,7 @@ fn depth_charges_go_off_by_their_fuse_or_in_time() -> Result<()> {
 fn a_wary_gun_spares_the_doomed() -> Result<()> {
     let game = Game::with_weapons("shells_wary", |w| {
         shells(w);
-        let gun = &mut w["weapons"]["big_fox_gun"];
+        let gun = &mut w["weapons"]["heavy_gun"];
         gun["damage"] = serde_json::json!(400);
         gun["reload"] = serde_json::json!(0.5);
         gun["explosion"]["radius"] = serde_json::json!(0.0);
@@ -3860,8 +3882,8 @@ fn a_wary_gun_spares_the_doomed() -> Result<()> {
         gun["gravity"] = serde_json::json!(5.0);
     })?;
     let who = [
-        Fighter::new("big_fox_gun", 0, (-65.0, 0.0)).rooted(),
-        Fighter::new("fox_gun", 1, (65.0, 0.0)).passive(),
+        Fighter::new("heavy_gun", 0, (-65.0, 0.0)).rooted(),
+        Fighter::new("scout_gun", 1, (65.0, 0.0)).passive(),
         Fighter::new("gunner_gun", 1, (-65.0, 145.0)).passive(),
         Fighter::new("gunner_gun", 1, (-85.0, 155.0)).passive(),
     ];
@@ -3899,21 +3921,21 @@ fn a_wary_gun_spares_the_doomed() -> Result<()> {
 fn rockets_do_not_keep_a_gun_at_a_hidden_enemy() -> Result<()> {
     let game = Game::with_weapons("rockets_by", |w| {
         shells(w);
-        w["weapons"]["big_fox_gun"]["range"] = serde_json::json!(0.0);
-        w["weapons"]["big_fox_mg"]["range"] = serde_json::json!(160.0);
-        w["weapons"]["marsh_fox_gun"]["range"] = serde_json::json!(0.0);
+        w["weapons"]["heavy_gun"]["range"] = serde_json::json!(0.0);
+        w["weapons"]["heavy_mg"]["range"] = serde_json::json!(160.0);
+        w["weapons"]["amphibian_gun"]["range"] = serde_json::json!(0.0);
         for (k, v) in [("range", 300.0), ("damage", 5.0), ("reload", 3.0)] {
-            w["weapons"]["marsh_fox_rockets"][k] = match k {
+            w["weapons"]["amphibian_rockets"][k] = match k {
                 "damage" => serde_json::json!(v as u32),
                 _ => serde_json::json!(v),
             };
         }
     })?;
     let who = [
-        Fighter::new("big_fox_gun", 0, (-65.0, 0.0)).rooted(),
+        Fighter::new("heavy_gun", 0, (-65.0, 0.0)).rooted(),
         // Behind the hill, and out of the gun's range.
-        Fighter::new("fox_gun", 1, (65.0, 0.0)).passive(),
-        Fighter::new("marsh_fox_gun", 1, (-85.0, 175.0)).rooted(),
+        Fighter::new("scout_gun", 1, (65.0, 0.0)).passive(),
+        Fighter::new("amphibian_gun", 1, (-85.0, 175.0)).rooted(),
     ];
     let f = fight(game, Spot::Level(14.0, 45.0), &who, false, 3 * ticks_of(PATIENCE))?;
     let slot = |k: usize| &f.ticks[k][0].arms;
@@ -3936,10 +3958,10 @@ fn rockets_do_not_keep_a_gun_at_a_hidden_enemy() -> Result<()> {
 #[test]
 fn a_second_gun_raises_the_arm_before_it_shoots() -> Result<()> {
     let game = Game::with_weapons("second_gun", |w| {
-        w["weapons"]["big_fox_gun"]["range"] = serde_json::json!(0.0);
+        w["weapons"]["heavy_gun"]["range"] = serde_json::json!(0.0);
     })?;
     let who = [
-        Fighter::new("big_fox_gun", 0, (-50.0, 0.0)).rooted(),
+        Fighter::new("heavy_gun", 0, (-50.0, 0.0)).rooted(),
         Fighter::new("gunner_gun", 1, (50.0, 0.0)).passive(),
     ];
     let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 600)?;
@@ -3971,12 +3993,12 @@ fn an_attack_order_goes_past_what_its_gun_does_not_pick() -> Result<()> {
     for picks in ["underwater", "ground"] {
         let game = Game::with_weapons(&format!("picks_{picks}"), |w| {
             of_rays(w);
-            w["weapons"]["big_fox_mg"]["range"] = serde_json::json!(0.0);
-            w["weapons"]["big_fox_gun"]["targets"] = serde_json::json!([picks]);
-            w["weapons"]["big_fox_gun"]["damage"] = serde_json::json!(4);
+            w["weapons"]["heavy_mg"]["range"] = serde_json::json!(0.0);
+            w["weapons"]["heavy_gun"]["targets"] = serde_json::json!([picks]);
+            w["weapons"]["heavy_gun"]["damage"] = serde_json::json!(4);
         })?;
         let who = [
-            Fighter::new("big_fox_gun", 0, (-100.0, 0.0)),
+            Fighter::new("heavy_gun", 0, (-100.0, 0.0)),
             Fighter::new("gunner_gun", 1, (100.0, 0.0)).passive(),
         ];
         let f = fight(game, Spot::Level(0.0, 0.0), &who, true, 500)?;
@@ -4004,10 +4026,10 @@ fn fired_at(f: &Fight) -> Vec<usize> {
 #[test]
 fn a_unit_goes_after_the_one_it_is_told_to_attack() -> Result<()> {
     let who = [
-        Fighter::new("fox_gun", 0, (-110.0, 0.0)).passive(),
+        Fighter::new("scout_gun", 0, (-110.0, 0.0)).passive(),
         Fighter::new("gunner_gun", 1, (-10.0, 60.0)).passive(),
         Fighter::new("gunner_gun", 1, (100.0, 0.0)).passive(),
-        Fighter::new("fox_gun", 0, (-110.0, 30.0)).passive(),
+        Fighter::new("scout_gun", 0, (-110.0, 30.0)).passive(),
     ];
     let run = |workers: usize| {
         let game = Game {
@@ -4068,11 +4090,11 @@ fn spec(kind: u32, options: u32, (x, y): (f32, f32)) -> ae_bot::Spec {
 #[test]
 fn a_line_order_stands_its_units_along_the_line() -> Result<()> {
     let kinds = [
-        "fox_gun",
+        "scout_gun",
         "gunner_gun",
-        "big_fox_gun",
-        "fox_gun",
-        "marsh_fox_gun",
+        "heavy_gun",
+        "scout_gun",
+        "amphibian_gun",
         "gunner_gun",
     ];
     let who: Vec<Fighter> = (kinds.iter().enumerate())
@@ -4109,7 +4131,7 @@ fn a_line_order_stands_its_units_along_the_line() -> Result<()> {
         let slot = -50.0 + 20.0 * k as f32;
         ensure!(
             e[0].abs() < 3.0 && (e[1] - slot).abs() < 3.0,
-            "fox {k} at {e:?}, not at its place (0, {slot})"
+            "unit {k} at {e:?}, not at its place (0, {slot})"
         );
     }
     let f4 = run(4)?;
@@ -4117,11 +4139,11 @@ fn a_line_order_stands_its_units_along_the_line() -> Result<()> {
     Ok(())
 }
 
-/// A single fox told to move along a drawn line follows it: its points
+/// A single unit told to move along a drawn line follows it: its points
 /// become its waypoints, it passes the corner and ends at the line's end.
 #[test]
 fn a_single_unit_follows_its_drawn_line() -> Result<()> {
-    let who = [Fighter::new("fox_gun", 0, (-80.0, -60.0)).passive()];
+    let who = [Fighter::new("scout_gun", 0, (-80.0, -60.0)).passive()];
     let line = vec![(-80.0, -60.0), (-80.0, 60.0), (80.0, 60.0)];
     let f = fight_with(
         Game::new()?,
@@ -4157,14 +4179,14 @@ fn a_single_unit_follows_its_drawn_line() -> Result<()> {
     Ok(())
 }
 
-/// Queued moves: the fox goes on to the next point before it stops at the
+/// Queued moves: the unit goes on to the next point before it stops at the
 /// first (within a few metres of it); a move inserted at the front goes
 /// first and the queue resumes after it; a second Shift-click on a queued
 /// point removes it.
 #[test]
 fn queued_points_are_cut_inserted_in_front_and_toggled() -> Result<()> {
     use ae_bot::options::{APPEND, FRONT, TOGGLE};
-    let who = [Fighter::new("fox_gun", 0, (-100.0, 0.0)).passive()];
+    let who = [Fighter::new("scout_gun", 0, (-100.0, 0.0)).passive()];
     let f = fight_with(Game::new()?, Spot::Level(0.0, 0.0), &who, false, 900, &mut |seen| {
         let give = |kind, options, at| Order::Give(vec![0], spec(kind, options, at), Vec::new());
         match seen.ticks.len() {
@@ -4209,11 +4231,11 @@ fn queued_points_are_cut_inserted_in_front_and_toggled() -> Result<()> {
     Ok(())
 }
 
-/// A patrol goes back and forth between where the fox stood and its point,
+/// A patrol goes back and forth between where the unit stood and its point,
 /// the queue's two entries turning round.
 #[test]
 fn a_patrol_goes_back_and_forth() -> Result<()> {
-    let who = [Fighter::new("fox_gun", 0, (-60.0, 0.0)).passive()];
+    let who = [Fighter::new("scout_gun", 0, (-60.0, 0.0)).passive()];
     let f = fight_with(
         Game::new()?,
         Spot::Level(0.0, 0.0),
@@ -4247,13 +4269,13 @@ fn a_patrol_goes_back_and_forth() -> Result<()> {
     Ok(())
 }
 
-/// A guard follows the fox it guards, and attacks the enemy that shoots at
+/// A guard follows the unit it guards, and attacks the enemy that shoots at
 /// that one.
 #[test]
 fn a_guard_follows_its_unit_and_attacks_its_attacker() -> Result<()> {
     let who = [
-        Fighter::new("fox_gun", 0, (-120.0, 0.0)).passive(),
-        Fighter::new("fox_gun", 0, (-100.0, 0.0)).passive(),
+        Fighter::new("scout_gun", 0, (-120.0, 0.0)).passive(),
+        Fighter::new("scout_gun", 0, (-100.0, 0.0)).passive(),
         Fighter::new("gunner_gun", 1, (120.0, 120.0)).passive(),
     ];
     let f = fight_with(
@@ -4284,7 +4306,7 @@ fn a_guard_follows_its_unit_and_attacks_its_attacker() -> Result<()> {
     let hit = f.hurts(1);
     ensure!(
         !hit.is_empty() || f.last(2).health == 0,
-        "the enemy shot at the guarded fox"
+        "the enemy shot at the guarded unit"
     );
     ensure!(fired_at(&f).contains(&2), "the guard shot back: {:?}", fired_at(&f));
     Ok(())
@@ -4295,10 +4317,10 @@ fn a_guard_follows_its_unit_and_attacks_its_attacker() -> Result<()> {
 #[test]
 fn an_area_attack_takes_the_enemies_in_its_circle() -> Result<()> {
     let who = [
-        Fighter::new("fox_gun", 0, (-120.0, 0.0)).passive(),
+        Fighter::new("scout_gun", 0, (-120.0, 0.0)).passive(),
         Fighter::new("gunner_gun", 1, (60.0, -10.0)).passive(),
         Fighter::new("gunner_gun", 1, (60.0, 10.0)).passive(),
-        Fighter::new("big_fox_gun", 1, (-40.0, 40.0)).passive(),
+        Fighter::new("heavy_gun", 1, (-40.0, 40.0)).passive(),
     ];
     let f = fight_with(
         Game::of_rays()?,
@@ -4330,8 +4352,8 @@ fn an_area_attack_takes_the_enemies_in_its_circle() -> Result<()> {
 #[test]
 fn a_fight_keeps_to_its_way() -> Result<()> {
     let who = [
-        Fighter::new("fox_gun", 0, (-120.0, 0.0)),
-        Fighter::new("big_fox_gun", 1, (0.0, 200.0)).passive(),
+        Fighter::new("scout_gun", 0, (-120.0, 0.0)),
+        Fighter::new("heavy_gun", 1, (0.0, 200.0)).passive(),
     ];
     let f = fight_with(
         Game::of_rays()?,
@@ -4379,9 +4401,9 @@ fn a_fight_keeps_to_its_way() -> Result<()> {
 #[test]
 fn a_unit_shoots_at_the_ground_it_is_told_to() -> Result<()> {
     let who = [
-        Fighter::new("big_fox_gun", 0, (-140.0, 0.0)).passive(),
+        Fighter::new("heavy_gun", 0, (-140.0, 0.0)).passive(),
         // By the point, and nearer the shooter.
-        Fighter::new("fox_gun", 1, (93.0, 0.0)).passive(),
+        Fighter::new("scout_gun", 1, (93.0, 0.0)).passive(),
         Fighter::new("gunner_gun", 1, (30.0, 90.0)).passive(),
     ];
     let run = |workers: usize| {
@@ -4443,7 +4465,7 @@ fn a_unit_shoots_at_the_ground_it_is_told_to() -> Result<()> {
 /// otherwise; stopped, it has no target.
 #[test]
 fn every_gun_shoots_at_the_ground_until_told_to_stop() -> Result<()> {
-    let guns = ["fox_gun", "gunner_gun", "big_fox_gun", "marsh_fox_gun"];
+    let guns = ["scout_gun", "gunner_gun", "heavy_gun", "amphibian_gun"];
     let who: Vec<Fighter> = (guns.iter().enumerate())
         .map(|(k, w)| Fighter::new(w, 0, (-100.0, -30.0 + 20.0 * k as f32)).passive())
         .collect();
@@ -4483,22 +4505,22 @@ fn every_gun_shoots_at_the_ground_until_told_to_stop() -> Result<()> {
     Ok(())
 }
 
-/// A big fox that attacks a fox keeps out of its reach: as the fox closes in
+/// A heavy that attacks a scout keeps out of its reach: as the scout closes in
 /// it backs off, shooting, and no further than its leash; one that holds its
-/// position stands. A fox, which outranges nobody, does not back off.
+/// position stands. A scout, which outranges nobody, does not back off.
 #[test]
 fn a_unit_backs_off_from_what_it_outranges() -> Result<()> {
     let run = |rooted: bool, workers: usize| {
-        let big = Fighter::new("big_fox_gun", 0, (60.0, 0.0));
+        let big = Fighter::new("heavy_gun", 0, (60.0, 0.0));
         let who = [
             if rooted { big.rooted() } else { big },
-            Fighter::new("fox_gun", 1, (-140.0, 0.0)).passive(),
+            Fighter::new("scout_gun", 1, (-140.0, 0.0)).passive(),
         ];
         let game = Game {
             workers,
             ..Game::with_weapons("kite", |w| {
-                w["weapons"]["big_fox_gun"]["damage"] = serde_json::json!(4);
-                w["weapons"]["big_fox_mg"]["range"] = serde_json::json!(0.0);
+                w["weapons"]["heavy_gun"]["damage"] = serde_json::json!(4);
+                w["weapons"]["heavy_mg"]["range"] = serde_json::json!(0.0);
             })?
         };
         fight_with(
@@ -4527,7 +4549,11 @@ fn a_unit_backs_off_from_what_it_outranges() -> Result<()> {
         f.strayed(0, 699)
     );
     ensure!(!backs.is_empty() && shot > 0, "it backs off, shooting");
-    ensure!(gap(&f, 240) > 165.0, "out of the fox's reach again: {} m", gap(&f, 240));
+    ensure!(
+        gap(&f, 240) > 165.0,
+        "out of the scout's reach again: {} m",
+        gap(&f, 240)
+    );
     ensure!(f.strayed(0, 699) < 95.0, "on its leash: {} m", f.strayed(0, 699));
     let held = run(true, 1)?;
     ensure!(
@@ -4545,7 +4571,7 @@ fn a_unit_backs_off_from_what_it_outranges() -> Result<()> {
 fn a_fight_backs_off_and_goes_on() -> Result<()> {
     let who = [
         Fighter::new("gunner_gun", 0, (120.0, 0.0)),
-        Fighter::new("fox_gun", 1, (-100.0, 0.0)).passive(),
+        Fighter::new("scout_gun", 1, (-100.0, 0.0)).passive(),
     ];
     let f = fight_with(
         Game::new()?,
@@ -4573,8 +4599,8 @@ fn a_fight_backs_off_and_goes_on() -> Result<()> {
 #[test]
 fn a_unit_told_to_attack_a_hidden_one_finds_a_place() -> Result<()> {
     let who = [
-        Fighter::new("fox_gun", 0, (-65.0, 0.0)),
-        Fighter::new("fox_gun", 1, (65.0, 0.0)).passive(),
+        Fighter::new("scout_gun", 0, (-65.0, 0.0)),
+        Fighter::new("scout_gun", 1, (65.0, 0.0)).passive(),
         Fighter::new("gunner_gun", 1, (-65.0, 90.0)).passive(),
     ];
     let told = |n: usize| (n == 0).then_some(Order::Target(0, 1, false));
@@ -4626,12 +4652,12 @@ fn all_of_a_group_get_at_the_one_it_attacks() -> Result<()> {
     const RANGE: f32 = 14.0;
     let game = Game::with_weapons("told_group", |w| {
         for gun in [
-            "fox_gun",
-            "big_fox_gun",
-            "big_fox_mg",
+            "scout_gun",
+            "heavy_gun",
+            "heavy_mg",
             "gunner_gun",
-            "marsh_fox_gun",
-            "marsh_fox_rockets",
+            "amphibian_gun",
+            "amphibian_rockets",
         ] {
             let gun = &mut w["weapons"][gun];
             (gun["range"], gun["damage"]) = (serde_json::json!(RANGE), serde_json::json!(1));
@@ -4640,14 +4666,14 @@ fn all_of_a_group_get_at_the_one_it_attacks() -> Result<()> {
     })?;
     let mut who = vec![
         Fighter::new("gunner_gun", 1, (70.0, 0.0)).passive(),
-        Fighter::new("big_fox_gun", 0, (-60.0, 0.0)).passive(),
+        Fighter::new("heavy_gun", 0, (-60.0, 0.0)).passive(),
     ];
     for (gun, at) in [
-        ("fox_gun", (-80.0, -20.0)),
-        ("fox_gun", (-80.0, 20.0)),
+        ("scout_gun", (-80.0, -20.0)),
+        ("scout_gun", (-80.0, 20.0)),
         ("gunner_gun", (-100.0, -10.0)),
         ("gunner_gun", (-100.0, 10.0)),
-        ("marsh_fox_gun", (-120.0, 0.0)),
+        ("amphibian_gun", (-120.0, 0.0)),
     ] {
         who.push(Fighter::new(gun, 0, at).passive());
     }
@@ -4672,13 +4698,13 @@ fn all_of_a_group_get_at_the_one_it_attacks() -> Result<()> {
 #[test]
 fn an_attack_on_one_it_cannot_get_near_ends() -> Result<()> {
     let game = Game::with_weapons("told_afloat", |w| {
-        let gun = &mut w["weapons"]["fox_gun"];
+        let gun = &mut w["weapons"]["scout_gun"];
         gun["range"] = serde_json::json!(40.0);
         gun["targets"] = serde_json::json!(["ground", "surface", "underwater"]);
     })?;
     let who = [
-        Fighter::new("fox_gun", 0, (0.0, -30.0)).passive(),
-        Fighter::new("marsh_fox_gun", 1, (0.0, 80.0)).passive(),
+        Fighter::new("scout_gun", 0, (0.0, -30.0)).passive(),
+        Fighter::new("amphibian_gun", 1, (0.0, 80.0)).passive(),
         Fighter::new("gunner_gun", 1, (90.0, -30.0)).passive(),
     ];
     let f = fight_with(
@@ -4726,14 +4752,14 @@ fn an_ordered_target_is_left_only_to_certain_death() -> Result<()> {
                 ),
                 false => shells(w),
             }
-            let gun = &mut w["weapons"]["big_fox_gun"];
+            let gun = &mut w["weapons"]["heavy_gun"];
             (gun["damage"], gun["reload"]) = (serde_json::json!(400), serde_json::json!(0.5));
             gun["explosion"]["radius"] = serde_json::json!(0.0);
         })?;
         let who = [
             Fighter {
                 fire,
-                ..Fighter::new("big_fox_gun", 0, (-90.0, 0.0)).rooted()
+                ..Fighter::new("heavy_gun", 0, (-90.0, 0.0)).rooted()
             },
             Fighter::new("gunner_gun", 1, (70.0, 0.0)).passive(),
             Fighter::new("gunner_gun", 1, (95.0, 20.0)).passive(),
@@ -4771,8 +4797,10 @@ fn rockets_are_shot_down() -> Result<()> {
                 serde_json::json!([{"speed": 50.0, "turn_rate": 2.0, "fuel": 10.0}]),
                 serde_json::json!({"damage": 30, "health": 20}),
             );
-            let guard = &mut w["weapons"]["marsh_fox_gun"];
+            let guard = &mut w["weapons"]["amphibian_gun"];
             guard["range"] = serde_json::json!(120.0);
+            // (Some make it another family, whose shots have none.)
+            guard["trace"] = serde_json::Value::Null;
             match by {
                 "gun" => {
                     guard["targets"] = serde_json::json!(["projectile"]);
@@ -4805,9 +4833,9 @@ fn rockets_are_shot_down() -> Result<()> {
             _ => ((90.0, 0.0), (80.0, 15.0)),
         };
         let who = [
-            Fighter::new("big_fox_gun", 0, (-100.0, 0.0)).rooted(),
+            Fighter::new("heavy_gun", 0, (-100.0, 0.0)).rooted(),
             Fighter::new("gunner_gun", 1, target).passive(),
-            Fighter::new("marsh_fox_gun", 1, guard).rooted(),
+            Fighter::new("amphibian_gun", 1, guard).rooted(),
         ];
         let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 300)?;
         let (shots, hurts) = (f.shots(0), f.hurts(1).len() + f.hurts(2).len());
@@ -4833,13 +4861,13 @@ fn rockets_are_shot_down() -> Result<()> {
 #[test]
 fn shells_splash() -> Result<()> {
     let who = [
-        Fighter::new("big_fox_gun", 0, (-60.0, 0.0)).rooted(),
+        Fighter::new("heavy_gun", 0, (-60.0, 0.0)).rooted(),
         Fighter::new("gunner_gun", 1, (60.0, -6.0)).passive(),
         Fighter::new("gunner_gun", 1, (60.0, 6.0)).passive(),
     ];
     let game = Game::with_weapons("shells_wide", |w| {
         shells(w);
-        w["weapons"]["big_fox_gun"]["explosion"]["radius"] = serde_json::json!(30.0);
+        w["weapons"]["heavy_gun"]["explosion"]["radius"] = serde_json::json!(30.0);
     })?;
     let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 120)?;
     let (a, b) = (f.hurts(1), f.hurts(2));
@@ -4857,14 +4885,14 @@ fn shells_splash() -> Result<()> {
 #[test]
 fn shells_fly_till_they_land() -> Result<()> {
     let who = [
-        Fighter::new("big_fox_gun", 0, (-20.0, 0.0)).rooted(),
+        Fighter::new("heavy_gun", 0, (-20.0, 0.0)).rooted(),
         Fighter::new("gunner_gun", 1, (20.0, 0.0)).passive(),
     ];
     let game = Game::with_weapons("shells_up", |w| {
         shells(w);
-        w["weapons"]["big_fox_gun"]["spread_v"] = serde_json::json!(0.5);
-        w["weapons"]["big_fox_gun"]["damage"] = serde_json::json!(4);
-        w["weapons"]["big_fox_gun"]["reload"] = serde_json::json!(0.2);
+        w["weapons"]["heavy_gun"]["spread_v"] = serde_json::json!(0.5);
+        w["weapons"]["heavy_gun"]["damage"] = serde_json::json!(4);
+        w["weapons"]["heavy_gun"]["reload"] = serde_json::json!(0.2);
     })?;
     let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 600)?;
     let mut top = 0.0f32;
@@ -4888,12 +4916,12 @@ fn shells_fly_till_they_land() -> Result<()> {
 #[test]
 fn slow_straight_shots_reach_their_target() -> Result<()> {
     let who = [
-        Fighter::new("big_fox_gun", 0, (-90.0, 0.0)).rooted(),
+        Fighter::new("heavy_gun", 0, (-90.0, 0.0)).rooted(),
         Fighter::new("gunner_gun", 1, (100.0, 0.0)).passive(),
     ];
     let game = Game::with_weapons("straight", |w| {
         shells(w);
-        let gun = &mut w["weapons"]["big_fox_gun"];
+        let gun = &mut w["weapons"]["heavy_gun"];
         gun["gravity"] = serde_json::json!(0.0);
         gun["speed_spread"] = serde_json::json!(0.5);
         gun["damage"] = serde_json::json!(8);
@@ -4917,13 +4945,13 @@ fn slow_straight_shots_reach_their_target() -> Result<()> {
 fn shots_slower_than_their_target_are_not_fired() -> Result<()> {
     for (name, gravity) in [("slow_straight", 0.0), ("slow_falling", 0.0005)] {
         let who = [
-            Fighter::new("big_fox_gun", 0, (-90.0, 0.0)).rooted().passive(),
+            Fighter::new("heavy_gun", 0, (-90.0, 0.0)).rooted().passive(),
             Fighter::new("gunner_gun", 1, (0.0, 0.0)).passive(),
         ];
         let game = Game::with_weapons(name, |w| {
             shells(w);
-            w["weapons"]["big_fox_gun"]["speed"] = serde_json::json!(2.0);
-            w["weapons"]["big_fox_gun"]["gravity"] = serde_json::json!(gravity);
+            w["weapons"]["heavy_gun"]["speed"] = serde_json::json!(2.0);
+            w["weapons"]["heavy_gun"]["gravity"] = serde_json::json!(gravity);
         })?;
         let f = fight_with(
             game,
@@ -4953,8 +4981,8 @@ fn shots_slower_than_their_target_are_not_fired() -> Result<()> {
 #[test]
 fn a_blocked_shell_gun_looks_again_while_it_turns() -> Result<()> {
     let who = [
-        Fighter::new("big_fox_gun", 0, (-44.0, 0.0)).rooted().passive(),
-        Fighter::new("fox_gun", 1, (36.0, -44.0)).passive(),
+        Fighter::new("heavy_gun", 0, (-44.0, 0.0)).rooted().passive(),
+        Fighter::new("scout_gun", 1, (36.0, -44.0)).passive(),
     ];
     let f = fight_with(
         Game::with_weapons("shells", shells)?,
@@ -4989,18 +5017,18 @@ fn a_blocked_shell_gun_looks_again_while_it_turns() -> Result<()> {
 #[test]
 fn a_dead_shooters_shell_does_not_end_return_fire() -> Result<()> {
     let mut who = [
-        Fighter::new("big_fox_gun", 0, (60.0, 0.0)).rooted(),
-        Fighter::new("fox_gun", 1, (100.0, -60.0)).rooted(),
-        Fighter::new("big_fox_gun", 1, (-80.0, 0.0)).rooted().passive(),
+        Fighter::new("heavy_gun", 0, (60.0, 0.0)).rooted(),
+        Fighter::new("scout_gun", 1, (100.0, -60.0)).rooted(),
+        Fighter::new("heavy_gun", 1, (-80.0, 0.0)).rooted().passive(),
         Fighter::new("gunner_gun", 0, (-80.0, 145.0)).rooted().passive(),
     ];
     who[0].fire = Stance::RETURN;
     let game = Game::with_weapons("shells_return", |w| {
         shells(w);
         for (gun, k, v) in [
-            ("big_fox_gun", "damage", 4.0),
-            ("fox_gun", "damage", 4.0),
-            ("fox_gun", "reload", 2.0),
+            ("heavy_gun", "damage", 4.0),
+            ("scout_gun", "damage", 4.0),
+            ("scout_gun", "reload", 2.0),
             ("gunner_gun", "damage", 5000.0),
             ("gunner_gun", "range", 200.0),
         ] {
@@ -5046,7 +5074,7 @@ fn a_dead_shooters_shell_does_not_end_return_fire() -> Result<()> {
 #[test]
 fn a_shelling_unit_finds_a_place() -> Result<()> {
     let who = [
-        Fighter::new("big_fox_gun", 0, (-80.0, 0.0)),
+        Fighter::new("heavy_gun", 0, (-80.0, 0.0)),
         Fighter::new("gunner_gun", 1, (80.0, 0.0)).passive(),
     ];
     let f = fight(
@@ -5086,7 +5114,7 @@ fn through_hills(w: &mut serde_json::Value) {
 #[test]
 fn a_target_that_hits_the_unit_is_taken_again_once() -> Result<()> {
     let who = [
-        Fighter::new("big_fox_gun", 0, (-65.0, 0.0)).rooted(),
+        Fighter::new("heavy_gun", 0, (-65.0, 0.0)).rooted(),
         Fighter::new("gunner_gun", 1, (65.0, 0.0)).rooted(),
     ];
     let game = Game::with_weapons("through_hills", through_hills)?;
@@ -5119,18 +5147,18 @@ fn a_target_that_hits_the_unit_is_taken_again_once() -> Result<()> {
 #[test]
 fn a_hidden_attacker_does_not_take_return_fire_off_another() -> Result<()> {
     let mut who = [
-        Fighter::new("big_fox_gun", 0, (-65.0, 0.0)).rooted(),
+        Fighter::new("heavy_gun", 0, (-65.0, 0.0)).rooted(),
         // Through the hill, 1 damage every 0.4 s.
         Fighter::new("gunner_gun", 1, (65.0, 0.0)).rooted(),
-        Fighter::new("fox_gun", 1, (-65.0, 120.0)).rooted().passive(),
+        Fighter::new("scout_gun", 1, (-65.0, 120.0)).rooted().passive(),
     ];
     who[0].fire = Stance::RETURN;
     let game = Game::with_weapons("through_hills_often", |w| {
         through_hills(w);
         w["weapons"]["gunner_gun"]["reload"] = serde_json::json!(0.4);
-        w["weapons"]["fox_gun"]["damage"] = serde_json::json!(1);
-        w["weapons"]["fox_gun"]["reload"] = serde_json::json!(2.0);
-        w["weapons"]["big_fox_gun"]["damage"] = serde_json::json!(5);
+        w["weapons"]["scout_gun"]["damage"] = serde_json::json!(1);
+        w["weapons"]["scout_gun"]["reload"] = serde_json::json!(2.0);
+        w["weapons"]["heavy_gun"]["damage"] = serde_json::json!(5);
     })?;
     // The one in the open joins in once the hidden one is given up on again.
     let open_from = 2 * ticks_of(PATIENCE) + 60;
@@ -5163,8 +5191,8 @@ fn a_hidden_attacker_does_not_take_return_fire_off_another() -> Result<()> {
 #[test]
 fn a_dead_target_ends_its_block() -> Result<()> {
     let who = [
-        Fighter::new("big_fox_gun", 0, (-65.0, 0.0)).rooted().passive(),
-        Fighter::new("fox_gun", 1, (65.0, 0.0)).passive(),
+        Fighter::new("heavy_gun", 0, (-65.0, 0.0)).rooted().passive(),
+        Fighter::new("scout_gun", 1, (65.0, 0.0)).passive(),
         Fighter::new("gunner_gun", 1, (76.0, 0.0)).passive(),
         // Nearer the first than the second.
         Fighter::new("gunner_gun", 0, (40.0, -70.0)).rooted(),
@@ -5212,12 +5240,12 @@ fn a_dead_target_ends_its_block() -> Result<()> {
 #[test]
 fn an_ally_is_in_the_way_only_of_shots_that_would_hit_it() -> Result<()> {
     let hits_allies = |w: &mut serde_json::Value| {
-        w["weapons"]["fox_gun"]["collide"] = serde_json::json!(["enemy", "ally", "neutral", "ground", "water"]);
+        w["weapons"]["scout_gun"]["collide"] = serde_json::json!(["enemy", "ally", "neutral", "ground", "water"]);
     };
     let who = [
-        Fighter::new("fox_gun", 0, (-50.0, 0.0)).rooted(),
-        Fighter::new("fox_gun", 1, (50.0, 0.0)).passive(),
-        Fighter::new("big_fox_gun", 0, (-10.0, 0.0)).passive(),
+        Fighter::new("scout_gun", 0, (-50.0, 0.0)).rooted(),
+        Fighter::new("scout_gun", 1, (50.0, 0.0)).passive(),
+        Fighter::new("heavy_gun", 0, (-10.0, 0.0)).passive(),
     ];
     let level = || Spot::Level(0.0, 0.0);
     let ally_unhurt = |f: &Fight| -> Result<()> {
@@ -5269,15 +5297,15 @@ fn an_ally_is_in_the_way_only_of_shots_that_would_hit_it() -> Result<()> {
     Ok(())
 }
 
-/// A fox on a bank and an amphibian in the lake. Standing out of the water,
+/// A unit on a bank and an amphibian in the lake. Standing out of the water,
 /// the amphibian is hit (its chest is under it). With all of it under the
 /// surface neither can shoot the other through it: both hold their fire and
-/// give up within a moment, and the fox stays where it is.
+/// give up within a moment, and the unit stays where it is.
 #[test]
 fn the_water_stops_shots_both_ways() -> Result<()> {
     let who = [
-        Fighter::new("fox_gun", 0, (0.0, 0.0)),
-        Fighter::new("marsh_fox_gun", 1, (0.0, 0.0)),
+        Fighter::new("scout_gun", 0, (0.0, 0.0)),
+        Fighter::new("amphibian_gun", 1, (0.0, 0.0)),
     ];
     let mut wading = who;
     wading[1] = wading[1].passive();
@@ -5325,12 +5353,12 @@ fn spread_shots_miss_and_dig() -> Result<()> {
     let game = Game::with_weapons("wide", |w| {
         of_rays(w);
         for k in ["spread_h", "spread_v"] {
-            w["weapons"]["big_fox_gun"][k] = serde_json::json!(0.15);
+            w["weapons"]["heavy_gun"][k] = serde_json::json!(0.15);
         }
     })?;
     let who = [
-        Fighter::new("big_fox_gun", 0, (-60.0, 0.0)).rooted(),
-        Fighter::new("big_fox_gun", 1, (60.0, 0.0)).passive(),
+        Fighter::new("heavy_gun", 0, (-60.0, 0.0)).rooted(),
+        Fighter::new("heavy_gun", 1, (60.0, 0.0)).passive(),
     ];
     let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 600)?;
     let shots = f.shots(0);
@@ -5379,7 +5407,9 @@ fn bad_weapon_files_stop_the_first_tick() -> Result<()> {
         // It lasts.
         (7, "trace", serde_json::json!("explosion")),
     ] {
-        let got = first_tick(&format!("bad{k}"), &|w| w["weapons"]["fox_gun"][field] = value.clone());
+        let got = first_tick(&format!("bad{k}"), &|w| {
+            w["weapons"]["scout_gun"][field] = value.clone()
+        });
         ensure!(got.is_err(), "`{field}`: {value} is taken");
     }
     for (k, more) in [
@@ -5404,7 +5434,7 @@ fn bad_weapon_files_stop_the_first_tick() -> Result<()> {
     let shell = serde_json::json!({ "family": "projectile", "speed": 100.0, "gravity": 20.0 });
     let with = |name: &str, more: serde_json::Value| {
         first_tick(name, &|w| {
-            let gun = w["weapons"]["big_fox_gun"].as_object_mut().unwrap();
+            let gun = w["weapons"]["heavy_gun"].as_object_mut().unwrap();
             for k in ["speed", "gravity", "arc", "lead"] {
                 gun.remove(k);
             }
@@ -5487,7 +5517,7 @@ fn bad_weapon_files_stop_the_first_tick() -> Result<()> {
     Ok(())
 }
 
-/// `Order`s into a fox's `Queue`: a starting fox holds its place
+/// `Order`s into a unit's `Queue`: a starting unit holds its place
 /// until a move, appended commands queue behind it, the head is popped on arrival, and a
 /// stop clears the queue.
 #[test]
@@ -5510,39 +5540,39 @@ fn unit_commands_queue_and_advance() -> Result<()> {
             .unwrap();
         Ok((decode(&b[640..]), decode(&b[644..]), decode(&b[128..])))
     };
-    let fox = rt.rows(&world, "Queue")?[0].0;
-    let (len, state, _) = queue(&rt, &world, fox)?;
+    let unit = rt.rows(&world, "Queue")?[0].0;
+    let (len, state, _) = queue(&rt, &world, unit)?;
     ensure!(
         len == 0 && state == 1,
-        "a starting fox holds its place: len {len}, state {state}"
+        "a starting unit holds its place: len {len}, state {state}"
     );
-    let command = |kind: u32, append: bool, x: f32, y: f32| ae_bot::unit_command(0, stream, fox, kind, append, x, y);
+    let command = |kind: u32, append: bool, x: f32, y: f32| ae_bot::unit_command(0, stream, unit, kind, append, x, y);
     let (bx, by) = ae_bot::bases(&rt, &world)?.unwrap()[0];
     let mut bundle = TickBundle::new(world.tick);
-    // (The fox stands at (bx + 40, by): its first point is 40 m south.)
+    // (The unit stands at (bx + 40, by): its first point is 40 m south.)
     bundle.commands = vec![
         command(ae_bot::MOVE, false, bx + 40.0, by + 40.0),
         command(ae_bot::MOVE, true, bx + 600.0, by + 600.0),
         command(ae_bot::FIGHT, true, bx, by),
     ];
     rt.tick_with(&mut world, 1, &bundle)?;
-    let (len, state, xs) = queue(&rt, &world, fox)?;
+    let (len, state, xs) = queue(&rt, &world, unit)?;
     ensure!(
         len == 3 && state == 2 && xs[..3] == [bx + 40.0, bx + 600.0, bx],
         "replaced, then two appended: len {len}, state {state}, x {xs:?}"
     );
     // A stance (held fire, hold position) leaves the queue as it is.
     let mut bundle = TickBundle::new(world.tick);
-    bundle.commands = vec![ae_bot::stance_command(0, stream, fox, 2, 4)];
+    bundle.commands = vec![ae_bot::stance_command(0, stream, unit, 2, 4)];
     rt.tick_with(&mut world, 1, &bundle)?;
     let stance = rt
         .rows(&world, "Stance")?
         .into_iter()
-        .find(|r| r.0 == fox)
+        .find(|r| r.0 == unit)
         .map(|r| r.1)
         .unwrap();
     let (fire, flags): (u32, u32) = (decode(&stance[0..]), decode(&stance[4..]));
-    let (len, _, _) = queue(&rt, &world, fox)?;
+    let (len, _, _) = queue(&rt, &world, unit)?;
     ensure!(
         (fire, flags, len) == (2, 4, 3),
         "stance set, queue kept: fire {fire}, flags {flags}, len {len}"
@@ -5551,18 +5581,18 @@ fn unit_commands_queue_and_advance() -> Result<()> {
     let mut advanced = false;
     for _ in 0..300 {
         rt.tick(&mut world, 1)?;
-        let (len, _, xs) = queue(&rt, &world, fox)?;
+        let (len, _, xs) = queue(&rt, &world, unit)?;
         if len == 2 {
             ensure!(xs[0] == bx + 600.0, "the next head is the far point: {xs:?}");
             advanced = true;
             break;
         }
     }
-    ensure!(advanced, "the fox never arrived at its first point");
+    ensure!(advanced, "the unit never arrived at its first point");
     let mut bundle = TickBundle::new(world.tick);
     bundle.commands = vec![command(ae_bot::STOP, false, 0.0, 0.0)];
     rt.tick_with(&mut world, 1, &bundle)?;
-    let (len, state, _) = queue(&rt, &world, fox)?;
+    let (len, state, _) = queue(&rt, &world, unit)?;
     ensure!(len == 0 && state == 1, "stopped: len {len}, state {state}");
     // Told to stop and then to go in one tick, to the point a unit before it
     // goes to (one group of orders): it goes.
@@ -5593,7 +5623,7 @@ fn unit_commands_queue_and_advance() -> Result<()> {
     Ok(())
 }
 
-/// The gait clip a fox shows: the top of its two gait layers that is
+/// The gait clip a unit shows: the top of its two gait layers that is
 /// playing (Skirmish's crossfade puts the new clip on layer 1 over layer
 /// 0, or under it on layer 0 while layer 1 fades out).
 fn gait(l: &Layers) -> u16 {
@@ -5603,15 +5633,15 @@ fn gait(l: &Layers) -> u16 {
     }
 }
 
-/// Allyteam 0's foxes of the many-fox match, and allyteam 1's few that
+/// Allyteam 0's units of the many-unit match, and allyteam 1's few that
 /// circle them.
 const MANY: u64 = 10_000;
 const CIRCLING: u64 = 120;
-/// The many-fox match's map side for the bases (inside the 2,048 m map,
-/// so the circling foxes start near the disc).
+/// The many-unit match's map side for the bases (inside the 2,048 m map,
+/// so the circling units start near the disc).
 const MANY_SIDE: u64 = 1600;
 const MANY_TICKS: u64 = 600;
-/// `games/skirmish`'s `LIE_MS` at 30 Hz: a fallen fox's smoke goes up as
+/// `games/skirmish`'s `LIE_MS` at 30 Hz: a fallen unit's smoke goes up as
 /// it starts to lie, and it is removed `ceil(3000 × 30 / 1000)` ticks later.
 const LIE_TICKS: u64 = 90;
 /// How far an answered aim's head may point off the asked direction, as
@@ -5619,7 +5649,7 @@ const LIE_TICKS: u64 = 90;
 /// move it): the script answers within 2° (`AIM_COS`).
 const ANSWERED_AIM_BOUND: f32 = 2.0;
 
-/// What the many-fox match showed.
+/// What the many-unit match showed.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Many {
     digest: u128,
@@ -5629,7 +5659,7 @@ struct Many {
     mean: f32,
     flashes: u64,
     killed: u64,
-    /// Fallen foxes removed, and of those, removed exactly `LIE_TICKS`
+    /// Fallen units removed, and of those, removed exactly `LIE_TICKS`
     /// after their smoke.
     removed: u64,
     lay_right: u64,
@@ -5663,14 +5693,14 @@ fn muzzle_off(
     o: &ae_sdk::aim::Orientation,
     dir: [f32; 3],
 ) -> f32 {
-    let fox = &*rig.model;
+    let model = &*rig.model;
     let mut chain = vec![rig.muzzle];
-    while let Some(p) = fox.bones[*chain.last().unwrap()].parent {
+    while let Some(p) = model.bones[*chain.last().unwrap()].parent {
         chain.push(p as usize);
     }
     let (mut g, mut r) = (math::IDENTITY, math::IDENTITY);
     for &b in chain.iter().rev() {
-        let bone = &fox.bones[b];
+        let bone = &model.bones[b];
         let rest_local = affine_rows(&bone.rest);
         let custom = bones.and_then(|c| c.get(&(b as u16))).filter(|a| !a.is_released());
         let local = match custom {
@@ -5697,17 +5727,17 @@ fn muzzle_off(
     ae_math::acos(((f[0] * dir[0] + f[1] * dir[1] + f[2] * dir[2]) / (n * fl)).clamp(-1.0, 1.0)).to_degrees()
 }
 
-/// Ten thousand foxes standing in their disc while a few enemies circle
+/// Ten thousand units standing in their disc while a few enemies circle
 /// it on move orders (`Order` every 45 ticks to a point 30° on
-/// around the disc, 100 m out): the foxes in range take them as targets,
+/// around the disc, 100 m out): the units in range take them as targets,
 /// aim and fire, the circling ones fire back and die. Checked:
 /// * every answered aim's head points along the asked direction, within
 ///   the bound, from the model, the custom bones and the orientation in
 ///   the world (computed here, not by the game);
-/// * every fallen fox lies `LIE_TICKS` from its smoke to its removal (the
+/// * every fallen unit lies `LIE_TICKS` from its smoke to its removal (the
 ///   death script's `sleep(LIE_MS)` in ticks).
 #[test]
-fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
+fn ten_thousand_units_aim_at_circling_enemies() -> Result<()> {
     let _turn = turn();
     // The fallen lie there, as they leave no wreck.
     let game = Game::new()?.leaving(None)?;
@@ -5764,7 +5794,7 @@ fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
             for (effect, from) in fx.take() {
                 if effect == "wreck_smoke" {
                     smoked.insert(from, tick);
-                } else if effect == "muzzle_flash" || effect == "laser_muzzle" || effect == "rocket_launch" {
+                } else if ["muzzle_flash", "laser_muzzle", "rocket_launch"].contains(&effect) {
                     out.flashes += 1;
                 }
             }
@@ -5824,10 +5854,10 @@ fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
         Ok(out)
     };
     let four = run(4)?;
-    println!("{MANY} foxes, {CIRCLING} circling: {four:?}");
+    println!("{MANY} units, {CIRCLING} circling: {four:?}");
     ensure!(
         four.answered > 1000 && four.flashes > 500,
-        "the foxes aimed and fired at the circling ones: {four:?}"
+        "the units aimed and fired at the circling ones: {four:?}"
     );
     ensure!(
         four.worst < ANSWERED_AIM_BOUND,
@@ -5836,7 +5866,7 @@ fn ten_thousand_foxes_aim_at_circling_enemies() -> Result<()> {
     );
     ensure!(
         four.removed > 20 && four.lay_right == four.removed,
-        "fallen foxes lie {LIE_TICKS} ticks after their smoke: {four:?}"
+        "fallen units lie {LIE_TICKS} ticks after their smoke: {four:?}"
     );
     Ok(())
 }

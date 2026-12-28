@@ -177,7 +177,7 @@ impl Light {
         profile: [0.0; 4],
     };
 
-    fn on_ground_flagged(&self) -> bool {
+    pub fn on_ground_flagged(&self) -> bool {
         self.kind & (GROUND | GROUND_WATER) != 0
     }
 

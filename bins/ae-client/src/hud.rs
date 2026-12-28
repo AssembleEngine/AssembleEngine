@@ -186,6 +186,9 @@ fn stamp_tree(dir: &Path, hash: &mut DefaultHasher) {
     }
 }
 
+/// Writes a content file's text: the file's path in the content, the text.
+pub type Saver = Box<dyn Fn(&str, &str) -> Result<()> + Send>;
+
 pub struct Hud {
     source: Source,
     /// The module load the UI was started for, while its UI runs (a call
@@ -222,6 +225,10 @@ pub struct Hud {
     leaves: bool,
     /// The module said that the player wants a rematch.
     rematch: bool,
+    /// The camera's distance the module asked for.
+    zoom: Option<(f32, Option<[f32; 2]>)>,
+    /// Writes a content file for the module (an editor's).
+    saver: Option<Saver>,
     /// Selections the module made, in order (for tests).
     #[cfg(test)]
     choices: Vec<(u64, Arc<[u64]>)>,
@@ -278,6 +285,8 @@ impl Hud {
             new_cursor: None,
             leaves: false,
             rematch: false,
+            zoom: None,
+            saver: None,
             #[cfg(test)]
             choices: Vec::new(),
             frame: None,
@@ -332,6 +341,17 @@ impl Hud {
     /// Whether the player left since the last call.
     pub fn take_leave(&mut self) -> bool {
         std::mem::take(&mut self.leaves)
+    }
+
+    /// Let the module save content files (`Command::Save`), through `saver`.
+    pub fn set_saver(&mut self, saver: Saver) {
+        self.saver = Some(saver);
+    }
+
+    /// The camera's distance the module asked for since the last call, and what
+    /// it is to look at (x, z).
+    pub fn take_zoom(&mut self) -> Option<(f32, Option<[f32; 2]>)> {
+        self.zoom.take()
     }
 
     /// Whether the player asked for a rematch since the last call.
@@ -619,6 +639,25 @@ impl Hud {
                         self.rematch = true;
                         continue;
                     }
+                    Command::Zoom { distance, at } => {
+                        let at = at.filter(|at| at.iter().all(|v| v.is_finite()));
+                        self.zoom = Some((distance, at)).filter(|z| z.0.is_finite() && z.0 > 0.0);
+                        continue;
+                    }
+                    Command::Save { file, text } => {
+                        let saved = match &self.saver {
+                            Some(saver) => saver(&file, &text),
+                            None => Err(anyhow::anyhow!("only an editor saves")),
+                        };
+                        if let Err(error) = saved {
+                            report(&format!("{file} is not saved"), &error);
+                            self.pending.push(Event::Failed {
+                                action: Action::Save,
+                                target: format!("{error:#}"),
+                            });
+                        }
+                        continue;
+                    }
                     command => command,
                 };
                 let result = self.context.apply(&command);
@@ -635,7 +674,9 @@ impl Hud {
                         | Command::Select { .. }
                         | Command::Cursor { .. }
                         | Command::Leave
-                        | Command::Rematch => {
+                        | Command::Rematch
+                        | Command::Zoom { .. }
+                        | Command::Save { .. } => {
                             unreachable!("applied above")
                         }
                     };
@@ -1931,6 +1972,683 @@ pub(crate) mod tests {
         let heard = heard.lock().unwrap();
         assert_eq!(heard.volumes[BUS_UI as usize], None);
         assert!(heard.plays.is_empty(), "a lever does not click");
+        Ok(())
+    }
+
+    /// The effect editor's panels take the HUD's place where the settings have
+    /// a stage, and each of their controls does what it says.
+    #[test]
+    #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
+    fn the_effect_editors_controls_work() -> Result<()> {
+        const EFFECTS: &str = "ui/effects.rml";
+        let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        let source = Source::from_source_game("skirmish").context("Skirmish has no source UI")?;
+        let (mut hud, _) = hearing(&source)?;
+        let target = ae_render::module::DeclareTarget {
+            width: 1280,
+            height: 720,
+            color_format: ash::vk::Format::B8G8R8A8_SRGB,
+            flags: 0,
+            encoding: ae_render::encode::OutputEncoding::Sdr,
+            levels: ae_render::encode::DisplayLevels::FLAT,
+            working: ae_render::colorspace::WorkingSpace::Bt709,
+            gamut: ae_render::colorspace::Gamut::Bt709,
+        };
+        let settings = "stage.at=100,20,200\nstage.effect=rocket_hit\n";
+        hud.wasm.declare(&target, settings, 2)?;
+        let step = |hud: &mut Rig| {
+            for _ in 0..3 {
+                hud.update([1280, 720], None, None);
+            }
+        };
+        let is = |hud: &Rig, field: &str| hud.context.get("stage", field).unwrap_or(Value::Null);
+        step(&mut hud);
+        assert!(hud.context.element_rect(HUD, "volume-music").is_none(), "no HUD");
+        assert_eq!(
+            (is(&hud, "effect"), is(&hud, "place")),
+            ("rocket_hit".into(), "ground".into())
+        );
+        assert_eq!(is(&hud, "percent"), 100, "showing the lever sets nothing");
+        for (id, field, now) in [
+            ("play", "playing", Value::from(false)),
+            ("play", "playing", true.into()),
+            ("quarter", "speed", "0.25".into()),
+            ("gun", "place", "gun".into()),
+            ("water", "water", true.into()),
+            ("crowd", "crowd", true.into()),
+            ("before", "before", true.into()),
+            ("keep", "before", false.into()),
+        ] {
+            click(&mut hud, EFFECTS, id)?;
+            step(&mut hud);
+            assert_eq!(is(&hud, field), now, "{id}");
+        }
+        let on = |hud: &Rig| -> Vec<bool> {
+            let layers = is(hud, "layers");
+            (layers.as_array().into_iter().flatten())
+                .map(|l| l["on"] == true)
+                .collect()
+        };
+        for (id, layers) in [
+            ("on-0", [false, true]),
+            ("on-0", [true, true]),
+            ("solo-0", [true, false]),
+            ("solo-0", [true, true]),
+        ] {
+            click(&mut hud, EFFECTS, id)?;
+            step(&mut hud);
+            assert_eq!(on(&hud), layers, "{id}");
+        }
+        let [x, y, w, h] = hud.context.element_rect(EFFECTS, "size").context("no lever")?;
+        assert!(click_at(&mut hud, [x + w / 2.0, y + h / 2.0]));
+        step(&mut hud);
+        assert_eq!(is(&hud, "percent"), 200, "half way of 400");
+        assert_eq!(hud.take_zoom(), None);
+        click(&mut hud, EFFECTS, "close")?;
+        step(&mut hud);
+        assert_eq!(hud.take_zoom(), Some((25.0, Some([100.0, 205.5]))));
+        // The pieces' list, and the effects' again.
+        click(&mut hud, EFFECTS, "list-pieces")?;
+        step(&mut hud);
+        assert_eq!(is(&hud, "lists_effects"), false);
+        click(&mut hud, EFFECTS, "list-effects")?;
+        step(&mut hud);
+        click(&mut hud, EFFECTS, "effect-explosion")?;
+        step(&mut hud);
+        assert_eq!(
+            (is(&hud, "effect"), is(&hud, "place")),
+            ("explosion".into(), "ground".into())
+        );
+        assert_eq!(on(&hud).len(), 4);
+        // The keys, and an effect with no layers.
+        let mut router = Router::default();
+        let space = |down| Input::Key {
+            key: ae_ui_sdk::key::SPACE,
+            toggle: 0,
+            down,
+            repeat: false,
+            mods: 0,
+        };
+        send(&mut hud, &mut router, vec![space(true), space(false)]);
+        step(&mut hud);
+        assert_eq!(is(&hud, "playing"), false);
+        click(&mut hud, EFFECTS, "effect-laser_hit")?;
+        step(&mut hud);
+        assert_eq!((is(&hud, "empty"), is(&hud, "playing")), (true.into(), true.into()));
+        Ok(())
+    }
+
+    /// A curve of the effect editor's: its graph's points under the pointer, the
+    /// file's curves, and what a layer flies toward.
+    #[test]
+    #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
+    fn the_effect_editor_bends_a_curve() -> Result<()> {
+        const EFFECTS: &str = "ui/effects.rml";
+        let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        let source = Source::from_source_game("skirmish").context("Skirmish has no source UI")?;
+        let (mut hud, _) = hearing(&source)?;
+        let target = ae_render::module::DeclareTarget {
+            width: 1280,
+            height: 1400,
+            color_format: ash::vk::Format::B8G8R8A8_SRGB,
+            flags: 0,
+            encoding: ae_render::encode::OutputEncoding::Sdr,
+            levels: ae_render::encode::DisplayLevels::FLAT,
+            working: ae_render::colorspace::WorkingSpace::Bt709,
+            gamut: ae_render::colorspace::Gamut::Bt709,
+        };
+        hud.wasm
+            .declare(&target, "stage.at=100,20,200\nstage.effect=piece:shell_hit\n", 2)?;
+        let step = |hud: &mut Rig| {
+            for _ in 0..3 {
+                hud.update([1280, 1400], None, None);
+            }
+        };
+        let row = |hud: &Rig, id: &str, kind: &str| -> Value {
+            let rows = hud.context.get("stage", "rows").unwrap_or(Value::Null);
+            let mut rows = rows.as_array().into_iter().flatten();
+            rows.find(|r| r["id"] == id && r["kind"] == kind)
+                .cloned()
+                .unwrap_or_default()
+        };
+        step(&mut hud);
+        assert_eq!(row(&hud, "size_curve", "curve")["text"], "straight");
+        click(&mut hud, EFFECTS, "curve-size_curve")?;
+        step(&mut hud);
+        let dots = |hud: &Rig| row(hud, "size_curve", "graph")["dots"].as_array().map_or(0, Vec::len);
+        assert_eq!(dots(&hud), 2);
+        // A click between them makes one more there, on the line.
+        click(&mut hud, EFFECTS, "graph-bar-size_curve-12")?;
+        step(&mut hud);
+        assert_eq!(dots(&hud), 3);
+        assert_eq!(row(&hud, "size_curve:at", "number")["text"], "0.25");
+        assert_eq!(row(&hud, "size_curve:to", "number")["text"], "0.25");
+        // It is drawn where it is, and goes with the pointer.
+        let place = |hud: &mut Rig, id: &str| hud.context.element_rect(EFFECTS, id).context(id.to_owned());
+        let [gx, gy, gw, gh] = place(&mut hud, "graph-of-size_curve")?;
+        assert_eq!([gw, gh], [300.0, 72.0], "as knobs.rs has it");
+        let [x, y, w, h] = place(&mut hud, "graph-dot-size_curve-1")?;
+        let (x, y) = (x + w / 2.0, y + h / 2.0);
+        assert!(
+            (x - gx - 75.0).abs() < 2.0 && (y - gy - 54.0).abs() < 2.0,
+            "{x} {y} in {gx} {gy}"
+        );
+        let mut router = Router::default();
+        let at = |hud: &Rig, dx: f32, dy: f32| fraction(hud, [x + dx, y + dy]);
+        let start = at(&hud, 0.0, 0.0);
+        send(
+            &mut hud,
+            &mut router,
+            vec![motion(start), press(Click::LEFT, true, start)],
+        );
+        step(&mut hud);
+        for part in [0.3, 0.6, 1.0] {
+            let to = at(&hud, -45.0 * part, -45.0 * part);
+            send(&mut hud, &mut router, vec![motion(to)]);
+            step(&mut hud);
+        }
+        let end = at(&hud, -45.0, -45.0);
+        send(&mut hud, &mut router, vec![press(Click::LEFT, false, end)]);
+        step(&mut hud);
+        assert_eq!(row(&hud, "size_curve:at", "number")["text"], "0.1");
+        let to = row(&hud, "size_curve:to", "number")["text"]
+            .as_str()
+            .map(str::parse::<f64>);
+        assert!(matches!(to, Some(Ok(v)) if (0.85..=0.9).contains(&v)), "{to:?}");
+        assert_eq!(row(&hud, "size_curve", "curve")["text"], "its own");
+        // One undo takes the whole way back.
+        click(&mut hud, EFFECTS, "undo")?;
+        step(&mut hud);
+        assert_eq!(dots(&hud), 3);
+        click(&mut hud, EFFECTS, "undo")?;
+        step(&mut hud);
+        assert_eq!(row(&hud, "size_curve", "curve")["text"], "straight");
+        click(&mut hud, EFFECTS, "size_curve:name-pop")?;
+        step(&mut hud);
+        assert_eq!(row(&hud, "size_curve", "curve")["text"], "pop");
+        click(&mut hud, EFFECTS, "size_curve:point-remove")?;
+        step(&mut hud);
+        assert_eq!(dots(&hud), 3);
+        click(&mut hud, EFFECTS, "size_curve:name-straight")?;
+        step(&mut hud);
+        assert_eq!(hud.context.get("stage", "unsaved"), Some(false.into()));
+        // Its aim, and the cone's edges in place of how close it holds to that.
+        click(&mut hud, EFFECTS, "curve-size_curve")?;
+        step(&mut hud);
+        for id in ["aim-back", "within-in a cone"] {
+            hud.context.element_rect(EFFECTS, id).context(id)?;
+            click(&mut hud, EFFECTS, id)?;
+            step(&mut hud);
+        }
+        assert_eq!(row(&hud, "cone.1", "number")["text"], "30");
+        assert_eq!(row(&hud, "up", "number"), Value::Null);
+        assert_eq!(hud.context.get("stage", "trouble"), Some("".into()));
+        Ok(())
+    }
+
+    /// What happens at the ends of the lasers: opened, changed, made one's own; and
+    /// the beam that stays on.
+    #[test]
+    #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
+    fn the_effect_editor_opens_the_end_of_a_laser() -> Result<()> {
+        const EFFECTS: &str = "ui/effects.rml";
+        let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        let source = Source::from_source_game("skirmish").context("Skirmish has no source UI")?;
+        let (mut hud, _) = hearing(&source)?;
+        let target = ae_render::module::DeclareTarget {
+            width: 1280,
+            height: 1400,
+            color_format: ash::vk::Format::B8G8R8A8_SRGB,
+            flags: 0,
+            encoding: ae_render::encode::OutputEncoding::Sdr,
+            levels: ae_render::encode::DisplayLevels::FLAT,
+            working: ae_render::colorspace::WorkingSpace::Bt709,
+            gamut: ae_render::colorspace::Gamut::Bt709,
+        };
+        hud.wasm.declare(
+            &target,
+            "stage.at=100,20,200\nstage.effect=laser_flash\nstage.shots=14,100,20,200;100,186,25,210\n",
+            2,
+        )?;
+        let step = |hud: &mut Rig| {
+            for _ in 0..3 {
+                hud.update([1280, 1400], None, None);
+            }
+        };
+        let is = |hud: &Rig, field: &str| hud.context.get("stage", field).unwrap_or(Value::Null);
+        let row = |hud: &Rig, id: &str| -> Value {
+            let rows = is(hud, "rows");
+            let mut rows = rows.as_array().into_iter().flatten();
+            rows.find(|r| r["id"] == id).cloned().unwrap_or_default()
+        };
+        let count = |hud: &Rig| is(hud, "layers").as_array().map_or(0, Vec::len);
+        let press = |hud: &mut Rig, id: &str| -> Result<()> {
+            click(hud, EFFECTS, id)?;
+            step(hud);
+            Ok(())
+        };
+        step(&mut hud);
+        assert_eq!((is(&hud, "end"), count(&hud)), ("".into(), 1));
+        // A shot as far as is asked, and all of it in the picture.
+        click(&mut hud, EFFECTS, "range-1")?;
+        step(&mut hud);
+        let (distance, at) = hud.take_zoom().context("the camera stays")?;
+        let [x, z] = at.context("it looks where it did")?;
+        assert!((distance - 110.0).abs() < 0.01 && x == 186.0 && (z - 234.2).abs() < 0.01);
+        click(&mut hud, EFFECTS, "range-0")?;
+        step(&mut hud);
+        press(&mut hud, "press-line.impact:edit")?;
+        assert_eq!((is(&hud, "end"), count(&hud)), ("beam_impact".into(), 10));
+        assert_eq!(row(&hud, "nits")["own"], false, "as the bolts' has it");
+        assert_eq!(is(&hud, "shared"), true);
+        press(&mut hud, "own-end")?;
+        assert_eq!(is(&hud, "end"), "laser_flash_impact");
+        assert_eq!(is(&hud, "shared"), false);
+        // A lever, half way.
+        let [x, y, w, h] = hud.context.element_rect(EFFECTS, "slide-nits").context("no lever")?;
+        assert!(click_at(&mut hud, [x + w / 2.0, y + h / 2.0]));
+        step(&mut hud);
+        assert_eq!(
+            (row(&hud, "nits")["own"].clone(), is(&hud, "unsaved")),
+            (true.into(), true.into())
+        );
+        press(&mut hud, "reset-nits")?;
+        assert_eq!(row(&hud, "nits")["text"], "15000");
+        press(&mut hud, "layer-1")?;
+        press(&mut hud, "press-spark:own")?;
+        assert_eq!(is(&hud, "trouble"), "");
+        assert_eq!(row(&hud, "spark:own"), Value::Null);
+        let mut steps = 0;
+        while is(&hud, "can_undo") == true && steps < 10 {
+            press(&mut hud, "undo")?;
+            steps += 1;
+        }
+        assert_eq!(
+            (is(&hud, "end"), is(&hud, "unsaved")),
+            ("beam_impact".into(), false.into())
+        );
+        press(&mut hud, "close-end")?;
+        assert_eq!((is(&hud, "end"), count(&hud)), ("".into(), 1));
+        // The one that no effect has.
+        press(&mut hud, "effect-steady_beam")?;
+        assert_eq!(
+            (is(&hud, "effect"), is(&hud, "place")),
+            ("steady_beam".into(), "shot".into())
+        );
+        assert_eq!(is(&hud, "beam"), true);
+        press(&mut hud, "armour")?;
+        assert_eq!((is(&hud, "armour"), is(&hud, "water")), (true.into(), false.into()));
+        press(&mut hud, "press-line.muzzle:edit")?;
+        assert_eq!(is(&hud, "end"), "steady_muzzle");
+        assert_eq!(row(&hud, "life"), Value::Null, "a beam's glow has no end of its own");
+        Ok(())
+    }
+
+    /// The effect editor's rows change the selected layer, go back and forth,
+    /// and are saved: a lever, a number typed, a colour picked, layers added.
+    #[test]
+    #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
+    fn the_effect_editor_edits_and_saves() -> Result<()> {
+        const EFFECTS: &str = "ui/effects.rml";
+        let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        let source = Source::from_source_game("skirmish").context("Skirmish has no source UI")?;
+        let (mut hud, _) = hearing(&source)?;
+        let target = ae_render::module::DeclareTarget {
+            width: 1280,
+            height: 2000,
+            color_format: ash::vk::Format::B8G8R8A8_SRGB,
+            flags: 0,
+            encoding: ae_render::encode::OutputEncoding::Sdr,
+            levels: ae_render::encode::DisplayLevels::FLAT,
+            working: ae_render::colorspace::WorkingSpace::Bt709,
+            gamut: ae_render::colorspace::Gamut::Bt709,
+        };
+        hud.wasm
+            .declare(&target, "stage.at=100,20,200\nstage.effect=piece:shell_hit\n", 2)?;
+        let step = |hud: &mut Rig| {
+            for _ in 0..3 {
+                hud.update([1280, 2000], None, None);
+            }
+        };
+        let is = |hud: &Rig, field: &str| hud.context.get("stage", field).unwrap_or(Value::Null);
+        let row = |hud: &Rig, id: &str| -> Value {
+            let rows = is(hud, "rows");
+            let mut rows = rows.as_array().into_iter().flatten();
+            rows.find(|r| r["id"] == id).cloned().unwrap_or_default()
+        };
+        let texts = |hud: &Rig| -> Vec<String> {
+            let layers = is(hud, "layers");
+            let layers = layers.as_array().into_iter().flatten();
+            layers.map(|l| l["text"].as_str().unwrap_or("").to_owned()).collect()
+        };
+        step(&mut hud);
+        assert_eq!(texts(&hud), ["fire · 6", "sparks · 12"]);
+        assert_eq!(row(&hud, "count")["text"], "6");
+        assert_eq!(
+            (is(&hud, "unsaved"), is(&hud, "can_undo")),
+            (false.into(), false.into()),
+            "showing the levers changes nothing"
+        );
+        // The list of rows ends within its panel: its last can be scrolled to.
+        let bottom = |hud: &mut Rig, id: &str| -> Result<f32> {
+            let rect = hud.context.element_rect(EFFECTS, id);
+            let [_, y, _, h] = rect.with_context(|| id.to_owned())?;
+            Ok(y + h)
+        };
+        let (rows, panel) = (bottom(&mut hud, "rows")?, bottom(&mut hud, "layers")?);
+        assert!(
+            rows > panel - 40.0 && rows <= panel,
+            "the rows end at {rows} of {panel}"
+        );
+        // A lever, a quarter of the way.
+        let [x, y, w, h] = hud.context.element_rect(EFFECTS, "slide-size.0").context("no lever")?;
+        assert!(click_at(&mut hud, [x + w / 4.0, y + h / 2.0]));
+        step(&mut hud);
+        let size: f64 = row(&hud, "size.0")["text"].as_str().context("a size")?.parse()?;
+        assert!(
+            (0.2..0.5).contains(&size),
+            "{size} a quarter of the way from 0.05 to 100"
+        );
+        assert_eq!(is(&hud, "unsaved"), true);
+        let made = size;
+        // One on its way under the pointer: the value follows, as one edit.
+        let [x, y, w, h] = (hud.context.element_rect(EFFECTS, "slide-count")).context("no lever")?;
+        let at = |hud: &Rig, share: f32| fraction(hud, [x + w * share, y + h / 2.0]);
+        let count = |hud: &Rig| -> i64 {
+            row(hud, "count")["text"]
+                .as_str()
+                .map_or(-1, |t| t.parse().unwrap_or(-1))
+        };
+        let (mut router, start) = (Router::default(), at(&hud, 0.3));
+        send(
+            &mut hud,
+            &mut router,
+            vec![motion(start), press(Click::LEFT, true, start)],
+        );
+        step(&mut hud);
+        let mut last = count(&hud);
+        for share in [0.4, 0.5, 0.6, 0.7, 0.8] {
+            let to = at(&hud, share);
+            send(&mut hud, &mut router, vec![motion(to)]);
+            step(&mut hud);
+            let now = count(&hud);
+            assert!(now > last, "{now} after {last}");
+            last = now;
+        }
+        let end = at(&hud, 0.8);
+        send(&mut hud, &mut router, vec![press(Click::LEFT, false, end)]);
+        step(&mut hud);
+        assert_eq!(count(&hud), last);
+        assert!((110..=145).contains(&last), "{last} at 0.8 of the way to 200");
+        click(&mut hud, EFFECTS, "undo")?;
+        step(&mut hud);
+        assert_eq!(
+            (count(&hud), &row(&hud, "size.0")["text"]),
+            (6, &made.to_string().into())
+        );
+        // A number: each key goes to the field, Enter takes it.
+        let typed = |hud: &mut Rig, id: &str, text: &str| -> Result<()> {
+            click(hud, EFFECTS, id)?;
+            let mut router = Router::default();
+            let press = |key, mods| {
+                [true, false].map(|down| Input::Key {
+                    key,
+                    toggle: 0,
+                    down,
+                    repeat: false,
+                    mods,
+                })
+            };
+            let mut keys: Vec<Input> = press(ae_ui_sdk::key::A, ae_ui_sdk::mods::CTRL).into();
+            keys.push(Input::Text(text.into()));
+            send(hud, &mut router, keys);
+            step(hud);
+            send(hud, &mut router, press(ae_ui_sdk::key::RETURN, 0).into());
+            step(hud);
+            Ok(())
+        };
+        typed(&mut hud, "text-life.0", "0.25")?;
+        assert_eq!(row(&hud, "life.0")["text"], "0.25");
+        // The keys are the editor's again.
+        let ctrl = |key| {
+            [true, false].map(|down| Input::Key {
+                key,
+                toggle: 0,
+                down,
+                repeat: false,
+                mods: ae_ui_sdk::mods::CTRL,
+            })
+        };
+        for (key, life) in [('z', "0.35"), ('y', "0.25")] {
+            let key = ae_ui_sdk::key::letter(key).unwrap();
+            send(&mut hud, &mut Router::default(), ctrl(key).into());
+            step(&mut hud);
+            assert_eq!(row(&hud, "life.0")["text"], life);
+        }
+        typed(&mut hud, "color-color_end", "1 0.5 0.25")?;
+        assert_eq!(row(&hud, "color_end")["text"], "1 0.5 0.25");
+        // A colour's levers and its palette.
+        click(&mut hud, EFFECTS, "levers-color_start")?;
+        step(&mut hud);
+        assert_eq!(row(&hud, "color_start:hue")["kind"], "number");
+        click(&mut hud, EFFECTS, "cell-240,0.7")?;
+        step(&mut hud);
+        assert_eq!(row(&hud, "color_start:hue")["text"], "240");
+        // Saving: refused by a host that does not, then done.
+        click(&mut hud, EFFECTS, "save")?;
+        step(&mut hud);
+        assert!(
+            is(&hud, "trouble")
+                .as_str()
+                .is_some_and(|t| t.contains("only an editor saves"))
+        );
+        let saved = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let to = saved.clone();
+        hud.hud.set_saver(Box::new(move |file, text| {
+            to.lock().unwrap().push((file.to_owned(), text.to_owned()));
+            Ok(())
+        }));
+        click(&mut hud, EFFECTS, "save")?;
+        step(&mut hud);
+        let (file, text) = saved.lock().unwrap().pop().context("nothing saved")?;
+        assert_eq!(file, "data/effects.json");
+        assert!(text.contains("\"life\": [0.25, 0.9]") && text.contains("\"color_end\": [1.0, 0.5, 0.25, 0.0]"));
+        // Layers.
+        click(&mut hud, EFFECTS, "undo")?;
+        click(&mut hud, EFFECTS, "add")?;
+        step(&mut hud);
+        click(&mut hud, EFFECTS, "add-picture:smoke")?;
+        step(&mut hud);
+        assert_eq!(texts(&hud), ["fire · 6", "smoke · 6", "sparks · 12"]);
+        assert_eq!((is(&hud, "selected"), is(&hud, "adding")), (1.into(), false.into()));
+        click(&mut hud, EFFECTS, "down")?;
+        step(&mut hud);
+        assert_eq!(texts(&hud), ["fire · 6", "sparks · 12", "smoke · 6"]);
+        click(&mut hud, EFFECTS, "remove")?;
+        click(&mut hud, EFFECTS, "layer-0")?;
+        click(&mut hud, EFFECTS, "duplicate")?;
+        step(&mut hud);
+        assert_eq!(texts(&hud), ["fire · 6", "fire · 6", "sparks · 12"]);
+        // By the keyboard, back to the file's.
+        let mut router = Router::default();
+        let z = [true, false].map(|down| Input::Key {
+            key: ae_ui_sdk::key::letter('z').unwrap(),
+            toggle: 0,
+            down,
+            repeat: false,
+            mods: ae_ui_sdk::mods::CTRL,
+        });
+        for _ in 0..12 {
+            send(&mut hud, &mut router, z.to_vec());
+            step(&mut hud);
+        }
+        assert_eq!(texts(&hud), ["fire · 6", "sparks · 12"]);
+        assert_eq!(
+            (is(&hud, "unsaved"), is(&hud, "can_undo")),
+            (false.into(), false.into())
+        );
+        Ok(())
+    }
+
+    /// A hit made from nothing in the effect editor, by clicks alone: a piece of
+    /// pictures, moved on the timeline, named, put on a gun and saved.
+    #[test]
+    #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
+    fn the_effect_editor_makes_a_hit_from_nothing() -> Result<()> {
+        const EFFECTS: &str = "ui/effects.rml";
+        let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        let source = Source::from_source_game("skirmish").context("Skirmish has no source UI")?;
+        let (mut hud, _) = hearing(&source)?;
+        // What is saved is read again.
+        let written = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let mut vfs = ae_vfs::Vfs::new();
+        vfs.mount(ae_sim::build::repo_root().join("games/skirmish/content"))?;
+        let (files, over) = (vfs.clone(), written.clone());
+        hud.wasm.set_content(Some(ae_store::channel::Content {
+            read: Arc::new(move |path| {
+                let over = over.lock().unwrap();
+                let new = over.iter().rev().find(|(file, _)| file == path);
+                // (Two guns have the same hit.)
+                let shared = |old: &[u8]| {
+                    let text = std::str::from_utf8(old).unwrap();
+                    text.replace("heavy_hit", "impact").into_bytes().into()
+                };
+                new.map_or_else(
+                    || match path {
+                        "data/weapons.json" => vfs.read(path).ok().map(|old| shared(&old)),
+                        _ => vfs.read(path).ok(),
+                    },
+                    |(_, text)| Some(text.clone().into_bytes().into()),
+                )
+            }),
+            list: Arc::new(move |dir| files.under(dir).unwrap_or_default()),
+        }));
+        let to = written.clone();
+        hud.hud.set_saver(Box::new(move |file, text| {
+            to.lock().unwrap().push((file.to_owned(), text.to_owned()));
+            Ok(())
+        }));
+        let target = ae_render::module::DeclareTarget {
+            width: 1280,
+            height: 1000,
+            color_format: ash::vk::Format::B8G8R8A8_SRGB,
+            flags: 0,
+            encoding: ae_render::encode::OutputEncoding::Sdr,
+            levels: ae_render::encode::DisplayLevels::FLAT,
+            working: ae_render::colorspace::WorkingSpace::Bt709,
+            gamut: ae_render::colorspace::Gamut::Bt709,
+        };
+        hud.wasm.declare(&target, "stage.at=100,20,200\n", 2)?;
+        let step = |hud: &mut Rig| {
+            for _ in 0..3 {
+                hud.update([1280, 1000], None, None);
+            }
+        };
+        let is = |hud: &Rig, field: &str| hud.context.get("stage", field).unwrap_or(Value::Null);
+        let texts = |hud: &Rig| -> Vec<String> {
+            let layers = is(hud, "layers");
+            let layers = layers.as_array().into_iter().flatten();
+            layers.map(|l| l["text"].as_str().unwrap_or("").to_owned()).collect()
+        };
+        let press = |hud: &mut Rig, id: &str| -> Result<()> {
+            click(hud, EFFECTS, id)?;
+            step(hud);
+            assert_eq!(is(hud, "trouble"), "", "{id}");
+            Ok(())
+        };
+        step(&mut hud);
+        press(&mut hud, "new-piece")?;
+        assert_eq!((is(&hud, "piece"), is(&hud, "adding")), ("piece".into(), true.into()));
+        press(&mut hud, "add-picture:flash")?;
+        for picture in ["fireball", "smoke"] {
+            press(&mut hud, "add")?;
+            press(&mut hud, &format!("add-picture:{picture}"))?;
+        }
+        assert_eq!(texts(&hud), ["flash · 1", "fireball · 6", "smoke · 6"]);
+        press(&mut hud, "layer-1")?;
+        press(&mut hud, "picture-flame")?;
+        assert_eq!(texts(&hud)[1], "flame · 6");
+
+        // Its bar goes with the pointer, and is where it starts.
+        let place = |hud: &mut Rig, id: &str| hud.context.element_rect(EFFECTS, id).context(id.to_owned());
+        let [x, y, w, h] = place(&mut hud, "track-1")?;
+        let mut router = Router::default();
+        let at = |hud: &Rig, dx: f32| fraction(hud, [x + 0.5 * w + dx, y + 0.5 * h]);
+        let start = at(&hud, 0.0);
+        send(
+            &mut hud,
+            &mut router,
+            vec![motion(start), super::tests::press(Click::LEFT, true, start)],
+        );
+        step(&mut hud);
+        for part in [0.3, 0.6, 1.0] {
+            let to = at(&hud, 60.0 * part);
+            send(&mut hud, &mut router, vec![motion(to)]);
+            step(&mut hud);
+        }
+        let end = at(&hud, 60.0);
+        send(
+            &mut hud,
+            &mut router,
+            vec![super::tests::press(Click::LEFT, false, end)],
+        );
+        step(&mut hud);
+        let now = place(&mut hud, "track-1")?[0];
+        assert!((now - x - 60.0).abs() < 3.0, "from {x} to {now}");
+        let delay = |hud: &Rig| -> f64 {
+            let rows = is(hud, "rows");
+            let mut rows = rows.as_array().into_iter().flatten();
+            let row = rows.find(|r| r["id"] == "delay").cloned().unwrap_or_default();
+            row["text"].as_str().map_or(-1.0, |t| t.parse().unwrap_or(-1.0))
+        };
+        assert!(delay(&hud) > 0.05, "{}", delay(&hud));
+        press(&mut hud, "undo")?;
+        assert_eq!(delay(&hud), 0.0, "one undo for the whole way");
+        press(&mut hud, "redo")?;
+
+        // Its name: Enter takes it.
+        click(&mut hud, EFFECTS, "piece-name")?;
+        let key = |key, mods| {
+            [true, false].map(|down| Input::Key {
+                key,
+                toggle: 0,
+                down,
+                repeat: false,
+                mods,
+            })
+        };
+        let mut keys: Vec<Input> = key(ae_ui_sdk::key::A, ae_ui_sdk::mods::CTRL).into();
+        keys.push(Input::Text("big boom".into()));
+        send(&mut hud, &mut Router::default(), keys);
+        step(&mut hud);
+        send(&mut hud, &mut Router::default(), key(ae_ui_sdk::key::RETURN, 0).into());
+        step(&mut hud);
+        assert_eq!(
+            (is(&hud, "open"), is(&hud, "piece")),
+            ("piece:big_boom".into(), "big boom".into())
+        );
+
+        // On the gun, in the place of what it had.
+        press(&mut hud, "weapon:heavy_gun")?;
+        assert_eq!((is(&hud, "effect"), texts(&hud).len()), ("impact".into(), 1));
+        press(&mut hud, "add")?;
+        press(&mut hud, "add-piece:big_boom")?;
+        assert_eq!(is(&hud, "effect"), "heavy_gun_hit");
+        press(&mut hud, "layer-0")?;
+        press(&mut hud, "remove")?;
+        assert_eq!(texts(&hud), ["big boom"]);
+        press(&mut hud, "press-piece:open")?;
+        assert_eq!(is(&hud, "open"), "piece:big_boom");
+        press(&mut hud, "save")?;
+        // (The next event has the other file go; the client sends one all the
+        // time, `effects::BEATS`.)
+        press(&mut hud, "layer-0")?;
+        press(&mut hud, "layer-1")?;
+        assert_eq!((is(&hud, "error"), is(&hud, "trouble")), ("".into(), "".into()));
+        let written = written.lock().unwrap();
+        let names: Vec<_> = written.iter().map(|w| w.0.as_str()).collect();
+        assert_eq!(names, ["data/effects.json", "data/weapons.json"]);
+        assert!(written[0].1.contains("heavy_gun_hit") && written[1].1.contains("\"heavy_gun_hit\""));
         Ok(())
     }
 

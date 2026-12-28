@@ -17,6 +17,7 @@
 //! ae-tool music [CONTENT_DIR]  # check Skirmish's sets of music and list their pools
 //! ae-tool hrir SOFA OUT.bin [--taps 257|513]  # SADIE II D1's HRIRs to the set ae_audio embeds
 //! ae-tool sounds [TABLE.json] [--listener T] [--at M,M,...]  # each sound's level at a range of camera distances
+//! ae-tool pictures [PNG_DIR] [CONTENT_DIR]  # the particles' pictures as the game's textures
 //! ae-tool hooks install                # point git at the tracked .githooks/
 //! ```
 //! `<base>` and `<head>` are report files or directories of reports
@@ -34,6 +35,7 @@ mod check_math;
 mod check_snapshot;
 mod hrir;
 mod music;
+mod pictures;
 mod render_graph;
 mod sounds;
 mod tileset;
@@ -60,6 +62,7 @@ const USAGE: &str = "usage:
   ae-tool hrir SOFA OUT.bin [--taps 257|513]
   ae-tool sounds [TABLE.json] [--listener T] [--at M,M,...]
   ae-tool music [CONTENT_DIR]
+  ae-tool pictures [PNG_DIR] [CONTENT_DIR]
   ae-tool hooks install";
 
 /// Runs `ae_nav`'s `navbench` binary from the same target directory
@@ -429,6 +432,7 @@ fn main() -> ExitCode {
         Some("check-snapshot") => check_snapshot::run(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("sounds") => sounds::sounds(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("music") => music::music(&args[1..]).map(|()| ExitCode::SUCCESS),
+        Some("pictures") => pictures::pictures(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("hrir") => hrir::hrir(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("hooks") => match args[1..] {
             [ref cmd] if cmd == "install" => hooks_install().map(|()| ExitCode::SUCCESS),

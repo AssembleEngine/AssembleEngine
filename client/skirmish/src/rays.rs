@@ -324,6 +324,12 @@ pub fn stopped(way: Vec3) -> bool {
 }
 
 impl Rays {
+    /// None were on.
+    pub fn clear(&mut self) {
+        self.rays.clear();
+        self.burns.clear();
+    }
+
     /// The beams `lines` (by entity) at `now`, as `observer` sees them. Those
     /// that were on when it began to look have no ignition. True for a new
     /// observer.

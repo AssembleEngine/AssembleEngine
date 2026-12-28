@@ -27,7 +27,7 @@ fn record_replay_and_bisect() {
     let content = concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content");
     let file = dir.join("moves.aerep");
     let file = file.to_str().unwrap();
-    // The map side (2,048 m) and 300 foxes a side.
+    // The map side (2,048 m) and 300 units a side.
     let moves_hi = (2048u64 >> 8 | 300 << 8).to_string();
     let (ok, out) = headless(&[
         "--game",
@@ -122,7 +122,7 @@ fn record_replay_and_bisect() {
     // The content hash is part of the header.
     let sk = dir.join("skirmish.aerep");
     let sk = sk.to_str().unwrap();
-    // 16 starting foxes a side: both bots' first waves go before the
+    // 16 starting units a side: both bots' first waves go before the
     // factories start (a minute in).
     let param_hi = (2048u64 >> 8 | 16 << 8).to_string();
     let world = [

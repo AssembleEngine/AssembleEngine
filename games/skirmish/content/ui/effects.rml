@@ -1,0 +1,173 @@
+<rml>
+<head>
+    <title>Effect editor</title>
+    <link type="text/rcss" href="skirmish.rcss"/>
+    <link type="text/rcss" href="effects.rcss"/>
+</head>
+<body data-model="stage">
+    <div class="panel" id="effects">
+        <!-- Bindings go on a child, as in intel.rml. -->
+        <div class="scroll">
+            <h2>WEAPONS</h2>
+            <div data-for="w : weapons"><button data-attr-id="w.id" data-class-selected="open == w.id" data-event-click="choose(w.id)">{{w.name}}</button></div>
+            <button id="new-piece" data-event-click="new_piece()">+ New piece</button>
+            <div class="tabs lists">
+                <button id="list-pieces" data-class-selected="!lists_effects" data-event-click="show_list('pieces')">Pieces</button>
+                <button id="list-effects" data-class-selected="lists_effects" data-event-click="show_list('effects')">Effects</button>
+            </div>
+            <div data-if="!lists_effects">
+            <p class="used">The number: how many have it.</p>
+            <div data-for="p : pieces"><div class="piece">
+                <img data-attr-src="p.src"/>
+                <button data-attr-id="p.id" data-class-selected="open == p.id" data-event-click="choose(p.id)">{{p.name}}</button>
+                <span class="used">{{p.used}}</span>
+            </div></div>
+            </div>
+            <div data-if="lists_effects">
+            <div data-for="e : effects"><button data-attr-id="'effect-' + e.name" data-class-selected="open == e.name" data-class-empty="e.empty" data-event-click="choose(e.name)">{{e.name}}</button></div>
+            </div>
+        </div>
+    </div>
+    <div class="panel" id="layers">
+        <h1>{{title}}</h1>
+        <div class="tabs">
+            <button id="undo" data-class-off="!can_undo" data-event-click="undo()">Undo</button>
+            <button id="redo" data-class-off="!can_redo" data-event-click="redo()">Redo</button>
+            <span class="gap"/>
+            <button id="save" data-class-selected="unsaved" data-class-off="!unsaved" data-event-click="save()">{{unsaved ? 'Save' : 'Saved'}}</button>
+        </div>
+        <p id="trouble" data-if="trouble != ''">{{trouble}}</p>
+        <div class="row" data-if="piece != ''">
+            <span class="label own">Name</span>
+            <input type="text" class="wide" id="piece-name" maxlength="28" data-attr-value="piece" data-event-change="rename_piece(ev.value, ev.linebreak)"/>
+            <button id="copy-piece" class="small" data-event-click="copy_piece()">Copy</button>
+            <button id="drop-piece" class="small" data-event-click="drop_piece()">Delete</button>
+        </div>
+        <p class="hint" id="about" data-if="about != ''">{{about}}</p>
+        <div data-if="end != ''">
+            <div class="tabs">
+                <button id="close-end" data-event-click="close_end()">Back to {{effect}}</button>
+                <button id="own-end" data-if="shared" data-event-click="own_end()">Make a copy for {{effect}}</button>
+            </div>
+            <p id="burst">{{end}}</p>
+            <p class="hint">{{note}}</p>
+        </div>
+        <div id="more" data-if="adding">
+            <h2 data-if="piece != ''">ADD A LAYER: PICK A PICTURE</h2>
+            <h2 data-if="piece == ''">ADD A PIECE</h2>
+            <div class="pictures"><span data-for="p : more_pictures"><button data-attr-id="'add-' + p.id" data-event-click="add(p.id)"><img data-attr-src="p.src"/></button></span></div>
+            <div class="pieces"><div data-for="p : more_pieces"><button data-attr-id="'add-' + p.id" data-event-click="add(p.id)"><img data-attr-src="p.src"/><span>{{p.name}}</span></button></div></div>
+            <h2 data-if="piece == ''">OR ONE OF THESE</h2>
+            <div class="chips"><span data-for="k : kinds"><button data-attr-id="'add-' + k" data-event-click="add(k)">{{k}}</button></span></div>
+        </div>
+        <p class="hint" data-if="before">Shown as it was: B goes back to now, to change it.</p>
+        <p class="hint" data-if="!empty &amp;&amp; !adding &amp;&amp; !before &amp;&amp; !beam &amp;&amp; end == '' &amp;&amp; piece == ''">Enter takes a typed number.</p>
+        <div class="scroll" id="rows" data-if="!adding">
+            <div data-for="r : rows">
+                <h2 data-if="r.kind == 'head'">{{r.label}}</h2>
+                <div class="row" data-if="r.kind == 'number'">
+                    <span class="label" data-class-own="r.own">{{r.label}}</span>
+                    <input type="range" data-attr-id="'slide-' + r.id" min="0" max="1000" step="1" data-attr-value="r.pos" data-event-change="slide(r.id, ev.value)"/>
+                    <input type="text" data-attr-id="'text-' + r.id" maxlength="12" data-attr-value="r.text" data-event-change="typed(r.id, ev.value, ev.linebreak)"/>
+                    <span class="back"><button data-if="r.own" data-attr-id="'reset-' + r.id" data-event-click="reset(r.id)">×</button></span>
+                </div>
+                <div class="row" data-if="r.kind == 'color'">
+                    <span class="label" data-class-own="r.own">{{r.label}}</span>
+                    <button class="swatch" data-attr-id="'levers-' + r.id" data-class-selected="r.open" data-style-background-color="r.css" data-event-click="levers(r.id)"/>
+                    <input type="text" class="wide" data-attr-id="'color-' + r.id" maxlength="40" data-attr-value="r.text" data-event-change="typed(r.id, ev.value, ev.linebreak)"/>
+                    <span class="back"><button data-if="r.own" data-attr-id="'back-' + r.id" data-event-click="reset(r.id)">×</button></span>
+                </div>
+                <div class="row" data-if="r.kind == 'curve'">
+                    <span class="label" data-class-own="r.own">{{r.label}}</span>
+                    <button class="curve" data-attr-id="'curve-' + r.id" data-class-selected="r.open" data-event-click="levers(r.id)"><span class="bar" data-for="b : r.bars"><span class="fill" data-style-height="b"/></span></button>
+                    <span class="named">{{r.text}}</span>
+                    <span class="back"><button data-if="r.own" data-attr-id="'straight-' + r.id" data-event-click="reset(r.id)">×</button></span>
+                </div>
+                <div class="graph" data-if="r.kind == 'graph'" data-attr-id="r.kind + '-of-' + r.id">
+                    <span class="bar" data-for="b, i : r.bars"><button class="on" data-attr-id="r.kind + '-bar-' + r.id + '-' + i" data-event-click="point_at(r.id, i)"/><span class="fill" data-style-height="b"/></span>
+                    <span data-for="d, i : r.dots"><button class="dot" data-attr-id="r.kind + '-dot-' + r.id + '-' + i" data-class-selected="d.on" data-style-left="d.x" data-style-top="d.y" data-event-mousedown="grab(r.id, i, ev.mouse_x, ev.mouse_y)" data-event-drag="drag(r.id, i, ev.mouse_x, ev.mouse_y)"/></span>
+                </div>
+                <div class="row" data-if="r.kind == 'button'">
+                    <span class="label"/>
+                    <div class="chips"><button data-attr-id="'press-' + r.id" data-event-click="press(r.id)">{{r.text}}</button></div>
+                </div>
+                <p class="hint" data-if="r.kind == 'note'">{{r.text}}</p>
+                <div class="pictures" data-if="r.kind == 'pictures'">
+                    <span data-for="o : r.pictures"><button data-attr-id="'picture-' + o.name" data-class-selected="o.on" data-event-click="pick(r.id, o.name)"><img data-attr-src="'pictures/' + o.name + '.png'"/></button></span>
+                </div>
+                <div class="palette" data-if="r.kind == 'palette'">
+                    <span data-for="c : r.cells"><button data-attr-id="'cell-' + c.name" data-style-background-color="c.css" data-event-click="pick(r.id, c.name)"/></span>
+                </div>
+                <div class="row choice" data-if="r.kind == 'choice'">
+                    <span class="label" data-class-own="r.own">{{r.label}}</span>
+                    <div class="chips"><span data-for="o : r.options"><button data-attr-id="r.id + '-' + o.name" data-class-selected="o.on" data-event-click="pick(r.id, o.name)">{{o.name}}</button></span></div>
+                    <span class="back"><button data-if="r.own" data-attr-id="'undo-' + r.id" data-event-click="reset(r.id)">×</button></span>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="panel" id="player">
+        <div class="tabs">
+            <button id="play" data-event-click="play()">{{playing ? 'Pause' : 'Play'}}</button>
+            <button id="restart" data-event-click="restart()">Restart</button>
+            <button id="step" data-event-click="step()">Step</button>
+            <span class="gap"/>
+            <button data-class-selected="speed == '1'" data-event-click="set_speed(1)">1×</button>
+            <button data-class-selected="speed == '0.5'" data-event-click="set_speed(0.5)">½×</button>
+            <button id="quarter" data-class-selected="speed == '0.25'" data-event-click="set_speed(0.25)">¼×</button>
+            <button data-class-selected="speed == '0.1'" data-event-click="set_speed(0.1)">0.1×</button>
+            <span class="gap"/>
+            <button id="close" data-event-click="view('close')">Close</button>
+            <button data-event-click="view('near')">Near</button>
+            <button data-event-click="view('play')">As played</button>
+            <span class="gap"/>
+            <button data-for="r : ranges" data-attr-id="'range-' + r.id" data-class-selected="r.on" data-event-click="set_shot(r.id)">{{r.text}}</button>
+        </div>
+        <div class="tabs">
+            <span data-if="plain">
+                <button data-class-selected="place == 'ground'" data-event-click="set_place('ground')">Ground</button>
+                <button id="gun" data-class-selected="place == 'gun'" data-event-click="set_place('gun')">Gun</button>
+                <button data-class-selected="place == 'body'" data-event-click="set_place('body')">Body</button>
+                <button data-class-selected="place == 'shot'" data-event-click="set_place('shot')">Shot</button>
+                <span class="gap"/>
+            </span>
+            <button id="water" data-class-selected="water" data-event-click="on_water()">On water</button>
+            <button id="armour" data-if="plain" data-class-selected="armour" data-event-click="on_unit()">On a unit</button>
+            <button id="crowd" data-class-selected="crowd" data-event-click="as_crowd()">50 at once</button>
+            <span class="gap"/>
+            <button id="before" data-class-selected="before" data-event-click="show_before()">{{before ? 'Shows: before' : 'Shows: now'}}</button>
+            <button id="keep" data-event-click="keep()">Keep as before</button>
+            <span class="hint">{{differs ? 'Changed since' : 'As it was'}}</span>
+        </div>
+        <div id="tracks">
+            <div id="ruler" data-if="timeline"><span class="tick" data-for="t : ticks" data-style-left="t.x">{{t.text}}</span></div>
+            <p data-if="empty">It has no layers: nothing plays. Add one.</p>
+            <div id="list">
+                <div data-for="l : layers"><div class="layer" data-class-chosen="selected == l.id">
+                    <img data-if="timeline" data-attr-src="l.src"/>
+                    <button class="what" data-attr-id="'layer-' + l.id" data-class-off="!l.on" data-class-selected="selected == l.id" data-event-click="select(l.id)">{{l.text}}</button>
+                    <button class="alone" data-attr-id="'on-' + l.id" data-class-off="!l.on" data-event-click="mute(l.id)">{{l.on ? 'On' : 'Off'}}</button>
+                    <button class="alone" data-attr-id="'solo-' + l.id" data-class-selected="l.alone" data-event-click="alone(l.id)">Solo</button>
+                    <div class="track" data-if="timeline"><button class="span" data-attr-id="'track-' + l.id" data-class-off="!l.on" data-class-selected="selected == l.id" data-style-left="l.x" data-style-width="l.wide" data-event-mousedown="hold_track(l.id, ev.mouse_x)" data-event-drag="drag_track(ev.mouse_x)" data-event-dragend="drop_track()"><span class="cell" data-for="c : l.cells"><span class="fill" data-style-background-color="c"/></span></button></div>
+                </div></div>
+            </div>
+            <!-- One: what is bound here is there from the start. -->
+            <div data-for="x : heads"><div class="head" data-style-left="x"/></div>
+        </div>
+        <div class="tabs" data-if="end != '' || !beam">
+            <button id="add" data-class-selected="adding" data-event-click="show_adding()">+ Add a layer</button>
+            <button id="duplicate" data-class-off="empty" data-event-click="duplicate()">Copy</button>
+            <button id="remove" data-class-off="empty" data-event-click="remove()">Remove</button>
+            <button id="up" data-if="end == ''" data-class-off="empty" data-event-click="shift('up')">Up</button>
+            <button id="down" data-if="end == ''" data-class-off="empty" data-event-click="shift('down')">Down</button>
+        </div>
+        <div class="volume" data-if="plain"><span>Size</span><input type="range" id="size" min="0" max="400" step="5" data-attr-value="percent" data-event-change="set_size(ev.value)"/><span class="percent">{{percent}}%</span></div>
+        <p id="time">{{time}}  ·  {{made}} particles<span data-if="plain">  ·  scale {{scale}} (100% is the game's)</span></p>
+        <p class="hint">Space pause · R restart · N step · B before/now · Ctrl+Z undo · Ctrl+S save · wheel, middle-drag camera</p>
+    </div>
+    <div class="panel" id="error" data-if="error != ''">
+        <h2>THE FILE IS NOT TAKEN: THE LAST GOOD ONE PLAYS</h2>
+        <p>{{error}}</p>
+    </div>
+</body>
+</rml>

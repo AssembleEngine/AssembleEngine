@@ -35,9 +35,7 @@ hdf5-reader = { version = "0.13.0", default-features = false }
 chull = "0.2.4"
 hrtf = "0.10.0"
 rustfft = "6.4.1"
-
-[dev-dependencies]
-# The tileset bake's test writes its scans.
+# pictures: the PNGs it reads and writes (and the tileset bake's test).
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 
 [build-dependencies]

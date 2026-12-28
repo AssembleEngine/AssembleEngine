@@ -43,7 +43,8 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Tile
 struct PackedPuff {
     vec4 geom;  // centre in view axes x, y; view depth; 1 / radius
     vec4 color; // premultiplied (alpha: what it covers)
-    vec4 ext;   // cos(angle), sin(angle), texture lod, its look (LOOK_*)
+    uvec2 turn; // cos(angle), sin(angle) in halves of a word; its picture's shading (packShade); or of no picture and with flames, those's words (packFlames), the second first
+    vec2 ext;   // texture lod, its look (LOOK_*)
 };
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer PackedPuffs { PackedPuff puffs[]; } ae_PackedPuffs[];
 #define puffs ae_PackedPuffs[AE_BUF(11)].puffs
@@ -107,6 +108,13 @@ struct Pixel {
     float transmittance;
     // Still blending: on the screen, asked for and not yet opaque.
     bool live;
+    // The cloud the next puff is mixed with (`settle`), in front of all that
+    // `transmittance` lets through and not in `color` yet: its light and glow (as
+    // if nothing of it hid them), its optical depth, and the depth it ends at.
+    vec3 groupColor;
+    vec3 groupGlow;
+    float groupThick;
+    float groupDepth;
 #ifdef EFFECT_OIT
     uint head;
     uint node;
@@ -132,9 +140,11 @@ const uint EFFECTS_ORDERED = 16u;
 const uint EFFECT_BINS = 8u;
 uint nearNodes[EFFECTS_ORDERED];
 float nearDepths[EFFECTS_ORDERED];
+#ifndef SHORT_LISTS
 vec4 binColor[EFFECT_BINS]; // summed colour; what they cover, summed
 vec4 binGlow[EFFECT_BINS];  // summed glow; what they let through together
 vec2 binDepth[EFFECT_BINS]; // summed depth, how many
+#endif
 // Light this much dimmed is not worth more puffs, plasma's neither.
 const float EFFECT_EPS = 1e-4;
 
@@ -269,6 +279,31 @@ void gatherEffects(inout Pixel p) {
 #endif
 }
 
+#ifdef SHORT_LISTS
+// Bin `b` of the fragments past the sorted ones: as binEffects has it, but one at a
+// time and each time it is asked for. Few pixels have so many here, and the bins of
+// all in arrays take the registers of every pixel (203, not 64: the pass was twice
+// as slow).
+void binEffect(Pixel p, uint b, out vec4 color, out vec4 glow, out vec2 depth) {
+    color = vec4(0.0);
+    glow = vec4(0.0, 0.0, 0.0, 1.0);
+    depth = vec2(0.0);
+    uint last = nearNodes[EFFECTS_ORDERED - 1u];
+    float from = nearDepths[EFFECTS_ORDERED - 1u];
+    float scale = float(EFFECT_BINS) / max(p.farthest - from, 1e-3);
+    uvec2 size = uvec2(ae.width, ae.height);
+    for (uint i = p.head; i != 0u; i = effectNext(i, size)) {
+        if (!effectBefore(last, i)) continue;
+        float z = uintBitsToFloat(fxWords[i + 1u]);
+        if (uint(clamp((z - from) * scale, 0.0, float(EFFECT_BINS - 1u))) != b) continue;
+        vec4 c = effectColor(i);
+        color += c;
+        glow.rgb += effectGlow(i);
+        glow.a *= 1.0 - c.a;
+        depth += vec2(z, 1.0);
+    }
+}
+#else
 // The fragments past the sorted ones, by depth from the last of those to
 // the farthest. The list's order changes only the sums' rounding.
 void binEffects(Pixel p) {
@@ -293,6 +328,8 @@ void binEffects(Pixel p) {
     }
 }
 
+#endif
+
 // The next of the sorted fragments, then of the bins; `node` is 0 past all.
 void advanceEffect(inout Pixel p) {
     ++p.ordered;
@@ -302,9 +339,17 @@ void advanceEffect(inout Pixel p) {
         return;
     }
     if (p.more) {
+#ifndef SHORT_LISTS
         if (p.ordered == EFFECTS_ORDERED) binEffects(p);
+#endif
         for (; p.ordered < EFFECTS_ORDERED + EFFECT_BINS; ++p.ordered) {
+#ifdef SHORT_LISTS
+            vec4 c, g;
+            vec2 d;
+            binEffect(p, p.ordered - EFFECTS_ORDERED, c, g, d);
+#else
             vec2 d = binDepth[p.ordered - EFFECTS_ORDERED];
+#endif
             if (d.y > 0.0) {
                 p.nextDepth = d.x / d.y;
                 return;
@@ -316,6 +361,8 @@ void advanceEffect(inout Pixel p) {
 }
 
 void blendEffects(inout Pixel p, float depth) {
+    // What the pixel's cloud lets through: it is in front of them.
+    float cloud = exp(-p.groupThick);
     while (p.live && p.node != 0u && p.nextDepth <= depth) {
         vec4 c;
         vec3 g;
@@ -330,19 +377,31 @@ void blendEffects(inout Pixel p, float depth) {
             // Their mean colour by what they cover together (those that
             // cover nothing just add).
             uint b = p.ordered - EFFECTS_ORDERED;
-            clear = binGlow[b].a;
-            float mean = binColor[b].a > 1e-4 ? (1.0 - clear) / binColor[b].a : 1.0;
-            c = binColor[b] * mean;
-            g = binGlow[b].rgb * mean;
+#ifdef SHORT_LISTS
+            vec4 color, glow;
+            vec2 at;
+            binEffect(p, b, color, glow, at);
+#else
+            vec4 color = binColor[b], glow = binGlow[b];
+#endif
+            clear = glow.a;
+            float mean = color.a > 1e-4 ? (1.0 - clear) / color.a : 1.0;
+            c = color * mean;
+            g = glow.rgb * mean;
         }
         // Effect shaders emit exposed light. Accumulate in the same
         // physical units as puffs. Opacity masks both colour and bloom.
-        float weight = p.transmittance / u.photometry.x;
+        float weight = p.transmittance * cloud / u.photometry.x;
         p.color += weight * c.rgb;
         p.glow += weight * g;
+        // The cloud is not dimmed by them. (An opaque one leaves a trace of what is
+        // behind, for the division.)
+        clear = max(clear, 1e-3);
+        p.groupColor /= clear;
+        p.groupGlow /= clear;
         p.transmittance *= clear;
         advanceEffect(p);
-        p.live = p.transmittance > (p.node != 0u ? EFFECT_EPS : EPS);
+        p.live = p.transmittance * cloud > (p.node != 0u ? EFFECT_EPS : EPS);
     }
 }
 #endif
@@ -365,6 +424,10 @@ Pixel startPixel(uvec2 px, bool wanted) {
     p.color = vec3(0.0);
     p.glow = vec3(0.0);
     p.transmittance = 1.0;
+    p.groupColor = vec3(0.0);
+    p.groupGlow = vec3(0.0);
+    p.groupThick = 0.0;
+    p.groupDepth = 0.0;
 #ifdef EFFECT_OIT
     p.head = 0u;
     if (effectsInTile && p.live) {
@@ -375,6 +438,42 @@ Pixel startPixel(uvec2 px, bool wanted) {
     gatherEffects(p);
 #endif
     return p;
+}
+
+// Turning the camera changes the order of puffs, and as a puff is flat all of what
+// both cover would change at once. So puffs of one depth are one cloud, all mixed,
+// which has no order; and of the cloud a share goes on to what is behind it, less
+// by e every MIXED metres. (By e: that over two steps is that over both, so a puff
+// that is hardly there changes nothing by being between two others.)
+const float MIXED = 0.7;
+
+// Settles the part of the pixel's cloud that does not go on to `z`: of a cloud all
+// mixed, its share of the light that comes out is that of what it hides,
+// (1 - e^-thick) / thick.
+void settle(inout Pixel p, float z) {
+    float on = exp(min(p.groupDepth - z, 0.0) / MIXED);
+    float thick = p.groupThick * on;
+    float through = exp(thick - p.groupThick);
+    float share = p.transmittance * (p.groupThick > 1e-3 ? (1.0 - through) / p.groupThick : 1.0 - on);
+    p.color += p.groupColor * share;
+    p.glow += p.groupGlow * share;
+    p.transmittance *= through;
+    p.groupColor *= on;
+    p.groupGlow *= on;
+    p.groupThick = thick;
+    p.groupDepth = z;
+}
+
+// Mixes the puff of colour `c` (premultiplied) into the pixel's cloud, settled to
+// the puff's depth.
+void blendPuff(inout Pixel p, vec4 c, bool glows) {
+    // (All but opaque: its optical depth stays finite.)
+    float hides = min(c.a, 0.995);
+    float more = -log(1.0 - hides);
+    vec3 light = c.rgb * (hides > 1e-3 ? more / hides : 1.0 + 0.5 * hides);
+    p.groupColor += light;
+    p.groupGlow += glows ? light : vec3(0.0);
+    p.groupThick += more;
 }
 
 uint binBase(uvec2 tile) {
@@ -518,13 +617,13 @@ void walk(inout Pixel pix, uint base, vec2 rayLo, vec2 rayHi, vec2 partner, inou
 #ifdef QUAD
                 // A small puff could miss the sample but cover any of
                 // the other three pixels. Test the quad's rectangle.
-                if (p.ext.z >= SMALL_LOD) {
+                if (p.ext.x >= SMALL_LOD) {
                     vec2 d = max(abs((pix.ray + partner) * 0.5 * p.geom.z - p.geom.xy)
                                - abs(partner - pix.ray) * (0.5 * p.geom.z), vec2(0.0)) * inv;
                     small = small || dot(d, d) < 1.0;
                 }
 #elif defined(CHECKERBOARD)
-                if (p.ext.z >= SMALL_LOD) {
+                if (p.ext.x >= SMALL_LOD) {
                     vec2 o = (partner * p.geom.z - p.geom.xy) * inv;
                     small = small || dot(o, o) < 1.0;
                 }
@@ -540,26 +639,45 @@ void walk(inout Pixel pix, uint base, vec2 rayLo, vec2 rayHi, vec2 partner, inou
                 if (r2 >= 1.0) {
                     continue;
                 }
-                vec2 cs = p.ext.xy;
-                vec2 q = vec2(dot(local, cs), dot(local, vec2(-cs.y, cs.x)));
-                float shape = p.ext.w < -0.5 ? wetShape(q, p.ext.w) : textureLod(puffTex, q * 0.5 + 0.5, p.ext.z).r;
-                float radius = 1.0 / inv;
-                float front = p.geom.z - sqrt(1.0 - r2) * radius;
-                float soft = clamp((pix.scene - front) / max(radius, 1e-3), 0.0, 1.0);
-                vec4 c = p.color * (shape * soft);
-                pix.color += c.rgb * pix.transmittance;
-                // An emissive puff adds its light (ext.w 1); a medium only
-                // masks the light behind it.
-                if (p.ext.w > 0.5) {
-                    pix.glow += c.rgb * pix.transmittance;
-                }
-                pix.transmittance *= 1.0 - c.a;
+                // An opaque pixel is done only past what may change places with
+                // the puffs that made it so.
+                settle(pix, p.geom.z);
 #ifdef EFFECT_OIT
                 // Bright plasma may still show through nearly opaque smoke.
                 pix.live = pix.transmittance > (pix.node != 0u ? EFFECT_EPS : EPS);
 #else
                 pix.live = pix.transmittance > EPS;
 #endif
+                if (!pix.live) {
+                    continue;
+                }
+                uint picture = lookPicture(p.ext.y);
+                float radius = 1.0 / inv;
+                float front = p.geom.z - sqrt(1.0 - r2) * radius;
+                float soft = clamp((pix.scene - front) / max(radius, 1e-3), 0.0, 1.0);
+                if (picture == 0u && p.turn.y != 0u) {
+                    vec3 centre = u.camRight.xyz * p.geom.x + u.camUp.xyz * p.geom.y + u.camForward.xyz * p.geom.z;
+                    vec4 c = flamesIn(p.color, local, centre, radius, p.turn.yx, lookGlows(p.ext.y)) * soft;
+                    blendPuff(pix, c, lookGlows(p.ext.y));
+                    continue;
+                }
+                vec2 cs = unpackSnorm2x16(p.turn.x);
+                vec2 q = vec2(dot(local, cs), dot(local, vec2(-cs.y, cs.x)));
+                vec2 shape;
+                float sunward = 0.0;
+                if (picture != 0u) {
+                    shape = textureLod(picturesTex, pictureAt(q, picture), p.ext.x + PICTURE_LOD).rg;
+                    if (p.turn.y >> 16 != 0u) {
+                        vec2 to = q + normalize(shadeSun(p.turn.y) + 1e-6) * SHADE_REACH;
+                        sunward = textureLod(picturesTex, pictureAt(to, picture), p.ext.x + PICTURE_LOD).r;
+                    }
+                } else {
+                    shape = vec2(p.ext.y < -0.5 ? wetShape(q, p.ext.y) : textureLod(puffTex, q * 0.5 + 0.5, p.ext.x).r);
+                }
+                vec4 c = pictureShade(p.color, q, shape, sunward, p.turn.y) * soft;
+                // An emissive puff adds its light to the glow; a medium only masks
+                // the light behind it.
+                blendPuff(pix, c, lookGlows(p.ext.y));
             }
         }
         // Every packet is done with the chunk before the next overwrites
@@ -571,6 +689,7 @@ void walk(inout Pixel pix, uint base, vec2 rayLo, vec2 rayHi, vec2 partner, inou
 #ifdef EFFECT_OIT
     if (pix.node != 0u) blendEffects(pix, 1e38);
 #endif
+    settle(pix, 1e30);
 }
 
 void store(uvec2 px, vec4 color, vec3 glow) {

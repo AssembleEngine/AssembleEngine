@@ -1,20 +1,20 @@
 {
   "version": 2,
   "weapons": {
-    "fox_gun": {
+    "scout_gun": {
       "family": "instant",
       "range": 160.0,
       "damage": 24,
       "reload": 0.4,
       "fire": "laser_muzzle",
-      "trace": "laser_flash",
+      "trace": "scout_laser",
       "explosion": {
         "effect": {
           "ground": "laser_hit"
         }
       }
     },
-    "big_fox_gun": {
+    "heavy_gun": {
       "family": "projectile",
       "speed": 100.0,
       "gravity": 20.0,
@@ -36,12 +36,12 @@
           "retention": 0.6
         },
         "effect": {
-          "ground": "impact",
+          "ground": "heavy_hit",
           "water": "water_hit"
         }
       }
     },
-    "big_fox_mg": {
+    "heavy_mg": {
       "family": "instant",
       "targets": [
         "ground",
@@ -53,24 +53,21 @@
       "damage": 8,
       "reload": 0.2,
       "fire": "laser_muzzle",
-      "trace": "laser_bolts",
+      "trace": "heavy_bolts",
       "spread_h": 0.02,
       "spread_v": 0.02,
       "explosion": {}
     },
-    "marsh_fox_gun": {
+    "amphibian_gun": {
       "family": "instant",
       "range": 180.0,
       "damage": 34,
       "reload": 0.6,
-      "fire": "muzzle_flash",
-      "explosion": {
-        "effect": {
-          "ground": "impact"
-        }
-      }
+      "fire": "laser_muzzle",
+      "trace": "railgun",
+      "explosion": {}
     },
-    "marsh_fox_rockets": {
+    "amphibian_rockets": {
       "family": "projectile",
       "phases": [
         {
@@ -99,7 +96,7 @@
         "radius": 4.0,
         "edge": 0.4,
         "effect": {
-          "ground": "rocket_hit",
+          "ground": "amphibian_hit",
           "water": "water_hit"
         }
       }

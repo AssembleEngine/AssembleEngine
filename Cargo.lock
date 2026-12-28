@@ -57,6 +57,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ae-effects"
+version = "0.1.0"
+dependencies = [
+ "ae-client",
+]
+
+[[package]]
 name = "ae-headless"
 version = "0.1.0"
 dependencies = [

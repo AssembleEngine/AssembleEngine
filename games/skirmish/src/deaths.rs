@@ -17,7 +17,7 @@ use crate::{
     WRECK_SMOKE, between, crossfade, data, effect, explode, gait, names_of, untilted,
 };
 use ae_sdk::aim::Orientation;
-use ae_sdk::anim::{Axis, Layers, deg};
+use ae_sdk::anim::Layers;
 use ae_sdk::fx;
 
 use ae_sdk::life::Fate;
@@ -142,8 +142,8 @@ fn blast(u: Unit, n: Names) {
 }
 
 /// `u` falls: its aim bones go back to the clips, then its `Death` clip plays
-/// once, or (the Fox) `Survey` once and a fall on its side. Its wreck then
-/// takes its place, or its pose is held a while, lying still.
+/// once. Its wreck then takes its place, or its pose is held a while, lying
+/// still.
 async fn fall(u: Unit, n: Names) -> Fate {
     let r = u.get::<Body>().radius;
     if let Some(obstacle) = in_the_way(u) {
@@ -154,32 +154,21 @@ async fn fall(u: Unit, n: Names) -> Fate {
         anim.release(bone, RELEASE_MS);
     }
     let l = u.get::<Layers>();
-    let (at, bone) = if n.death != 0 {
-        if let Some(a) = n.arm {
-            anim.release(a.upper, RELEASE_MS);
-            anim.release(a.lower, RELEASE_MS);
-        }
-        anim.stop(SHOOT_LAYER, RELEASE_MS);
-        // The layer `crossfade` plays it on.
-        let layer = match gait(&l) {
-            (0, c) if c != 0 => 1,
-            _ => 0,
-        };
-        crossfade(&anim, &l, n.death, 200).once();
-        u.ended(layer).await;
-        // The sim sees a clip-posed bone at rest (standing): the smoke
-        // goes on the ground, under the model's root.
-        (u.at_bone(0, [0.0, 0.2 * r, 0.0]), 0)
-    } else {
-        crossfade(&anim, &l, n.survey, 200).once();
-        anim.turn(n.root, Axis::FORWARD, deg(90.0), deg(360.0)).ramp(deg(720.0));
-        u.turned(n.root).await;
-        // Down: the pose holds while it lies (`Survey`'s layer, as the
-        // crossfade left it).
-        let layer = gait(&u.get::<Layers>()).0;
-        u.anim().layer(layer).speed(0.0);
-        (u.at_bone(n.spine, [0.0, 0.2 * r, 0.0]), n.spine)
+    if let Some(a) = n.arm {
+        anim.release(a.upper, RELEASE_MS);
+        anim.release(a.lower, RELEASE_MS);
+    }
+    anim.stop(SHOOT_LAYER, RELEASE_MS);
+    // The layer `crossfade` plays it on.
+    let layer = match gait(&l) {
+        (0, c) if c != 0 => 1,
+        _ => 0,
     };
+    crossfade(&anim, &l, n.death, 200).once();
+    u.ended(layer).await;
+    // The sim sees a clip-posed bone at rest (standing): the smoke goes on
+    // the ground, under the model's root.
+    let (at, bone) = (u.at_bone(0, [0.0, 0.2 * r, 0.0]), 0);
     // Walked over while it fell, it no longer stands in the way.
     let crushed = in_the_way(u).is_some() && u.get_of::<Obstacle>(u.entity()).is_none();
     let how = if crushed { How::Crushed } else { How::Fallen };

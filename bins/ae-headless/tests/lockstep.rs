@@ -1,5 +1,5 @@
 //! Lockstep over QUIC on loopback: `ae-relay` and three `ae-headless
-//! --connect` clients playing skirmish (200 foxes a side), each sending its
+//! --connect` clients playing skirmish (200 units a side), each sending its
 //! player's scripted moves, every sender with 30 ms latency, 20 ms jitter
 //! and 5% loss.
 //! The relay paces the clients in real time (30 ticks a second), so the runs
@@ -46,7 +46,7 @@ fn relay_exe() -> PathBuf {
 const NET: [&str; 6] = ["--latency", "30", "--jitter", "20", "--loss", "5"];
 const CONTENT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content");
 
-/// The map side (2,048 m) and 200 foxes a side, as `--param-hi`.
+/// The map side (2,048 m) and 200 units a side, as `--param-hi`.
 fn param_hi() -> String {
     (2048u64 >> 8 | 200 << 8).to_string()
 }

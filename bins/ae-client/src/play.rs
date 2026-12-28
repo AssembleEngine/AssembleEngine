@@ -65,6 +65,10 @@ pub struct World {
     pub observer: bool,
     /// `--exercise`: explosions around the camera's target every second.
     pub exercise: bool,
+    /// How close the wheel brings the camera (`None`: the game's limit).
+    pub closest: Option<f32>,
+    /// Saves content files for the module (the effect editor).
+    pub saver: Option<crate::hud::Saver>,
 }
 
 pub struct Play {
@@ -90,16 +94,23 @@ impl Play {
         inputs: Receiver<Input>,
         requests: Sender<Request>,
         hud: Option<(Source, bool)>,
-        world: World,
+        mut world: World,
     ) -> anyhow::Result<Self> {
+        let mut hud = hud.map(|(source, watch)| Hud::new(&source, watch)).transpose()?;
+        if let (Some(hud), Some(saver)) = (&mut hud, world.saver.take()) {
+            hud.set_saver(saver);
+        }
         Ok(Self {
             inputs,
             requests,
-            hud: hud.map(|(source, watch)| Hud::new(&source, watch)).transpose()?,
+            hud,
             router: Router::default(),
-            world,
             held: HeldKeys::default(),
-            zoom: crate::Zoom::default(),
+            zoom: crate::Zoom {
+                closest: world.closest,
+                ..crate::Zoom::default()
+            },
+            world,
             cursor: None,
             typing: false,
             last: Instant::now(),
@@ -200,6 +211,12 @@ impl ClientStep for Play {
         self.last = Instant::now();
         {
             let mut view = self.world.terrain.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some((distance, at)) = self.hud.as_mut().and_then(Hud::take_zoom) {
+                if let Some(at) = at {
+                    view.camera.target = at.into();
+                }
+                self.zoom.glide(view.camera.distance, distance);
+            }
             let held = match events.typing {
                 true => HeldKeys::default(),
                 false => crate::edge_pan(self.held, self.cursor, size),
@@ -345,6 +362,8 @@ mod tests {
                 water_volume: false,
                 observer: true,
                 exercise: false,
+                closest: None,
+                saver: None,
             };
             let wasm = match hud {
                 Some(_) => Some(SceneWasm::load(

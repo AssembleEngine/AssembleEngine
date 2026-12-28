@@ -1,4 +1,8 @@
-// The noise of the bolts' and the beams' plasma.
+// The noise of the bolts' and the beams' plasma, and of the particles' flames.
+// (Its tile is where the beams' table has it, unless the includer says.)
+#ifndef PLASMA_NOISE
+#define PLASMA_NOISE AE_S2D_AT(AE_BUF(7), AE_BUF(8))
+#endif
 uint scramble(uint h) {
     h ^= h >> 16;
     h *= 0x7feb352du;
@@ -21,7 +25,7 @@ vec2 noise3(vec3 p, uint seed) {
     // give the two xy interpolants at z and at z+1 (beams.rs).
     vec2 shift = vec2(seed & 255u, (seed >> 8u) & 255u);
     vec2 uv = (cell.xy + shift + cell.z * vec2(37.0, 17.0) + f.xy + 0.5) / 256.0;
-    vec4 v = textureLod(AE_S2D_AT(AE_BUF(7), AE_BUF(8)), uv, 0.0);
+    vec4 v = textureLod(PLASMA_NOISE, uv, 0.0);
     return mix(v.rg, v.ba, f.z);
 }
 

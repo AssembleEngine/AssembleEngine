@@ -469,6 +469,11 @@ impl Player {
                 None => eprintln!("{TABLE}: no effect {name:?} in the catalogue: never heard"),
             }
         }
+        for (k, e) in cat.effects.iter().enumerate() {
+            if let Some(like) = e.sounds.as_ref().and_then(|n| cat.effect(n)) {
+                by_effect[k] = by_effect[k].or(by_effect[like as usize]);
+            }
+        }
         Self {
             surfaces: kinds.iter().map(surfaces).collect(),
             ids: kinds.iter().map(|e| vec![None; e.files.len()]).collect(),

@@ -64,7 +64,7 @@ fn a_skirmish_from_archives_alone() {
     let rec = lib.join("match.aerep");
     let rec = rec.to_str().unwrap();
 
-    // From source the map side and starting foxes come in the parameter;
+    // From source the map side and starting units come in the parameter;
     // from the archive, the map's start points and the game's defaults.
     let param_hi = (2048u64 >> 8 | 6 << 8).to_string();
     let common = [
@@ -110,7 +110,7 @@ fn a_skirmish_from_archives_alone() {
         .and_then(|r| r.split_whitespace().next())
         .unwrap();
     assert_eq!(
-        total, "33b069feca7725b582bb474ee47a62ae",
+        total, "879f13b42a8e6b21f030f43d4c3fb523",
         "the archive's golden run:\n{from_archive}"
     );
 

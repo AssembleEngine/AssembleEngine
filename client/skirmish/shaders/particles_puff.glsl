@@ -30,31 +30,51 @@ struct Puff {
     bool emissive;
     // LOOK_*.
     float look;
+    // Of its picture (packShade).
+    uint shade;
+    // Of its flames (packFlames): 0 0 without; with them there is no `shade`.
+    uvec2 flames;
 };
+
+// Of a kind with flames, the puffs that are left where a puff is small on the screen
+// (its radius at its largest, in pixels: FEW_AT and less, all from ALL_AT on).
+const float FEWEST = 1.0 / 3.0;
+const float FEW_AT = 10.0;
+const float ALL_AT = 40.0;
+
+// How many puffs the one of the seed `seed` stands for. Many make the flames' detail;
+// where it is too small to see, a few do, each as dense as those it stands for. (Which
+// ones go is the seed's; they fade as the camera leaves.)
+float standsFor(uint seed, float pixels) {
+    float part = mix(FEWEST, 1.0, smoothstep(FEW_AT, ALL_AT, pixels));
+    float turn = float(hash(seed ^ 0x5bu) >> 8) / 16777216.0;
+    return clamp((part * 1.1 - turn) / 0.1, 0.0, 1.0) / part;
+}
 
 Puff puffOf(uint slot) {
     Particle p = particles[slot];
-    uint e = p.info.x * 6u;
+    uint e = p.info.x * LOOK_VEC4S;
     float t = clamp(p.posAge.w / max(p.velLife.w, 1e-6), 0.0, 1.0);
-    vec4 shape = u.effects[e + 2u];
-    vec4 physics = u.effects[e + 4u];
-    vec4 emission = u.effects[e + 5u];
+    vec4 physics = looks[e + 4u];
+    vec4 emission = looks[e + 5u];
     Puff f;
     f.centre = p.posAge.xyz;
-    f.radius = 0.5 * mix(shape.x, shape.y, t) * uintBitsToFloat(p.info.z);
-    f.angle = float(p.info.y & 0xffffu) * (6.2831853 / 65536.0);
-    vec4 color = mix(u.effects[e], u.effects[e + 1u], t);
-    color.a *= physics.w > 0.0 ? clamp(t / physics.w, 0.0, 1.0) : 1.0;
+    f.radius = lookRadius(e, t) * uintBitsToFloat(p.info.z);
+    f.angle = lookAngle(e, p.info.y, p.posAge.w);
+    vec4 color = lookColor(e, t);
     // Each particle a little brighter or darker than its neighbours.
-    color.rgb *= 0.8 + 0.4 * float((p.info.y >> 16) & 0xffu) / 255.0;
+    vec4 vary = looks[e + LOOK_VARY];
+    color.rgb *= vary.z + vary.w * float((p.info.y >> 16) & 0xffu) / 255.0;
     float dist = distance(p.posAge.xyz, u.camPos.xyz);
     float fog = u.fog.w > 0.0 ? 1.0 - exp(-pow(dist * u.fog.w, 1.5)) : 0.0;
-    float emis = mix(emission.x, emission.y, t);
+    float emis = lookEmission(e, t);
     f.emissive = physics.z > 0.5;
     f.look = f.emissive ? LOOK_EMISSIVE : LOOK_PUFF;
+    f.shade = 0u;
+    f.flames = uvec2(0u);
     if (emission.w > 0.5) {
         // Not two of a size.
-        f.radius *= 0.4 + 0.6 * float(p.info.y & 0xffu) / 255.0;
+        f.radius *= vary.x + vary.y * float(p.info.y & 0xffu) / 255.0;
         if (emission.w > 1.5) {
             f.look = LOOK_SPLASH - 2.0 * float((p.info.y >> 8) & 15u) - 0.98 * t;
         } else {
@@ -62,6 +82,33 @@ Puff puffOf(uint slot) {
             vec2 way = vec2(dot(p.velLife.xyz, u.camRight.xyz), dot(p.velLife.xyz, u.camUp.xyz));
             f.angle = atan(way.y, way.x + 1e-6);
             f.look = LOOK_STREAK - clamp(length(way) / 5.0, 0.0, 1.0);
+        }
+    } else {
+        vec4 turn = looks[e + LOOK_TURN];
+        f.radius *= lookVaries(e, p.info.y);
+        f.look += 2.0 * lookVersion(e, p.info.y);
+        if (turn.w == FACING_WAY) {
+            f.angle = atan(dot(p.velLife.xyz, u.camUp.xyz), dot(p.velLife.xyz, u.camRight.xyz) + 1e-6);
+        }
+        vec4 flames = looks[e + LOOK_FLAMES];
+        if (flames.x > 0.0) {
+            // (Fewer pixels than show them: a soft puff.)
+            bool air = flames.w > 1.5;
+            float waves = air ? flames.y : flames.y / max(f.radius, 1e-3);
+            float much = flames.x * smoothstep(1.5, 4.0, pixelsPerMetre(dist) / waves);
+            if (much > 0.0) {
+                f.angle = 0.0;
+                f.flames = packFlames(much, flames.y, looks[e + LOOK_SHADE].y * t, air ? flames.w - 2.0 : flames.w,
+                                      flames.z * p.posAge.w, p.info.y >> 7, air);
+            }
+        }
+        vec4 shade = looks[e + LOOK_SHADE];
+        if (turn.x > 0.5 && shade.xyz != vec3(0.0)) {
+            // (Of a small one on the screen the picture is one grey: as without.)
+            float near = smoothstep(2.0, 6.0, 2.0 * f.radius * pixelsPerMetre(dist));
+            vec2 sun = vec2(dot(u.sun.xyz, u.camRight.xyz), dot(u.sun.xyz, u.camUp.xyz)) * shade.z;
+            float c = cos(f.angle), s = sin(f.angle);
+            f.shade = packShade(shade.x * near, shade.y * t * near, vec2(dot(sun, vec2(c, s)), dot(sun, vec2(-s, c))) * near);
         }
     }
     if (f.emissive) {
@@ -88,6 +135,13 @@ Puff puffOf(uint slot) {
         }
         vec3 lit = mix(color.rgb * light, u.fog.rgb, fog);
         f.color = vec4(lit * color.a, color.a);
+    }
+    if (looks[e + LOOK_FLAMES].x > 0.0) {
+        float many = standsFor(p.info.y, lookRadius(e, 1.0) * uintBitsToFloat(p.info.z) * pixelsPerMetre(dist));
+        if (many != 1.0) {
+            float hides = 1.0 - pow(1.0 - min(f.color.a, 0.995), many);
+            f.color = vec4(f.color.rgb * (f.color.a > 1e-3 ? hides / f.color.a : many), hides);
+        }
     }
     return f;
 }

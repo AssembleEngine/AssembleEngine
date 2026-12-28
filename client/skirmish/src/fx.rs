@@ -25,13 +25,13 @@
 //! decals and the waves.
 
 use crate::beams::{MOST_FIRES, Ribbon};
-use crate::effects::{Catalogue, FILE, Layer, LayerKind, Line, Shows, surface};
+use crate::effects::{Aim, Catalogue, FILE, Layer, LayerKind, Shows, surface};
 use crate::feed::{
     ATTR_CLASS, ATTR_PREV_ROT_X, ATTR_PREV_X, ATTR_PREV_Y, ATTR_RADIUS, ATTR_ROT_X, ATTR_VIEW, ATTR_WATER, ATTR_X,
     ATTR_Y, Feed, VIEW_SEEN,
 };
 use crate::flares::{Shot, Site};
-use crate::particles::Burst;
+use crate::particles::{Burst, Toward};
 use crate::rays;
 use ae_skirmish_components::{
     FX_ATTACHED, FX_BONE_SHIFT, FX_CHANNEL, FX_HELD, FX_JOINT, FX_LINE, FX_MISSED, FX_RADAR, FX_WATER, FxRecord,
@@ -118,19 +118,7 @@ const GOES_OUT: f32 = 0.7;
 /// `n` of the game's first plasma bolts that hang in the air about `focus` and
 /// stream there, each its own way (the `bolts.show` setting).
 pub fn hang(n: u32, focus: Vec3, now: f32) -> Vec<Ribbon> {
-    let bolt = catalogue()
-        .effects
-        .iter()
-        .flat_map(|e| &e.layers)
-        .find_map(|l| match l.kind {
-            LayerKind::Line(
-                line @ Line {
-                    shows: Shows::Bolt { length, plasma, .. },
-                    ..
-                },
-            ) => Some((line, length, plasma)),
-            _ => None,
-        });
+    let bolt = catalogue().effects.iter().find_map(|e| e.bolt_line());
     let Some((line, length, p)) = bolt else {
         return Vec::new();
     };
@@ -155,9 +143,23 @@ pub fn hang(n: u32, focus: Vec3, now: f32) -> Vec<Ribbon> {
         .collect()
 }
 
+thread_local! {
+    /// What the effect editor plays in place of the content's file.
+    static SHOWN: std::cell::Cell<Option<&'static Catalogue>> = const { std::cell::Cell::new(None) };
+}
+
+/// From now on [`catalogue`] is `cat` (the effect editor's). What was made
+/// from the last one (the particles' kinds, [`Fx`]) is the caller's to renew.
+pub fn show(cat: &'static Catalogue) {
+    SHOWN.set(Some(cat));
+}
+
 /// The game's catalogue (read at the first call; empty, with a warning,
 /// when the module has no content or the file is bad).
 pub fn catalogue() -> &'static Catalogue {
+    if let Some(shown) = SHOWN.get() {
+        return shown;
+    }
     static CATALOGUE: std::sync::OnceLock<Catalogue> = std::sync::OnceLock::new();
     CATALOGUE.get_or_init(|| {
         let Some(bytes) = ae_render_sdk::content::read(FILE) else {
@@ -201,6 +203,8 @@ pub struct Placed {
     pub on: f32,
     /// The bone it stays on, and where from it ([`FX_JOINT`]).
     pub joint: Option<(u32, [f32; 3])>,
+    /// Which way the gun points or the shot flew, of any length; 0: not known.
+    pub way: Vec3,
 }
 
 impl Placed {
@@ -237,6 +241,11 @@ impl Placed {
             met: r.flags & (FX_LINE | FX_MISSED) == FX_LINE,
             on: Vec3::from(r.dir).length(),
             joint: (r.flags & FX_JOINT != 0).then_some((r.flags >> FX_BONE_SHIFT, r.dir)),
+            way: match r.flags {
+                f if f & FX_JOINT != 0 => Vec3::ZERO,
+                f if f & FX_LINE != 0 => Vec3::from(r.local) - Vec3::from(r.pos),
+                _ => r.dir.into(),
+            },
         }
     }
 
@@ -256,6 +265,26 @@ impl Placed {
             met: false,
             on: 0.0,
             joint: None,
+            way: Vec3::ZERO,
+        }
+    }
+
+    /// What the particles of `l` fly toward: up where there is no way.
+    fn toward(&self, l: &Layer) -> Toward {
+        let mut way = self.way.normalize_or_zero();
+        // What comes down on the ground (or the water) flies on off it.
+        let lands = self.local.is_none() && self.to == 0 && (self.end.is_none() || l.arrives);
+        if lands && l.aim == Aim::Forward {
+            way.y = way.y.abs();
+        }
+        let way = match l.aim {
+            Aim::Forward if way != Vec3::ZERO => way,
+            Aim::Back if way != Vec3::ZERO => -way,
+            _ => Vec3::Y,
+        };
+        Toward {
+            way: way.to_array(),
+            cone: l.cone,
         }
     }
 }
@@ -402,6 +431,24 @@ impl Fx {
             water_hit: cat.effect(WATER_HIT),
             heard: Vec::new(),
         }
+    }
+
+    /// Drop all that runs, for the same observer (the effect editor: what it
+    /// plays from now on is the catalogue shown, [`show`]).
+    pub fn stop(&mut self) {
+        let observer = self.observer;
+        *self = Self {
+            observer,
+            ..Self::default()
+        };
+    }
+
+    /// What runs goes on as `cat` has it (the effect editor's: the same layers
+    /// with other values).
+    pub fn recast(&mut self, cat: &'static Catalogue) {
+        self.cat = cat;
+        self.running
+            .retain(|r| (cat.effects.get(r.effect as usize)).is_some_and(|e| e.layers.len() == r.fired.len()));
     }
 
     /// The module's turn on the `fx` channel (on the engine only) for a
@@ -719,7 +766,7 @@ impl Fx {
                 }
                 let mut place = r.at;
                 if l.arrives {
-                    let (Some(to), Some(speed), true) = (r.at.end, bolt, r.at.met) else {
+                    let (Some(to), Some(speed), true) = (r.at.end, e.arrival(), r.at.met) else {
                         continue;
                     };
                     let arrives = Vec3::from(r.at.sent).distance(Vec3::from(to)) / speed;
@@ -728,6 +775,9 @@ impl Fx {
                     }
                     since -= arrives;
                     (place.pos, place.sent, place.ground) = (to, to, false);
+                } else if r.at.end.is_some() {
+                    // At the gun: a shot's own place is no height above the ground.
+                    (place.pos, place.ground) = (r.at.sent, false);
                 }
                 if l.rate > 0.0 {
                     let through = l.rate * since.clamp(0.0, l.duration);
@@ -745,6 +795,8 @@ impl Fx {
                         from = from.max(due.saturating_sub((0.5 * l.rate).ceil() as u32));
                     }
                     if due > from {
+                        // Each lot its own seed, or all would fly one way.
+                        place.seed ^= from.wrapping_mul(0x85eb_ca6b);
                         fire(cat, l, &place, due - from, 0.0, feed, alpha, out);
                         r.emitted[k] = Some(due);
                     }
@@ -755,7 +807,7 @@ impl Fx {
                         continue;
                     }
                     r.fired[k] = true;
-                    let n = count(l, r.at.scale);
+                    let n = count(l, l.of(r.at.scale));
                     fire(cat, l, &place, n, since, feed, alpha, out);
                 }
             }
@@ -814,6 +866,7 @@ impl Fx {
                 scale: (radius / 3.0).clamp(0.7, 1.8),
                 seed: feed.tick as u32 ^ at.x.to_bits().rotate_left(13) ^ at.y.to_bits(),
                 age: 0.0,
+                toward: Toward::default(),
             });
         }
     }
@@ -896,7 +949,7 @@ fn burning(
         bone,
         offset,
         near: place(at, feed, alpha).0,
-        scale: at.scale * l.scale,
+        scale: l.of(at.scale) * l.scale,
         seed: at.seed ^ l.seed,
         slot: 0,
         age,
@@ -909,6 +962,11 @@ fn burning(
 /// whose particles would all be dead is skipped.
 #[allow(clippy::too_many_arguments)]
 fn fire(cat: &Catalogue, l: &Layer, at: &Placed, n: u32, age: f32, feed: Option<&Feed>, alpha: f32, out: &mut Started) {
+    let own = Placed {
+        scale: l.of(at.scale),
+        ..*at
+    };
+    let at = &own;
     let seed = at.seed ^ l.seed;
     // An effect on a unit follows it with its offset; a `follow` layer
     // of one that is not takes the unit's centre.
@@ -949,6 +1007,8 @@ fn fire(cat: &Catalogue, l: &Layer, at: &Placed, n: u32, age: f32, feed: Option<
                 return;
             }
             let (y, ground, ground_at) = match l.y {
+                // Above where the shot met it, which may be high on a unit.
+                Some(y) if l.arrives => (pos[1] + y, at.ground, ground_at),
                 Some(y) => (y, true, None),
                 None => (pos[1], at.ground, ground_at),
             };
@@ -961,6 +1021,7 @@ fn fire(cat: &Catalogue, l: &Layer, at: &Placed, n: u32, age: f32, feed: Option<
                 scale: at.scale * l.scale,
                 seed: seed ^ k.wrapping_mul(0x9e37_79b9),
                 age,
+                toward: at.toward(l),
             };
             let ends = (l.along)
                 .then(|| entity_at(feed, at.from, alpha).zip(entity_at(feed, at.to, alpha)))
@@ -1062,8 +1123,49 @@ pub mod tests {
         assert_eq!(b.ground_at, Some([10.0, 20.0]));
     }
 
+    /// What particles fly toward: the way the record has, where it has one.
+    #[test]
+    fn particles_fly_the_way_their_effect_has() {
+        let layer = |aim| Layer {
+            aim,
+            cone: Some([0.0, 20.0]),
+            ..cat().effects[cat().effect("impact").unwrap() as usize].layers[0]
+        };
+        let way = |r: &FxRecord, aim| Placed::of(r, None).toward(&layer(aim)).way;
+        let mut r = record(1, "impact", 0, 0.0);
+        for aim in [Aim::Up, Aim::Forward, Aim::Back] {
+            assert_eq!(way(&r, aim), [0.0, 1.0, 0.0], "none is known");
+        }
+        // Down at the ground: off it, and back.
+        r.dir = [3.0, -4.0, 0.0];
+        assert_eq!(way(&r, Aim::Up), [0.0, 1.0, 0.0]);
+        assert_eq!(way(&r, Aim::Forward), [0.6, 0.8, 0.0]);
+        assert_eq!(way(&r, Aim::Back), [-0.6, 0.8, 0.0]);
+        assert_eq!(Placed::of(&r, None).toward(&layer(Aim::Up)).cone, Some([0.0, 20.0]));
+        // On a unit it goes on, as a gun's flash does that points down.
+        r.flags = FX_ATTACHED;
+        assert_eq!(way(&r, Aim::Forward), [0.6, -0.8, 0.0]);
+        // With a joint it says where that is.
+        r.flags = FX_ATTACHED | FX_JOINT;
+        assert_eq!(way(&r, Aim::Forward), [0.0, 1.0, 0.0]);
+        // A shot's line goes to its end.
+        (r.flags, r.pos, r.local) = (FX_LINE, [0.0, 2.0, 0.0], [0.0, 2.0, 9.0]);
+        assert_eq!(way(&r, Aim::Forward), [0.0, 0.0, 1.0]);
+    }
+
     fn kinds(out: &Started) -> Vec<u32> {
         out.bursts.iter().map(|b| b.effect).collect()
+    }
+
+    /// The kind of the layer called `layer` of the game's `piece`.
+    fn kind_of(piece: &str, layer: &str) -> u32 {
+        let c = cat();
+        let e = &c.effects[c.effect(&format!("piece:{piece}")).unwrap() as usize];
+        let row = e.rows.iter().position(|r| r.name.as_deref() == Some(layer)).unwrap();
+        match e.layers[row].kind {
+            LayerKind::Particles(k) => k,
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
@@ -1097,10 +1199,10 @@ pub mod tests {
         // Tick 10's impact, drawn at tick 11 (alpha 0): just begun.
         fx.from_records(&[record(10, "impact", 0, 0.0)], 11, 0.0, 0, 5.0, None);
         fx.advance(5.0, None, 0.0, &mut out);
-        let (fire, sparks) = (c.kind("fire").unwrap(), c.kind("sparks").unwrap());
+        let (fire, sparks) = (kind_of("shell_hit", "fire"), kind_of("shell_hit", "sparks"));
         assert_eq!(kinds(&out), [fire, sparks]);
         assert_eq!(out.bursts[0].age, 0.0);
-        assert_eq!((out.bursts[0].count, out.bursts[0].scale), (6, 0.1));
+        assert_eq!((out.bursts[0].count, out.bursts[0].scale), (6, 1.0 / 6.0));
         // Done: a later frame fires nothing again.
         out.clear();
         fx.advance(5.1, None, 0.0, &mut out);
@@ -1109,7 +1211,7 @@ pub mod tests {
         // second old, the flash (0.2 s at most) already gone.
         fx.from_records(&[record(100, "explosion", 0, 0.0)], 116, 0.0, 0, 9.0, None);
         fx.advance(9.0, None, 0.0, &mut out);
-        assert!(!kinds(&out).contains(&c.kind("flash").unwrap()));
+        assert!(!kinds(&out).contains(&kind_of("blast", "flash")));
         assert!(out.bursts.iter().all(|b| (b.age - 0.5).abs() < 1e-4));
         assert_eq!(out.scars.len(), 1, "on land, its scar");
     }
@@ -1147,6 +1249,65 @@ pub mod tests {
         out.clear();
         fx.advance(5.38, None, 0.0, &mut out);
         assert!(out.lines.is_empty() && fx.running.is_empty());
+    }
+
+    #[test]
+    fn a_shots_layers_are_at_the_gun_and_where_it_lands() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../games/skirmish/content/data/effects.json"
+        );
+        let mut file: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        for e in file["effects"].as_array_mut().unwrap() {
+            if ["laser_flash", "laser_bolts"].contains(&e["name"].as_str().unwrap()) {
+                let layer = |arrives: bool| serde_json::json!({"picture": "glow", "count": 1, "life": [1, 1], "arrives": arrives});
+                e["layers"].as_array_mut().unwrap().extend([layer(false), layer(true)]);
+            }
+        }
+        let cat: &'static Catalogue = Box::leak(Box::new(Catalogue::read(&file).unwrap()));
+        // Heights of the world, not over the ground; a flash is there at once.
+        for (name, lands) in [("laser_flash", 0.0), ("laser_bolts", 70.0 / 350.0)] {
+            let mut fx = Fx::with(cat);
+            let mut out = Started::default();
+            let mut r = record(10, name, FX_LINE, 0.0);
+            r.local = [80.0, 2.0, 20.0];
+            fx.from_records(&[r], 11, 0.0, 0, 5.0, None);
+            fx.advance(5.0, None, 0.0, &mut out);
+            assert_eq!((out.bursts[0].pos, out.bursts[0].ground), (r.pos, false), "{name}");
+            assert_eq!(out.bursts.len(), if lands == 0.0 { 2 } else { 1 }, "{name}");
+            fx.advance(5.0 + lands + 0.01, None, 0.0, &mut out);
+            assert_eq!((out.bursts[1].pos, out.bursts[1].ground), (r.local, false), "{name}");
+            assert_eq!(out.bursts.len(), 2, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_layers_height_is_above_what_the_shot_met_and_no_two_lots_are_the_same() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../games/skirmish/content/data/effects.json"
+        );
+        let mut file: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let effects = file["effects"].as_array_mut().unwrap();
+        let shot = effects.iter_mut().find(|e| e["name"] == "laser_flash").unwrap();
+        let line = shot["layers"][0].clone();
+        shot["layers"] = serde_json::json!([line, {"picture": "spark", "count": 1, "life": [1, 1],
+            "arrives": true, "y": 0.5, "rate": 40, "duration": 0.3}]);
+        let cat: &'static Catalogue = Box::leak(Box::new(Catalogue::read(&file).unwrap()));
+        let (mut fx, mut out) = (Fx::with(cat), Started::default());
+        // 30 m up: a unit on a hill, or its head.
+        let mut r = record(10, "laser_flash", FX_LINE, 0.0);
+        r.local = [80.0, 30.0, 20.0];
+        fx.from_records(&[r], 11, 0.0, 0, 5.0, None);
+        for k in 0..30 {
+            fx.advance(5.0 + k as f32 * 0.01, None, 0.0, &mut out);
+        }
+        assert!(out.bursts.len() > 8, "{}", out.bursts.len());
+        assert!(out.bursts.iter().all(|b| b.pos == [80.0, 30.5, 20.0] && !b.ground));
+        let mut seeds: Vec<_> = out.bursts.iter().map(|b| b.seed).collect();
+        seeds.sort_unstable();
+        seeds.dedup();
+        assert_eq!(seeds.len(), out.bursts.len(), "some are the same");
     }
 
     #[test]
@@ -1542,7 +1703,7 @@ pub mod tests {
             for tick in from..to {
                 fx.advance(tick as f32 / 30.0, None, 0.0, &mut out);
             }
-            let kind = cat().kind("damage_soot").unwrap();
+            let kind = kind_of("thin_smoke", "smoke");
             out.bursts
                 .iter()
                 .filter(|b| b.effect == kind)
@@ -1647,10 +1808,14 @@ pub mod tests {
         let mut out = Started::default();
         fx.from_records(&[record(1, "explosion", 0, 0.0)], 2, 0.0, 0, 0.0, Some(5.0));
         fx.advance(0.0, None, 0.0, &mut out);
-        let named = |n: &str| c.kind(n).unwrap();
         assert_eq!(
             kinds(&out),
-            [named("flash"), named("fire"), named("sparks"), named("smoke")]
+            [
+                kind_of("blast", "flash"),
+                kind_of("blast", "fire"),
+                kind_of("blast", "sparks"),
+                kind_of("blast_smoke", "smoke")
+            ]
         );
         assert_eq!(out.scars, [([10.0, 20.0], 1.0, 1)]);
         assert!(out.blasts.is_empty());
@@ -1658,7 +1823,7 @@ pub mod tests {
         out.clear();
         fx.from_records(&[record(2, "explosion", FX_WATER, 0.0)], 3, 0.0, 0, 0.0, Some(5.0));
         fx.advance(0.0, None, 0.0, &mut out);
-        assert_eq!(kinds(&out).last(), Some(&named("splash")));
+        assert_eq!(kinds(&out).last(), Some(&kind_of("blast_in_water", "splash")));
         assert_eq!(out.bursts.last().unwrap().pos[1], 0.7);
         assert_eq!(out.blasts.len(), 1);
         assert!(out.scars.is_empty());
@@ -1666,7 +1831,7 @@ pub mod tests {
         out.clear();
         fx.from_records(&[record(3, "explosion", 0, 4.0)], 4, 0.0, 0, 0.0, Some(5.0));
         fx.advance(0.0, None, 0.0, &mut out);
-        assert_eq!(kinds(&out).last(), Some(&named("bubble")));
+        assert_eq!(kinds(&out).last(), Some(&kind_of("blast_in_water", "bubbles")));
         let b = out.bursts.last().unwrap();
         assert_eq!((b.pos[1], b.ground), (5.0 - 4.0 + 2.0, false));
         assert!(out.blasts.is_empty() && out.scars.is_empty());
@@ -1702,7 +1867,7 @@ pub mod tests {
         fx.advance(0.0, None, 0.0, &mut out);
         assert_eq!(
             kinds(&out),
-            [c.kind("water_column").unwrap(), c.kind("splash").unwrap()]
+            [kind_of("water_hit", "column"), kind_of("water_hit", "splash")]
         );
         assert_eq!(out.blasts.len(), 1);
         out.clear();
@@ -1717,7 +1882,7 @@ pub mod tests {
     #[test]
     fn a_weapons_splash_is_in_proportion_to_its_blast() {
         let c = cat();
-        let column = c.kind("water_column").unwrap();
+        let column = kind_of("water_hit", "column");
         // The cannon's and the rockets' (`weapons.json`).
         for radius in [6.0f32, 4.0] {
             let mut fx = Fx::with(c);

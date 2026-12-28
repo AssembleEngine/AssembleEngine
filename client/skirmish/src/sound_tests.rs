@@ -122,9 +122,25 @@ fn the_listener_sits_between_the_eye_and_the_focus_facing_it() {
 }
 
 #[test]
+fn an_effect_made_for_a_weapon_sounds_as_the_one_it_was() {
+    let mut file: serde_json::Value =
+        serde_json::from_slice(include_bytes!("../../../games/skirmish/content/data/effects.json")).unwrap();
+    let own = serde_json::json!({"name": "own_hit", "sounds": "impact", "layers": [{"piece": "cannon_hit"}]});
+    file["effects"].as_array_mut().unwrap().push(own);
+    let cat = Catalogue::read(&file).unwrap();
+    let p = Player::new(table(), &cat);
+    let kind = |name: &str| p.by_effect[cat.effect(name).unwrap() as usize];
+    assert!(kind("impact").is_some());
+    assert_eq!(kind("own_hit"), kind("impact"));
+}
+
+#[test]
 fn the_table_covers_every_effect_and_the_huds_sounds_with_files_that_exist() {
     let t = table();
-    let names: Vec<&str> = cat().effects.iter().map(|e| e.name.as_str()).collect();
+    // (A piece is heard as the effect that has it, and an effect may have the
+    // sounds of another.)
+    let own = |e: &&crate::effects::Effect| !e.name.starts_with(crate::effects::PIECE) && e.sounds.is_none();
+    let names: Vec<&str> = cat().effects.iter().filter(own).map(|e| e.name.as_str()).collect();
     assert_eq!(t.effects.len() + t.silent.len(), names.len());
     for name in &names {
         let silent = t.silent.iter().any(|n| n == name);

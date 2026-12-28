@@ -11,11 +11,12 @@ layout(location = 1) out vec4 outGlow;
 
 void main() {
     float front;
-    float k = coverage(front);
+    vec2 shape;
+    float k = coverage(front, shape);
     if (k <= 0.0) {
         discard;
     }
-    vec4 c = inColor * k;
+    vec4 c = shaded(k, shape);
     // Full resolution draws straight into the scene (downscale 1): the
     // half-resolution path is exposed by the composite.
     if ((u.flags.w & 1u) != 0u) {

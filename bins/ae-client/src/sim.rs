@@ -429,7 +429,7 @@ impl SimOptions {
 
     /// The game parameter: `--param`, or the game's default (a test guest's:
     /// unit count and quake tick; skirmish: the map side and `--units`
-    /// foxes a side, at most 65,535).
+    /// units a side, at most 65,535).
     pub fn param(&self) -> u64 {
         self.param.unwrap_or(if self.skirmish() {
             (self.map_cells as u64 * 8) << 24 | (self.units as u64).min(0xFFFF) << 40
@@ -439,7 +439,7 @@ impl SimOptions {
     }
 
     /// Units the renderer has room for (`UnitsSetup::capacity`; rows past
-    /// it are not drawn). Skirmish: both sides' starting foxes (from the
+    /// it are not drawn). Skirmish: both sides' starting units (from the
     /// parameter), the factories, and [`PRODUCTION_ROOM`] for the
     /// factories' units; other games: `units`.
     pub fn unit_capacity(&self) -> u32 {

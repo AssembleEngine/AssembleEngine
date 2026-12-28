@@ -1,6 +1,6 @@
 //! Player commands (`Runtime::tick_with`) on the skirmish game, whose
-//! starting foxes hold their places until ordered (no bots here):
-//! * `Order` moves for the 40 foxes at the front of a disc, sent at
+//! starting units hold their places until ordered (no bots here):
+//! * `Order` moves for the 40 units at the front of a disc, sent at
 //!   tick 10, away from it: only those travel
 //!   far (others are at most pushed aside), nearly all of them;
 //! * the same bundles in a fresh run give the same digest;
@@ -25,7 +25,7 @@ use ae_sim::runtime::{Digest, Runtime, RuntimeConfig};
 use anyhow::{Result, ensure};
 use std::sync::Arc;
 
-/// Foxes a side, on the land map's opposite corners (far out of range).
+/// Units a side, on the land map's opposite corners (far out of range).
 const UNITS: u64 = 300;
 const TICKS: u64 = 100;
 const PARAM: u64 = 2048 << 24 | UNITS << 40;
@@ -57,7 +57,7 @@ fn run(script: Script<'_>) -> Result<Outcome> {
     vfs.mount_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/skirmish/content"))?;
     let catalog = Arc::new(ae_catalog::Catalog::load(&vfs, "defs", &schema)?);
     let models = ModelPlugin::from_content(&vfs)?;
-    assert!(!models.is_empty(), "the content's fox");
+    assert!(!models.is_empty(), "the content's models");
     let nav = NavPlugin::new(Map::LandCrossing, 256);
     let spatial = SpatialPlugin::square(nav.extent(), 64.0);
     let sensors = ae_services::sensors::SensorsPlugin::new(nav.extent());
@@ -124,7 +124,7 @@ fn run(script: Script<'_>) -> Result<Outcome> {
     Ok((rt.digest(&world)?, moved, accepted, dropped))
 }
 
-/// The 40 foxes at the front of the disc toward where they are sent
+/// The 40 units at the front of the disc toward where they are sent
 /// (largest x + y), so none has to push through the others.
 fn chosen(units: &[Unit]) -> Vec<Unit> {
     let mut v = units.to_vec();

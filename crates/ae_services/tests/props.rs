@@ -471,7 +471,7 @@ fn a_saved_battle_among_props_goes_on_the_same() -> Result<()> {
         let mut vfs = ae_vfs::Vfs::new();
         vfs.mount_dir(games().join("content"))?;
         let mut defs: serde_json::Value = serde_json::from_slice(&vfs.read("defs/units.json")?)?;
-        for def in ["fox", "alien"] {
+        for def in ["scout", "alien"] {
             defs["defs"][def]["components"]["Remains"] = serde_json::json!({ "wreck": "mike" });
         }
         // Stronger than a scout crushes, and gone soon.
