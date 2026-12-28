@@ -610,7 +610,7 @@ Read it from `lookout` down. Each function does one thing, and each piece is fro
 | Function | What to look at | Step |
 |---|---|---|
 | `lookout` | The whole script. `with_death(u, lives, dies, CAP_MS)` runs `lives` until the unit is killed, drops it, and runs `dies`, for at most `CAP_MS` (8 seconds) | [8](#8-a-new-death) |
-| `lives` | What it does once. Then `parallel!` runs two `on!` side by side, for as long as it lives: one for its head, one for its smoke and sparks | [4](#4-when-something-happens) |
+| `lives` | What it does once: `play(0, n.idle)` lets it stand and breathe ([Clips and layers](#clips-and-layers)). Then `parallel!` runs two `on!` side by side, for as long as it lives: one for its head, one for its smoke and sparks | [4](#4-when-something-happens) |
 | `look_around` | The `_` of the first list. `turn` starts, `turned` waits. The rest comes from the unit's own component `Lookout` | [2](#2-a-first-script), [5](#5-look-at-the-unit) |
 | `on_alarm` | `spin` never ends, so it waits for a time instead, then gives the head back. Each new alarm starts it again | [4](#4-when-something-happens) |
 | `on_hit` | The smoke is on while `_smoke` exists | [7](#7-show-an-effect) |
@@ -647,7 +647,7 @@ mech's body and what its script needs:
 |---|---|
 | `Script`, `Callins` (from `structure`) | Every entity with a script has them: where the script is, and the messages for it |
 | `FxSlots` | The effects its script holds. Needed for `effect::hold` |
-| `Layers`, `Orientation`, `Look` | Its model, which way it faces, and which kind of unit it is drawn as |
+| `Layers`, `Orientation`, `Look` | Its model and the [clips it plays](#clips-and-layers), which way it faces, and which kind of unit it is drawn as |
 | `Lookout` | Our own. It makes it a lookout, and has the number that `look_around` reads |
 
 It has no `Weapons`, and the units' system `scripts` asks for those. So that one leaves lookouts alone, and `lookouts`
@@ -740,7 +740,8 @@ You need this only to change aiming or firing. The systems and the script take t
 2. The script turns the chest and the gun arm (or the neck) until the gun points there. That is `on_aim`.
 3. `on_aim` says that the weapon is aimed.
 4. The system `fire` shoots once the weapon is loaded, and posts `FIRED`.
-5. The script (`on_fired`) plays the recoil. When the last target is gone `LOST` comes, and `on_lost` lowers the gun.
+5. The script (`on_fired`) plays the recoil, on a [layer](#clips-and-layers) of its own. When the last target is
+   gone `LOST` comes, and `on_lost` lowers the gun.
 
 This `on_aim` turns only the chest, to show the idea (what it lacks comes further down):
 
@@ -810,14 +811,67 @@ All start with `u.anim()`, and none of them waits.
 | `spin(bone, axis, speed)`, `stop_spin(bone, slowing)` | Turns it for ever |
 | `move_to(bone, offset, speed)`, `scale_to(bone, factor, speed)` | Moves it, changes its size |
 | `release(bone, ms)` | Gives it back to the clips |
-| `play(layer, clip).once()` | Plays a clip. The gait uses layers 0 and 1, the shot `SHOOT_LAYER` |
+| `play(layer, clip)` | Plays a clip, over and over: see [Clips and layers](#clips-and-layers) |
+| `stop(layer, ms)` | Fades that clip out and empties the layer |
 
 - Angles are in radians: write `deg(50.0)`.
 - `Axis::UP` turns left (a negative angle: right), `Axis::RIGHT` tips up, `Axis::FORWARD` rolls.
-- `.ramp(deg(360.0))` after a movement makes it start and stop softly. `.additive()` after `play` adds the clip to what
-  the body does already, as the recoil does.
+- `.ramp(deg(360.0))` after a movement makes it start and stop softly.
 - The simulation does not know how a playing clip moves the bones, only how scripts do.
   [animation.md](../../docs/animation.md) explains why.
+
+### Clips and layers
+
+A **clip** is a movement of the whole body that an artist made. It is stored in the model. Skirmish's units have four:
+`Idle` (standing), `Run`, `Shoot` (the recoil) and `Death`. In a script they are `n.idle`, `n.run`, `n.shoot` and
+`n.death`.
+
+A unit often needs more than one at a time: it shoots while it runs. So it has four places for a clip, the **layers**
+0 to 3, and each holds one clip or none. The first argument of `play` says which layer the clip goes on:
+
+```rust
+u.anim().play(SHOOT_LAYER, n.shoot).additive().once();
+```
+
+In Skirmish the layers of a living unit are used like this:
+
+| Layer | Clip | Who plays it |
+|---|---|---|
+| 0 and 1 | `Idle` or `Run` | The system `face`, when the unit stops or starts to move |
+| 2 (`SHOOT_LAYER`) | `Shoot` | The script `on_fired` |
+| 3 | None | Free for you |
+
+**How they become one pose.** The game starts from the model's rest position and goes through the layers from 0 to 3.
+The next layer goes on top of what is there already, in one of two ways:
+
+- **It covers it** (the usual way). The bones that the clip moves follow this clip, and no longer the ones below.
+- **It is added to it**, with `.additive()`. The legs go on running, and the jerk of the shot comes on top. Without
+  `.additive()` the `Shoot` clip would cover the run, and the unit would slide over the ground while it shoots.
+
+Bones that a script moves, with `turn` for example, come last: no clip on any layer moves them until `release`. That is
+why a gun keeps pointing at its target during the recoil.
+
+**Why running and standing need two layers.** A layer holds one clip, so a new clip on the same layer replaces the old
+one at once, and the body jumps. With two layers both are there for a moment: `Run` fades in on layer 1 over `Idle` on
+layer 0. The next change goes the other way. `crossfade` in [`lib.rs`](src/lib.rs) does this.
+
+These go after `play(..)`:
+
+| Call | What it does |
+|---|---|
+| `.once()` | Plays it once, then stays on its last frame. Without it the clip repeats. `u.ended(layer)` waits for the end |
+| `.additive()` | Adds it to the layers below instead of covering them |
+| `.blend_in(ms)` | Fades it in over the layers below |
+| `.speed(2.0)` | Plays it twice as fast. A negative number plays it backwards |
+
+Which layer to take:
+
+- **For a living unit, leave 0 and 1 to `face`.** What you play there is replaced when the unit starts or stops.
+- **A unit that `face` does not move** has all four to itself. The [lookout](#9-a-complete-script) plays `Idle` on
+  layer 0, and that is all it needs.
+
+The component `Layers` holds the four layers, and also which model the unit has. That is why `units.json` sets the model
+there: `"Layers": { "model": "stan" }`.
 
 ### Callins
 
