@@ -84,9 +84,10 @@ checksum at any worker count.
 
 Each unit can run a script, a plain Rust `async fn`. Its state lives in shared memory and it resumes
 on any worker, so a walk, an aim in steps, a shot with a muzzle flash at a joint and a death fall are
-all part of the synced simulation and replay identically. The pose is a pure function of synced
-state (up to four animation clip layers and extra script-driven bones), so the CPU never samples
-animation clips. The GPU poses only the units that survive culling. See
+all part of the synced simulation and replay identically. A script that loops without waiting stops
+the simulation with an error that names the unit and the line, in place of a hang. The pose is a
+pure function of synced state (up to four animation clip layers and extra script-driven bones), so
+the CPU never samples animation clips. The GPU poses only the units that survive culling. See
 [docs/animation.md](animation.md).
 
 ## The game: Skirmish

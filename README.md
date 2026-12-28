@@ -266,6 +266,9 @@ somewhere. `script_slots!` reserves that memory:
 
 A module without scripts leaves the line out.
 
+A loop in a script has to wait on every way round. One that does not stops the simulation with an error that
+names the unit and the line.
+
 [Using the ECS in game code](docs/ecs.md) explains components, systems, events and the schedule, and
 [Unit scripts in Skirmish](games/skirmish/UNIT_SCRIPTS.md) builds a script step by step in a full game.
 

@@ -33,7 +33,8 @@ must not change bits: where a suggestion would move float results (`approx_const
 `suboptimal_flops` and friends), the code keeps its value and carries a scoped `#[allow(...)]` with
 the reason. Sim code also lints the float rules: a `clippy.toml` in each sim crate, `sdk/ae-sdk`
 and `games/` bans std's float functions (use `ae_math`). The guests are not workspace members:
-`tools/clippy-guests.sh` lints them for the wasm target with only that lint denied. `ae-tool
+`tools/clippy-guests.sh` lints them for the wasm target with only that lint and
+`let_underscore_future` denied (`let _ = u.sleep(500);` in a unit script waits for nothing). `ae-tool
 check-math` reads the compiled native sim (`ae-headless` and the sim crates' object code) for calls
 to the platform's libm transcendentals. CI runs both; the pre-commit hook does not.
 

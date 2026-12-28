@@ -50,7 +50,7 @@ cargo test --workspace                                   # everything; builds te
 tools/fmt.sh                                             # format the workspace and the guests
 tools/fmt.sh --check                                     # the same, read-only (the hook runs this)
 cargo clippy --workspace --all-targets -- -D warnings    # the lint gate
-tools/clippy-guests.sh                                   # the sim guests' float rules (not workspace members)
+tools/clippy-guests.sh                                   # the sim guests' float rules and dropped futures (not workspace members)
 cargo run -p ae-tool -- check-math                       # no platform libm in the sim's compiled code
 ae-tool hooks install                                    # once per clone: git config core.hooksPath .githooks
 cargo test -p ae_sim --test sandbox                      # one integration test file
@@ -185,6 +185,10 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
   commit the new submodule pointer here. The
   sim's component columns live in guest memory because each world takes its pages from the
   runtime's one page pool, which the guest heap (`ae-sdk`'s dlmalloc) shares.
+- **Nothing in the sim may hang.** A unit script that calls its unit 100,000 times in one poll traps
+  (`ae_sdk::script::MOST_CALLS`), and `ae_sim::watch` aborts the process when a guest call does not
+  return for 10 s (`AE_HANG_SECONDS`, 0: off). A guest with scripts denies `unused_must_use` in its
+  `Cargo.toml`, so a forgotten `.await` does not compile.
 - **Threads.** The sim runs at a fixed 30 Hz on its own thread. The render thread runs free and
   interpolates between the last two end-of-tick captures. Nothing in the render path may stall a
   tick. Terrain edits reach the renderer as ground versions: `host(ground)` publishes each

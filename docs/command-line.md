@@ -121,6 +121,9 @@ cargo test --release -p ae_services --test ground_feed                   # publi
 AE_VK_VALIDATION=1 cargo run --release -p ae-client -- --seconds 8 --exercise   # resize/minimize cycle
 ```
 
+`AE_HANG_SECONDS` is how long one call into the game's sim module may take before the process says which
+system hangs and aborts, in every program that runs the sim (10 by default; 0: no limit).
+
 Set `AE_BENCH_MACHINE` on a dedicated benchmark machine so wall times are only ever compared against
 results from the same machine; deterministic counters are compared everywhere.
 

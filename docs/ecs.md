@@ -457,4 +457,5 @@ if let Some(frame) = world::acquire() {
 | ``system `x` gets `T`, which it writes`` | Take the write apart into another system, or send an event |
 | ``writes a singleton from ranges that run at once`` | Make the system `serial`, or drop its query terms |
 | Digests differ between worker counts | State outside components, or one of the rules under "The same on every machine" |
+| ``the sim hangs: system `x` ..``, and the process ends | A loop in that system never ends: the call did not return for 10 seconds (`AE_HANG_SECONDS`) |
 | A new unit is not there yet | It was spawned in this layer: read it in a system that comes later |

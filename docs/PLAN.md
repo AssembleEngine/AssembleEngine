@@ -5514,6 +5514,14 @@ Design:
       growing a block from an earlier poll traps (`heap_survived_an_await`, named in the trap's
       backtrace); feature `script-checks` also poisons the arena on reset (guests always build
       release, so not `debug_assertions`). Outside polls it is the system allocator.
+    - No poll without an end (2026-12-28): the poll context counts the script's calls to its `Unit`,
+      and the 100,001st in one poll traps (`MOST_CALLS`) with the unit and the script's line. That is
+      a loop with a way round without an `await`, or one whose `await` is over at once. A loop that
+      never touches the unit is left to the watchdog (`ae_sim::watch`, § Assumed defaults), which
+      names only the system. A forgotten `.await` does not compile (`unused_must_use` denied in the
+      guests' manifests). Clippy's `infinite_loop` is no help: it also flags loops that do wait.
+      Checked: `coroutines.rs`, `traps.rs`; a Skirmish run of 6,500 ticks has the same digest parts
+      with the count and without. Not measured: the cost.
     - Test `ae_sim/tests/coroutines.rs` on `games/coro`: 3750 units (a quarter joining at tick
       40), 200 ticks, `range_rows` 128; each script sleeps 1–9 ticks per round, awaits a nested
       `async fn` tick by tick, uses the heap inside a poll, spawns from a resumed poll, keeps

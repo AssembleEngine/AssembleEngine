@@ -76,6 +76,7 @@ Three rules explain most of the code:
 | `audio-music` (client) | decoding the playlists that play, up to 2 s ahead of the mixer, and freeing the rings it let go of; asleep while nothing plays | run the mixer |
 | audio callback (client, SDL's) | the mixer (`ae_audio::mix`) | lock or wait |
 | `wasm-epoch` (client) | advancing the client modules' wasmtime epoch every 100 ms, by which a hung call is stopped | run module code |
+| `sim-watch` | once a second, the guest call each sim worker is in; one that does not return for 10 s is named on stderr and the process aborts (`ae_sim::watch`) | stop a call, change a result |
 | watch (dev) | rebuild render module/shader on file change | swap a broken one in |
 | `ae-record-N` (rayon, only with `--record-threads` above 1) | recording render passes in parallel | submit |
 
@@ -91,11 +92,11 @@ Three rules explain most of the code:
 **Cores.** Each thread says what it does (`ae_threads::place`), and on Linux that decides which
 cores it may use. On a machine with fast and efficient cores (told apart by the kernel's
 `cpu_capacity`) the sim's threads and the render threads keep to the fast ones; nav's jobs, the
-ground thread, the audio loader and `wasm-epoch` to the efficient ones. The main thread and SDL's
-audio callback are not placed. Where all cores are alike, each sim pool thread gets a core of its
-own, and the render threads and nav's jobs share the rest, if the pool leaves three cores or more;
-with fewer left nothing is placed. `AE_PLACE` (`class`, `cores`, `off`) overrides this. Two
-processes get the same cores, so sims run side by side need `AE_PLACE=off`.
+ground thread, the audio loader, `wasm-epoch` and `sim-watch` to the efficient ones. The main
+thread and SDL's audio callback are not placed. Where all cores are alike, each sim pool thread
+gets a core of its own, and the render threads and nav's jobs share the rest, if the pool leaves
+three cores or more; with fewer left nothing is placed. `AE_PLACE` (`class`, `cores`, `off`)
+overrides this. Two processes get the same cores, so sims run side by side need `AE_PLACE=off`.
 
 **Startup.** The client's main thread builds the client module and the sim guest (each a
 `cargo build`, a no-op when nothing changed) before it starts the sim thread. The sim thread
@@ -728,7 +729,7 @@ rows below.
    ae_wreck             offline: a model's wreck or corpse from the model (docs/wrecks.md)
 
  WORLDS
-   ae_sim               runtime, schedule, crew, commands, events, digest, stream
+   ae_sim               runtime, schedule, crew, commands, events, digest, stream, hang watch
    ae_sensors           per-allyteam coverage grids
 
  NATIVE SERVICES
@@ -852,6 +853,7 @@ Three rules keep this from tangling:
 | the release archives | `.github/workflows/release.yml`, `tools/release/` (`release.py`, the start scripts, the READMEs inside) |
 | sound: the device, decoding, the mixer, 3D, a module's sounds | `crates/ae_audio/src/{device,decode,load,music,mix,space,binaural,field,limit,timing,lib}.rs`, `assets/hrtf/` (the HRIR set, `ae-tool hrir`), `crates/ae_render_abi/src/module.rs` (`audio`), `crates/ae_render/src/module.rs` (`link_audio`), `sdk/ae-render-sdk/src/audio.rs`, `bins/ae-client/src/audio.rs`, `client/skirmish/src/sound_table.rs` (the table), `client/skirmish/src/sound.rs` (the culling, the movement hum and the din; `docs/sound-for-designers.md`), `games/skirmish/content/audio/` (`sounds.json`; the sounds, made by `games/skirmish/sounds/make.py`); music: `client/skirmish/src/music_table.rs` (its table), `client/skirmish/src/music.rs` (which mood it is), `games/skirmish/content/audio/music.json`, `tools/music/` (the tracks' sources and encoding) |
 | what a unit's script does, or what a script can wait for | `sdk/ae-sdk/src/script.rs`, `games/skirmish` (`unit`, `death`), `games/coro` |
+| what stops a script or a system that never returns | `sdk/ae-sdk/src/script.rs` (`MOST_CALLS`), `crates/ae_sim/src/watch.rs` |
 | reading another entity's component (`get`, `ae_get`) | `sdk/ae-sdk-macros/src/lib.rs`, `crates/ae_sim/src/{schema,imports,runtime}.rs` |
 | a killed unit, its exclusion (`Dying`, `without`) and the death script | `sdk/ae-sdk/src/life.rs`, `crates/ae_store/src/backend.rs`, `crates/ae_services/src/{spatial,nav}.rs` |
 | effects (the game's `data/weapons.json` and `data/effects.json`; a record on the `fx` channel or a lasting entity; `view_fx` and `view_fx_lasting` put what the player sees on the channel, and what it has only on radar as radar records (`FX_RADAR`), which the module hears and does not draw; the module acknowledges and starts each once) | `crates/ae_store/src/channel.rs`, `sdk/ae-sdk/src/{channel,content,expire,fx}.rs`, `games/skirmish/src/{data,effect,view}.rs`, `games/skirmish/components/src/lib.rs` (`FxRecord`, `FxHeld`), `client/skirmish/src/{effects,fx,particles,wave_sources}.rs` |
