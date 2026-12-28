@@ -5535,7 +5535,7 @@ Design:
       its slot with whatever its padding held on the making instance's stack. If they ever
       differ, look there first, not at the sim's determinism.
   - Step 5, part 1: callins, races, waits — done (2026-11-19).
-    - Several things at once in one unit without more futures: `script::join` (both) and
+    - Several things at once in one unit without more futures: `script::join!` (all) and
       `race` (the first; the other is dropped where it waits: Recoil's `Signal` killing a
       thread), no heap. `race(look_around(u), u.callin(STARTED_MOVING))`.
     - Callins: engine component `Callins { pending }` (`…0011`), bits of `script::callin`

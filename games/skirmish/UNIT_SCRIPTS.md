@@ -82,18 +82,18 @@ Nothing calls it yet. A living unit's script is `unit`, a little further up:
 async fn unit(u: Unit) {
     let n = names_of(u);
     if deaths::is_machine(u) {
-        join(fights(u, n), damage::damaged(u, n)).await;
+        join!(fights(u, n), damage::damaged(u, n)).await;
     } else {
-        join(fights(u, n), damage::wounded(u, n)).await;
+        join!(fights(u, n), damage::wounded(u, n)).await;
     }
 }
 ```
 
-`join(a, b)` runs two scripts side by side: a mech fights, and at the same time shows its damage. It takes two, so for a
-third put a `join` in a `join`. Change the first one, the mechs':
+`join!(a, b)` runs scripts side by side: a mech fights, and at the same time shows its damage. It takes as many as you
+like. Add `look_around` to the first one, the mechs':
 
 ```rust
-join(fights(u, n), join(damage::damaged(u, n), look_around(u, n))).await;
+join!(fights(u, n), damage::damaged(u, n), look_around(u, n)).await;
 ```
 
 Run the game with the camera at your base:
@@ -137,11 +137,11 @@ Two more pieces are needed.
 **A callin** is a message to a unit's script: "you were hit" (`callin::HIT`), "aim at something" (`callin::AIM`).
 `u.callin(kinds).await` waits for one and tells which came. `WAKE` in `lib.rs` holds all those that `fights` waits for.
 
-**`race(a, b)`** runs two things side by side, like `join`, but only until **one** of them is done. The other is dropped
+**`race(a, b)`** runs two things side by side, like `join!`, but only until **one** of them is done. The other is dropped
 where it stands. The result says which won: `Either::Left` for the first, `Either::Right` for the second.
 
 Together they say "look around until something happens". First undo the change in `unit`, so that it reads
-`join(fights(u, n), damage::damaged(u, n))` again. Then find the place in `fights` where it has nothing to do:
+`join!(fights(u, n), damage::damaged(u, n))` again. Then find the place in `fights` where it has nothing to do:
 
 ```rust
 let c = match core::mem::take(&mut next) {
@@ -417,7 +417,7 @@ updated (`cargo test -p ae_services --test skirmish`), and older snapshots and r
 | `u.ended(layer)` | The clip played `once` on this layer is over. `false`: another took its place |
 | `u.callin(kinds)` | One of these callins comes. Gives those that came |
 | <code>u.until(&#124;&#124; condition)</code> | The condition holds. It is checked every tick, so prefer a callin |
-| `join(a, b)` | Both are done |
+| `join!(a, b, ..)` | All of them are done |
 | `race(a, b)` | One is done; the other is dropped |
 
 ### Animation
