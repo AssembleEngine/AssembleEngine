@@ -3251,9 +3251,10 @@ async fn flinch(u: Unit, n: Names) -> u32 {
 /// clips from where it aims at once, and its
 /// answer goes with it (no request, none answered: an answer given this
 /// tick no longer holds); the script sleeps through the fade before it
-/// answers an aim again (callins that come meanwhile wait in `Callins`):
-/// the releases land at the tick's end, and until then the sim still sees
-/// the arm where it aimed.
+/// answers an aim again: the releases land at the tick's end, and until
+/// then the sim still sees the arm where it aimed. Callins that come
+/// during the sleep are lost (every visit takes them); an aim asked for
+/// meanwhile is not, as [`fights`] then checks `Weapons::wants_aim`.
 async fn relax(u: Unit, n: Names) -> u32 {
     let anim = u.anim();
     if let Some(a) = n.arm {
