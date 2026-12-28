@@ -4,7 +4,8 @@ A script says what one unit does over time: turn the head, wait until it is ther
 You write it as one function that reads from top to bottom, and the game runs a copy of it for every unit.
 
 This guide builds one script step by step: idle mechs that look around. Then it gives them a new way to die. Each step
-is code you can paste and run. The [reference](#reference) at the end lists everything else.
+is code you can paste and run. Step 9 puts all of it into [one complete script](#9-a-complete-script) for a new unit,
+from an empty file to the running game. The [reference](#reference) at the end lists everything else.
 
 ![A mech looks ahead, to one side and to the other](../../docs/readme/look-around.jpg)
 
@@ -16,7 +17,7 @@ is code you can paste and run. The [reference](#reference) at the end lists ever
 6. [Tell a script something](#6-tell-a-script-something)
 7. [Show an effect](#7-show-an-effect)
 8. [A new death](#8-a-new-death)
-9. [Give something else a script](#9-give-something-else-a-script)
+9. [A complete script](#9-a-complete-script)
 10. [How a unit fights](#10-how-a-unit-fights)
 11. [Check your change](#11-check-your-change)
 12. [Reference](#reference)
@@ -137,8 +138,9 @@ Two more pieces are needed.
 **A callin** is a message to a unit's script: "you were hit" (`callin::HIT`), "aim at something" (`callin::AIM`).
 `u.callin(kinds).await` waits for one and tells which came. `WAKE` in `lib.rs` holds all those that `fights` waits for.
 
-**`race(a, b)`** runs two things side by side, like `join!`, but only until **one** of them is done. The other is dropped
-where it stands. The result says which won: `Either::Left` for the first, `Either::Right` for the second.
+**`race!(a, b)`** runs things side by side, like `join!`, but only until **one** of them is done. The others are dropped
+where they stand. The result has a place for each, in the same order: `Some` of what the finished one gave, `None` for
+the rest. So its first place tells whether the first one won.
 
 Together they say "look around until something happens". First undo the change in `unit`, so that it reads
 `join!(fights(u, n), damage::damaged(u, n))` again. Then find the place in `fights` where it has nothing to do:
@@ -154,19 +156,19 @@ and let it look around there:
 
 ```rust
 let c = match core::mem::take(&mut next) {
-    0 => match race(u.callin(WAKE), look_around(u, n)).await {
-        Either::Left(kinds) => {
-            u.anim().release(n.head, 200);
-            kinds
-        }
-        Either::Right(()) => 0, // it never ends by itself
-    },
+    0 => {
+        let (came, _) = race!(u.callin(WAKE), look_around(u, n)).await;
+        u.anim().release(n.head, 200);
+        came.unwrap_or(0)
+    }
     c => c,
 };
 ```
 
+`came` is `Some` of the callins that came. (It cannot be `None` here: `look_around` never ends by itself.)
+
 When a callin comes, `look_around` is dropped in the middle of whatever it was waiting for. The head may be half turned
-then, so whoever drops it gives the head back. `fights` goes on with `kinds` as before.
+then, so whoever drops it gives the head back. `fights` goes on with the callins as before.
 
 This pattern is most of what Skirmish's scripts do. `or_callin(u, wait)` in `lib.rs` is short for it: it waits for
 something, such as a turn, and gives 0 when that is done or the callins that came first.
@@ -199,6 +201,7 @@ has to differ from the other uses of `between`, so that they do not all roll the
 |---|---|
 | `u.get::<Health>()` | A copy of the unit's own |
 | <code>u.update(&#124;w: &amp;mut Weapons&#124; w.aimed[0] = 0)</code> | Changes the unit's own |
+| `u.set(Orientation::IDENTITY)` | Replaces the unit's own |
 | `u.get_of::<Position>(other)` | A copy of another entity's: an `Option`, since it may be gone |
 
 A script runs inside the system `scripts`, so it may touch only what that system declares:
@@ -213,7 +216,7 @@ A script runs inside the system `scripts`, so it may touch only what that system
 fn scripts(run: &Run) {
 ```
 
-`get` needs the component under `read` or `write`, `update` under `write`, and `get_of` under `get`. `Health` is there
+`get` needs the component under `read` or `write`, `update` and `set` under `write`, and `get_of` under `get`. `Health` is there
 already. For one that is not, the game stops with `system has no query term for ..`: add it to the list. Under `read`
 and `write` it must be one that **every** unit has, or those without it get no script at all.
 
@@ -255,29 +258,69 @@ Two things to know:
 
 ## 7. Show an effect
 
-Effects have names, in [`effects.json`](content/data/effects.json). There are two kinds.
-
-**Over by itself**, such as sparks. Start it and forget it:
-
-```rust
-let sparks = data::effect_id("damage_sparks");
-let at = u.at_bone(n.spine, [0.0; 3]); // where the unit's spine is now
-let seed = fx::seed(u.entity(), u.tick(), sparks as u64, 0); // so no two look the same
-effect::spawn(u.tick(), sparks, effect::At::new(at.pos, 1.0, seed)); // 1.0: its size
-```
-
-**On until you stop it**, such as fire. It is marked `"held": true` in the file, and `hold` gives you a value that keeps
-it on. In short, this is `burning` in [`props.rs`](src/props.rs), the script of a tree that was set on fire:
+Effects have names, in [`effects.json`](content/data/effects.json). To start one you say which, where, how large, and
+give it a seed. This function does so for any effect, at the chest of the unit:
 
 ```rust
-let _fire = effect::hold(w, effect, effect::At::new(at, 1.0, seed), 0);
-w.sleep(between(w, [2500, 5000], 3)).await;
-// here `_fire` goes out of scope, and the fire goes out
+/// Where `effect` starts: at its chest, at normal size, each a little different.
+fn at_chest(u: Unit, n: Names, effect: u32) -> effect::At {
+    let chest = u.at_bone(n.spine2, [0.0; 3]);
+    let seed = fx::seed(u.entity(), u.tick(), effect as u64, n.spine2);
+    effect::At::new(chest.pos, 1.0, seed)
+}
 ```
 
-There is no call to stop it. It ends when the variable does: at the end of the block, when a `race` drops the script,
-or when the unit dies. The name matters: `let _fire` keeps it, but `let _ = ..` drops it at once. A script can hold
+| Code | Meaning |
+|---|---|
+| `u.at_bone(n.spine2, [0.0; 3])` | Where the unit's chest is now. The second value is an offset from there, in metres. `.pos` is the point in the world |
+| `fx::seed(entity, tick, effect, salt)` | A number that is different for each unit, tick, effect and `salt`, so that no two sparks look the same |
+| `effect::At::new(pos, scale, seed)` | The place, the size (`1.0`: as in the file) and the seed, together |
+
+There are two kinds of effects.
+
+**Over by itself**, such as sparks. `effect::spawn(tick, effect, at)` starts it, and that is all:
+
+```rust
+fn sparks(u: Unit, n: Names) {
+    let sparks = data::effect_id("damage_sparks");
+    effect::spawn(u.tick(), sparks, at_chest(u, n, sparks));
+}
+```
+
+**On until you stop it**, such as smoke or fire. It is marked `"held": true` in the file. `effect::hold` starts it and
+gives you a value, and the effect is on for as long as you keep that value. This script smokes for five seconds after a
+hit, if the unit is badly hurt:
+
+```rust
+/// Sparks fly when it is hit. With less than half its health it smokes, too.
+async fn shows_hits(u: Unit, n: Names) {
+    loop {
+        u.callin(callin::HIT).await;
+        sparks(u, n);
+        let health = u.get::<Health>();
+        if health.hp < health.max / 2 {
+            let smoke = data::effect_id("damage_smoke");
+            let _smoke = effect::hold(u, smoke, at_chest(u, n, smoke), 0);
+            u.sleep(5_000).await;
+        } // `_smoke` ends here, and the smoke with it
+    }
+}
+```
+
+The arguments of `effect::hold(u, effect, at, ms)`:
+
+| Argument | Meaning |
+|---|---|
+| `u` | The unit whose script holds the effect. When the unit is gone, so is the effect |
+| `effect`, `at` | Which and where, as for `spawn` |
+| `ms` | 0. Only an effect that builds up to something, such as a wreck's fire before it explodes, needs the time until then |
+
+There is no call to stop it. It ends when the variable does: at the end of the block, when a `race!` drops the script,
+or when the unit dies. The name matters: `let _smoke` keeps it, but `let _ = ..` drops it at once. A script can hold
 four at a time.
+
+These functions are part of the [complete script](#9-a-complete-script), where you can see them run. The mechs' own
+smoke and sparks are in [`damage.rs`](src/damage.rs).
 
 ## 8. A new death
 
@@ -336,13 +379,278 @@ cargo run --release -p ae-client -- --battle --units 300
 The mechs now leave no wrecks. The deaths that do are `machine` and `beast` in the same file: they play the falling
 clip, then `leave(u, how)` puts the wreck in the unit's place.
 
-## 9. Give something else a script
+## 9. A complete script
 
-Not only units have scripts: buildings, wrecks and burning trees do too. Three things make an entity run one. For the
-trees, all in [`props.rs`](src/props.rs) but the second:
+So far you changed the script that all mechs share. This step makes a new unit with a script of its own: the
+**lookout**. It has no gun and stands far out, towards the enemy. It
 
-**1. It has the components.** `Script` holds where its script is, `Callins` its messages, `FxSlots` the effects it
-holds. A tree gets them when it catches fire:
+- looks around while nothing happens,
+- turns its head round and round like a warning light, when it or another lookout is shot at,
+- throws sparks when it is hit, and smokes when it is badly hurt,
+- blows up when it is killed.
+
+![A lookout watches, smokes under fire, and is gone](../../docs/readme/lookout.jpg)
+
+You need one new file and a few lines in two others. It works on the game as it is in the repository, whether or not you
+kept the changes of the steps before.
+
+### The script: a new file, `src/lookout.rs`
+
+```rust
+//! A lookout: a mech without a gun that keeps watch over its base.
+
+use crate::{CAP_MS, Death, FxSlots, Health, Names, between, data, effect, explode, names_of};
+use ae_sdk::aim::Orientation;
+use ae_sdk::anim::{AnimCmd, Axis, BoneAnim, BoneId, Layers, deg};
+use ae_sdk::life::{Dying, Fate};
+use ae_sdk::nav::{Body, Position, Team};
+use ae_sdk::script::{self, Callins, Script, Unit, callin, join, race, with_death};
+use ae_sdk::weapons::Attacked;
+use ae_sdk::{Component, Entity, Run, fx, system};
+
+/// What makes an entity a lookout.
+#[repr(C)]
+#[derive(Clone, Copy, Component)]
+pub struct Lookout {
+    /// The shortest rest between two looks around. The longest is twice that.
+    pub rests_ms: u32,
+}
+
+/// The callin of every lookout of a side when one of them was shot at.
+const ALARM: u32 = callin::GAME << 4;
+
+// ---- The systems ----
+
+/// Starts and continues the script of every lookout.
+#[system(
+    read(Lookout, Position, Body, Layers, Health, Death),
+    write(Script, Callins, FxSlots, Orientation),
+    get(BoneId, BoneAnim),
+    emits(AnimCmd)
+)]
+pub fn lookouts(run: &Run) {
+    script::resume(run, lookout);
+}
+
+/// One lookout was shot at in the last tick: all of its side hear of it.
+#[system(read(Lookout, Team, Attacked), write(Callins), without(Dying))]
+pub fn alarms(run: &Run) {
+    let (teams, attacked) = (run.read::<Team>(), run.read::<Attacked>());
+    let callins = run.write::<Callins>();
+    let shot_at = |i: usize| attacked[i].by != Entity(0) && attacked[i].at + 1 == run.tick();
+    for i in run.rows() {
+        if run.rows().any(|k| teams[k].ally == teams[i].ally && shot_at(k)) {
+            callins[i].post(ALARM);
+        }
+    }
+}
+
+// ---- The script ----
+
+/// A lookout from beginning to end: `lives` until it is killed, then `dies`.
+pub async fn lookout(u: Unit) {
+    with_death(u, lives, dies, CAP_MS).await;
+}
+
+/// It stands there, keeps watch, and shows when it is hurt.
+async fn lives(u: Unit) {
+    let n = names_of(u);
+    u.set(Orientation::IDENTITY); // it faces east
+    let _ = u.anim().play(0, n.idle);
+    join!(watches(u, n), shows_hits(u, n)).await;
+}
+
+/// It looks around, over and over, until there is an alarm.
+async fn watches(u: Unit, n: Names) {
+    loop {
+        let (alarm, _) = race!(u.callin(ALARM), look_around(u, n)).await;
+        if alarm.is_some() {
+            warns(u, n).await;
+        }
+    }
+}
+
+/// It rests a while, then turns its head left, right and back.
+async fn look_around(u: Unit, n: Names) {
+    let rests = u.get::<Lookout>().rests_ms;
+    u.sleep(between(u, [rests, 2 * rests], 40)).await;
+    for angle in [50.0, -50.0, 0.0] {
+        u.anim().turn(n.head, Axis::UP, deg(angle), deg(90.0)).fade_in(200);
+        u.turned(n.head).await;
+        u.sleep(500).await;
+    }
+    u.anim().release(n.head, 200);
+}
+
+/// Its head goes round and round for three seconds, like a warning light.
+async fn warns(u: Unit, n: Names) {
+    u.anim().spin(n.head, Axis::UP, deg(360.0));
+    u.sleep(3_000).await;
+    u.anim().release(n.head, 200);
+}
+
+/// Sparks fly when it is hit. With less than half its health it smokes, too.
+async fn shows_hits(u: Unit, n: Names) {
+    loop {
+        u.callin(callin::HIT).await;
+        sparks(u, n);
+        let health = u.get::<Health>();
+        if health.hp < health.max / 2 {
+            let smoke = data::effect_id("damage_smoke");
+            let _smoke = effect::hold(u, smoke, at_chest(u, n, smoke), 0);
+            u.sleep(5_000).await;
+        } // `_smoke` ends here, and the smoke with it
+    }
+}
+
+/// Sparks for a second and a half, then it blows up. Nothing is left of it.
+async fn dies(u: Unit) -> Fate {
+    let n = names_of(u);
+    u.anim().release(n.head, 200); // it may have been turning
+    for _ in 0..3 {
+        sparks(u, n);
+        u.sleep(500).await;
+    }
+    // Its death weapon goes off (this is `blast` of deaths.rs, which only that file can call).
+    let at = u.at_bone(n.spine, [0.0; 3]);
+    let (weapon, r) = (u.get::<Death>().weapon, u.get::<Body>().radius);
+    explode(u.entity(), Some(weapon), u.tick(), at.pos, r, n.spine);
+    Fate::Remove
+}
+
+// ---- What the script uses ----
+
+fn sparks(u: Unit, n: Names) {
+    let sparks = data::effect_id("damage_sparks");
+    effect::spawn(u.tick(), sparks, at_chest(u, n, sparks));
+}
+
+/// Where `effect` starts: at its chest, at normal size, each a little different.
+fn at_chest(u: Unit, n: Names, effect: u32) -> effect::At {
+    let chest = u.at_bone(n.spine2, [0.0; 3]);
+    let seed = fx::seed(u.entity(), u.tick(), effect as u64, n.spine2);
+    effect::At::new(chest.pos, 1.0, seed)
+}
+```
+
+Read it from `lookout` down. Each function does one thing, and each piece is from a step above:
+
+| Function | What to look at | Step |
+|---|---|---|
+| `lookout` | The whole script. `with_death(u, lives, dies, CAP_MS)` runs `lives` until the unit is killed, drops it, and runs `dies`, for at most `CAP_MS` (8 seconds) | [8](#8-a-new-death) |
+| `lives` | What it does once. Then `join!` runs two parts side by side, for as long as it lives | [2](#2-a-first-script) |
+| `watches` | `race!`: look around, but drop that when the alarm comes | [4](#4-stop-when-something-happens) |
+| `look_around` | `turn` starts, `turned` waits. The rest comes from the unit's own component `Lookout` | [2](#2-a-first-script), [5](#5-look-at-the-unit) |
+| `warns` | `spin` never ends, so it waits for a time instead, then gives the head back | [2](#2-a-first-script) |
+| `shows_hits` | Waits for the engine's callin `HIT`; the smoke is on while `_smoke` exists | [7](#7-show-an-effect) |
+| `dies` | Gives the head back first: `lives` may have been dropped in the middle of a turn | [8](#8-a-new-death) |
+| `alarms` | A system, not a script: it posts the new callin `ALARM` | [6](#6-tell-a-script-something) |
+
+`watches` and `shows_hits` run side by side, so they wait for different callins (`ALARM` and `HIT`) and only one of them
+moves the head.
+
+### The unit: `content/defs/units.json`
+
+Add it to `"defs"`:
+
+```json
+"lookout": {
+  "extends": "structure",
+  "components": {
+    "Armor": { "value": 2 },
+    "Body": { "radius": 3.0 },
+    "Death": { "weapon": "unit_death" },
+    "FxSlots": {},
+    "Health": { "hp": 1500, "max": 1500 },
+    "Layers": { "model": "stan" },
+    "Look": { "class": 4 },
+    "Lookout": { "rests_ms": 3000 },
+    "Orientation": {}
+  }
+}
+```
+
+`structure` is what the factories are made from too: something with health that stands still. The rest gives the lookout a
+mech's body and what its script needs:
+
+| Component | Why |
+|---|---|
+| `Script`, `Callins` (from `structure`) | Every entity with a script has them: where the script is, and the messages for it |
+| `FxSlots` | The effects its script holds. Needed for `effect::hold` |
+| `Layers`, `Orientation`, `Look` | Its model, which way it faces, and which kind of unit it is drawn as |
+| `Lookout` | Our own. It makes it a lookout, and has the number that `look_around` reads |
+
+It has no `Weapons`, and the units' system `scripts` asks for those. So that one leaves lookouts alone, and `lookouts`
+runs them.
+
+### The rest: `src/lib.rs`
+
+**1. Name the file**, next to the other `pub mod` lines, and its two systems, next to the other `use` lines:
+
+```rust
+pub mod lookout;
+use lookout::{alarms, lookouts};
+```
+
+**2. Make room for the script.** A waiting script needs memory. The game sets it aside once, when it starts, as a row of
+equal slots, one for each running script. `script_slots!` says how many slots, and which scripts have to fit:
+
+```rust
+ae_sdk::script_slots!(
+    SLOTS,                           // how many scripts can run at once: 65,536
+    with_death(unit, deaths::death), // a unit: `unit` while it lives, then `deaths::death`
+    deaths::building,                // a factory
+    lookout::lookout,                // new: a lookout
+    props::burning,                  // a tree on fire
+    wreck_scripts::wreck             // a wreck
+);
+```
+
+- **The first argument is a number.** Every unit, factory, wreck and burning tree takes one slot while its script runs.
+  One more than that, and the game stops with `no script slot for entity ..`.
+- **The others are the scripts**, each the function that a system gives to `script::resume`. This does not start them:
+  the compiler only looks how much memory each needs, and makes the slots as large as the largest (now 528 bytes).
+- **`with_death(life, death)`** stands for the pair that the system `scripts` gives to `resume_with_death`. It can be
+  there once, as the first script. `lookout` calls `with_death` itself, so it is listed like any other.
+- **Only whole scripts are listed.** `watches` and `look_around` are parts of `lookout` and counted with it.
+
+If you forget the line, the game stops with `the script future does not fit a slot`, or it happens to fit and works until
+the script grows.
+
+**3. Run the systems.** In `schedule!`, after `buildings`:
+
+```rust
+    buildings,
+    alarms,
+    lookouts,
+```
+
+`lookouts` calls `script::resume(run, lookout)`. For every entity with the components in its list, that starts the script
+if it is new, and goes on with it if its wait is over.
+
+**4. Put some on the map.** In `start`, below `spawn(faction.factory, ally, bx, by);`:
+
+```rust
+// Three lookouts, two thirds of the way to the enemy's base.
+let (ex, ey) = at[1 - ally as usize];
+for side in [-20.0, 0.0, 20.0] {
+    spawn("lookout", ally, bx + (ex - bx) * 0.66, by + (ey - by) * 0.66 + side);
+}
+```
+
+### See it run
+
+```sh
+cargo run --release -p ae-client -- --battle --units 300 --camera 3631,2084,60,1.2,0.35
+```
+
+For half a minute the three look around. Then the enemy's army comes into range, all three heads go round, the first
+begins to smoke, and soon they are gone.
+
+### Things that are not units
+
+A script does not need a unit. Trees get one when they catch fire, from a system that adds the components to them
+([`props.rs`](src/props.rs)):
 
 ```rust
 add(e, &Script::default());
@@ -350,35 +658,9 @@ add(e, &Callins::default());
 add(e, &FxSlots::default());
 ```
 
-Units and buildings have them from the start: their defs in `units.json` list `"Script": {}` and the others.
-
-**2. Its function is in the list of scripts**, in `lib.rs`. The game sets memory aside for waiting scripts, and
-has to know the largest:
-
-```rust
-ae_sdk::script_slots!(
-    SLOTS, // the most scripts at once: 65,536
-    with_death(unit, deaths::death),
-    deaths::building,
-    props::burning,
-    wreck_scripts::wreck
-);
-```
-
-Only the function a system starts is listed. `look_around` is not: it is part of `unit`.
-
-**3. A system runs it**, and is named in `schedule!` like every system:
-
-```rust
-#[system(read(Prop, Position, Felled, Stand), write(Script, Callins, FxSlots))]
-pub fn burning_props(run: &Run) {
-    script::resume(run, burning);
-}
-```
-
-`resume` starts the script of each new entity and goes on with those whose wait is over. Which entities those are
-follows from the list: here, those with a `Prop`. For something that can be killed, `resume_with_death` takes the
-script of its life and the one of its death.
+The rest is as for the lookout: a function (`burning`), a line in `script_slots!`, and a system that calls `resume`
+(`burning_props`). In these files the script's `Unit` is often called `w` (wood, wreck) instead of `u`. It is the same
+thing: the entity that this copy of the script runs for.
 
 ## 10. How a unit fights
 
@@ -418,7 +700,7 @@ updated (`cargo test -p ae_services --test skirmish`), and older snapshots and r
 | `u.callin(kinds)` | One of these callins comes. Gives those that came |
 | <code>u.until(&#124;&#124; condition)</code> | The condition holds. It is checked every tick, so prefer a callin |
 | `join!(a, b, ..)` | All of them are done |
-| `race(a, b)` | One is done; the other is dropped |
+| `race!(a, b, ..)` | One is done; the others are dropped. Gives a tuple with `Some` in the place of that one. Up to eight |
 
 ### Animation
 
@@ -484,7 +766,7 @@ All start with `u.anim()`, and none of them waits.
 | A bone jerks to and fro | Two scripts move it: see [step 4](#4-stop-when-something-happens) |
 | A bone stays bent | It was never given back with `release` |
 | A unit aims but never fires | The script does not answer with `set_aimed` |
-| An effect does not show, or only for a moment | `let _ = effect::hold(..)` instead of `let _fire = ..` |
+| An effect does not show, or only for a moment | `let _ = effect::hold(..)` instead of `let _smoke = ..` |
 | `system has no query term for T` | The script uses a component that its system does not declare |
 | `the script future does not fit a slot` | The function given to `resume` is not in `script_slots!` |
 | `no script slot for entity ..: all .. are in use` | More scripts at once than `SLOTS` |

@@ -5536,8 +5536,9 @@ Design:
       differ, look there first, not at the sim's determinism.
   - Step 5, part 1: callins, races, waits — done (2026-11-19).
     - Several things at once in one unit without more futures: `script::join!` (all) and
-      `race` (the first; the other is dropped where it waits: Recoil's `Signal` killing a
-      thread), no heap. `race(look_around(u), u.callin(STARTED_MOVING))`.
+      `script::race!` (the first; the others are dropped where they wait: Recoil's `Signal`
+      killing a thread), no heap. `race!(look_around(u), u.callin(STARTED_MOVING))` gives a
+      tuple of `Option`s, `Some` in the winner's place.
     - Callins: engine component `Callins { pending }` (`…0011`), bits of `script::callin`
       (`STARTED_MOVING`, `STOPPED_MOVING`, `AIM`, `FIRED`, `HIT`, `KILLED`; `GAME` and up the
       game's), posted by whatever system writes the unit's row (the one moving it; events
@@ -5876,7 +5877,7 @@ Decisions for the user. Each is my default, not yet confirmed, and is marked whe
   to its row on the host side.
 - Query terms are AND only. `ae_ecs::Access` is `Read` or `Write`. Spatial queries `BODY`; nav
   queries `BODY` and `NAV_AGENT`, and drops a unit that leaves its rows.
-- `resume` drops callins that a script is not waiting for. `race(a, b)` polls `a` first.
+- `resume` drops callins that a script is not waiting for. `race!(a, b)` polls `a` first.
 - The Fox has three clips (Survey, Walk, Run), with no aim or death clip. Masks exist only
   through `Rig::add_mask` in code; `SimOptions::rigs` builds `Rig::new` with no masks for the
   sim and the renderer alike.
@@ -6056,18 +6057,15 @@ change expected).
   ```rust
   async move {
       loop {
-          // KILLED first: race polls its left arm first.
-          match race(u.callin(callin::KILLED), life(u)).await {
-              Either::Left(_) => break,
-              // Life ended on its own: wait for a kill all the same.
-              Either::Right(()) => { u.callin(callin::KILLED).await; break; }
-          }
+          // KILLED first: race! polls in the order given.
+          let (killed, _) = race!(u.callin(callin::KILLED), life(u)).await;
+          // Life ended on its own: wait for a kill all the same.
+          if killed.is_none() { u.callin(callin::KILLED).await; }
+          break;
       }
       // death(u) returns its fate; the cap running out means Remove.
-      let fate = match race(death(u), u.sleep(cap_ms)).await {
-          Either::Left(fate) => fate,
-          Either::Right(()) => Fate::Remove,
-      };
+      let (fate, _) = race!(death(u), u.sleep(cap_ms)).await;
+      let fate = fate.unwrap_or(Fate::Remove);
       if fate == Fate::Remove {
           despawn(u.entity());
       }
@@ -6076,7 +6074,7 @@ change expected).
   - `KILLED` is never dropped. `resume` drops callins the script does not wait for, but the
     `KILLED` arm is pending at every await of `life`, so `Script::waits` always holds it.
   - The `KILLED` arm comes first, so a `life` that waits for `callin::ALL` does not take it.
-  - `life` is dropped where it waits, as with any `race` (Recoil's `Signal`).
+  - `life` is dropped where it waits, as with any `race!` (Recoil's `Signal`).
   - A kill before the first poll works: the new future is polled at once and sees the
     pending bit.
   - `script_slots!` takes the composite. Add a form such as

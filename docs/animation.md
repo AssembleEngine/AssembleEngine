@@ -260,7 +260,7 @@ So every channel's end frame is known when the command is issued, except a runni
   `stop_spin`, `move`, `scale`, `release`. Commands merge at the end of the tick in the usual
   `{system, range, seq}` key order. They spawn or update bone entities and write the layer
   component. The anchor is the frame the command was issued in.
-- **Same-frame conflicts are real.** `join` and `race` poll every branch in one poll
+- **Same-frame conflicts are real.** `join!` and `race!` poll every branch in one poll
   (`script.rs`), the same way Recoil's `CobEngine::TickRunningThreads` runs every due thread one
   after another in a frame. Ordinary systems also write animation, such as Skirmish's movement
   system playing clips.
