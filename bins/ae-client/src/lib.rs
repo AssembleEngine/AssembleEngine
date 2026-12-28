@@ -2582,6 +2582,7 @@ fn run(o: Options) -> Result<ExitCode> {
         });
     }
     ae_render::device::keep_pipelines_on_disk();
+    ae_render::module::keep_compiled_on_disk();
     if o.capture.is_none() {
         ae_render::startup::begin();
     }

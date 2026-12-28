@@ -45,8 +45,8 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use std::time::Instant;
 use wasmtime::{
-    Caller, Config, Engine, ExternType, Linker, MemoryType, SharedMemory, Store, StoreLimits, StoreLimitsBuilder,
-    TypedFunc,
+    Cache, CacheConfig, Caller, Config, Engine, ExternType, Linker, MemoryType, SharedMemory, Store, StoreLimits,
+    StoreLimitsBuilder, TypedFunc,
 };
 
 /// What a module is asked to declare for: the target, the scene's flags and
@@ -100,6 +100,52 @@ const LIBC_PAGES: u64 = 64;
 /// The page pool's page size.
 const POOL_PAGE_BYTES: usize = 4096;
 
+/// The compiled modules' total size on disk: past it, wasmtime drops the
+/// ones least recently used (it looks once an hour at most).
+pub const COMPILED_CAP: u64 = 128 << 20;
+
+/// The compiled modules' cache, once [`keep_compiled_on_disk`] made it.
+static COMPILED: OnceLock<Cache> = OnceLock::new();
+
+/// Keep client modules' compiled code on disk between runs, in
+/// `assemble-engine/wasm/` of the user's cache directory (wasmtime's own
+/// cache, zstd files). An entry's key is the module's bytes, every compiler
+/// setting, wasmtime's revision and this executable's modification time: the
+/// first start of a new build compiles the module, later ones read it.
+///
+/// Call it before the first [`engine`]. The client's window and `--capture`
+/// call it; tests, `--bench` and tools do not, so they neither read nor
+/// write the files. Sim modules are always compiled.
+pub fn keep_compiled_on_disk() {
+    let Some(dir) = crate::device::cache_dir("wasm") else {
+        return;
+    };
+    match compiled_cache(&dir) {
+        Ok(cache) => drop(COMPILED.set(cache)),
+        Err(e) => eprintln!("warning: compiled modules' cache {}: {e:#}", dir.display()),
+    }
+}
+
+fn compiled_cache(dir: &Path) -> Result<Cache> {
+    let mut config = CacheConfig::new();
+    config
+        .with_directory(dir)
+        .with_files_total_size_soft_limit(COMPILED_CAP)
+        // No second, slow compression of an often used file while a game runs.
+        .with_optimized_compression_usage_counter_threshold(u64::MAX);
+    Ok(Cache::new(config)?)
+}
+
+/// The settings client modules are compiled with.
+fn config(cache: Option<Cache>) -> Config {
+    let mut config = Config::new();
+    config.epoch_interruption(true);
+    config.wasm_threads(true);
+    config.shared_memory(true);
+    config.cache(cache);
+    config
+}
+
 /// The wasmtime engine for client modules (Cranelift, shared memories,
 /// epoch interruption). One per process, with one thread that advances
 /// its epoch every [`EPOCH`].
@@ -107,11 +153,7 @@ pub fn engine() -> Engine {
     static ENGINE: OnceLock<Engine> = OnceLock::new();
     ENGINE
         .get_or_init(|| {
-            let mut config = Config::new();
-            config.epoch_interruption(true);
-            config.wasm_threads(true);
-            config.shared_memory(true);
-            let engine = Engine::new(&config).expect("the client modules' wasmtime engine");
+            let engine = Engine::new(&config(COMPILED.get().cloned())).expect("the client modules' wasmtime engine");
             let ticking = engine.weak();
             std::thread::Builder::new()
                 .name("wasm-epoch".into())
@@ -860,7 +902,7 @@ pub const MAX_UPLOAD_BYTES: usize = 256 << 20;
 impl SceneWasm {
     pub fn load(engine: &Engine, bytes: &[u8]) -> Result<Self> {
         static LAST: LastCompiled = LastCompiled::new();
-        let module = crate::startup::phase("client module compiled", || LAST.get(engine, bytes))
+        let module = crate::startup::phase("client module compiled or read from disk", || LAST.get(engine, bytes))
             .context("compiling the render module")?;
         let mut memory_type = None;
         for import in module.imports() {
@@ -1269,6 +1311,26 @@ mod tests {
             working: WorkingSpace::Bt709,
             gamut: Gamut::Bt709,
         }
+    }
+
+    /// A module compiled once is read back by the next start (another
+    /// engine and cache on the same directory), and works.
+    #[test]
+    fn compiled_code_is_kept_on_disk() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("ae-compiled-{}", std::process::id()));
+        let bytes = scene("", "");
+        let start = || -> Result<(usize, usize)> {
+            let cache = compiled_cache(&dir)?;
+            let engine = Engine::new(&config(Some(cache.clone())))?;
+            // Not `SceneWasm::load`: it keeps the last module of the process.
+            let module = wasmtime::Module::new(&engine, &bytes)?;
+            assert!(module.get_export("ae_render_frame").is_some());
+            Ok((cache.cache_hits(), cache.cache_misses()))
+        };
+        let (first, second) = (start(), start());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((first?, second?), ((0, 1), (1, 0)), "(hits, misses) of each start");
+        Ok(())
     }
 
     #[test]

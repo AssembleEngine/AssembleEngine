@@ -59,8 +59,9 @@ serde_json = "1"
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 # Its default features without the ones nothing here uses (the component model,
 # async, WAT text, core dumps). `gc` and a collector stay: `ae_wasm::sim_config`
-# turns GC and exceptions off by calls that need them. `cache` (compiled
-# code on disk) and `profiling` (jitdump, VTune) stay to be turned on.
+# turns GC and exceptions off by calls that need them. `cache` is the client
+# module's compiled code on disk (`ae_render::module::keep_compiled_on_disk`);
+# `profiling` is jitdump and VTune.
 wasmtime = { version = "51.0.1", default-features = false, features = [
     "addr2line", "anyhow", "backtrace", "cache", "cranelift", "demangle", "gc", "gc-drc",
     "parallel-compilation", "profiling", "runtime", "std", "threads",

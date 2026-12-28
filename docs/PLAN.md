@@ -17221,7 +17221,8 @@ only, Ryzen 9 5900X and RTX 3060 Ti, a desktop with a browser open, one run at a
 
 - **Client startup** (§ Client startup):
   - Of the 2.4 s left, the scene inputs on the GPU take 1.03 s and the client module's wasmtime
-    compile 0.30 s; wasmtime's compile cache is not used.
+    compile 0.30 s. wasmtime's compile cache now keeps that code on disk
+    (`ae_render::module::keep_compiled_on_disk`); the start with it is not measured.
   - The per-pipeline files against the single file: not measured side by side.
   - The `[startup]` lines print on every windowed start; there is no switch to silence them.
 

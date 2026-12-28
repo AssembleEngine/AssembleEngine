@@ -105,8 +105,10 @@ does not run ahead unseen; a rematch does not wait. Every phase prints a `[start
 stderr with its end and its length (`ae_render::startup`; not with `--capture`). Most of a cold
 start is the first frame's pipelines; the device makes each pipeline through a cache file of its
 own in `~/.cache/assemble-engine/pipelines/` (`GpuDevice::with_pipeline_cache`), and the files
-used least recently go past 64 MB (`evict_pipeline_files`, after the first frame). Tests use no
-files.
+used least recently go past 64 MB (`evict_pipeline_files`, after the first frame). The client
+module's compiled code is kept in `~/.cache/assemble-engine/wasm/` by wasmtime's cache
+(`ae_render::module::keep_compiled_on_disk`); the sim's module is compiled at every start. Tests
+use no files.
 
 Nothing in the render path can stall a tick: the renderer reads the last published capture and
 interpolates unit positions and rotations between the two ticks. Position uses linear

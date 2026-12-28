@@ -706,17 +706,22 @@ pub const PIPELINES_CAP: u64 = 64 << 20;
 /// for Skirmish's scene, 10 s on an RTX 3060 Ti whose driver cache missed
 /// every time (2026-12-23; 0.2 s from the cache).
 pub fn keep_pipelines_on_disk() {
-    let base = std::env::var_os("XDG_CACHE_HOME")
+    if let Some(dir) = cache_dir("pipelines")
+        && std::fs::create_dir_all(&dir).is_ok()
+    {
+        let _ = PIPELINES_DIR.set((dir, SystemTime::now()));
+    }
+}
+
+/// `assemble-engine/<name>` in the user's cache directory
+/// (`$XDG_CACHE_HOME`, else `~/.cache`; `%LOCALAPPDATA%` on Windows).
+pub(crate) fn cache_dir(name: &str) -> Option<PathBuf> {
+    std::env::var_os("XDG_CACHE_HOME")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
-        .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from));
-    if let Some(base) = base {
-        let dir = base.join("assemble-engine").join("pipelines");
-        if std::fs::create_dir_all(&dir).is_ok() {
-            let _ = PIPELINES_DIR.set((dir, SystemTime::now()));
-        }
-    }
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
+        .map(|base| base.join("assemble-engine").join(name))
 }
 
 /// A pipeline cache that starts from [`PIPELINES`].

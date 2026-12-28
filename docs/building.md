@@ -17,7 +17,9 @@ What a build needs, the checks a change has to pass, and how a release is made.
   It prints each startup phase as a `[startup]` line on stderr. It keeps its Vulkan pipelines in
   `~/.cache/assemble-engine/pipelines/` (`$XDG_CACHE_HOME` if set; at most 64 MB, the least
   recently used files go first): the first start compiles them (about 10 s for Skirmish on an
-  RTX 3060 Ti), later ones read them. Deleting the directory is always safe.
+  RTX 3060 Ti), later ones read them. The client module's compiled code is kept the same way in
+  `~/.cache/assemble-engine/wasm/` (at most about 128 MB): the first start after a rebuild of the
+  client or a change to the module compiles it. Deleting either directory is always safe.
 - Optional: `wasmtime` CLI to run the nav golden test as WASM; the Tracy profiler GUI for `--features tracy`.
 
 ## Formatting, lints and the commit hook
