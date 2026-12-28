@@ -244,7 +244,9 @@ any other kind: all of them run the same scripts and have to come to the same re
 | `u.set(Orientation::IDENTITY)` | Replaces the unit's own |
 | `u.get_of::<Position>(other)` | A copy of another entity's: an `Option`, since it may be gone |
 
-A script runs inside the system `scripts`, so it may touch only what that system declares:
+**A script may only use components that are listed for it.** The engine runs systems at the same time on many threads,
+so each one has to say beforehand what it reads and what it changes. All unit scripts run inside one system, `scripts`
+in [`lib.rs`](src/lib.rs), and use its lists:
 
 ```rust
 #[system(
@@ -256,9 +258,40 @@ A script runs inside the system `scripts`, so it may touch only what that system
 fn scripts(run: &Run) {
 ```
 
-`get` needs the component under `read` or `write`, `update` and `set` under `write`, and `get_of` under `get`. `Health` is there
-already. For one that is not, the game stops with `system has no query term for ..`: add it to the list. Under `read`
-and `write` it must be one that **every** unit has, or those without it get no script at all.
+There are three lists of components, and the call you use decides which one the component must be in:
+
+| To do this | Call | The component must be in |
+|---|---|---|
+| Read the unit's own | `u.get::<T>()` | `read(..)` or `write(..)` |
+| Change the unit's own | `u.update(..)`, `u.set(..)` | `write(..)` |
+| Read another entity's | `u.get_of::<T>(other)` | `get(..)` |
+| Read the unit's own, if it may not have one | `u.get_of::<T>(u.entity())` | `get(..)` |
+
+Mind the names: the list `get` is for the call `get_of`, not for `u.get`.
+
+**`get(BoneId, BoneAnim)` is there for the animation calls.** No script names these two. A bone that a script moves is an
+entity of its own, a child of the unit: `BoneId` says which bone it is, `BoneAnim` how it moves. `u.turned`, `u.at_bone`
+and `anim::is_custom` look them up for you, in the name of your system. So a system that runs scripts which move bones
+needs both in `get`.
+
+`look_around` reads the unit's own `Health`, which is in `read` already, so there is nothing to add. To ask where another
+unit is, with `u.get_of::<Position>(other)`, you would add `Position` to `get`. That it is in `read` is not enough:
+`read` is about the unit itself.
+
+If a component is in the wrong list, or in none, the game stops when the script gets to that call:
+
+| Message | What to do |
+|---|---|
+| `system has no query term for T` | Add `T` to `read`, or to `write` if you change it |
+| `T is a read-only term` | Move `T` from `read` to `write` |
+| `system gets component .. without declaring it in get` | Add `T` to `get` |
+
+Two limits:
+
+- **`read` and `write` also choose the units.** The system runs only for units that have every component in them. Add one
+  that some units lack, and those units get no script at all. Such a component goes in `get`, as `Remains` and `Blow`
+  do: the death scripts read them with the last call of the table.
+- **A component in `write` cannot be in `get` too.** The game would refuse to load.
 
 ## 6. Tell a script something
 
