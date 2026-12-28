@@ -23,8 +23,8 @@
 
 use ae_ground::out::GroundOut;
 use ae_nav::math::TICK_SECONDS;
-use ae_net::client::{CHECKPOINT_EVERY, Session};
 use ae_net::{DESYNC, DIFFERS, Emulator, IN_SYNC, Invite, REMATCH, REPLACED, Seat, State, Status};
+use ae_net_client::{CHECKPOINT_EVERY, Session};
 use ae_render::terrain::info::VisionGrid;
 use ae_render::terrain::view::{VisionFeed, VisionFrame};
 use ae_render::units::{RenderLink, UnitClass};

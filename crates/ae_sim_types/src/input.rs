@@ -4,7 +4,7 @@
 //! peer applies them (whoever builds the bundle, the relay or a replay,
 //! fixes the order; peers never re-sort). A command is one event of a
 //! stream the game marks as a command stream (`#[component(event,
-//! command)]`), sent by a player: [`crate::runtime::Runtime::tick_with`]
+//! command)]`), sent by a player: `ae_sim`'s `Runtime::tick_with`
 //! appends the bundle's valid commands to their streams before the tick's
 //! first layer, so readers see them that tick, and drops invalid ones
 //! (unknown or non-command stream, wrong size) the same way on every peer.

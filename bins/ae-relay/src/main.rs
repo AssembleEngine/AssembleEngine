@@ -96,7 +96,7 @@ use ae_net::{
     DESYNC, DIFFERS, Emulator, IN_SYNC, Invite, LEFT, Packet, REFUSED, REMATCH, REPLACED, Seat, State, Status,
 };
 use ae_replay::{Checkpoint, Header, Recorder};
-use ae_sim::input::{Command, TickBundle};
+use ae_sim_types::input::{Command, TickBundle};
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::ExitCode;
@@ -718,8 +718,8 @@ fn play(
     // The save the first game begins from, and what it says of its world.
     let resume = match o.resume.as_ref().filter(|_| game == 0) {
         Some(path) => {
-            let bytes = ae_sim::runtime::snapshot::read_file(path).with_context(|| format!("the save {path}"))?;
-            let saved = ae_sim::runtime::snapshot::Header::read(&bytes).with_context(|| format!("the save {path}"))?;
+            let bytes = ae_sim_types::snapshot::read_file(path).with_context(|| format!("the save {path}"))?;
+            let saved = ae_sim_types::snapshot::Header::read(&bytes).with_context(|| format!("the save {path}"))?;
             ensure!(
                 saved.tick > 0 && saved.tick < last && bytes.len() <= ae_net::snapshot::LIMIT,
                 "the save {path} is of tick {} and {} bytes: the game needs a tick from 1 to before its last, and at most {} bytes",

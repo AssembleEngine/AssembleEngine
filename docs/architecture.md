@@ -70,7 +70,7 @@ Three rules explain most of the code:
 | nav job pool (`nav-worker-N`, rayon) | flow-field builds, hierarchy repairs with their parallel steps, freeing the hierarchies nav has replaced | change results by thread count |
 | loading threads (`load-N`, one per CPU) | compiling WASM modules (wasmtime), the water's detail maps; they end with the work | run a tick's work |
 | render thread | the client step (input routing, the camera, the game's client module: its HUD half, then its scene half), RmlUi, frame graph bake, recording, submit | wait for a tick |
-| sim thread (client) | `Runtime::tick_with` at game rate, asleep while the pool runs the tick; in a network game also the connection (`ae_net::client::Session`), each bundle run when this client's clock says it is due (`ae_net::playout`) | block the window |
+| sim thread (client) | `Runtime::tick_with` at game rate, asleep while the pool runs the tick; in a network game also the connection (`ae_net_client::Session`), each bundle run when this client's clock says it is due (`ae_net::playout`) | block the window |
 | ground thread (client) | the ground version shown: takes nav's latest version and its rects (`GroundOut`), each tick one comes → texture regions, and makes it the source's ground (camera, picks) | affect the digest, wait on the sim |
 | audio loader (client) | reading and decoding sounds, building the `hrtf` processor, freeing what the mixer retired | run the mixer |
 | `audio-music` (client) | decoding the playlists that play, up to 2 s ahead of the mixer, and freeing the rings it let go of; asleep while nothing plays | run the mixer |
@@ -638,7 +638,7 @@ hash, so "missing" cannot differ between machines.
         └─ models/*.aemodel ▸ ae_model: bones, joints, primitives, KTX2, clips
 ```
 
-### Net, replay, bots (`ae_net`, `ae_replay`, `ae_bot`)
+### Net, replay, bots (`ae_net`, `ae_net_client`, `ae_replay`, `ae_bot`)
 
 ```
  player input ──▸ client ───Packet::Input───▸ relay ──Packet::Bundle─▸ every client
@@ -719,7 +719,8 @@ rows below.
  SESSION / SERVICES
    ae_services          nav_spawn · nav · spatial · catalog_spawn · sensors
    ae_bot               SkirmishBot, commands through the normal input path
-   ae_net  ae_replay    relay-paced lockstep; the command log and checkpoints
+   ae_net_client        a client's session: bundles for its world, digests, world images
+   ae_net  ae_replay    relay-paced lockstep; the command log and checkpoints (no sim below them)
    ae_version           the engine's build: version and source commit
 
  CONTENT
@@ -748,6 +749,7 @@ rows below.
  FOUNDATION
    ae_store             ECS seam + page pool          (ae_ecs)
    ae_wasm              wasmtime instances, shared memory, determinism
+   ae_sim_types         command bundles, digests, runtime settings, save headers (no WASM runtime)
    ae_abi               schema section, imports       (no deps, builds for WASM)
    ae_profile           Tracy zones and plots (nothing without the feature); par stats
 
@@ -757,10 +759,12 @@ rows below.
    games/skirmish  games/sandbox  games/alloc  games/coro   client/skirmish
 ```
 
-Three rules keep this from tangling:
+Four rules keep this from tangling:
 
 - `ae_sim` does not depend on `ae_services`. Services depend on `ae_sim` and plug in through
   `ae_sim::host::HostPlugin`.
+- `ae_net`, `ae_replay` and `ae-relay` do not depend on `ae_sim`, only on `ae_sim_types`: the relay
+  builds without wasmtime.
 - `ae_render` does not depend on `ae_sim`. The client wires them together, so the
   renderer can run with no sim at all (`--units 0`, GPU tests).
 - `ae_render` and `ae_audio` do not depend on each other. The client implements the module

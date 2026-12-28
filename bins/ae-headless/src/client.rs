@@ -11,7 +11,7 @@
 //! checkpoint tick and at the end. `--latency/--jitter/--loss` emulate a bad
 //! network on what this client sends, and `--outage` cuts it off both ways for
 //! a while. A lost connection is made again, and a client started again with
-//! the same invite catches up from tick 0 (`ae_net::client`), or with
+//! the same invite catches up from tick 0 (`ae_net_client`), or with
 //! `--trust-images` begins from a player's image of the world. If the relay
 //! sends it away because its world differs from the game's, whatever made
 //! it differ, it says so and joins again with a new world: by a player's
@@ -29,8 +29,8 @@
 use super::replay::orders;
 use super::setup::Setup;
 use super::{Opts, Script};
-use ae_net::client::Session;
 use ae_net::{DESYNC, DIFFERS, Emulator, IN_SYNC, Invite, REMATCH, Seat, State};
+use ae_net_client::Session;
 use ae_sim::input::Command;
 use anyhow::{Context, Result, bail};
 use std::net::SocketAddr;

@@ -11,15 +11,18 @@
 //! out again. Until the world has caught up ([`Session::live`]) the caller
 //! gives no orders: they would be for a game long past.
 
-use crate::playout::Playout;
-use crate::quic::{Event, Id, Link};
-use crate::repeat::{Inbox, Outbox, REPEAT_EVERY, encoded};
-use crate::snapshot::{Donor, Image, Incoming};
-use crate::{Emulator, Input, Invite, LEFT, Packet, Seat, State, Status};
+mod donor;
+
+use ae_net::playout::Playout;
+use ae_net::quic::{Event, Id, Link};
+use ae_net::repeat::{Inbox, Outbox, REPEAT_EVERY, encoded};
+use ae_net::snapshot::{Image, Incoming};
+use ae_net::{Emulator, Input, Invite, LEFT, Packet, Seat, State, Status};
 use ae_replay::{Checkpoint, Header};
 use ae_sim::input::{Command, TickBundle};
 use ae_sim::runtime::Digest;
 use anyhow::{Context, Result, bail};
+use donor::Donor;
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -56,8 +59,8 @@ const IMAGE_FIRST: Duration = Duration::from_secs(120);
 const IMAGE_NEXT: Duration = Duration::from_secs(45);
 
 /// How a game ended for this client: the code it was closed with
-/// ([`crate::IN_SYNC`], [`crate::DESYNC`], [`crate::DIFFERS`], [`crate::REFUSED`],
-/// [`crate::REPLACED`], [`crate::REMATCH`]; none if the connection was lost), and why.
+/// ([`ae_net::IN_SYNC`], [`ae_net::DESYNC`], [`ae_net::DIFFERS`], [`ae_net::REFUSED`],
+/// [`ae_net::REPLACED`], [`ae_net::REMATCH`]; none if the connection was lost), and why.
 #[derive(Clone, Debug)]
 pub struct Closed {
     pub code: Option<u32>,
@@ -360,7 +363,7 @@ impl Session {
     }
 
     /// Ask for another game. It begins once every player has: this session
-    /// is then closed with [`crate::REMATCH`], and a new one joins it with a
+    /// is then closed with [`ae_net::REMATCH`], and a new one joins it with a
     /// new world and the same invite. A spectator has no say.
     pub fn rematch(&mut self) -> Result<()> {
         if self.rematch || !matches!(self.seat, Some(Seat::Player(_))) {
@@ -562,7 +565,7 @@ impl Session {
     pub fn flush(&mut self) -> Result<()> {
         self.tell()?;
         if self.joined
-            && self.link.backlog(self.id) < crate::snapshot::CHUNK
+            && self.link.backlog(self.id) < ae_net::snapshot::CHUNK
             && let Some(packet) = self.donor.poll()
         {
             self.link.send(self.id, &packet)?;

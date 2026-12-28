@@ -34,6 +34,7 @@ dependencies = [
  "ae_model",
  "ae_nav",
  "ae_net",
+ "ae_net_client",
  "ae_profile",
  "ae_render",
  "ae_render_abi",
@@ -74,6 +75,7 @@ dependencies = [
  "ae_map",
  "ae_nav",
  "ae_net",
+ "ae_net_client",
  "ae_profile",
  "ae_replay",
  "ae_services",
@@ -100,7 +102,7 @@ version = "0.1.0"
 dependencies = [
  "ae_net",
  "ae_replay",
- "ae_sim",
+ "ae_sim_types",
  "anyhow",
  "embed-resource",
 ]
@@ -346,12 +348,22 @@ name = "ae_net"
 version = "0.1.0"
 dependencies = [
  "ae_replay",
- "ae_sim",
+ "ae_sim_types",
  "anyhow",
  "quinn-proto",
  "rcgen",
  "ring",
  "rustls",
+]
+
+[[package]]
+name = "ae_net_client"
+version = "0.1.0"
+dependencies = [
+ "ae_net",
+ "ae_replay",
+ "ae_sim",
+ "anyhow",
 ]
 
 [[package]]
@@ -402,7 +414,7 @@ name = "ae_replay"
 version = "0.1.0"
 dependencies = [
  "ae_abi",
- "ae_sim",
+ "ae_sim_types",
  "anyhow",
  "xxhash-rust",
 ]
@@ -452,6 +464,7 @@ dependencies = [
  "ae_abi",
  "ae_math",
  "ae_profile",
+ "ae_sim_types",
  "ae_spatial",
  "ae_store",
  "ae_threads",
@@ -463,6 +476,16 @@ dependencies = [
  "wasmtime",
  "xxhash-rust",
  "zstd 0.13.5",
+]
+
+[[package]]
+name = "ae_sim_types"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "postcard",
+ "serde",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -546,6 +569,7 @@ name = "ae_wasm"
 version = "0.1.0"
 dependencies = [
  "ae_ecs",
+ "ae_sim_types",
  "ae_threads",
  "anyhow",
  "serde",

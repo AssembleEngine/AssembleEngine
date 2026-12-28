@@ -1,0 +1,12 @@
+[package]
+name = "ae_sim_types"
+description = "What the sim's peers exchange, without the sim: command bundles, digests, the runtime's settings, a save's header."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+postcard.workspace = true
+serde.workspace = true
+xxhash-rust.workspace = true

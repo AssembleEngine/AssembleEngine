@@ -19,6 +19,7 @@ anyhow.workspace = true
 ae_replay.workspace = true
 ae_version.workspace = true
 ae_net.workspace = true
+ae_net_client.workspace = true
 ae_vfs.workspace = true
 ae_catalog.workspace = true
 ae_bot.workspace = true

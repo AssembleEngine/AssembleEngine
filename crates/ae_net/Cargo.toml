@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-ae_sim.workspace = true
+ae_sim_types.workspace = true
 ae_replay.workspace = true
 anyhow.workspace = true
 quinn-proto.workspace = true

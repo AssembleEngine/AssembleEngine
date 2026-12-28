@@ -1,0 +1,12 @@
+[package]
+name = "ae_net_client"
+description = "A client's side of a network game: the connection, the bundles for its world, its digests and the images of it."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ae_net.workspace = true
+ae_replay.workspace = true
+ae_sim.workspace = true
+anyhow.workspace = true

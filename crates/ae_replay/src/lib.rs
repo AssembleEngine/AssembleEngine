@@ -5,7 +5,7 @@
 //!   size, teams, as `key=value` text), and the checkpoint interval. A
 //!   replay only plays on a world built from the same; [`Header::check`]
 //!   names the first difference.
-//! * The command bundles ([`ae_sim::input::TickBundle`], the same type the
+//! * The command bundles ([`ae_sim_types::input::TickBundle`], the same type the
 //!   network carries), only for ticks that have commands.
 //! * [`Checkpoint`]s: the world digest every `checkpoint_every` ticks, with
 //!   its parts (per component and per host service), so a mismatch points
@@ -16,9 +16,9 @@
 //! payload`; kind 1 header, 2 bundle, 3 checkpoint, 4 end. Integers are
 //! little-endian; strings are `u32` length + UTF-8.
 
-use ae_sim::input::TickBundle;
-use ae_sim::runtime::Digest;
-use ae_sim::runtime::snapshot::{Origin, same_config};
+use ae_sim_types::input::TickBundle;
+use ae_sim_types::runtime::Digest;
+use ae_sim_types::snapshot::{Origin, same_config};
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -59,7 +59,7 @@ impl Header {
         config: BTreeMap<String, String>,
         checkpoint_every: u64,
     ) -> Result<Self> {
-        let schema = ae_sim::schema::custom_sections(wasm, ae_abi::SCHEMA_SECTION)?;
+        let schema = ae_sim_types::section::custom_sections(wasm, ae_abi::SCHEMA_SECTION)?;
         Ok(Self {
             engine: engine.into(),
             module_hash: hash(wasm),
@@ -373,7 +373,7 @@ impl<W: Write> Recorder<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ae_sim::input::Command;
+    use ae_sim_types::input::Command;
 
     fn header() -> Header {
         let mut config = BTreeMap::new();

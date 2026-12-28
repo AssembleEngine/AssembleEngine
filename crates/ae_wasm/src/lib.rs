@@ -52,18 +52,7 @@ fn root_above(dir: &Path) -> Option<PathBuf> {
 }
 
 pub const PAGE_BYTES: u64 = 65536;
-pub const DEFAULT_STACK_BYTES: u32 = 256 << 10;
-
-/// What a sim module run is measured with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum Metering {
-    /// Release: no per-instruction cost. Nothing stops a call that never
-    /// ends; `ae_sim::watch` reports it and ends the process.
-    None,
-    /// Dev and bench: wasmtime fuel as a deterministic per-call cost counter
-    /// (a counter only: the tank never runs empty).
-    Fuel,
-}
+pub use ae_sim_types::runtime::{DEFAULT_STACK_BYTES, Metering};
 
 /// wasmtime settings every sim module runs with. Disabled relaxed SIMD keeps
 /// float results identical on every platform. A NaN is a bug: every float

@@ -9,6 +9,7 @@ license.workspace = true
 wasmparser.workspace = true
 serde.workspace = true
 ae_ecs.workspace = true
+ae_sim_types.workspace = true
 ae_threads.workspace = true
 anyhow.workspace = true
 wasmtime.workspace = true

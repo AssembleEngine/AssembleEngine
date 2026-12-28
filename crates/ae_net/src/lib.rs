@@ -57,13 +57,13 @@
 //! secret token. The player is the connection's from then on: no packet
 //! names one.
 //!
-//! [`client::Session`] is a client's side of all this, for a caller with a
-//! world; [`playout`] says when a client that shows the game runs a tick.
+//! `ae_net_client`'s `Session` is a client's side of all this, for a caller
+//! with a world; it is a crate of its own, so that the relay builds without
+//! the sim. [`playout`] says when a client that shows the game runs a tick.
 //!
 //! [`Emulator`] delays, jitters and drops outgoing UDP datagrams (seeded),
 //! below QUIC, to test lockstep under bad networks on loopback.
 
-pub mod client;
 pub mod playout;
 pub mod quic;
 pub mod repeat;
@@ -71,7 +71,7 @@ pub mod snapshot;
 mod wire;
 
 use ae_replay::{Checkpoint, Header};
-use ae_sim::input::TickBundle;
+use ae_sim_types::input::TickBundle;
 use anyhow::{Context, Result, bail, ensure};
 use repeat::Piece;
 use std::cmp::Reverse;
@@ -646,7 +646,7 @@ type Delayed = (Instant, u64, SocketAddr, Vec<u8>);
 /// A seeded bad network on the sending side: every datagram is delayed by
 /// `latency` plus up to `jitter` (so they may arrive out of order), and
 /// dropped with probability `loss`. With no jitter they leave in order. An
-/// outage ([`client::Session::cut`]) cuts both ways.
+/// outage (`ae_net_client::Session::cut`) cuts both ways.
 pub struct Emulator {
     pub latency: Duration,
     pub jitter: Duration,
@@ -675,7 +675,7 @@ impl Emulator {
     }
 
     /// Nothing passes, sent or received, from `after` now for `length`.
-    pub(crate) fn cut_off(&mut self, after: Duration, length: Duration) {
+    pub fn cut_off(&mut self, after: Duration, length: Duration) {
         let from = wire::now() + after;
         self.outage = Some((from, from + length));
     }
@@ -686,7 +686,7 @@ impl Emulator {
     }
 
     /// Forget what is still on its way: it was a lost connection's.
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.queue.clear();
     }
 
@@ -753,7 +753,7 @@ pub fn receive(socket: &UdpSocket, buf: &mut [u8], mut f: impl FnMut(&[u8], Sock
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use ae_sim::input::Command;
+    use ae_sim_types::input::Command;
 
     fn bundle(tick: u64, bytes: usize) -> TickBundle {
         TickBundle {

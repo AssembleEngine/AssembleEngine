@@ -10,6 +10,8 @@
 //! * [`input`]: player commands, one [`input::TickBundle`] per tick, the
 //!   only way anything outside the sim changes it.
 
+pub use ae_sim_types::input;
+
 pub mod build;
 pub mod command;
 pub mod crew;
@@ -18,7 +20,6 @@ pub mod events;
 pub mod gather;
 pub mod host;
 pub mod imports;
-pub mod input;
 pub mod runtime;
 pub mod schedule;
 pub mod schema;

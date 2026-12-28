@@ -8,7 +8,7 @@ license.workspace = true
 [dependencies]
 ae_net.workspace = true
 ae_replay.workspace = true
-ae_sim.workspace = true
+ae_sim_types.workspace = true
 anyhow.workspace = true
 
 [build-dependencies]

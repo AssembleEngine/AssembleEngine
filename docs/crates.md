@@ -10,6 +10,7 @@ draws which sits on which.
 | `crates/ae_math` | The sim's float functions: core's exact ops and one pinned `libm`'s transcendentals; aborts natively on a NaN result (builds for WASM) | new |
 | `crates/ae_abi` | Sim module ABI: run descriptor, schema section records, import names (no deps, builds for WASM) | new |
 | `crates/ae_sim` | Runtime: schema, layered schedule, worker crew, host systems, deferred commands and events keyed `{system, range, seq}`, digest, end-of-tick field captures | new; schedule and digest from ecs_sim |
+| `crates/ae_sim_types` | What the sim's peers exchange, without the sim: command bundles, digests, the runtime's settings, a save's header and files. `ae_wasm` and `ae_sim` re-export its types; it depends on no WASM runtime, so `ae-relay` builds without one | new (carved from `ae_sim`) |
 | `crates/ae_services` | Engine services as host systems: `nav_spawn` + `nav` (the nav service over `Body`/`NavAgent` rows, `MoveOrder`/`OrderPoint` events as group commands, `TerrainEdit` events as terrain patches), `ground` (no query; its digest part is the world's ground store, which `nav` commits to), `spatial` (index for guest queries) | new |
 | `sdk/ae-sdk`, `sdk/ae-sdk-macros` | Guest SDK: `#[derive(Component)]`, `#[system(...)]`, `schedule!` (with `host(..)` entries), typed columns, commands, events, spatial queries; engine components and `movement_classes!` in `ae_sdk::nav` (feature `nav`) | new |
 | `sdk/ae-heap` | The guest heap of sim and client modules: dlmalloc over the engine's page pool | new |
@@ -22,6 +23,7 @@ draws which sits on which.
 | `games/skirmish` | The M6 workload: two allyteams with factories, weapons, armour and command queues (move, fight, attack, area attack, patrol, guard, stop, drawn lines), units and buildings defined by `content/defs/*.json`; the units are four kinds of scripted mech (Quaternius' CC0 Animated Mech Pack: sizes and movement classes) on allyteam 0 and four monsters with the same stats (Quaternius, CC0) on allyteam 1, that aim their gun arm or head before they fire, play their Shoot clip over their run, and die by their Death clip; a match can start with 10,000 of them a side (the client's default) | new |
 | `crates/ae_bot` | Host-side bots that play an allyteam through tick commands, like a player (`SkirmishBot`; `ae-headless --script bot`, the client's opponent) | new |
 | `crates/ae_net` | Relay-paced lockstep over QUIC: bundles, inputs, digests, invites, snapshot transfer | new |
+| `crates/ae_net_client` | A client's side of a network game (`Session`): the connection, the bundles for its world, its digests, and the images of a world it takes and gives | new (carved from `ae_net`) |
 | `crates/ae_replay` | Replay files: a header naming all that shapes the world, the bundles and the checkpoints | new |
 | `bins/ae-headless` | Runs a game module at several worker counts; prints digests, timings, speedups | new |
 | `bins/ae-relay` | The server of a network game: closes one bundle a tick, compares digests, keeps the latest snapshot for joiners; holds no world | new |

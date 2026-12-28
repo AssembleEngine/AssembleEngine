@@ -640,7 +640,7 @@ mod tests {
     use crate::wire::simulate;
     use crate::{Invite, LEFT};
     use ae_replay::Checkpoint;
-    use ae_sim::input::{Command, TickBundle};
+    use ae_sim_types::input::{Command, TickBundle};
 
     fn big(tick: u64) -> Packet {
         Packet::Bundle(TickBundle {

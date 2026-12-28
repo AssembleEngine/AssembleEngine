@@ -10,7 +10,7 @@
 //! larger than [`LARGEST`] are the stream's alone.
 
 use crate::Packet;
-use ae_sim::input::TickBundle;
+use ae_sim_types::input::TickBundle;
 use anyhow::{Result, ensure};
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
@@ -183,7 +183,7 @@ impl Outbox {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ae_sim::input::Command;
+    use ae_sim_types::input::Command;
 
     const ROOM: usize = 1150;
 

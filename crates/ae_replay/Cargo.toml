@@ -7,6 +7,6 @@ license.workspace = true
 
 [dependencies]
 ae_abi.workspace = true
-ae_sim.workspace = true
+ae_sim_types.workspace = true
 anyhow.workspace = true
 xxhash-rust.workspace = true

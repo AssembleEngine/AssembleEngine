@@ -20,6 +20,7 @@ ae_sensors = { path = "crates/ae_sensors" }
 ae_replay = { path = "crates/ae_replay" }
 ae_version = { path = "crates/ae_version" }
 ae_net = { path = "crates/ae_net" }
+ae_net_client = { path = "crates/ae_net_client" }
 ae_vfs = { path = "crates/ae_vfs" }
 ae_catalog = { path = "crates/ae_catalog" }
 ae_model = { path = "crates/ae_model" }
@@ -36,6 +37,7 @@ ae_store = { path = "crates/ae_store" }
 ae_ecs = { path = "ae_ecs" }
 ae_wasm = { path = "crates/ae_wasm" }
 ae_sim = { path = "crates/ae_sim" }
+ae_sim_types = { path = "crates/ae_sim_types" }
 ae_services = { path = "crates/ae_services" }
 ae_profile = { path = "crates/ae_profile" }
 ae_threads = { path = "crates/ae_threads" }

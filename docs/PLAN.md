@@ -2165,9 +2165,11 @@ until 2026-12-16):
     runs ticks as they come.
   - Inputs are numbered and taken in order, and each is meant for the first tick it can reach the
     relay in time for: the round trip and the unevenness measured, counted from the relay's clock.
-- `ae_net::client::Session` is the client's side of a game, without the world; `ae-client` and
+- `ae_net_client::Session` is the client's side of a game, without the world; `ae-client` and
   `ae-headless` both drive it, and describe their worlds with the same header (`Header::of`,
   `NavPlugin::config`).
+  It is a crate of its own, above `ae_sim`; `ae_net`, `ae_replay` and `ae-relay` need only
+  `ae_sim_types` (bundles, digests, a save's header), so the relay builds without wasmtime.
 - **In the window** (`ae-client --connect ADDR --invite INVITE`): the sim thread's ticks are the
   bundles and nothing else. The player's orders go to the relay as they are given and come back in a
   bundle; the player the relay names is the observer; no bot plays unless `--battle` asks for this
