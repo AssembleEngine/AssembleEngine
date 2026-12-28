@@ -57,7 +57,14 @@ rayon = "1"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 postcard = { version = "1", default-features = false, features = ["alloc"] }
-wasmtime = "51.0.1"
+# Its default features without the ones nothing here uses (the component model,
+# async, WAT text, core dumps). `gc` and a collector stay: `ae_wasm::sim_config`
+# turns GC and exceptions off by calls that need them. `cache` (compiled
+# code on disk) and `profiling` (jitdump, VTune) stay to be turned on.
+wasmtime = { version = "51.0.1", default-features = false, features = [
+    "addr2line", "anyhow", "backtrace", "cache", "cranelift", "demangle", "gc", "gc-drc",
+    "parallel-compilation", "profiling", "runtime", "std", "threads",
+] }
 xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
 criterion = { version = "0.7", default-features = false }
 embed-resource = "3"

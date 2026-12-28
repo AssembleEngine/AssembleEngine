@@ -350,6 +350,14 @@ fn gltf_axes() {
     assert!((GLTF_TO_ENGINE * Vec3::Y).abs_diff_eq(Vec3::Y, 1e-6));
 }
 
+/// Extents `footprint` would make a NaN of (an abort) are a load error.
+#[test]
+fn a_box_without_extents_is_refused() {
+    let mut m = sample_model();
+    (m.bounds.min[1], m.bounds.max[1]) = (f32::INFINITY, f32::INFINITY);
+    assert!(m.validate().is_err());
+}
+
 #[test]
 fn uv_transform_matrix() {
     // KHR_texture_transform's own example order: T * R * S.

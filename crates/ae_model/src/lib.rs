@@ -406,7 +406,7 @@ pub fn footprint(b: &Bounds) -> f32 {
         f
     } else {
         let d = [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]];
-        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-3)
+        ae_math::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).max(1e-3)
     }
 }
 
@@ -732,6 +732,13 @@ impl Model {
             self.texture_names.len() == self.textures.len(),
             "texture names and data differ in count"
         );
+        // [`footprint`] takes the root of a box's diagonal.
+        for b in std::iter::once(&self.bounds).chain(&self.stance) {
+            ensure!(
+                (0..3).all(|k| !(b.max[k] - b.min[k]).is_nan()),
+                "a box without extents: {b:?}"
+            );
+        }
         let tex_ok = |t: &Option<TextureRef>| t.is_none_or(|t| (t.texture as usize) < self.textures.len() && t.uv < 2);
         for (i, m) in self.materials.iter().enumerate() {
             ensure!(

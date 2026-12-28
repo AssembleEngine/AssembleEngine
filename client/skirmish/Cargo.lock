@@ -75,10 +75,10 @@ dependencies = [
 name = "ae_model"
 version = "0.1.0"
 dependencies = [
+ "ae_math",
  "anyhow",
  "glam",
  "ktx2",
- "libm",
  "ruzstd",
  "serde",
  "serde_json",

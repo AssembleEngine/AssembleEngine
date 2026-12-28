@@ -158,7 +158,9 @@ that a model converted on any machine is the same file.
   dependencies. A planted std `sin` in `ae_spatial` (unreached) and `cos` in `ae-headless`'s `main`
   were both reported. CI runs it after each platform's tests. It cannot see reordered SIMD sums (a
   glam dot product is plain adds): sim crates must not compute with SIMD math crates; `ae_services`
-  takes default glam through `ae_model`, for stored model data only.
+  takes default glam through `ae_model`, for stored model data only. The one number
+  `ae_model` computes for the sim, `footprint`, takes its root from `ae_math`; its UV, packing and
+  pose math is the renderer's and the converter's.
 - **The converter:** `ae_gltf` takes glam with `scalar-math` (glam's SSE2 and NEON paths sum a 4-lane
   dot product in different orders, `(x+z)+(y+w)` against `(x+y)+(z+w)`) and `libm`. Before, the clip
   cook's resampled rotations (`Quat::slerp`, `Vec4::normalize`) differed by an ulp or two on arm64 in
