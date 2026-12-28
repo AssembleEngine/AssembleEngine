@@ -1,7 +1,8 @@
 //! A trapping system becomes a tick error that names the system and carries
 //! what the guest wrote to stderr: a panic's message, or Rust's message for a
 //! failed allocation (`trap_guest`), or the NaN trap. So does a stream system that breaks its rules. And the guest heap's room: the whole
-//! pool by default, less with a limit.
+//! pool by default, less with a limit. And a system that never returns ends
+//! the process with a message that names it (`ae_sim::watch`).
 
 use ae_sim::runtime::{Runtime, RuntimeConfig};
 use ae_store::pages::PagePool;
@@ -113,5 +114,46 @@ fn the_guest_heap_grows_with_the_pool_and_gives_pages_back() -> Result<()> {
         "the heap kept {} bytes of pages after the block was freed",
         rt.heap_bytes()
     );
+    Ok(())
+}
+
+/// Set in the process that hangs.
+const HANGS: &str = "AE_TEST_HANGS";
+
+/// The hang watch aborts, so the hang runs in a process of its own: this
+/// test binary again, with only [`hangs`].
+#[test]
+fn a_system_that_never_returns_ends_the_process_and_is_named() -> Result<()> {
+    let mut child = std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact", "hangs", "--nocapture"])
+        .env(HANGS, "1")
+        .env("AE_HANG_SECONDS", "1")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if started.elapsed().as_secs() > 120 {
+            child.kill()?;
+            child.wait()?;
+            anyhow::bail!("the watch did not end the process");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let text = std::io::read_to_string(child.stderr.take().unwrap())?;
+    ensure!(!status.success(), "it ended well: {text}");
+    ensure!(text.contains("the sim hangs: system `fail` (tick 1,"), "{text}");
+    Ok(())
+}
+
+/// The process of the test above; does nothing in a normal run.
+#[test]
+fn hangs() -> Result<()> {
+    if std::env::var_os(HANGS).is_some() {
+        tick_error(5, RuntimeConfig::default())?;
+    }
     Ok(())
 }

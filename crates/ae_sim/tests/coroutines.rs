@@ -23,6 +23,8 @@
 //! Then the heap rule, broken on purpose: a `Vec` kept across an `await`
 //! reads back as poison (`script-checks`), and dropping it traps.
 //!
+//! And scripts whose loop never waits: a trap that names the unit.
+//!
 //! Run on its own: `cargo test -p ae_sim --test coroutines -- --nocapture`.
 
 use ae_sim::runtime::{Runtime, RuntimeConfig, World};
@@ -268,5 +270,30 @@ fn coroutines_resume_anywhere_with_the_same_result() -> Result<()> {
         text.contains("heap_survived_an_await"),
         "the trap is not the heap check: {text}"
     );
+    Ok(())
+}
+
+/// A loop without an `await`, and one whose `await` is over at once, trap
+/// and say which unit it is and where, in place of a hang.
+#[test]
+fn a_script_that_never_waits_traps_and_names_its_unit() -> Result<()> {
+    const NO_AWAIT: u64 = 1 << 35;
+    const READY_AWAIT: u64 = 1 << 36;
+    let wasm = ae_sim::build::game("coro")?;
+    let source = std::fs::read_to_string(ae_sim::build::repo_root().join("games/coro/src/lib.rs"))?;
+    for (param, call) in [(NO_AWAIT, "c.sum += 1"), (READY_AWAIT, "u.until(|| true)")] {
+        // A runtime each: a trapped instance is not reused.
+        let mut rt = Runtime::new(&wasm, RuntimeConfig::default())?;
+        let e = run(&mut rt, 1, 1 | param, 3)
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("a script that never waits ran"))?;
+        let text = format!("{e:#}");
+        eprintln!("{text}");
+        ensure!(text.contains("system `scripts` trapped"), "{text}");
+        ensure!(text.contains("the script of entity 0x"), "{text}");
+        ensure!(text.contains("never waits"), "{text}");
+        let line = source.lines().position(|l| l.contains(call)).expect("the loop's call") + 1;
+        ensure!(text.contains(&format!("src/lib.rs:{line}:")), "not line {line}: {text}");
+    }
     Ok(())
 }

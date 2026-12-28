@@ -3,7 +3,7 @@
 //! tests give the heap less), so the allocation fails, and 3 takes 1 GiB,
 //! touches its ends and frees it (without touching the rest, so it costs
 //! almost no physical memory), 4 takes the square root of -1 (a NaN the sim's
-//! NaN trap stops). And a stream system that takes a channel's turn without
+//! NaN trap stops), 5 never returns. And a stream system that takes a channel's turn without
 //! being `serial`.
 
 use ae_sdk::{Run, schedule, system};
@@ -30,6 +30,9 @@ fn fail(run: &Run) {
             let x = std::hint::black_box(-1.0f32);
             std::hint::black_box(ae_sdk::math::sqrt(x));
         }
+        5 => loop {
+            std::hint::spin_loop();
+        },
         _ => {}
     }
 }

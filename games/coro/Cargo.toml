@@ -19,4 +19,8 @@ ae-sdk = { path = "../../sdk/ae-sdk", features = ["script-checks"] }
 panic = "abort"
 opt-level = 3
 
+# A future that is not awaited does nothing: a forgotten `.await` is an error.
+[lints.rust]
+unused_must_use = "deny"
+
 [workspace]

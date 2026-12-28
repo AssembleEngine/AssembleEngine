@@ -57,10 +57,11 @@ pub const DEFAULT_STACK_BYTES: u32 = 256 << 10;
 /// What a sim module run is measured with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Metering {
-    /// Release: no per-instruction cost. Nothing stops a call that never ends
-    /// (a host watchdog is planned).
+    /// Release: no per-instruction cost. Nothing stops a call that never
+    /// ends; `ae_sim::watch` reports it and ends the process.
     None,
-    /// Dev and bench: wasmtime fuel as a deterministic per-call cost counter.
+    /// Dev and bench: wasmtime fuel as a deterministic per-call cost counter
+    /// (a counter only: the tank never runs empty).
     Fuel,
 }
 

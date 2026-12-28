@@ -66,6 +66,11 @@
 //! * **Several things at once** without more futures per unit: [`join!`]
 //!   (all of them) and [`race!`] (the first; the others are dropped, which is
 //!   Recoil's `Signal` killing a thread).
+//! * **Every way round a loop waits.** A poll that never returns would stop
+//!   the tick for good, so a script that calls its [`Unit`] more than
+//!   [`MOST_CALLS`] times in one poll traps, and the message names the unit
+//!   and the script's line. A loop that does not touch the unit is caught by
+//!   the host only (`ae_sim::watch`: the process ends).
 //! * **No heap across an `await`.** While a poll runs, the module's
 //!   allocator ([`crate::heap::Heap`], which this crate installs) hands out
 //!   memory from its instance's bump arena, reset after every poll. Freeing
@@ -270,7 +275,14 @@ struct PollCx {
     due: Cell<u64>,
     /// The callins futures wait for.
     waits: Cell<u32>,
+    /// Calls the script made to its [`Unit`], up to [`MOST_CALLS`].
+    calls: Cell<u32>,
 }
+
+/// The most calls a script makes to its [`Unit`] in one poll (each access of
+/// a component, `anim()`, each wait made). A script that makes more is in a
+/// loop that never waits, and traps.
+pub const MOST_CALLS: u32 = 100_000;
 
 thread_local! {
     static CX: Cell<*const PollCx> = const { Cell::new(core::ptr::null()) };
@@ -281,6 +293,41 @@ fn cx() -> &'static PollCx {
     let p = CX.with(|c| c.get());
     assert!(!p.is_null(), "a script's unit used outside its poll");
     unsafe { &*p }
+}
+
+/// [`cx`] for a call the script makes, which counts it.
+#[inline]
+#[track_caller]
+fn called() -> &'static PollCx {
+    let c = cx();
+    let calls = c.calls.get() + 1;
+    c.calls.set(calls);
+    if calls > MOST_CALLS {
+        never_waits(c);
+    }
+    c
+}
+
+/// Count a wait the script makes (it may be made outside a poll).
+#[inline]
+#[track_caller]
+fn waits() {
+    if polling() {
+        called();
+    }
+}
+
+/// The poll of a script that does not come to a wait: a trap (at the same
+/// call on every machine) in place of a hang.
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn never_waits(c: &PollCx) -> ! {
+    panic!(
+        "the script of entity {:#x} never waits: {MOST_CALLS} calls to its unit in tick {} without a stop. A loop has a \
+         way round without an `.await`, or its awaits are over at once (a `u.until` that is already true)",
+        c.entity.0, c.tick
+    );
 }
 
 /// Whether a script is being polled: what a script's value does as it is
@@ -305,48 +352,58 @@ pub struct Unit {
 }
 
 impl Unit {
+    #[track_caller]
     pub fn entity(&self) -> Entity {
-        cx().entity
+        called().entity
     }
 
+    #[track_caller]
     pub fn tick(&self) -> u64 {
-        cx().tick
+        called().tick
     }
 
     /// The host's game parameter.
+    #[track_caller]
     pub fn param(&self) -> u64 {
-        unsafe { (*cx().run).param() }
+        unsafe { (*called().run).param() }
     }
 
     /// The host's second game parameter (0 when it sets none).
+    #[track_caller]
     pub fn param2(&self) -> u64 {
-        unsafe { (*cx().run).param2() }
+        unsafe { (*called().run).param2() }
     }
 
+    #[track_caller]
     fn at<T: Component>(&self, write: bool) -> *mut T {
-        let c = cx();
+        let c = called();
         unsafe { (*c.run).column_ptr::<T>(write).add(c.row) }
     }
 
     /// Its `T` (a term of the resuming system).
+    #[track_caller]
     pub fn get<T: Component>(&self) -> T {
         unsafe { *self.at::<T>(false) }
     }
 
     /// Set its `T` (a `write` term of the resuming system).
+    #[track_caller]
     pub fn set<T: Component>(&self, value: T) {
         unsafe { *self.at::<T>(true) = value }
     }
 
     /// Change its `T` in place (a `write` term). The borrow ends with the
     /// closure, so it cannot be held across an `await`.
+    #[track_caller]
     pub fn update<T: Component, R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
         f(unsafe { &mut *self.at::<T>(true) })
     }
 
     /// `T` of another entity, copied out (nothing borrowed across an
     /// `await`). The resuming system declares `get(T)`.
+    #[track_caller]
     pub fn get_of<T: Component>(&self, entity: Entity) -> Option<T> {
+        called();
         let mut out = core::mem::MaybeUninit::<T>::uninit();
         let n = unsafe {
             crate::host::ae_get(
@@ -363,7 +420,9 @@ impl Unit {
     /// frame rate ([`ms_ticks`]), and at least one frame: `sleep(0)` waits
     /// for the next frame. The only sleep: game code counts time in
     /// milliseconds, never in frames (the game picks its frame rate).
+    #[track_caller]
     pub fn sleep(&self, ms: u32) -> Sleep {
+        waits();
         Sleep {
             ticks: ms_ticks(ms).max(1),
             until: 0,
@@ -371,14 +430,18 @@ impl Unit {
     }
 
     /// Wait until `done()` (checked now, then once a tick).
+    #[track_caller]
     pub fn until<F: FnMut() -> bool>(&self, done: F) -> Until<F> {
+        waits();
         Until { done }
     }
 
     /// Wait for a callin of `kinds` ([`callin`] bits); its output is the
     /// kinds that came (one poll's), which it takes, so the next wait does
     /// not see them again. Needs `write(Callins)` in the resuming system.
+    #[track_caller]
     pub fn callin(&self, kinds: u32) -> CallinWait {
+        waits();
         CallinWait { kinds }
     }
 }
@@ -397,6 +460,7 @@ impl Unit {
 impl Unit {
     /// Its animation commands, issued at this tick (the resuming system
     /// declares `emits(AnimCmd)`).
+    #[track_caller]
     pub fn anim(&self) -> crate::anim::Animator {
         crate::anim::Animator::new(self.entity(), self.tick())
     }
@@ -408,17 +472,23 @@ impl Unit {
     /// command replacing it wakes it early through
     /// `callin::ANIM_FINISHED`). The resuming system declares `get(BoneId,
     /// BoneAnim)`, `emits(AnimCmd)` and `write(Callins)`.
+    #[track_caller]
     pub fn turned(&self, bone: u16) -> AnimWait {
+        waits();
         AnimWait::new(crate::anim::channel::ROTATION, bone)
     }
 
     /// Wait for `bone`'s move to arrive (as [`Unit::turned`]).
+    #[track_caller]
     pub fn moved(&self, bone: u16) -> AnimWait {
+        waits();
         AnimWait::new(crate::anim::channel::TRANSLATION, bone)
     }
 
     /// Wait for `bone`'s scale to arrive (as [`Unit::turned`]).
+    #[track_caller]
     pub fn scaled(&self, bone: u16) -> AnimWait {
+        waits();
         AnimWait::new(crate::anim::channel::SCALE, bone)
     }
 
@@ -426,7 +496,9 @@ impl Unit {
     /// then, `false` when the layer was played over or stopped first, or
     /// at once for a looping, ping-pong or held clip. The resuming system
     /// reads `Layers`.
+    #[track_caller]
     pub fn ended(&self, layer: usize) -> AnimWait {
+        waits();
         AnimWait::new(crate::anim::channel::LAYER, layer as u16)
     }
 }
@@ -846,6 +918,7 @@ pub fn resume<Fut: Future<Output = ()> + 'static>(run: &Run, script: impl Fn(Uni
             seen: Cell::new(pending),
             due: Cell::new(u64::MAX),
             waits: Cell::new(0),
+            calls: Cell::new(0),
         };
         CX.with(|c| c.set(&poll_cx));
         bump_enter();

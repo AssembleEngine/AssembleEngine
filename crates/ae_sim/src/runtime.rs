@@ -585,6 +585,8 @@ impl Runtime {
             let table_buf = take(ae_abi::stream::TABLE_BYTES as u64, "a worker's stream table")?;
             scratch.push((desc, ids_buf, table_buf));
         }
+        let names = schema.systems.iter().map(|s| s.name.to_string()).collect();
+        let watch = crate::watch::Watch::new(names, scratch.len());
         let mut workers = Vec::new();
         for (mut instance, (desc, ids_buf, table_buf)) in std::mem::take(&mut set.instances).into_iter().zip(scratch) {
             let funcs = schema
@@ -600,6 +602,8 @@ impl Runtime {
                 ids_cap,
                 table_buf,
                 metered: cfg.metering == Metering::Fuel,
+                watch: watch.clone(),
+                index: workers.len(),
             });
         }
         let owner = &mut workers[0].instance;

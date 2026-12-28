@@ -23,6 +23,7 @@ use crate::events::EventLog;
 use crate::host::SpatialIndex;
 use crate::imports::{SchemaTables, StreamKey, StreamRequest, WorkerCtx, WorldPtr};
 use crate::stream::{Fill, Part};
+use crate::watch::Watch;
 use crate::work::WorkRange;
 use ae_abi::{EventSpan, MAX_EVENT_READS, MAX_TERMS, RunDesc};
 use ae_threads::SimPool;
@@ -146,6 +147,9 @@ pub struct Worker {
     /// (`ae_abi::stream::TABLE_BYTES`).
     pub table_buf: u32,
     pub metered: bool,
+    /// Where it notes the call it is in, and its place there.
+    pub watch: Arc<Watch>,
+    pub index: usize,
 }
 
 impl Worker {
@@ -283,7 +287,9 @@ impl Worker {
                 } else {
                     0
                 };
+                let inside = self.watch.enter(self.index, sys.module, range.index, batch.tick);
                 let called = self.funcs[sys.module].call(&mut self.instance.store, self.desc);
+                drop(inside);
                 // A channel turn is a call's: one left open (the system
                 // returned without ending it, or trapped) ends unchanged.
                 if let Some(turn) = self

@@ -10,7 +10,9 @@
 //! (a `Vec` kept across an `await`, then read and forgotten, or dropped);
 //! bit 34 [`CHURN`]: at tick [`CHURN_AT`] every unit on an entity index
 //! divisible by 4 is despawned mid-script, so the wave's units can land on
-//! slots that still hold a stale future.
+//! slots that still hold a stale future; bit 35 [`NO_AWAIT`], bit 36
+//! [`READY_AWAIT`]: loops that never wait (without an `await`, and with one
+//! that is over at once).
 //!
 //! Systems, in schedule order:
 //! * `start`: the units (tick 0 and [`WAVE`]), each with a `Script` and a
@@ -35,6 +37,8 @@ pub const SPARK_TICKS: u64 = 4;
 pub const BAD_READ: u64 = 1 << 32;
 pub const BAD_DROP: u64 = 1 << 33;
 pub const CHURN: u64 = 1 << 34;
+pub const NO_AWAIT: u64 = 1 << 35;
+pub const READY_AWAIT: u64 = 1 << 36;
 /// Before [`WAVE`], while every script is still running.
 pub const CHURN_AT: u64 = 20;
 
@@ -98,6 +102,12 @@ async fn pulse(u: Unit, seed: u64, n: u64) {
 /// A unit's script.
 async fn unit(u: Unit) {
     let (me, param) = (u.entity(), u.param());
+    while param & NO_AWAIT != 0 {
+        u.update(|c: &mut Counter| c.sum += 1);
+    }
+    while param & READY_AWAIT != 0 {
+        u.until(|| true).await;
+    }
     let mut acc = mix(me.0);
     let mut hist = [0u32; 8];
     let rounds = 4 + (acc % 6) as u32;
