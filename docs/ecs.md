@@ -33,6 +33,14 @@ pub struct Position {
     pub y: f32,
 }
 
+/// The player a unit belongs to.
+#[repr(C)]
+#[derive(Clone, Copy, Component)]
+#[component(view = "always")]
+pub struct Owner {
+    pub player: u32,
+}
+
 /// Only units on fire have it.
 #[repr(C)]
 #[derive(Clone, Copy, Component)]
@@ -52,8 +60,8 @@ events.
 |---|---|
 | `#[component(view = "los")]` | What a player may see of it: `always`, `owner`, `los`, `radar`, `ghost`, or `never` (the default). See [What the client sees](#what-the-client-sees) |
 | `#[component(interpolated)]` | The engine keeps last tick's value beside it, for smooth drawing |
-| `#[component(event)]` | An event, not a component |
-| `#[component(event, command)]` | An event that players may send; one `u32` field is the `#[field(sender)]` |
+| `#[component(event)]` | Not a component but a message from one system to others. See [Events](#events) |
+| `#[component(event, command)]` | A message that players can send too. See [Commands from players](#commands-from-players) |
 | `#[component(singleton)]` | One value of the whole world, on no entity |
 | `#[field(unhashed)]` | Left out of the checksum: for diagnostics that may differ between machines |
 
@@ -130,6 +138,7 @@ fn setup(run: &Run) {
         Spawn::new()
             .with(&Position { x: (i % 100) as f32 * 4.0, y: (i / 100) as f32 * 4.0 })
             .with(&Health { hp: 100.0, max: 100.0 })
+            .with(&Owner { player: i % 2 })
             .submit();
     }
     set_single(&Score { died: 0, last_x: 0.0, last_y: 0.0 });
@@ -166,8 +175,8 @@ fn ignite(run: &Run) {
 - `submit` does not return the new entity's id: the entity does not exist yet. A system in a later layer finds it
   by its components.
 - The same goes for the change itself: later layers of the same tick see it, the rest of this layer does not.
-- A command for an entity that is gone does nothing, so a system need not check.
-- Two systems may both `despawn` or `add` to the same unit. Commands apply in a fixed order (system, range, then
+- A change to an entity that is gone does nothing, so a system need not check.
+- Two systems may both `despawn` or `add` to the same unit. Changes apply in a fixed order (system, range, then
   the order of the calls), and the last `add` wins.
 - Adding or removing a component moves the entity to another table. That is fine for what happens now and then, such
   as catching fire. For something that flips every few ticks, keep a field and test it.
@@ -204,6 +213,15 @@ For "who is near me", list `host(spatial)` in the schedule and ask `ae_sdk::spat
 
 ## Events
 
+A component is what a unit **is** and stays until something changes it. An event is something that **happened**: a
+system emits it, others read it once, and it is gone. It belongs to no entity, so it names those it is about.
+
+Use one to change a unit that is not among the system's rows (a hit), or to tell several systems the same thing without
+the sender knowing them: a death may count for the score, leave a wreck and play a sound.
+
+`burn` above emits this one with `emit(&Died { .. })`, and `score` [below](#singletons) reads it with
+`run.events::<Died>()`:
+
 ```rust
 #[repr(C)]
 #[derive(Clone, Copy, Component)]
@@ -221,6 +239,59 @@ pub struct Died {
 - They come in a fixed order, the same at any worker count.
 - A parallel reader with query terms gets **all** the events in **each** of its ranges. Look for those that concern
   its rows. To count events, use a system without query terms, as below.
+
+### Commands from players
+
+A click cannot change the simulation directly: every machine in a match has to make the same change in the same tick.
+So the client sends a **command**, an event that comes from a player. The engine hands it to all machines for the same
+tick, and a system reads it like any other event.
+
+Here a player puts out the fire on one of their units:
+
+```rust
+#[repr(C)]
+#[derive(Clone, Copy, Component)]
+#[component(event, command)]
+pub struct Extinguish {
+    pub unit: Entity,
+    /// Filled in by the engine, whatever the client wrote.
+    #[field(sender)]
+    pub player: u32,
+    pub reserved: u32,
+}
+
+#[system(reads_events(Extinguish), get(Owner))]
+fn extinguish(run: &Run) {
+    for c in run.events::<Extinguish>() {
+        // Only the unit's owner may.
+        if run.get_of::<Owner>(c.unit).is_some_and(|o| o.player == c.player) {
+            remove::<Burning>(c.unit);
+        }
+    }
+}
+```
+
+The client module sends it, for example when a button is clicked. `unit` is `Entity(id)`, with the id from the drawn
+row's `chunk.entities()` ([What the client sees](#what-the-client-sees)):
+
+```rust
+use ae_sdk::Event;
+
+let c = Extinguish { unit, player: 0, reserved: 0 };
+// SAFETY: plain integers, without padding.
+let bytes = unsafe { core::slice::from_raw_parts((&raw const c).cast::<u8>(), size_of::<Extinguish>()) };
+ae_ui_sdk::guest::send(Extinguish::ID, bytes);
+```
+
+- **Only `command` events can be sent.** The engine drops a player's `Died`, so nobody can fake a death.
+- **`#[field(sender)]` is the one field to trust.** A command has exactly one, a `u32`, and the engine writes the
+  sending player's number there. A modified client can put anything in the others, so check them: here, that the unit
+  exists and is the sender's.
+- Commands are there before the tick's first system runs.
+- Systems can `emit` a command as well, which suits bots. The engine does not fill in the sender then.
+
+Skirmish's orders work like this: the client sends an `Order` for many units, and
+[`issue`](../games/skirmish/src/commands.rs) checks who owns them and emits a plain `UnitOrder` for each.
 
 ## Singletons
 
@@ -251,7 +322,7 @@ The world has no value until a system calls `set_single`, so reading gives an `O
 ## Schedule
 
 ```rust
-schedule!(setup, ignite, burn, discharge, score);
+schedule!(setup, extinguish, ignite, burn, discharge, score);
 ```
 
 There is one `schedule!` in a module, and it names every system. The engine puts systems that share no written data
@@ -302,7 +373,7 @@ the engine copies them:
 [`view.rs`](../games/skirmish/src/view.rs) is Skirmish's.
 
 The game's client module then reads those rows with `ae-render-sdk`. It is another module with another memory: it only
-reads, and changes the game by sending commands.
+reads, and changes the game by [sending commands](#commands-from-players).
 
 ```rust
 use ae_render_sdk::world;
