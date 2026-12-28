@@ -293,7 +293,9 @@ fn a_script_that_never_waits_traps_and_names_its_unit() -> Result<()> {
         ensure!(text.contains("the script of entity 0x"), "{text}");
         ensure!(text.contains("never waits"), "{text}");
         let line = source.lines().position(|l| l.contains(call)).expect("the loop's call") + 1;
-        ensure!(text.contains(&format!("src/lib.rs:{line}:")), "not line {line}: {text}");
+        // Windows writes the panic's path `src\lib.rs`.
+        let at = format!("src/lib.rs:{line}:");
+        ensure!(text.replace('\\', "/").contains(&at), "not line {line}: {text}");
     }
     Ok(())
 }
