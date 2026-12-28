@@ -217,6 +217,8 @@ pub struct GpuRenderStats {
     /// levels the frame is encoded at (signal nits), e.g.
     /// `HDR10 (PQ), white 203, peak 361 nits`.
     pub output: String,
+    /// The output's encoding alone: `SDR`, `HDR10 (PQ)` or `scRGB`.
+    pub encoding: &'static str,
     /// The validation layer is on (the counts below mean nothing otherwise).
     pub validation: bool,
     pub validation_errors: u64,
@@ -444,6 +446,7 @@ fn render_main<A: RenderApp>(
         device: gpu.device_name.clone(),
         present_mode: format!("{:?}", swapchain.present_mode),
         output: output_label(target, app.hdr_metadata()),
+        encoding: target.target().encoding().label(),
         extent: [swapchain.extent.width, swapchain.extent.height],
         ..GpuRenderStats::default()
     };
@@ -642,6 +645,7 @@ fn render_main<A: RenderApp>(
                     swapchain.set_hdr_metadata(&gpu, levels, gamut)?;
                 }
                 stats.output = output_label(target, app.hdr_metadata());
+                stats.encoding = target.target().encoding().label();
                 metadata_pending = false;
             }
             let resources = executor.graph().resources.len();

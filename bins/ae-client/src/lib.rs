@@ -22,13 +22,12 @@
 //! `--audio-debug` has Skirmish log its sounds' culling every 2 s (the
 //! records heard and why each effect's did not start).
 //! `--volume V` sets the master volume and `--volume-world`, `--volume-ui`
-//! and `--volume-music` each bus's, from 0 to 1 (1 by default). The title
-//! shows the voices playing against the voice limit, and the steals and
-//! underruns when there are any.
+//! and `--volume-music` each bus's, from 0 to 1 (1 by default).
 //! `--no-audio` opens no device; when none opens (no device or sound
 //! server) the client warns once and runs silent. Captures and `--bench`
 //! never open one. `AE_AUDIO_STATS=S` prints what the mixer's frames cost
-//! every S seconds.
+//! every S seconds, with the voices, the voice limit, the steals and the
+//! underruns.
 //!
 //! `--probe-display` prints SDL's HDR state for the window and the (format,
 //! colour space) pairs the Vulkan surface offers, with the device's HDR
@@ -1813,9 +1812,11 @@ fn steer(
     }
     if events.pressed & keys::LBRACKET != 0 {
         view.tau = (view.tau / 1.5).max(0.25);
+        println!("terrain error target {:.2} px", view.tau);
     }
     if events.pressed & keys::RBRACKET != 0 {
         view.tau = (view.tau * 1.5).min(64.0);
+        println!("terrain error target {:.2} px", view.tau);
     }
     if events.pressed & keys::T != 0 {
         view.wireframe = if view.wireframe == Wireframe::Off {
@@ -2693,7 +2694,7 @@ fn run(o: Options) -> Result<ExitCode> {
         Some(_) => ae_store::channel::Channels::measured(),
         None => ae_store::channel::Channels::new(),
     };
-    let (mut thread, terrain, module) = {
+    let (mut thread, module) = {
         use ae_render::scene::{NoAssets, Output, OutputSpec, SceneApp, Tail};
         // Both modules are built (a nested cargo build each, a real compile
         // after their sources change) before the sim's thread starts, so
@@ -2754,7 +2755,7 @@ fn run(o: Options) -> Result<ExitCode> {
                 .map(|s| s.out.clone() as Arc<dyn ae_render::module::AudioOut>),
         );
         let world = play::World {
-            terrain: terrain.clone(),
+            terrain,
             source: source.clone(),
             ui: ui.clone(),
             sim_speed: sim_speed.clone(),
@@ -2777,11 +2778,7 @@ fn run(o: Options) -> Result<ExitCode> {
             app.status.clone(),
         );
         ae_render::startup::log("render thread starts", Instant::now());
-        (
-            GpuRenderThread::start(vulkan.clone(), &window, app, config)?,
-            terrain,
-            module,
-        )
+        (GpuRenderThread::start(vulkan.clone(), &window, app, config)?, module)
     };
     let started = Instant::now();
     let mut sample = (Instant::now(), 0u64);
@@ -2983,17 +2980,6 @@ fn run(o: Options) -> Result<ExitCode> {
             let frames = thread.presented_frames();
             let render = thread.stats();
             let fps = frames.saturating_sub(sample.1) as f64 / elapsed;
-            // The terrain's leaf counts were a readback of the engine's
-            // terrain (on the missing-data list).
-            let detail = {
-                let view = terrain.lock().unwrap_or_else(|p| p.into_inner());
-                let relief = if o.decals {
-                    format!(" | {:?} ({:?})", view.decal_relief.mode, view.decal_debug)
-                } else {
-                    String::new()
-                };
-                format!(" | {:.2} px{relief}", view.tau)
-            };
             let sim = match &sim_thread {
                 Some(t) => {
                     let s = t.stats();
@@ -3022,7 +3008,7 @@ fn run(o: Options) -> Result<ExitCode> {
                 .as_ref()
                 .map(|e| e.lock().unwrap_or_else(|p| p.into_inner()).version)
                 .filter(|&v| v > 0);
-            let detail = detail + &sim + &terrain_version.map(|v| format!(" | terrain v{v}")).unwrap_or_default();
+            let detail = sim + &terrain_version.map(|v| format!(" | terrain v{v}")).unwrap_or_default();
             // The module's last error (it keeps its last good graph).
             let error = module.1.lock().unwrap_or_else(|p| p.into_inner()).clone();
             if let Some(e) = error.as_ref().filter(|e| last_module_error.as_ref() != Some(*e)) {
@@ -3030,8 +3016,7 @@ fn run(o: Options) -> Result<ExitCode> {
                 module_errors += 1;
             }
             last_module_error = error;
-            let detail = format!("{detail} | module {}", module_label(&o));
-            let detail = detail + &sound.as_ref().map(|s| audio::title(&s.out.stats())).unwrap_or_default();
+            let detail = format!("{detail} | [{}]", module_label(&o));
             let detail = detail + if sim_speed.paused() { " | paused" } else { "" };
             let detail = detail
                 + if render.present_mode == "FIFO" {
@@ -3039,18 +3024,7 @@ fn run(o: Options) -> Result<ExitCode> {
                 } else {
                     " | vsync off"
                 };
-            // What the swapchain carries, and what KWin/SDL report for the
-            // display (the compositor maps the signal's white onto its own).
-            let display = if hdr_capable {
-                format!(
-                    " -> display white {:.0}, peak {:.0} nits",
-                    display_peak / headroom,
-                    display_peak
-                )
-            } else {
-                " (display SDR)".into()
-            };
-            let detail = detail + &format!(" | {}{display}", render.output);
+            let detail = detail + &format!(" | {}", render.encoding);
             // F8: the GPU total and the three costliest passes, first.
             let gpu = match (&render.profile, render.profiling) {
                 (Some(summary), true) => format!(" | {}", summary.title()),

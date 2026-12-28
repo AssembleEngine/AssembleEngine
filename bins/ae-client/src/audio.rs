@@ -42,20 +42,6 @@ pub fn volume(flag: &str, text: &str) -> anyhow::Result<f32> {
         .with_context(|| format!("{flag} takes a number from 0 to 1, not {text:?}"))
 }
 
-/// The window title's piece on the sound: the voices playing against the
-/// limit, and the voices stolen and the underruns since the start when
-/// there are any.
-pub fn title(stats: &Stats) -> String {
-    let mut out = format!(" | audio {}/{} voices", stats.voices, stats.limit);
-    if stats.stolen > 0 {
-        out += &format!(", {} stolen", stats.stolen);
-    }
-    if stats.underruns > 0 {
-        out += &format!(", {} underruns", stats.underruns);
-    }
-    out
-}
-
 /// A window's frames (`AE_AUDIO_STATS=S`): their times against the 10.67 ms
 /// of sound each makes, what they mixed, and the mixer's counters since the
 /// window before (`was`).
@@ -202,24 +188,6 @@ mod tests {
             let e = volume("--volume-ui", bad).unwrap_err().to_string();
             assert!(e.contains("--volume-ui"), "{e}");
         }
-    }
-
-    #[test]
-    fn the_title_shows_the_voices_and_only_the_counts_that_happened() {
-        let quiet = Stats {
-            voices: 12,
-            limit: 256,
-            ..Stats::default()
-        };
-        assert_eq!(title(&quiet), " | audio 12/256 voices");
-        let busy = Stats {
-            voices: 224,
-            limit: 224,
-            stolen: 31,
-            underruns: 2,
-            ..Stats::default()
-        };
-        assert_eq!(title(&busy), " | audio 224/224 voices, 31 stolen, 2 underruns");
     }
 
     /// Skirmish's explosion from its content, 100 at once around the
