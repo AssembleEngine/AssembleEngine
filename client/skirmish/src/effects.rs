@@ -266,7 +266,10 @@ fn picture_files() -> Vec<String> {
 fn picture_files() -> Vec<String> {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content/particles");
     let files = std::fs::read_dir(dir).unwrap();
-    let mut files: Vec<_> = files.map(|f| f.unwrap().path().display().to_string()).collect();
+    // Content paths have `/` on every system.
+    let mut files: Vec<_> = files
+        .map(|f| format!("{PICTURES}/{}", f.unwrap().file_name().to_string_lossy()))
+        .collect();
     files.sort();
     files
 }
