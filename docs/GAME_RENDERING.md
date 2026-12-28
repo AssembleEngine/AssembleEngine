@@ -194,8 +194,56 @@ numbers and eight sampler numbers. On the shader's side, `bindless.glsl` from th
 > reported, but there is no arrow for it, so it may be read before it is written. Declare everything a shader
 > touches.
 
-When one compute pass has several steps, and one reads what the last one wrote, separate them with
-`r.barrier(Barrier::compute())`. The graph synchronises passes, not the steps inside one.
+### One pass or several steps
+
+A callback may dispatch more than once. So work in stages, where each stage uses the result of the one before,
+can be several passes or several steps inside one compute pass. **Start with separate passes**: the engine then
+orders them and places the barriers. Put the steps in one pass when the graph has nothing to gain from
+seeing them apart.
+
+| Make them separate passes when | Because |
+|---|---|
+| One computes and the next draws | A pass is of one kind |
+| The next one samples an image the first wrote, or uses it as a colour or depth image | A pass uses each resource in one way |
+| Another pass needs the result in between | The graph can only put a pass before or after another, not in the middle |
+| They need different large transients | A transient keeps its memory for the whole pass, so two in one pass can never share |
+| You want to see what each costs | The picture and the GPU times are per pass |
+
+| Make them steps of one pass when | Because |
+|---|---|
+| Their number changes from frame to frame | The list of passes is fixed until the next `declare`; a loop in a callback is not |
+| Each works on another part of the same resource, such as the mips of an image | The graph sees a whole image or buffer, not its parts |
+| They hand the same few buffers on, and no other pass needs them in between | More passes would only make the graph longer |
+
+The mips of an image are the usual case. The pass declares the image once, as `image_read_write`, and its callback
+makes each mip from the larger one before it:
+
+```rust
+r.bind(self.halve);
+for mip in 1..MIPS {
+    if mip > 1 {
+        r.barrier(Barrier::compute());   // wait for the mip the last step wrote
+    }
+    let side = SIDE >> mip;
+    push.words = [side, r.storage_image_mip(self.map, mip - 1), r.storage_image_mip(self.map, mip), 0];
+    r.push(&push);
+    r.dispatch(side.div_ceil(8), side.div_ceil(8), 1);
+}
+```
+
+**Between steps, the barriers are yours.** The engine places them before a pass, never inside it. Without
+one, the GPU may run two dispatches at the same time:
+
+- Put a barrier between two steps if one of them writes something the other reads or writes.
+- Leave it out between steps that have nothing like that in common, so that they can overlap.
+- `Barrier::compute()` is the usual one. Use `Barrier::compute_to_indirect()` if the next step is a
+  `dispatch_indirect` whose counts the last one wrote, and `Barrier::transfer_to_compute()` after a `fill` or `copy`.
+- A raster pass takes no barriers, and its draws blend and test depth in the order you record them. If a draw has
+  to read what an earlier one drew, that is a second pass.
+
+Skirmish's shadows show both. `shadow pages` decides which parts of the shadow map to draw: up to five steps
+(reset, mark, allocate, clear, cull) that hand the same few buffers on, so it is one compute pass. `shadows` then
+draws into those parts, so it is a raster pass. `shadow tiles` computes again, from what was drawn, so it is a third.
 
 ## From declaration to frame
 
@@ -650,9 +698,14 @@ arrows under the mouse:
 cargo run -p ae-tool -- render-graph --out frame.dot          # Skirmish's graph; needs no GPU
 cargo run -p ae-tool -- render-graph ground --out frame.dot   # the one of client/ground
 
-xdot frame.dot           # every arrow
-tred frame.dot | xdot -  # only those that decide the order; tred comes with Graphviz
+xdot frame.dot                # every arrow
+
+tred frame.dot > order.dot    # only the arrows that decide the order; tred comes with Graphviz
+xdot order.dot
 ```
+
+A big graph is long and thin, so it opens as a small strip across the window. Zoom in with the mouse wheel, or
+hold Shift and drag a box around the part you want.
 
 The options change what is declared: `--water-quality off`, `--no-shadows`, `--hdr hdr10` and others.
 At the end of the file, comments list which resources share memory.
@@ -699,7 +752,7 @@ below are what it prints; the client says the same in a sentence.
 | `pipeline x renders to colours ..; the pass has ..` | The pipeline's `colors` or `depth` differ from the pass's images |
 | A pass is missing from the picture | Nothing that reaches the screen or a `State` resource uses what it writes |
 | A pass is in the picture but does nothing | Its callback recorded nothing |
-| Wrong only sometimes, or on some GPUs | A shader reads something its pass did not declare, or a step inside a pass lacks its `barrier` |
+| Wrong only sometimes, or on some GPUs | A shader reads something its pass did not declare, or a step inside a pass lacks its [`barrier`](#one-pass-or-several-steps) |
 
 If a change makes `declare` fail, the previous graph goes on running and the message is in the terminal. A refused
 command, a panic in `update` or a callback, or one that takes over two seconds ends the drawing with an error.
