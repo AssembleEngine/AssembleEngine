@@ -12,7 +12,7 @@ from an empty file to the running game. The [reference](#reference) at the end l
 1. [Why scripts](#1-why-scripts)
 2. [A first script](#2-a-first-script)
 3. [What `await` does](#3-what-await-does)
-4. [Stop when something happens](#4-stop-when-something-happens)
+4. [When something happens](#4-when-something-happens)
 5. [Look at the unit](#5-look-at-the-unit)
 6. [Tell a script something](#6-tell-a-script-something)
 7. [Show an effect](#7-show-an-effect)
@@ -46,7 +46,7 @@ does every tick: walking, choosing targets, damage.
 
 ## 2. A first script
 
-Open [`src/lib.rs`](src/lib.rs) and add this above `async fn fights`:
+Open [`src/unit_script.rs`](src/unit_script.rs) and add this above `async fn fights`:
 
 ```rust
 /// Turns the head left, right and back again, for ever.
@@ -77,24 +77,28 @@ Line by line:
 | `u.turned(n.head).await` | Wait until the head has arrived |
 | `u.anim().release(n.head, 200)` | Give the head back to the clip. Until then it stays where the script left it |
 
-Nothing calls it yet. A living unit's script is `unit`, a little further up:
+Nothing calls it yet. A living unit's script is `unit`, at the top of the file:
 
 ```rust
-async fn unit(u: Unit) {
+pub async fn unit(u: Unit) {
     let n = names_of(u);
+    let shoot = n.shoot;
+    let recoils = on! { callin::FIRED => on_fired(u, shoot) };
     if deaths::is_machine(u) {
-        join!(fights(u, n), damage::damaged(u, n)).await;
+        parallel!(recoils, fights(u, n), damage::damaged(u, n)).await;
     } else {
-        join!(fights(u, n), damage::wounded(u, n)).await;
+        parallel!(recoils, fights(u, n), damage::wounded(u, n)).await;
     }
 }
 ```
 
-`join!(a, b)` runs scripts side by side: a mech fights, and at the same time shows its damage. It takes as many as you
-like. Add `look_around` to the first one, the mechs':
+(What `on!` is comes in [step 4](#4-when-something-happens).)
+
+`parallel!(a, b)` runs scripts side by side: a mech fights, and at the same time shows its damage. It takes as many as
+you like. Add `look_around` to the first one, the mechs':
 
 ```rust
-join!(fights(u, n), damage::damaged(u, n), look_around(u, n)).await;
+parallel!(recoils, fights(u, n), damage::damaged(u, n), look_around(u, n)).await;
 ```
 
 Run the game with the camera at your base:
@@ -128,94 +132,76 @@ Between two `await`s everything happens in the same tick. So:
   ([When it goes wrong](#when-it-goes-wrong)).
 - **The world changes while you wait.** What you read before an `await` may be out of date after it: read it again.
 
-## 4. Stop when something happens
+## 4. When something happens
 
 The script has a fault. `fights` moves the head too: some mechs aim with it, and all flinch with it when they are hit.
 Now two scripts turn the same head, and each undoes the other. A mech should look around only while it has nothing
 better to do, and stop at once when it has.
 
-Two more pieces are needed.
-
-**A callin** is a message to a unit's script: "you were hit" (`callin::HIT`), "aim at something" (`callin::AIM`).
-`u.callin(kinds).await` waits for one and tells which came. `WAKE` in `lib.rs` holds all those that `fights` waits for.
-
-**`race!(a, b)`** runs things side by side, like `join!`, but only until **one** of them is done. The others are dropped
-where they stand. The result has a place for each, in the same order: `Some` of what the finished one gave, `None` for
-the rest. So its first place tells whether the first one won.
-
-Together they say "look around until something happens". First undo the change in `unit`, so that it reads
-`join!(fights(u, n), damage::damaged(u, n))` again. The place for `look_around` is the loop in `fights`, so read that
-first. In its simplest form it would wait for a callin, deal with it, and wait for another:
+The game tells a unit's script what happens to it by **callins**: "you were hit" (`callin::HIT`), "aim at something"
+(`callin::AIM`), "your target is gone" (`LOST`). **`on!`** gives each of them a function. This is how a unit fights, at
+the end of `fights`:
 
 ```rust
-loop {
-    let c = u.callin(WAKE).await;
-    if c & callin::HIT != 0 {
-        flinch(u, n).await; // jerks the head up and back
-    }
-    // ... and so on for the other callins: recoil, aim, lower the gun
+on! {
+    LOST => on_lost(u, n),
+    callin::AIM => u.aim(0, |to| on_aim(u, n, to)),
+    callin::HIT if !anim::is_custom(u.entity(), n.spine2) => on_hit(u, n),
+}
+.await;
+```
+
+(`u.aim` hands `on_aim` the direction to aim in: [step 10](#10-how-a-unit-fights).)
+
+The functions are scripts like any other. This one is the flinch:
+
+```rust
+/// The head jerked up and back, then given back to the clips.
+async fn on_hit(u: Unit, n: Names) {
+    u.anim().turn_by(n.head, Axis::RIGHT, deg(-15.0), deg(720.0)).ramp(deg(3600.0));
+    u.turned(n.head).await;
+    u.anim().turn_by(n.head, Axis::RIGHT, deg(15.0), deg(240.0)).ramp(deg(1200.0));
+    u.turned(n.head).await;
+    u.anim().release(n.head, RELEASE_MS);
 }
 ```
 
-Callins are bits of one number, so several can come at once. `c & callin::HIT != 0` asks whether `HIT` is among them.
+**One of them runs at a time.** They share one body, so a callin drops the function that runs, wherever it waits, and
+starts its own:
 
-This loop has a fault. A flinch takes a moment, and the unit may be hit again before it is over. `flinch` listens for
-that: it stops where it is and returns the callin that stopped it, here `HIT`, or 0 if it got to its end. The loop above
-throws that answer away. The game does not send the callin a second time, so the second hit is forgotten, and the head
-stays bent halfway.
+| What happens | What the unit does |
+|---|---|
+| It is hit | `on_hit` starts, and the head jerks up |
+| It is hit again, in the middle of that | `on_hit` starts again from the top |
+| It is asked to aim, in the middle of that | `on_hit` is dropped, `on_aim` starts |
+| It is hit while it aims | Nothing: the `if` of `HIT` does not hold, since the aim has its chest. `on_aim` goes on |
+| The function that runs is over | It waits for the next callin |
 
-So the real loop has a variable for it, `unhandled`: **the callins that cut the last action short, to be dealt with in
-the next round.**
+Looking around is what a unit does when it does nothing else, and `on!` has a place for that: **`_`**, the last line. It
+runs while none of the others does, over and over, and any callin of the list drops it. First undo the change in
+`unit`, so that it reads `parallel!(recoils, fights(u, n), damage::damaged(u, n))` again. Then add the line to `fights`:
 
 ```rust
-let mut unhandled = 0; // 0: nothing was cut short
-loop {
-    let c = match core::mem::take(&mut unhandled) {
-        0 => u.callin(WAKE).await, // nothing left from the last round: wait
-        c => c,                    // something left: deal with it now, do not wait
-    };
-    if c & callin::HIT != 0 {
-        unhandled |= flinch(u, n).await; // keep what cut the flinch short
-    }
-    // ...
+on! {
+    LOST => on_lost(u, n),
+    callin::AIM => u.aim(0, |to| on_aim(u, n, to)),
+    callin::HIT if !anim::is_custom(u.entity(), n.spine2) => on_hit(u, n),
+    _ => look_around(u, n),
 }
+.await;
 ```
 
-`core::mem::take(&mut unhandled)` is plain Rust: it reads `unhandled` and sets it back to 0, so that nothing is dealt
-with twice.
+Now a mech that is hit or sees an enemy stops looking around, and starts again when it is over.
 
-A unit that is hit twice, step by step:
+A few things to know:
 
-| What happens | What the loop does | `unhandled` after it |
-|---|---|---|
-| The first hit | The wait ends with `HIT`. The flinch starts | 0 |
-| The second hit, in the middle of the flinch | `flinch` stops and returns `HIT` | `HIT` |
-| The next round starts | It takes `HIT` out of `unhandled` and does not wait. A new flinch starts | 0 |
-| No more hits | The flinch gets to its end and returns 0 | 0 |
-| The next round starts | `unhandled` is 0: it waits for a callin | 0 |
-
-So the `0 =>` line is where the unit has nothing to do. Let it look around there:
-
-```rust
-let c = match core::mem::take(&mut unhandled) {
-    0 => {
-        let (came, _) = race!(u.callin(WAKE), look_around(u, n)).await;
-        u.anim().release(n.head, 200);
-        came.unwrap_or(0)
-    }
-    c => c,
-};
-```
-
-`came` is `Some` of the callins that came. (It cannot be `None` here: `look_around` never ends by itself.)
-
-When a callin comes, `look_around` is dropped in the middle of whatever it was waiting for. The head may be half turned
-then, so whoever drops it gives the head back. `fights` goes on with the callins as before.
-
-This pattern is most of what Skirmish's scripts do. `or_callin(u, wait)` in `lib.rs` is short for it: it waits for
-something, such as a turn, and gives 0 when that is done or the callins that came first.
-
-**One bone, one script.** If two scripts that run side by side move the same bone, put one inside the other like this.
+- **A dropped function does not tidy up.** The head stays half turned if `look_around` is dropped in the middle of a turn.
+  The next function has to deal with it: `on_hit` gives the head back at its end, and `on_aim` as it raises the gun.
+- **The order counts only when several come in the same tick.** Then the first line that fits is taken, and the others
+  are lost.
+- **What should go on side by side gets an `on!` each.** A shot's recoil should not stop the aim. That is why `FIRED` is
+  not in this list but in the one in `unit`, which runs beside it in `parallel!`.
+- **One bone, one `on!`.** If two scripts that run side by side move the same bone, put them into one list, like here.
 
 Beasts look around now too: `fights` is theirs as well.
 
@@ -225,7 +211,7 @@ All mechs still look left at the same moment, even badly hurt ones. Change the s
 
 ```rust
 loop {
-    u.sleep(between(u, [3_000, 8_000], 40)).await;
+    u.sleep(u.random(3_000..8_000)).await;
     let health = u.get::<Health>();
     if health.hp < health.max / 2 {
         continue; // too badly hurt to care
@@ -233,9 +219,11 @@ loop {
     // the turns, as before
 ```
 
-**`between(u, [least, most], salt)`** is a random number, different for each unit and each tick. A script must not use
-any other kind: every player's machine runs the same scripts and has to come to the same result. The last number only
-has to differ from the other uses of `between`, so that they do not all roll the same.
+`Health` is new in this file, so add it to the `use crate::{..}` line at the top.
+
+**`u.random(3_000..8_000)`** is a random number from 3,000 up to 7,999, another one at every call. It follows from the
+unit, the tick and how many the unit has drawn in it, so it is the same on every player's machine. A script must not use
+any other kind: all of them run the same scripts and have to come to the same result.
 
 **`u.get::<Health>()`** gives a copy of the unit's component. These are the ways to a component:
 
@@ -282,7 +270,13 @@ if damage::left(&Health { hp, ..had }) <= damage::SPARKS {
 }
 ```
 
-**Wait for it** in the script. `damaged` does this in short:
+**Give it a function**, in an `on!`:
+
+```rust
+on! { HURT => on_hurt(u, n) }.await;
+```
+
+Or wait for it in the middle of a function. `damaged` does this in short:
 
 ```rust
 loop {
@@ -291,31 +285,40 @@ loop {
 }
 ```
 
+`u.callin(kinds).await` waits for one of these callins and gives those that came. With **`first!(a, b)`** it can wait for
+a time as well. That runs things side by side, like `parallel!`, but only until **one** of them is done, and drops the
+others. The result has a place for each, in the same order: `Some` of what the finished one gave, `None` for the rest.
+
+```rust
+let (hurt, _) = first!(u.callin(HURT), u.sleep(5_000)).await;
+if hurt.is_some() { /* it was hurt within five seconds */ }
+```
+
 Two things to know:
 
-- **A callin nobody waits for is lost.** If the unit is hurt while the script sleeps, the script never hears of it. What
-  must not be missed belongs in a component, which the script reads after the wait.
+- **A callin nobody waits for is lost.** An `on!` always listens. A script that uses `u.callin` listens only while it is
+  there: if the unit is hurt while it sleeps, it never hears of it. What must not be missed belongs in a component,
+  which the script reads when it needs it.
 - **Only one script gets it.** If two that run side by side wait for the same callin, the first takes it. That is why
-  `HURT` exists beside `HIT`: `fights` waits for one and `damaged` for the other.
+  `HURT` exists beside `HIT`: `fights` waits for one and `damaged` for the other. In the same way a function of an `on!`
+  that waits for a callin itself gets it, and is not dropped by it.
 
 ## 7. Show an effect
 
 Effects have names, in [`effects.json`](content/data/effects.json). To start one you say which, where, how large, and
-give it a seed. This function does so for any effect, at the chest of the unit:
+give it a seed. This function gives the place for any effect, at the chest of the unit:
 
 ```rust
-/// Where `effect` starts: at its chest, at normal size, each a little different.
-fn at_chest(u: Unit, n: Names, effect: u32) -> effect::At {
-    let chest = u.at_bone(n.spine2, [0.0; 3]);
-    let seed = fx::seed(u.entity(), u.tick(), effect as u64, n.spine2);
-    effect::At::new(chest.pos, 1.0, seed)
+/// Where an effect starts: at its chest, at normal size, each a little different.
+fn at_chest(u: Unit, n: Names) -> effect::At {
+    effect::At::new(u.at_bone(n.spine2, [0.0; 3]).pos, 1.0, u.seed())
 }
 ```
 
 | Code | Meaning |
 |---|---|
 | `u.at_bone(n.spine2, [0.0; 3])` | Where the unit's chest is now. The second value is an offset from there, in metres. `.pos` is the point in the world |
-| `fx::seed(entity, tick, effect, salt)` | A number that is different for each unit, tick, effect and `salt`, so that no two sparks look the same |
+| `u.seed()` | A random number, another one at every call, so that no two sparks look the same |
 | `effect::At::new(pos, scale, seed)` | The place, the size (`1.0`: as in the file) and the seed, together |
 
 There are two kinds of effects.
@@ -324,28 +327,23 @@ There are two kinds of effects.
 
 ```rust
 fn sparks(u: Unit, n: Names) {
-    let sparks = data::effect_id("damage_sparks");
-    effect::spawn(u.tick(), sparks, at_chest(u, n, sparks));
+    effect::spawn(u.tick(), data::effect_id("damage_sparks"), at_chest(u, n));
 }
 ```
 
 **On until you stop it**, such as smoke or fire. It is marked `"held": true` in the file. `effect::hold` starts it and
-gives you a value, and the effect is on for as long as you keep that value. This script smokes for five seconds after a
-hit, if the unit is badly hurt:
+gives you a value, and the effect is on for as long as you keep that value. This function for `callin::HIT` lets the unit
+smoke for five seconds after the last hit, if it is badly hurt:
 
 ```rust
 /// Sparks fly when it is hit. With less than half its health it smokes, too.
-async fn shows_hits(u: Unit, n: Names) {
-    loop {
-        u.callin(callin::HIT).await;
-        sparks(u, n);
-        let health = u.get::<Health>();
-        if health.hp < health.max / 2 {
-            let smoke = data::effect_id("damage_smoke");
-            let _smoke = effect::hold(u, smoke, at_chest(u, n, smoke), 0);
-            u.sleep(5_000).await;
-        } // `_smoke` ends here, and the smoke with it
-    }
+async fn on_hit(u: Unit, n: Names) {
+    sparks(u, n);
+    let health = u.get::<Health>();
+    if health.hp < health.max / 2 {
+        let _smoke = effect::hold(u, data::effect_id("damage_smoke"), at_chest(u, n), 0);
+        u.sleep(5_000).await;
+    } // `_smoke` ends here, and the smoke with it
 }
 ```
 
@@ -357,8 +355,8 @@ The arguments of `effect::hold(u, effect, at, ms)`:
 | `effect`, `at` | Which and where, as for `spawn` |
 | `ms` | 0. Only an effect that builds up to something, such as a wreck's fire before it explodes, needs the time until then |
 
-There is no call to stop it. It ends when the variable does: at the end of the block, when a `race!` drops the script,
-or when the unit dies. The name matters: `let _smoke` keeps it, but `let _ = ..` drops it at once. A script can hold
+There is no call to stop it. It ends when the variable does: at the end of the block, when the function is dropped, or
+when the unit dies. The name matters: `let _smoke` keeps it, but `let _ = ..` drops it at once. A script can hold
 four at a time.
 
 These functions are part of the [complete script](#9-a-complete-script), where you can see them run. The mechs' own
@@ -375,10 +373,9 @@ second and a half, then blows the unit up. Add it to [`deaths.rs`](src/deaths.rs
 async fn burnout(u: Unit) -> Fate {
     let n = names_of(u);
     let sparks = data::effect_id("damage_sparks");
-    for k in 0..3 {
+    for _ in 0..3 {
         let at = u.at_bone(n.spine, [0.0; 3]);
-        let seed = fx::seed(u.entity(), u.tick(), sparks as u64, k);
-        effect::spawn(u.tick(), sparks, effect::At::new(at.pos, 1.0, seed));
+        effect::spawn(u.tick(), sparks, effect::At::new(at.pos, 1.0, u.seed()));
         u.sleep(500).await;
     }
     blast(u, n); // its death weapon goes off
@@ -441,14 +438,14 @@ kept the changes of the steps before.
 ```rust
 //! A lookout: a mech without a gun that keeps watch over its base.
 
-use crate::{CAP_MS, Death, FxSlots, Health, Names, between, data, effect, explode, names_of};
+use crate::{CAP_MS, Death, FxSlots, Health, Names, data, effect, explode, names_of};
 use ae_sdk::aim::Orientation;
 use ae_sdk::anim::{AnimCmd, Axis, BoneAnim, BoneId, Layers, deg};
 use ae_sdk::life::{Dying, Fate};
 use ae_sdk::nav::{Body, Position, Team};
-use ae_sdk::script::{self, Callins, Script, Unit, callin, join, race, with_death};
+use ae_sdk::script::{self, Callins, Script, Unit, callin, on, parallel, with_death};
 use ae_sdk::weapons::Attacked;
-use ae_sdk::{Component, Entity, Run, fx, system};
+use ae_sdk::{Component, Entity, Run, system};
 
 /// What makes an entity a lookout.
 #[repr(C)]
@@ -499,23 +496,19 @@ async fn lives(u: Unit) {
     let n = names_of(u);
     u.set(Orientation::IDENTITY); // it faces east
     let _ = u.anim().play(0, n.idle);
-    join!(watches(u, n), shows_hits(u, n)).await;
-}
-
-/// It looks around, over and over, until there is an alarm.
-async fn watches(u: Unit, n: Names) {
-    loop {
-        let (alarm, _) = race!(u.callin(ALARM), look_around(u, n)).await;
-        if alarm.is_some() {
-            warns(u, n).await;
-        }
-    }
+    parallel!(
+        // What moves its head: it looks around until there is an alarm.
+        on! { ALARM => on_alarm(u, n), _ => look_around(u, n) },
+        // What shows on it, beside that.
+        on! { callin::HIT => on_hit(u, n) },
+    )
+    .await;
 }
 
 /// It rests a while, then turns its head left, right and back.
 async fn look_around(u: Unit, n: Names) {
     let rests = u.get::<Lookout>().rests_ms;
-    u.sleep(between(u, [rests, 2 * rests], 40)).await;
+    u.sleep(u.random(rests..2 * rests)).await;
     for angle in [50.0, -50.0, 0.0] {
         u.anim().turn(n.head, Axis::UP, deg(angle), deg(90.0)).fade_in(200);
         u.turned(n.head).await;
@@ -524,25 +517,22 @@ async fn look_around(u: Unit, n: Names) {
     u.anim().release(n.head, 200);
 }
 
-/// Its head goes round and round for three seconds, like a warning light.
-async fn warns(u: Unit, n: Names) {
+/// Its head goes round and round, like a warning light, until three seconds after
+/// the last alarm.
+async fn on_alarm(u: Unit, n: Names) {
     u.anim().spin(n.head, Axis::UP, deg(360.0));
     u.sleep(3_000).await;
     u.anim().release(n.head, 200);
 }
 
 /// Sparks fly when it is hit. With less than half its health it smokes, too.
-async fn shows_hits(u: Unit, n: Names) {
-    loop {
-        u.callin(callin::HIT).await;
-        sparks(u, n);
-        let health = u.get::<Health>();
-        if health.hp < health.max / 2 {
-            let smoke = data::effect_id("damage_smoke");
-            let _smoke = effect::hold(u, smoke, at_chest(u, n, smoke), 0);
-            u.sleep(5_000).await;
-        } // `_smoke` ends here, and the smoke with it
-    }
+async fn on_hit(u: Unit, n: Names) {
+    sparks(u, n);
+    let health = u.get::<Health>();
+    if health.hp < health.max / 2 {
+        let _smoke = effect::hold(u, data::effect_id("damage_smoke"), at_chest(u, n), 0);
+        u.sleep(5_000).await;
+    } // `_smoke` ends here, and the smoke with it
 }
 
 /// Sparks for a second and a half, then it blows up. Nothing is left of it.
@@ -563,15 +553,12 @@ async fn dies(u: Unit) -> Fate {
 // ---- What the script uses ----
 
 fn sparks(u: Unit, n: Names) {
-    let sparks = data::effect_id("damage_sparks");
-    effect::spawn(u.tick(), sparks, at_chest(u, n, sparks));
+    effect::spawn(u.tick(), data::effect_id("damage_sparks"), at_chest(u, n));
 }
 
-/// Where `effect` starts: at its chest, at normal size, each a little different.
-fn at_chest(u: Unit, n: Names, effect: u32) -> effect::At {
-    let chest = u.at_bone(n.spine2, [0.0; 3]);
-    let seed = fx::seed(u.entity(), u.tick(), effect as u64, n.spine2);
-    effect::At::new(chest.pos, 1.0, seed)
+/// Where an effect starts: at its chest, at normal size, each a little different.
+fn at_chest(u: Unit, n: Names) -> effect::At {
+    effect::At::new(u.at_bone(n.spine2, [0.0; 3]).pos, 1.0, u.seed())
 }
 ```
 
@@ -580,16 +567,14 @@ Read it from `lookout` down. Each function does one thing, and each piece is fro
 | Function | What to look at | Step |
 |---|---|---|
 | `lookout` | The whole script. `with_death(u, lives, dies, CAP_MS)` runs `lives` until the unit is killed, drops it, and runs `dies`, for at most `CAP_MS` (8 seconds) | [8](#8-a-new-death) |
-| `lives` | What it does once. Then `join!` runs two parts side by side, for as long as it lives | [2](#2-a-first-script) |
-| `watches` | `race!`: look around, but drop that when the alarm comes | [4](#4-stop-when-something-happens) |
-| `look_around` | `turn` starts, `turned` waits. The rest comes from the unit's own component `Lookout` | [2](#2-a-first-script), [5](#5-look-at-the-unit) |
-| `warns` | `spin` never ends, so it waits for a time instead, then gives the head back | [2](#2-a-first-script) |
-| `shows_hits` | Waits for the engine's callin `HIT`; the smoke is on while `_smoke` exists | [7](#7-show-an-effect) |
+| `lives` | What it does once. Then `parallel!` runs two `on!` side by side, for as long as it lives: one for its head, one for its smoke and sparks | [4](#4-when-something-happens) |
+| `look_around` | The `_` of the first list. `turn` starts, `turned` waits. The rest comes from the unit's own component `Lookout` | [2](#2-a-first-script), [5](#5-look-at-the-unit) |
+| `on_alarm` | `spin` never ends, so it waits for a time instead, then gives the head back. Each new alarm starts it again | [4](#4-when-something-happens) |
+| `on_hit` | The smoke is on while `_smoke` exists | [7](#7-show-an-effect) |
 | `dies` | Gives the head back first: `lives` may have been dropped in the middle of a turn | [8](#8-a-new-death) |
 | `alarms` | A system, not a script: it posts the new callin `ALARM` | [6](#6-tell-a-script-something) |
 
-`watches` and `shows_hits` run side by side, so they wait for different callins (`ALARM` and `HIT`) and only one of them
-moves the head.
+The two lists run side by side, so they have different callins, and only one of them moves the head.
 
 ### The unit: `content/defs/units.json`
 
@@ -640,7 +625,7 @@ equal slots, one for each running script. `script_slots!` says how many slots, a
 ```rust
 ae_sdk::script_slots!(
     SLOTS,                           // how many scripts can run at once: 65,536
-    with_death(unit, deaths::death), // a unit: `unit` while it lives, then `deaths::death`
+    with_death(unit_script::unit, deaths::death), // a unit: `unit` while it lives, then `death`
     deaths::building,                // a factory
     lookout::lookout,                // new: a lookout
     props::burning,                  // a tree on fire
@@ -651,10 +636,10 @@ ae_sdk::script_slots!(
 - **The first argument is a number.** Every unit, factory, wreck and burning tree takes one slot while its script runs.
   One more than that, and the game stops with `no script slot for entity ..`.
 - **The others are the scripts**, each the function that a system gives to `script::resume`. This does not start them:
-  the compiler only looks how much memory each needs, and makes the slots as large as the largest (now 528 bytes).
+  the compiler only looks how much memory each needs, and makes the slots as large as the largest (now 576 bytes).
 - **`with_death(life, death)`** stands for the pair that the system `scripts` gives to `resume_with_death`. It can be
   there once, as the first script. `lookout` calls `with_death` itself, so it is listed like any other.
-- **Only whole scripts are listed.** `watches` and `look_around` are parts of `lookout` and counted with it.
+- **Only whole scripts are listed.** `on_alarm` and `look_around` are parts of `lookout` and counted with it.
 
 If you forget the line, the game stops with `the script future does not fit a slot`, or it happens to fit and works until
 the script grows.
@@ -706,16 +691,43 @@ thing: the entity that this copy of the script runs for.
 
 ## 10. How a unit fights
 
-You need this only to change aiming or firing. The systems and the script take turns, through the component `Weapons`:
+You need this only to change aiming or firing. The systems and the script take turns:
 
-1. The system `acquire` picks a target, writes the direction to it as a numbered request, and posts `AIM`.
-2. The script (`aim`) turns the chest, then the head or the gun arm, until the gun points there.
-3. The script answers: "request number so-and-so is done", with `set_aimed`.
-4. The system `fire` sees the answer, shoots once the weapon is loaded, and posts `FIRED`.
-5. The script plays the recoil. When the last target is gone `LOST` comes, and `relax` lowers the gun.
+1. The system `acquire` picks a target, asks the weapon to aim in its direction, and posts `AIM`.
+2. The script turns the chest and the gun arm (or the neck) until the gun points there. That is `on_aim`.
+3. When `on_aim` is done, the weapon counts as aimed.
+4. The system `fire` shoots once the weapon is loaded, and posts `FIRED`.
+5. The script (`on_fired`) plays the recoil. When the last target is gone `LOST` comes, and `on_lost` lowers the gun.
 
-So **a unit does not fire until its script has answered**. If yours aims for ever and never shoots, step 3 is missing.
-When the unit itself turns, `face` posts `AIM` again. All this is for the first weapon: the others aim by themselves.
+This line connects the script with the request:
+
+```rust
+callin::AIM => u.aim(0, |to| on_aim(u, n, to)),
+```
+
+**`u.aim(weapon, |to| ..)`** gives your function the direction asked for, `to`, as a direction in the world. **Being done
+is the answer:** when the function comes to its end, the weapon may fire. This one turns only the chest, to show
+the idea (the second point below says what it lacks):
+
+```rust
+async fn on_aim(u: Unit, n: Names, to: [f32; 3]) {
+    let angle = aim_angle(Axis::UP, Axis::FORWARD, u.to_unit(to));
+    u.anim().turn(n.spine2, Axis::UP, angle, deg(180.0));
+    u.turned(n.spine2).await;
+} // aimed: it may fire
+```
+
+`u.to_unit(to)` is the direction as the unit sees it, and `aim_angle` the angle to turn by.
+
+- **A new request starts it again**, with the new direction. The bones go on from where they are. A unit is asked again
+  three times a second, and every tick while its body turns.
+- **So first look whether the gun points there already**, as the real `on_aim` does (`points_along`), and be done at once.
+  Every turn takes at least a tick, and a unit that is asked every tick would otherwise never be done.
+- **One that is dropped answers nothing.** If yours never comes to its end, the unit aims for ever and never shoots.
+- **To turn two bones at once**, one of which carries the other, use `anim::after_turn(axis, angle, direction)`: the
+  direction as the second one sees it when the first has turned.
+
+All this is for the first weapon: the others aim by themselves.
 
 ## 11. Check your change
 
@@ -739,10 +751,12 @@ updated (`cargo test -p ae_services --test skirmish`), and older snapshots and r
 | `u.sleep(ms)` | The time has passed, rounded up to whole ticks, at least one |
 | `u.turned(bone)`, `u.moved(bone)`, `u.scaled(bone)` | The bone has arrived. `false`: another command took over |
 | `u.ended(layer)` | The clip played `once` on this layer is over. `false`: another took its place |
-| `u.callin(kinds)` | One of these callins comes. Gives those that came |
+| `u.callin(kinds)` | One of these callins comes. Takes them, and gives those that came |
 | <code>u.until(&#124;&#124; condition)</code> | The condition holds. It is checked every tick, so prefer a callin |
-| `join!(a, b, ..)` | All of them are done |
-| `race!(a, b, ..)` | One is done; the others are dropped. Gives a tuple with `Some` in the place of that one. Up to eight |
+| `on! { callin => function, .. }` | Never: it runs the function of each callin as it comes ([step 4](#4-when-something-happens)). `A \| B => ..` is one function for two, `A if condition => ..` only while the condition holds, `_ => ..` while no other runs |
+| `u.aim(weapon, \|to\| function)` | The function is done, which answers the aim request ([step 10](#10-how-a-unit-fights)) |
+| `parallel!(a, b, ..)` | All of them are done |
+| `first!(a, b, ..)` | One is done; the others are dropped. Gives a tuple with `Some` in the place of that one. Up to eight |
 
 ### Animation
 
@@ -781,8 +795,9 @@ All start with `u.anim()`, and none of them waits.
 
 | Script | File | What it does |
 |---|---|---|
-| `unit` | [`lib.rs`](src/lib.rs) | A living unit: runs `fights` beside `damaged` or `wounded` |
-| `fights`, `aim`, `relax`, `flinch` | [`lib.rs`](src/lib.rs) | Aims, recoils, lowers the gun, flinches. `flinch` is short and good to read first |
+| `unit` | [`unit_script.rs`](src/unit_script.rs) | A living unit: runs its recoil and `fights` beside `damaged` or `wounded` |
+| `fights` | [`unit_script.rs`](src/unit_script.rs) | The list of what a unit does with its body |
+| `on_aim`, `on_lost`, `on_hit`, `on_fired` | [`unit_script.rs`](src/unit_script.rs) | Aims, lowers the gun, flinches, recoils. `on_hit` is short and good to read first |
 | `damaged`, `wounded` | [`damage.rs`](src/damage.rs) | A mech sparks, smokes and burns; a beast bleeds |
 | `death`: `machine`, `beast` | [`deaths.rs`](src/deaths.rs) | How a unit dies |
 | `building` | [`deaths.rs`](src/deaths.rs) | A building waits to be killed, then blows up bit by bit |
@@ -805,11 +820,11 @@ All start with `u.anim()`, and none of them waits.
 |---|---|
 | Nothing happens | No other script runs yours: see [step 2](#2-a-first-script) |
 | It does not compile: `unused .. that must be used` | An `.await` is missing there |
-| `the script of entity .. never waits` | A `loop` with a way round without an `await` (a `continue` before it, an `if` around it), or with one that is over at once. The message begins with the file and line of a call in that loop |
+| `the script of entity .. never waits` | A `loop` with a way round without an `await` (a `continue` before it, an `if` around it), or an `on!` whose `_` function does not wait. The message begins with the file and line of a call in that loop |
 | `the sim hangs: system ..`, after 10 seconds | The same, in a loop that does not use `u` at all. It names only the system that ran the script |
-| A bone jerks to and fro | Two scripts move it: see [step 4](#4-stop-when-something-happens) |
+| A bone jerks to and fro | Two scripts move it: see [step 4](#4-when-something-happens) |
 | A bone stays bent | It was never given back with `release` |
-| A unit aims but never fires | The script does not answer with `set_aimed` |
+| A unit aims but never fires | Its `on_aim` never comes to its end, or is started again before it does: see [step 10](#10-how-a-unit-fights) |
 | An effect does not show, or only for a moment | `let _ = effect::hold(..)` instead of `let _smoke = ..` |
 | `system has no query term for T` | The script uses a component that its system does not declare |
 | `the script future does not fit a slot` | The function given to `resume` is not in `script_slots!` |

@@ -5545,9 +5545,9 @@ Design:
       its slot with whatever its padding held on the making instance's stack. If they ever
       differ, look there first, not at the sim's determinism.
   - Step 5, part 1: callins, races, waits — done (2026-11-19).
-    - Several things at once in one unit without more futures: `script::join!` (all) and
-      `script::race!` (the first; the others are dropped where they wait: Recoil's `Signal`
-      killing a thread), no heap. `race!(look_around(u), u.callin(STARTED_MOVING))` gives a
+    - Several things at once in one unit without more futures: `script::parallel!` (all) and
+      `script::first!` (the first; the others are dropped where they wait: Recoil's `Signal`
+      killing a thread), no heap. `first!(look_around(u), u.callin(STARTED_MOVING))` gives a
       tuple of `Option`s, `Some` in the winner's place.
     - Callins: engine component `Callins { pending }` (`…0011`), bits of `script::callin`
       (`STARTED_MOVING`, `STOPPED_MOVING`, `AIM`, `FIRED`, `HIT`, `KILLED`; `GAME` and up the
@@ -5887,7 +5887,7 @@ Decisions for the user. Each is my default, not yet confirmed, and is marked whe
   to its row on the host side.
 - Query terms are AND only. `ae_ecs::Access` is `Read` or `Write`. Spatial queries `BODY`; nav
   queries `BODY` and `NAV_AGENT`, and drops a unit that leaves its rows.
-- `resume` drops callins that a script is not waiting for. `race!(a, b)` polls `a` first.
+- `resume` drops callins that a script is not waiting for. `first!(a, b)` polls `a` first.
 - The Fox has three clips (Survey, Walk, Run), with no aim or death clip. Masks exist only
   through `Rig::add_mask` in code; `SimOptions::rigs` builds `Rig::new` with no masks for the
   sim and the renderer alike.
@@ -6067,14 +6067,14 @@ change expected).
   ```rust
   async move {
       loop {
-          // KILLED first: race! polls in the order given.
-          let (killed, _) = race!(u.callin(callin::KILLED), life(u)).await;
+          // KILLED first: first! polls in the order given.
+          let (killed, _) = first!(u.callin(callin::KILLED), life(u)).await;
           // Life ended on its own: wait for a kill all the same.
           if killed.is_none() { u.callin(callin::KILLED).await; }
           break;
       }
       // death(u) returns its fate; the cap running out means Remove.
-      let (fate, _) = race!(death(u), u.sleep(cap_ms)).await;
+      let (fate, _) = first!(death(u), u.sleep(cap_ms)).await;
       let fate = fate.unwrap_or(Fate::Remove);
       if fate == Fate::Remove {
           despawn(u.entity());
@@ -6084,7 +6084,7 @@ change expected).
   - `KILLED` is never dropped. `resume` drops callins the script does not wait for, but the
     `KILLED` arm is pending at every await of `life`, so `Script::waits` always holds it.
   - The `KILLED` arm comes first, so a `life` that waits for `callin::ALL` does not take it.
-  - `life` is dropped where it waits, as with any `race!` (Recoil's `Signal`).
+  - `life` is dropped where it waits, as with any `first!` (Recoil's `Signal`).
   - A kill before the first poll works: the new future is polled at once and sees the
     pending bit.
   - `script_slots!` takes the composite. Add a form such as
@@ -16252,6 +16252,41 @@ and went, and the client made up its fire and blast on its own.
   no validation message. No test covers wood burning. Not measured: the cost.
 - Open: a wreck's script does not get the blow that broke it.
 
+### A function for each callin (2026-12-28)
+
+- **`on! { callin::AIM => on_aim(u, n), callin::HIT if .. => on_hit(u, n), _ => look_around(u, n) }`** (`ae-sdk`, `script.rs`; the user's wish) gives
+  each callin a function, as Recoil's unit scripts have. One of a list runs at a time: a callin drops the one that runs and starts its own. Lists side by
+  side in a `parallel!` do not touch each other. `_` runs while no other does.
+  - Before, `fights` was a loop that waited for callins and passed on by hand what had cut an action short.
+  - The function that runs is polled first, so it gets a callin it waits for itself. Skirmish has no use for that.
+  - It takes the memory of the largest function of a list, not of all. A script slot is 576 bytes (was 528).
+- **`callin::AIM => u.aim(0, |to| on_aim(u, n, to))`** hands `on_aim` the direction asked for, and its end is the answer (as Recoil's `AimWeapon` returning
+  true). A new request starts it again. For that it turns the chest and what it carries at once, no longer one after the other, or an aim started again every
+  tick would not get past the chest: `anim::after_turn` gives the direction as the arm sees it once the chest has turned.
+  - Over the same ticks of `ten_thousand_units_aim_at_circling_enemies` units answered 5,967 aims (4,547 before), at most 2.0° off as before and 0.73° off in
+    the mean (0.41° before).
+- **`u.random(3_000..8_000)` and `u.seed()`** replace `between(u, [..], salt)` and, in scripts, `fx::seed`. A draw is a hash of the unit, the tick and how
+  many the unit has drawn in this poll, so nobody has to tell two draws of one tick apart by a number of their own. Systems still use `fx::seed`.
+- **`join!` and `race!` are `parallel!` and `first!`** (the user's choice of names). Nothing else about them changed.
+- **A living unit's script** has its own file, `games/skirmish/src/unit_script.rs`.
+- What units do differently (the first three seen in runs of the versions side by side, the others read from the code):
+  - A hit while a unit aims no longer starts the turn again, so it answers sooner.
+  - A unit turns its chest and its gun arm (or neck) at the same time, and so is ready to fire sooner.
+  - A gun that waits for its beam to go off no longer aims at the target it has lost, and comes down sooner.
+  - A hit while a head-aiming unit lowers its aim no longer leaves the chest, neck and head with the script. They go back to the clips.
+  - A shot fired while the unit aims shows its recoil at once, not after the aim.
+  - A gun arm that is being lowered can be raised again at once, not only when it has faded back.
+  - A unit that raises its gun arm gives its head back to the clips: a flinch cut short left it bent.
+  - All random times, places and effect seeds of scripts are others than before.
+- **Allyteam 1 wins more.** Every unit starts facing +x, which is away from the enemy for allyteam 1, and turning round to aim took it long: 48 ticks from rest
+  for most of its models, now 17 to 26 (60 a side at close quarters, unhurt). Units that face the enemy gained a tick or two. With the sides swapped the mechs
+  gain as much, so it is the facing, not the models. It won all 12 decided matches of the 20 below. Open: whether units should start facing the enemy.
+- **The golden bot match** is 10 units a side (was 6) and re-pinned on purpose: allyteam 1 at tick 14,267 with 322 killed. With 6 the bots were still at it
+  at tick 45,000 at one point of this work. That is the bots', not the scripts': of the matches with 3 to 22 a side, 6 of 20 are undecided by then with the old
+  scripts, 6 to 8 of 20 with the versions since, at other sizes. Not looked into: why the bots get stuck.
+- `the_hurt_and_the_dying_show_it` keeps some hurt machines alive on purpose: it had relied on beasts that aimed slowly.
+- Checked: `anim.rs` has a case for `on!`, `script.rs` a test of the draws. Not measured: the cost.
+
 ### Scripts hold effects (2026-12-21)
 
 A script starts an effect and stops it: `let fire = effect::hold(u, effect, at, ms)` is on for as long as the script keeps `fire`
@@ -17275,8 +17310,6 @@ only, Ryzen 9 5900X and RTX 3060 Ti, a desktop with a browser open, one run at a
   - The rays see the last tick's `Orientation` and `Volume` (`face` and `fit_volumes` run after
     `host(spatial)`): a turning unit's box lags a tick.
   - Pre-existing: a NaN `Position` or `Body.radius` still aborts natively in `Grid::rebuild`.
-  - Found while designing: `relax`'s doc (`games/skirmish/src/lib.rs`) says callins that come
-    during its sleep wait in `Callins`, but `script::resume` drops callins nobody waits for.
 
 - **Render scale and sharpening** (§ RG12, Built):
   - The game's material samplers get no mip LOD bias for the render scale (NIS's guide:
