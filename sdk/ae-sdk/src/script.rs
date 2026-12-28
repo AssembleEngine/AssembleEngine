@@ -3,7 +3,7 @@
 //! ticks and be resumed on any worker instance.
 //!
 //! ```ignore
-//! use ae_sdk::script::{self, Callins, Either, Script, Unit, callin, race};
+//! use ae_sdk::script::{self, Callins, Script, Unit, callin, race};
 //!
 //! ae_sdk::script_slots!(16384, unit);
 //!
@@ -11,7 +11,8 @@
 //!     loop {
 //!         if u.callin(callin::STOPPED_MOVING).await != 0 {
 //!             // Look around until it walks again (the race drops the look).
-//!             if let Either::Right(_) = race(look_around(u), u.callin(callin::STARTED_MOVING)).await {
+//!             let (_, walks) = race!(look_around(u), u.callin(callin::STARTED_MOVING)).await;
+//!             if walks.is_some() {
 //!                 u.update(|c: &mut Counter| c.interrupted += 1);
 //!             }
 //!         }
@@ -63,7 +64,7 @@
 //!   nobody waits for are dropped (as Recoil's are when no thread listens).
 //!   State the script checks later belongs in components, not callins.
 //! * **Several things at once** without more futures per unit: [`join!`]
-//!   (all of them) and [`race`] (the first; the other is dropped, which is
+//!   (all of them) and [`race!`] (the first; the others are dropped, which is
 //!   Recoil's `Signal` killing a thread).
 //! * **No heap across an `await`.** While a poll runs, the module's
 //!   allocator ([`crate::heap::Heap`], which this crate installs) hands out
@@ -579,7 +580,7 @@ impl Future for CallinWait {
     }
 }
 
-/// A future run inside [`join`] or [`race`]: running, then its output.
+/// A future run inside [`join`]: running, then its output.
 enum Branch<F: Future> {
     Running(F),
     Done(F::Output),
@@ -657,43 +658,56 @@ macro_rules! join {
 }
 pub use crate::join;
 
-/// Which of a [`race`]'s futures finished first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Either<A, B> {
-    Left(A),
-    Right(B),
+/// Run any number of futures together (up to eight) until one is done; the
+/// others are dropped where they wait. The result has a place for each, in
+/// the order given: `Some` of what the finished one returned, `None` for the
+/// rest.
+///
+/// ```ignore
+/// let (hit, _) = race!(u.callin(callin::HIT), look_around(u)).await;
+/// if hit.is_some() { flinch(u).await }
+/// ```
+///
+/// Every poll runs them in that order, and ends with the first that is done.
+#[macro_export]
+macro_rules! race {
+    ($($f:expr),+ $(,)?) => { $crate::script::Race(($($f,)+)) };
 }
+pub use crate::race;
 
-/// Run `a` and `b` together until one is done (`a` first if both finish
-/// in one poll); the other is dropped where it waits.
-pub fn race<A: Future, B: Future>(a: A, b: B) -> Race<A, B> {
-    Race {
-        a: Branch::Running(a),
-        b: Branch::Running(b),
-    }
-}
-
-/// [`race`].
+/// [`race!`]: a tuple of futures.
 #[must_use = "a race does nothing unless awaited"]
-pub struct Race<A: Future, B: Future> {
-    a: Branch<A>,
-    b: Branch<B>,
-}
+pub struct Race<T>(#[doc(hidden)] pub T);
 
-impl<A: Future, B: Future> Future for Race<A, B> {
-    type Output = Either<A::Output, B::Output>;
+macro_rules! race_of {
+    ($($F:ident $k:tt),+) => {
+        impl<$($F: Future),+> Future for Race<($($F,)+)> {
+            type Output = ($(Option<$F::Output>,)+);
 
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = unsafe { self.get_unchecked_mut() };
-        if unsafe { this.a.poll(cx) } {
-            return Poll::Ready(Either::Left(this.a.take()));
+            fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+                // SAFETY: the futures are pinned with the tuple: they are
+                // polled in place and never moved out.
+                let all = unsafe { &mut self.get_unchecked_mut().0 };
+                let mut out = ($(None::<$F::Output>,)+);
+                $(
+                    if let Poll::Ready(v) = unsafe { Pin::new_unchecked(&mut all.$k) }.poll(cx) {
+                        out.$k = Some(v);
+                        return Poll::Ready(out);
+                    }
+                )+
+                Poll::Pending
+            }
         }
-        if unsafe { this.b.poll(cx) } {
-            return Poll::Ready(Either::Right(this.b.take()));
-        }
-        Poll::Pending
-    }
+    };
 }
+race_of!(A 0);
+race_of!(A 0, B 1);
+race_of!(A 0, B 1, C 2);
+race_of!(A 0, B 1, C 2, D 3);
+race_of!(A 0, B 1, C 2, D 3, E 4);
+race_of!(A 0, B 1, C 2, D 3, E 4, F 5);
+race_of!(A 0, B 1, C 2, D 3, E 4, F 5, G 6);
+race_of!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7);
 
 struct Slots {
     base: usize,
@@ -894,17 +908,14 @@ where
     L: Future<Output = ()>,
     D: Future<Output = crate::life::Fate>,
 {
-    match race(u.callin(callin::KILLED), life(u)).await {
-        Either::Left(_) => {}
+    let (killed, _) = race!(u.callin(callin::KILLED), life(u)).await;
+    if killed.is_none() {
         // Life ended on its own: wait for a kill all the same.
-        Either::Right(()) => {
-            u.callin(callin::KILLED).await;
-        }
+        u.callin(callin::KILLED).await;
     }
-    let fate = match race(death(u), u.sleep(cap_ms)).await {
-        Either::Left(fate) => fate,
-        Either::Right(()) => crate::life::Fate::Remove,
-    };
+    let (fate, _) = race!(death(u), u.sleep(cap_ms)).await;
+    // (None: the cap ran out.)
+    let fate = fate.unwrap_or(crate::life::Fate::Remove);
     if fate == crate::life::Fate::Remove {
         crate::despawn(u.entity());
     }
@@ -1094,5 +1105,30 @@ mod tests {
         assert_eq!(all.as_mut().poll(&mut cx), Poll::Pending);
         assert_eq!(all.as_mut().poll(&mut cx), Poll::Ready(('a', ('b', 'c'))));
         assert_eq!(log.borrow().iter().collect::<String>(), "abcacc");
+    }
+
+    /// `race!` polls in the order given and ends with the first that is
+    /// done, whose place in the result says which it was.
+    #[test]
+    fn race_ends_with_the_first_done() {
+        let log = RefCell::new(Vec::new());
+        let after = |name: char, polls: u32| {
+            let (log, mut left) = (&log, polls);
+            poll_fn(move |_| {
+                log.borrow_mut().push(name);
+                left -= 1;
+                if left == 0 { Poll::Ready(name) } else { Poll::Pending }
+            })
+        };
+        let number = async { 7 };
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut some = pin!(race!(after('a', 3), after('b', 2), after('c', 2),));
+        assert_eq!(some.as_mut().poll(&mut cx), Poll::Pending);
+        // `b` and `c` would both be done: the earlier one is.
+        assert_eq!(some.as_mut().poll(&mut cx), Poll::Ready((None, Some('b'), None)));
+        assert_eq!(log.borrow().iter().collect::<String>(), "abcab");
+        // The outputs may be of different types.
+        let mut two = pin!(race!(after('d', 9), number));
+        assert_eq!(two.as_mut().poll(&mut cx), Poll::Ready((None, Some(7))));
     }
 }

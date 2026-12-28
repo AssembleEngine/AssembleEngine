@@ -1089,7 +1089,7 @@ fn at_the_golden(winner: u32, at: u64, d: u128, parts: &Parts) -> Result<()> {
         parts_table(parts)
     );
     ensure!(
-        (winner, at, d) == (0, 21132, 0x380d_b0ab_0539_9b8a_011e_4bba_4225_23fd),
+        (winner, at, d) == (0, 21132, 0x02f2_f394_2bd5_8d28_ff29_d231_08bf_7288),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     Ok(())
@@ -1121,7 +1121,7 @@ const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
     ("Felled", 0x00000000000000000000000000000000, 0),
     ("Upright", 0xb4bbde6eada6593dbe335ff1bf581b84, 107),
     ("FxSlots", 0x18e30c32c1f2f35a68754b9b8b083556, 125),
-    ("Script", 0x88d7b8ebe1994e374b8c8ab96dcc20a9, 127),
+    ("Script", 0x53bcfbd508353fd64998113034666f34, 127),
     ("Wreck", 0xc080c0d55d287f47effaf91660208bdb, 18),
     ("Ground", 0xd258c5bebcaf319ec81f66075009dc00, 127),
     ("Beam", 0x00000000000000000000000000000000, 0),

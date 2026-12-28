@@ -169,7 +169,7 @@ use ae_sdk::nav::{
     ANY_DEPTH, Body, CELL_SIZE, Ground, MapProp, MapStart, MovementClass, NavAgent, Obstacle, Position, Team,
     TerrainCrater, start_ground, start_water,
 };
-use ae_sdk::script::{self, Callins, Either, Script, Unit, callin, join, race};
+use ae_sdk::script::{self, Callins, Script, Unit, callin, join, race};
 use ae_sdk::shots::{self, Launch, Shot, ShotMotion};
 use ae_sdk::spatial::{HIT_COVER, HIT_GROUND, HIT_NONE, HIT_UNIT, HIT_WATER, Ray, RayHit};
 use ae_sdk::weapons::{
@@ -3118,10 +3118,8 @@ fn names_of(u: Unit) -> Names {
 /// `wait`, or the first callin of [`WAKE`] (its bits; 0: `wait` ended, as
 /// it did or not).
 async fn or_callin<T>(u: Unit, wait: impl Future<Output = T>) -> u32 {
-    match race(wait, u.callin(WAKE)).await {
-        Either::Left(_) => 0,
-        Either::Right(k) => k,
-    }
+    let (_, came) = race!(wait, u.callin(WAKE)).await;
+    came.unwrap_or(0)
 }
 
 /// A number from `least` up to below `most`, another for each unit, tick and

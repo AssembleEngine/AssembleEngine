@@ -8,7 +8,7 @@ use crate::{Health, Names, between, data, deaths, effect};
 use ae_sdk::anim::Axis;
 use ae_sdk::fx;
 use ae_sdk::nav::Body;
-use ae_sdk::script::{Either, Unit, callin, race};
+use ae_sdk::script::{Unit, callin, race};
 
 /// The callin of a unit hit that has [`SPARKS`] of its health or less left.
 pub const HURT: u32 = callin::GAME << 3;
@@ -37,10 +37,10 @@ pub async fn damaged(u: Unit, n: Names) {
         u.callin(HURT).await;
     }
     loop {
-        let quiet = race(u.sleep(between(u, QUIET_MS, 3)), hit(u)).await;
+        let (quiet, _) = race!(u.sleep(between(u, QUIET_MS, 3)), hit(u)).await;
         let left = left(&u.get::<Health>());
         // By itself it may be nothing this time.
-        if left > SPARKS || (matches!(quiet, Either::Left(())) && between(u, [0, 4], 4) == 0) {
+        if left > SPARKS || (quiet.is_some() && between(u, [0, 4], 4) == 0) {
             continue;
         }
         sparks(u, n);
@@ -58,7 +58,7 @@ pub async fn damaged(u: Unit, n: Names) {
                 effect::hold(u, effect, at, 0)
             })
         });
-        race(u.sleep(between(u, LASTS_MS, 5)), async {
+        race!(u.sleep(between(u, LASTS_MS, 5)), async {
             loop {
                 hit(u).await;
                 sparks(u, n);

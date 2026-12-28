@@ -12,7 +12,7 @@
 use crate::wrecks::{self, Lies, kind};
 use crate::{FxSlots, WRECK_SINKS_MS, WRECK_SMOKE, WRECKS_STAY, Wreck, between, data, effect};
 use ae_sdk::nav::{Crushed, Ground, Position};
-use ae_sdk::script::{self, Callins, Either, Script, Unit, callin, race};
+use ae_sdk::script::{self, Callins, Script, Unit, callin, race};
 use ae_sdk::{Run, despawn, fx, ms_ticks, system};
 use core::future::Future;
 
@@ -118,9 +118,10 @@ async fn lie(w: Unit) {
 
 /// `life`, until the wreck is shot apart or run over.
 async fn unless_broken(w: Unit, life: impl Future<Output = ()>) -> End {
-    match race(w.callin(callin::KILLED | CRUSHED), life).await {
-        Either::Left(by) => broken(w, by & CRUSHED != 0).await,
-        Either::Right(()) => End::Gone,
+    let (by, _) = race!(w.callin(callin::KILLED | CRUSHED), life).await;
+    match by {
+        Some(by) => broken(w, by & CRUSHED != 0).await,
+        None => End::Gone,
     }
 }
 
