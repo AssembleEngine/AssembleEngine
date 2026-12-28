@@ -49,7 +49,7 @@ does every tick: walking, choosing targets, damage.
 Open [`src/unit_script.rs`](src/unit_script.rs) and add this above `async fn fights`:
 
 ```rust
-/// Turns the head left, right and back again, for ever.
+/// Turns the head left, right and back again, forever.
 async fn look_around(u: Unit, n: Names) {
     loop {
         u.sleep(3_000).await;
@@ -128,7 +128,7 @@ Between two `await`s everything happens in the same tick. So:
 
 - **`turn` only starts a turn.** Without `u.turned(..).await` the script goes straight on, and the second turn replaces
   the first before it is seen.
-- **Every way round a `loop` needs an `await`.** Otherwise the script would run for ever within one tick. The engine
+- **Every way round a `loop` needs an `await`.** Otherwise the script would run forever within one tick. The engine
   catches that: it stops the simulation with an error, which in most cases names the unit and the line of your script
   ([When it goes wrong](#when-it-goes-wrong)). A wait whose `.await` you forgot does not even compile.
 - **The world changes while you wait.** What you read before an `await` may be out of date after it: read it again.
@@ -758,7 +758,7 @@ async fn on_aim(u: Unit, n: Names) {
 
 - **`u.aim_request(weapon)`** is what the weapon was asked to do. Its `to` is where to point, as a direction in the world.
   `u.to_unit(request.to)` is the same direction as the unit sees it, and `aim_angle` the angle to turn by.
-- **`u.aimed(request)`** is the answer: the weapon points there and may fire. Without it the unit aims for ever and never
+- **`u.aimed(request)`** is the answer: the weapon points there and may fire. Without it the unit aims forever and never
   shoots.
 
 Some things to know:
@@ -809,7 +809,7 @@ All start with `u.anim()`, and none of them waits.
 | `turn(bone, axis, angle, speed)` | Turns it to an angle from its rest position |
 | `turn_by(bone, axis, angle, speed)` | Turns it by an angle from where it is |
 | `turn_toward(bone, axis, direction, speed)` | Turns it to point somewhere |
-| `spin(bone, axis, speed)`, `stop_spin(bone, slowing)` | Turns it for ever |
+| `spin(bone, axis, speed)`, `stop_spin(bone, slowing)` | Turns it forever |
 | `move_to(bone, offset, speed)`, `scale_to(bone, factor, speed)` | Moves it, changes its size |
 | `release(bone, ms)` | Gives it back to the clips |
 | `play(layer, clip)` | Plays a clip, over and over: see [Clips and layers](#clips-and-layers) |

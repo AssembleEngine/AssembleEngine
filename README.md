@@ -214,7 +214,7 @@ pub struct Velocity {
 // Room for 16,384 unfinished scripts at once, each slot big enough for `patrol`.
 ae_sdk::script_slots!(16384, patrol);
 
-/// A unit's script: walk east, rest, walk back, for ever.
+/// A unit's script: walk east, rest, walk back, forever.
 async fn patrol(u: Unit) {
     loop {
         for speed in [8.0, 0.0, -8.0, 0.0] {
