@@ -7,7 +7,8 @@
 
 `ae-client --decal-relief off|normal|rcsm` selects the initial technique.
 **F6** cycles the modes in a running client. Normal mapping is the default.
-**F9** cycles the RCSM overlap policy. The window title shows the active relief mode and debug view.
+**F9** cycles the RCSM overlap policy. **F7** cycles the debug views. Each key prints its new
+setting to the terminal.
 Switching modes keeps the same decal instances, textures, lifetimes and lighting.
 
 | Setting | Default | Purpose |

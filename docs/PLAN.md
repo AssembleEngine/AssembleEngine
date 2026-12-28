@@ -4881,8 +4881,8 @@ Steps (commit and stop for compaction after each):
   every `U` press, and the sim's ground edits went back to the loaded map; with the
   retarget the per-frame leaf count stays at 700 through the toggles, and a 11 s
   validated window toggling every 2 s reports 6 recreates and 0 errors/warnings). The
-  window title shows the output and its levels beside the display's, e.g. `HDR10 (PQ),
-  white 203, peak 361 nits -> display white 248, peak 441 nits`. The app takes its encoding from the swapchain's colour space and its levels from
+  window title shows the output's encoding (`SDR`, `HDR10 (PQ)` or `scRGB`); the `[hdr]` lines in
+  the terminal have the display's levels. The app takes its encoding from the swapchain's colour space and its levels from
   `HdrSettings` (paper white 203 from the WSI's description, peak 203 × SDL's headroom
   = 361 in the signal's nits, shown at the panel's 441);
   `--paper-white`/`--peak` override, `--display-gamut` keeps its stage-3 meaning (P3 by
@@ -11964,8 +11964,8 @@ Where the build differs from the design, or decides what the design left open:
 - **What the audio thread lets go of.** The links of dropped instances go back on a `retired`
   queue, which the loader thread empties every 100 ms. Decoded sounds are never freed there: the
   cache holds them while the device runs, and ae-client closes the device first.
-- **The counters are kept but not shown;** the window title shows them since step 5 (voices
-  against the limit, steals, underruns).
+- **The counters are kept but not shown;** `AE_AUDIO_STATS=S` prints them (voices, limit,
+  steals, underruns). The window title showed them from step 5 until 2026-12-28.
 - **The panic guard came early.** § Coordinates, Guards, plans the frame's `catch_unwind` for
   `hrtf`; it is built now.
 - **`sdl3-sys`** resolves to 0.7.3 (+SDL 3.4.20), as `ae_render`'s already did; the design
@@ -12634,8 +12634,8 @@ Built:
 - **ae-client** (`bins/ae-client/src/{audio,main}.rs`).
   - `--volume V`, `--volume-world V`, `--volume-ui V` and `--volume-music V` take a number from 0
     to 1, and are set when the device opens.
-  - The window title gains `| audio V/L voices`: the voices playing against the limit. `, S
-    stolen` and `, U underruns` are added once they are above 0.
+  - The window title gained the voices against the limit, the steals and the underruns (removed
+    2026-12-28; `AE_AUDIO_STATS=S` prints them).
 - **Skirmish** is unchanged but for a comment. It sends priority 1 for every sound, so in a big
   battle each new shot steals the least audible one. Its pause and table are step 6.
 
