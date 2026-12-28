@@ -233,12 +233,53 @@ pub struct Died {
 }
 ```
 
-- **Every reader sees every event once**, also one that runs every tenth tick.
-- A reader listed after the emitter in the schedule sees the events in the same tick; one listed before it, on its
-  next run.
-- They come in a fixed order, the same at any worker count.
-- A parallel reader with query terms gets **all** the events in **each** of its ranges. Look for those that concern
-  its rows. To count events, use a system without query terms, as below.
+What `run.events` returns follows four rules.
+
+**Every reader sees every event once.** A system gets everything since its own last run. Say one unit dies in tick 3 and
+another in tick 7:
+
+| System | Tick 3 | Tick 7 | Tick 10 |
+|---|---|---|---|
+| Runs every tick | first death | second death | nothing |
+| `every(10)` | does not run | does not run | both deaths |
+
+Reading takes nothing away from the other readers.
+
+**The order in `schedule!` decides the tick.** With `burn` before `score`, a death in tick 5 is counted in tick 5. With
+`score` first, it has already run when the unit dies, and counts it in tick 6.
+
+**The order of the events is fixed.** `burn` runs on several workers, and which is done first varies. The engine sorts
+what a layer emitted by system, then range, then the order of the `emit` calls, so "the last death" is the same unit on
+every machine.
+
+**A system with rows gets the whole list in each of its ranges.** The rows are split between the calls, the events are
+not: the engine cannot tell which field says whom an event is about. Each call picks those for its own rows. Here a hit,
+which a weapon's system would emit, takes health off its target:
+
+```rust
+#[repr(C)]
+#[derive(Clone, Copy, Component)]
+#[component(event)]
+pub struct Hit {
+    pub unit: Entity,
+    pub damage: f32,
+    pub reserved: u32,
+}
+
+#[system(write(Health), reads_events(Hit))]
+fn on_hit(run: &Run) {
+    let (health, ids) = (run.write::<Health>(), run.entities());
+    for hit in run.events::<Hit>() {
+        // Not in this range: another call has it.
+        if let Some(i) = ids.iter().position(|&id| id == hit.unit) {
+            health[i].hp -= hit.damage;
+        }
+    }
+}
+```
+
+Without that check, 3,000 units in three ranges would do the work for each hit three times. To handle each event exactly
+once, such as to count them, use a system without `read` or `write`: it is called once a tick, like `score` below.
 
 ### Commands from players
 
@@ -322,7 +363,7 @@ The world has no value until a system calls `set_single`, so reading gives an `O
 ## Schedule
 
 ```rust
-schedule!(setup, extinguish, ignite, burn, discharge, score);
+schedule!(setup, extinguish, ignite, on_hit, burn, discharge, score);
 ```
 
 There is one `schedule!` in a module, and it names every system. The engine puts systems that share no written data
