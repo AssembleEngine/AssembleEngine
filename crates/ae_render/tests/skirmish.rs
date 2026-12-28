@@ -1,5 +1,5 @@
 //! Skirmish's scene module on the GPU: the scene tests of the engine's
-//! native renderer, ported to `client/skirmish` (`docs/GAME_RENDERING.md`).
+//! native renderer, ported to `client/skirmish` (`docs/GAME_RENDERING_NOTES.md`).
 //! Each keeps its invariant; what the native renderer read back from the GPU
 //! (leaf counts, unit counts, light lists) is on the missing-data list.
 //!

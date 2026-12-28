@@ -928,7 +928,7 @@ fn measure(gpu: &Arc<GpuDevice>, cache: &mut Cache, scene: &Scene, b: &BenchOpti
     report.time_with_tolerance("cpu_record", ns(&mut cpu_record), CPU_TOLERANCE);
     // The counts master read back (terrain leaves, units visible and per
     // cascade, water triangles, lights listed, animation uploads) are on
-    // the missing-data list (`docs/GAME_RENDERING.md`).
+    // the missing-data list (`docs/GAME_RENDERING_NOTES.md`).
     report.info(
         "water_tier",
         match o.water_quality {

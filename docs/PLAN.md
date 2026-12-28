@@ -3263,7 +3263,7 @@ Decals (`cargo test -p ae_render --test gpu decals -- --ignored --nocapture`, `c
   - With 32 extra scars per frame in four cells (two lists at 255), batching
     reduced the masked module's CPU update through patch upload from 95 to 23 µs
     on the RTX host and 114 to 30 µs on Spark. The GPU store stayed at 2 and
-    1 µs respectively. See `docs/GAME_RENDERING.md` for the arena layout.
+    1 µs respectively. See `docs/GAME_RENDERING_NOTES.md` for the arena layout.
 - **Skirmish terrain shading in two stages (2026-12-22, `a23fb618`).** With decals the terrain's
   compute shading runs twice (specialization constant 3, `SCAR_STAGE`). Stage 1 shades every
   sample and, at the first decal that covers it, appends the sample to a queue (`terrain.scars`,
@@ -3291,7 +3291,7 @@ Decals (`cargo test -p ae_render --test gpu decals -- --ignored --nocapture`, `c
   - In the prototype, with `hurt/final` content (4.42M invocations), the steps were 3.335 ms,
     3.247 with the palette skipped, 2.961 with the second stage, 2.71 with the fade.
 - **Skirmish terrain checkerboard (2026-12-23, `27f96109`).** The terrain is shaded at about half
-  rate (`terrain.rate`, on by default; `terrain.rate=0` shades every pixel; `docs/GAME_RENDERING.md`
+  rate (`terrain.rate`, on by default; `terrain.rate=0` shades every pixel; `docs/GAME_RENDERING_NOTES.md`
   has the passes). The classify pass drops the two odd pixels of each 2×2 quad of single-surface
   terrain. A fill pass rebuilds them from their four neighbours, the flatter axis leading. The
   pixels whose neighbours differ by more than `terrain.rate.contrast` (relative, default 0.4) are
@@ -7741,6 +7741,7 @@ Skirmish's client module (`client/skirmish`: render contract version 5 and the H
 one WASM run on the render thread) draws the whole scene and fills the HUD; the engine keeps the
 tail, the loaders and the map's CPU work. The plan, its progress, the missing-data list, the open
 decisions and the merge of the UI and render modules (§ One client module):
+[docs/GAME_RENDERING_NOTES.md](GAME_RENDERING_NOTES.md). The guide to writing a renderer is
 [docs/GAME_RENDERING.md](GAME_RENDERING.md).
 
 ## ae_ecs: replacing flecs (2026-11-30)
@@ -8092,7 +8093,7 @@ the deviations); it replaces the hybrid design (`docs/hybrid-animation.md`, supe
     Kills and shots stay within 2% of before through tick 10,000; no wave reaches a factory until
     later. The test runs up to 30,000 ticks (20,000 before). Every other change leaves the
     digests as they were.
-- Effects rewired (2026-12-04; [GAME_RENDERING.md](GAME_RENDERING.md) § Effects). The sim's
+- Effects rewired (2026-12-04; [GAME_RENDERING_NOTES.md](GAME_RENDERING_NOTES.md) § Effects). The sim's
   effects reach the client module as render-world rows Skirmish's stream system `view_fx` writes
   (the last 3 ticks' effects in the observer's line of sight), from what `host(fx)` keeps and
   `host(fx_view)` answers (`fx:recent`); the module starts each once, by its tick. Made-up rows
@@ -11142,7 +11143,7 @@ Proposed in the discussion and not yet confirmed (the design below builds on the
 - Sound is client-side only and never in the sim. No digest, replay or lockstep concern.
 - The device, decoding, mixing and HRTF work are engine work: heavy CPU, and omnipresent like the
   loaders (CLAUDE.md, "the only reasons to put something in the engine";
-  `docs/GAME_RENDERING.md:46` § The boundary).
+  `docs/GAME_RENDERING.md` § The boundary).
 - Which sounds play, when, their priorities and their culling are game code in the client module
   (`client/skirmish`), as lights and particles are.
 - Triggers come from the `fx` channel's records, the effects already emitted at joints, and from
@@ -14743,7 +14744,7 @@ under 9 pixels of radius and 1 under 4. In captures at 1600x900 and 12 m the `un
 `marched` at 64 steps fell from 1.70 to 0.30 levels of 255 (`marched` at 24 steps: 0.26). The steady beam's look is `unstable`, which has no blur as it sweeps. The cost
 of this version is not measured.
 
-**Effects merged with the particles** (2026-12-14, branch `hybrid-effects-oit`). GAME_RENDERING.md § The move has how it
+**Effects merged with the particles** (2026-12-14, branch `hybrid-effects-oit`). GAME_RENDERING_NOTES.md § The move has how it
 works and its settings.
 
 - **The merge.** Beams, bolts, flares, sparks and sweeps write their fragments into a list a pixel
@@ -14831,7 +14832,7 @@ between puffs; "bins" is what there is now. "Overlay" is `particles.effect_oit=0
   beams, 93 with 200 at one place, 1,002 with 529. Two runs of the bins differ in 0 to 3.
 
 **Tiles without smoke** (2026-12-16). `particles bins` marks the 16x16 tiles a puff may touch, and the packet walk does
-not look for puffs in the others (GAME_RENDERING.md § The move).
+not look for puffs in the others (GAME_RENDERING_NOTES.md § The move).
 
 - **Sweeps stay in the lists.** In 4117410 a sweep in a tile without smoke was blended into the
   background and not listed. There every beam hides it, also one behind it, and in a tile with smoke only those before
@@ -14869,7 +14870,7 @@ on every draw, each run given:
 **Sampling by tile, thinner light slices, cheaper plasma, measured** (2026-12-14; the same machine, driver and method, the
 same host program with three client modules, one warm-up run and three rounds in changing order, the middle one given).
 "Before" is 6045899, "cut" is 0a49c8d (the pool's cut, above) and "now" is 729f6d1. What changed from "cut" to "now"
-(GAME_RENDERING.md § The move has how it works): tiles with captured effects trace every pixel and the others one of each
+(GAME_RENDERING_NOTES.md § The move has how it works): tiles with captured effects trace every pixel and the others one of each
 2x2 block, the clusters have 48 depth slices for 16 and a closer test for beams, the plasma's noise is read from a
 texture, and a beam's box turns to the eye. "Checkerboard" is "now" with `particles.quad=0`. The battle is `live-mech`,
 1,000 mechs a side: far at 500 m, near at 120 m, close at 60 m.

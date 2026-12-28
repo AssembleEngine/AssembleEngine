@@ -4,7 +4,7 @@
 //!
 //! The bursts are the module's own. Master's came from the engine's effect
 //! gatherers (deaths, shells, the X key), which are gone with the move: the
-//! missing-data list in `docs/GAME_RENDERING.md`. Until a decision on
+//! missing-data list in `docs/GAME_RENDERING_NOTES.md`. Until a decision on
 //! those, the module makes them from its settings: `particles.explode=N`
 //! sets off N explosions around the first frame's focus, seeded as
 //! master's `--explode` was (on land; master's shells over water threw a

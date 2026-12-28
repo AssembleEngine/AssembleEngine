@@ -315,13 +315,8 @@ described and bound by the host. Its own data comes as `key=value` settings at d
 client's render options: water tiers, particle blend, decal relief, tone) and as uploads each
 frame.
 
-A frame of Skirmish with every water tier, in the baked order (`tests/golden/`,
-`ae-tool render-graph`): shore bake, units reset and cull, the waves (emit, splat, churn, blur),
-water lod, shadow pages and shadows, terrain lod, the reflection's cull, the light list, particles
-sim and particle shadows, the reflection (terrain, units), terrain, units, underwater water and
-particles, water, the units' water overlay, particles (depth, draw, composite), water volume,
-exposure meter and adapt, bloom (downsample, blur x, blur y), tonemap; then the tail: encode, UI,
-present.
+[GAME_RENDERING.md](GAME_RENDERING.md#the-graph-of-a-real-game) has the picture of Skirmish's frame with
+every water tier, in the baked order (made from `tests/golden/`; `ae-tool render-graph` writes the same).
 
 ### The output chain
 
