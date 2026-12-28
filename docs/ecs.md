@@ -312,19 +312,34 @@ fn extinguish(run: &Run) {
 }
 ```
 
-The client module sends it, for example when a button is clicked. `unit` is `Entity(id)`, with the id from the drawn
-row's `chunk.entities()` ([What the client sees](#what-the-client-sees)):
+That is the simulation's half. The other half is in the client module, which draws the game and handles its buttons. It
+is a separate WASM module with its own memory, so it cannot call `extinguish` or `emit`. It sends the command to the
+engine instead:
 
 ```rust
-use ae_sdk::Event;
+use ae_sdk::Entity;
+use ae_ui_sdk::guest::send_command;
 
-let c = Extinguish { unit, player: 0, reserved: 0 };
-// SAFETY: plain integers, without padding.
-let bytes = unsafe { core::slice::from_raw_parts((&raw const c).cast::<u8>(), size_of::<Extinguish>()) };
-ae_ui_sdk::guest::send(Extinguish::ID, bytes);
+/// The player clicked "put out the fire" on the unit with this id.
+fn put_out(id: u64) {
+    send_command(&Extinguish {
+        unit: Entity(id),
+        player: 0, // the engine fills it in
+        reserved: 0,
+    });
+}
 ```
 
-- **Only `command` events can be sent.** The engine drops a player's `Died`, so nobody can fake a death.
+- **The id** is that of the unit the player clicked. The client has it from drawing the unit: `chunk.entities()` in
+  [What the client sees](#what-the-client-sees).
+- **One struct for both modules:** put it in a crate that both use, as Skirmish does with
+  [`components`](../games/skirmish/components/src/lib.rs), so that they agree on its name and layout.
+- **`send_command` only sends.** The fire goes out when the command's tick runs, here and on every other machine.
+
+What the simulation can rely on:
+
+- **Only `command` events can be sent.** `send_command(&Died { .. })` does not compile, and the engine drops a
+  `Died` from a modified client, so nobody can fake a death.
 - **`#[field(sender)]` is the one field to trust.** A command has exactly one, a `u32`, and the engine writes the
   sending player's number there. A modified client can put anything in the others, so check them: here, that the unit
   exists and is the sender's.
