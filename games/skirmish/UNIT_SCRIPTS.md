@@ -1,61 +1,207 @@
 # Unit scripts in Skirmish
 
-Every unit, building and wreck in Skirmish, and every burning tree, runs a script: a Rust `async fn` that says what
-it does over time. It aims, recoils, flinches, smokes when it is hurt, falls and leaves a wreck. A script reads
-from top to bottom and waits where it has to, instead of being a state machine spread over many ticks.
+A script says what one unit does over time: turn the head, wait until it is there, wait half a second, turn it back.
+You write it as one function that reads from top to bottom, and the game runs a copy of it for every unit.
 
-Scripts are part of the synchronised simulation: they run the same on every player's machine, and are saved in
-snapshots. The coroutines come from the engine's SDK (`ae_sdk::script`); everything the scripts do is Skirmish's, and
-another game can use them differently or not at all.
+This guide builds one script step by step: idle mechs that look around. Then it gives them a new way to die. Each step
+is code you can paste and run. The [reference](#reference) at the end lists everything else.
 
-- [Where the scripts are](#where-the-scripts-are)
-- [How a script runs](#how-a-script-runs)
-- [Waiting](#waiting) and [callins](#callins)
-- [Animation](#animation), [aiming and firing](#aiming-and-firing), [effects](#effects), [dying](#dying)
-- [Add a behaviour](#add-a-behaviour), [add a death](#add-a-death)
-- [Rules](#rules) and [errors](#when-it-goes-wrong)
+![A mech looks ahead, to one side and to the other](../../docs/readme/look-around.jpg)
 
-## Where the scripts are
+1. [Why scripts](#1-why-scripts)
+2. [A first script](#2-a-first-script)
+3. [What `await` does](#3-what-await-does)
+4. [Stop when something happens](#4-stop-when-something-happens)
+5. [Look at the unit](#5-look-at-the-unit)
+6. [Tell a script something](#6-tell-a-script-something)
+7. [Show an effect](#7-show-an-effect)
+8. [A new death](#8-a-new-death)
+9. [Give something else a script](#9-give-something-else-a-script)
+10. [How a unit fights](#10-how-a-unit-fights)
+11. [Check your change](#11-check-your-change)
+12. [Reference](#reference)
 
-| Script | File | What it does |
-|---|---|---|
-| `unit` | [`lib.rs`](src/lib.rs) | A living unit: `fights` beside `damaged` (machines) or `wounded` (beasts) |
-| `fights`, `aim`, `relax`, `flinch` | [`lib.rs`](src/lib.rs) | Aims the first weapon when asked, recoils, flinches, lowers the gun |
-| `damaged`, `wounded` | [`damage.rs`](src/damage.rs) | Sparks, smoke, fire and wounds, the worse the more it is hurt |
-| `death`: `machine`, `beast` | [`deaths.rs`](src/deaths.rs) | How a unit dies and what is left of it |
-| `building`, `building_dies` | [`deaths.rs`](src/deaths.rs) | A building waits to be killed, then blows up bit by bit |
-| `wreck`: `machine`, `still` | [`wreck_scripts.rs`](src/wreck_scripts.rs) | A wreck burns, blows up, lies there, sinks |
-| `burning` | [`props.rs`](src/props.rs) | A felled tree burns for a while |
+You need the game running from source ([README](../../README.md)). How components and systems work is in
+[Using the ECS in game code](../../docs/ecs.md).
 
-What scripts do **not** do: walking and turning (`face`), choosing targets (`acquire`), firing (`fire`) and damage
-(`on_hit`) are ordinary systems, since they run for every unit every tick. A script is for what takes time and
-mostly waits.
+## 1. Why scripts
 
-## How a script runs
-
-Three things make a unit scripted.
-
-**1. It has the components.** The defs that units and buildings extend list them in
-[`units.json`](content/defs/units.json): `"Script": {}` and `"Callins": {}`, and for units `"FxSlots": {}` for
-effects that a script holds. A wreck or a burning tree gets them in code, with `Script::default()`.
-
-**2. Its function has a place to live.** Between ticks a waiting script is kept in a slot. `lib.rs` declares them:
+A system runs every tick, 30 times a second, and starts from nothing each time. To turn a head left, wait and turn it
+right, it would have to store in a component which part it is at and since when, and look that up every tick:
 
 ```rust
-pub const SLOTS: u32 = 1 << 16;
-ae_sdk::script_slots!(
-    SLOTS,
-    with_death(unit, deaths::death),
-    deaths::building,
-    props::burning,
-    wreck_scripts::wreck
-);
+match state.step {
+    0 if tick > state.since + 90 => { /* start turning left */ state.step = 1; }
+    1 if arrived => { /* note the time */ state.step = 2; }
+    2 if tick > state.since + 15 => { /* start turning right */ state.step = 3; }
+    // ...
+}
 ```
 
-`SLOTS` is the most scripts unfinished at once. The list holds every function passed to `resume`, and the largest
-sets the size of all slots.
+A script keeps its place by itself. The same thing is a list of what happens, in order.
 
-**3. A system resumes it.** Each tick this runs the scripts whose wait is over, on all workers:
+Use a script for what takes time and mostly waits: aiming, flinching, dying, burning. Use a system for what every unit
+does every tick: walking, choosing targets, damage.
+
+## 2. A first script
+
+Open [`src/lib.rs`](src/lib.rs) and add this above `async fn fights`:
+
+```rust
+/// Turns the head left, right and back again, for ever.
+async fn look_around(u: Unit, n: Names) {
+    loop {
+        u.sleep(3_000).await;
+        u.anim().turn(n.head, Axis::UP, deg(50.0), deg(90.0)).fade_in(200);
+        u.turned(n.head).await;
+        u.sleep(500).await;
+        u.anim().turn(n.head, Axis::UP, deg(-50.0), deg(90.0));
+        u.turned(n.head).await;
+        u.sleep(500).await;
+        u.anim().release(n.head, 200);
+    }
+}
+```
+
+Line by line:
+
+| Code | Meaning |
+|---|---|
+| `async fn` | A function that can wait. Every script is one |
+| `u: Unit` | The unit this copy of the script runs for. Everything it reads or does goes through `u` |
+| `n: Names` | The parts of its model: `n.head`, `n.neck`, `n.spine2` (the chest), and its clips, such as `n.shoot` |
+| `u.sleep(3_000).await` | Wait 3,000 milliseconds |
+| `u.anim().turn(bone, axis, angle, speed)` | Start turning a bone: the head, about the upright axis, to 50° left of straight ahead, at 90° a second. It does not wait |
+| `.fade_in(200)` | Blend over from what the walking or standing clip does with the head, in 200 ms, so it does not jump |
+| `u.turned(n.head).await` | Wait until the head has arrived |
+| `u.anim().release(n.head, 200)` | Give the head back to the clip. Until then it stays where the script left it |
+
+Nothing calls it yet. A living unit's script is `unit`, a little further up:
+
+```rust
+async fn unit(u: Unit) {
+    let n = names_of(u);
+    if deaths::is_machine(u) {
+        join(fights(u, n), damage::damaged(u, n)).await;
+    } else {
+        join(fights(u, n), damage::wounded(u, n)).await;
+    }
+}
+```
+
+`join(a, b)` runs two scripts side by side: a mech fights, and at the same time shows its damage. It takes two, so for a
+third put a `join` in a `join`. Change the first one, the mechs':
+
+```rust
+join(fights(u, n), join(damage::damaged(u, n), look_around(u, n))).await;
+```
+
+Run the game with the camera at your base:
+
+```sh
+cargo run --release -p ae-client -- --units 40 --camera 1500,1500,75,0.8,0.3
+```
+
+After three seconds all the mechs turn their heads left, then right. You have written a script.
+
+## 3. What `await` does
+
+`.await` means "stop here, and go on from here when this is done". In between the script costs next to nothing: the
+game sets it aside and does not run it until its time has come.
+
+For one mech, at 30 ticks a second:
+
+| Tick | What the script does |
+|---|---|
+| 0 | Runs to `sleep(3_000)` and stops |
+| 1 to 89 | Nothing: it is not run |
+| 90 | Goes on, starts the turn, stops at `turned` |
+| about 107 | The head has arrived. Goes on to `sleep(500)` and stops |
+| about 122 | Starts the turn to the right, stops at the next `turned` |
+
+Between two `await`s everything happens in the same tick. So:
+
+- **`turn` only starts a turn.** Without `u.turned(..).await` the script goes straight on, and the second turn replaces
+  the first before it is seen.
+- **Every `loop` needs an `await`.** One without never ends, and the game hangs.
+- **The world changes while you wait.** What you read before an `await` may be out of date after it: read it again.
+
+## 4. Stop when something happens
+
+The script has a fault. `fights` moves the head too: some mechs aim with it, and all flinch with it when they are hit.
+Now two scripts turn the same head, and each undoes the other. A mech should look around only while it has nothing
+better to do, and stop at once when it has.
+
+Two more pieces are needed.
+
+**A callin** is a message to a unit's script: "you were hit" (`callin::HIT`), "aim at something" (`callin::AIM`).
+`u.callin(kinds).await` waits for one and tells which came. `WAKE` in `lib.rs` holds all those that `fights` waits for.
+
+**`race(a, b)`** runs two things side by side, like `join`, but only until **one** of them is done. The other is dropped
+where it stands. The result says which won: `Either::Left` for the first, `Either::Right` for the second.
+
+Together they say "look around until something happens". First undo the change in `unit`, so that it reads
+`join(fights(u, n), damage::damaged(u, n))` again. Then find the place in `fights` where it has nothing to do:
+
+```rust
+let c = match core::mem::take(&mut next) {
+    0 => u.callin(WAKE).await,
+    c => c,
+};
+```
+
+and let it look around there:
+
+```rust
+let c = match core::mem::take(&mut next) {
+    0 => match race(u.callin(WAKE), look_around(u, n)).await {
+        Either::Left(kinds) => {
+            u.anim().release(n.head, 200);
+            kinds
+        }
+        Either::Right(()) => 0, // it never ends by itself
+    },
+    c => c,
+};
+```
+
+When a callin comes, `look_around` is dropped in the middle of whatever it was waiting for. The head may be half turned
+then, so whoever drops it gives the head back. `fights` goes on with `kinds` as before.
+
+This pattern is most of what Skirmish's scripts do. `or_callin(u, wait)` in `lib.rs` is short for it: it waits for
+something, such as a turn, and gives 0 when that is done or the callins that came first.
+
+**One bone, one script.** If two scripts that run side by side move the same bone, put one inside the other like this.
+
+Beasts look around now too: `fights` is theirs as well.
+
+## 5. Look at the unit
+
+All mechs still look left at the same moment, even badly hurt ones. Change the start of the loop:
+
+```rust
+loop {
+    u.sleep(between(u, [3_000, 8_000], 40)).await;
+    let health = u.get::<Health>();
+    if health.hp < health.max / 2 {
+        continue; // too badly hurt to care
+    }
+    // the turns, as before
+```
+
+**`between(u, [least, most], salt)`** is a random number, different for each unit and each tick. A script must not use
+any other kind: every player's machine runs the same scripts and has to come to the same result. The last number only
+has to differ from the other uses of `between`, so that they do not all roll the same.
+
+**`u.get::<Health>()`** gives a copy of the unit's component. These are the ways to a component:
+
+| Call | What it does |
+|---|---|
+| `u.get::<Health>()` | A copy of the unit's own |
+| <code>u.update(&#124;w: &amp;mut Weapons&#124; w.aimed[0] = 0)</code> | Changes the unit's own |
+| `u.get_of::<Position>(other)` | A copy of another entity's: an `Option`, since it may be gone |
+
+A script runs inside the system `scripts`, so it may touch only what that system declares:
 
 ```rust
 #[system(
@@ -65,55 +211,237 @@ sets the size of all slots.
     emits(AnimCmd)
 )]
 fn scripts(run: &Run) {
-    script::resume_with_death(run, unit, deaths::death, CAP_MS);
+```
+
+`get` needs the component under `read` or `write`, `update` under `write`, and `get_of` under `get`. `Health` is there
+already. For one that is not, the game stops with `system has no query term for ..`: add it to the list. Under `read`
+and `write` it must be one that **every** unit has, or those without it get no script at all.
+
+## 6. Tell a script something
+
+A script hears of the rest of the game through callins, and you can add your own. `HURT`, which makes a damaged mech
+spark, shows the three parts.
+
+**Name it**, in [`damage.rs`](src/damage.rs). It is one bit; the next free one is `callin::GAME << 4`.
+
+```rust
+pub const HURT: u32 = callin::GAME << 3;
+```
+
+**Post it** from the system that knows. This one is in [`hooks.rs`](src/hooks.rs), where a unit loses health. The system
+declares `write(Callins)`, and `posts` is the hit unit's `Callins`:
+
+```rust
+if damage::left(&Health { hp, ..had }) <= damage::SPARKS {
+    posts.post(damage::HURT);
 }
 ```
 
-**What the system declares is what the script may touch.** A script that reads one more component needs it in this list.
+**Wait for it** in the script. `damaged` does this in short:
 
-A script gets a `Unit`, a handle to the entity it runs for:
+```rust
+loop {
+    u.callin(HURT).await;
+    sparks(u, n);
+}
+```
 
-| Call | Needs |
-|---|---|
-| `u.get::<Health>()`: a copy of its own component | `read` or `write` |
-| `u.set(value)`, <code>u.update(&#124;w: &amp;mut Weapons&#124; ..)</code> | `write` |
-| `u.get_of::<Remains>(entity)`: a component of any entity, or one the unit may not have | `get` |
-| `u.entity()`, `u.tick()` | nothing |
+Two things to know:
 
-## Waiting
+- **A callin nobody waits for is lost.** If the unit is hurt while the script sleeps, the script never hears of it. What
+  must not be missed belongs in a component, which the script reads after the wait.
+- **Only one script gets it.** If two that run side by side wait for the same callin, the first takes it. That is why
+  `HURT` exists beside `HIT`: `fights` waits for one and `damaged` for the other.
+
+## 7. Show an effect
+
+Effects have names, in [`effects.json`](content/data/effects.json). There are two kinds.
+
+**Over by itself**, such as sparks. Start it and forget it:
+
+```rust
+let sparks = data::effect_id("damage_sparks");
+let at = u.at_bone(n.spine, [0.0; 3]); // where the unit's spine is now
+let seed = fx::seed(u.entity(), u.tick(), sparks as u64, 0); // so no two look the same
+effect::spawn(u.tick(), sparks, effect::At::new(at.pos, 1.0, seed)); // 1.0: its size
+```
+
+**On until you stop it**, such as fire. It is marked `"held": true` in the file, and `hold` gives you a value that keeps
+it on. In short, this is `burning` in [`props.rs`](src/props.rs), the script of a tree that was set on fire:
+
+```rust
+let _fire = effect::hold(w, effect, effect::At::new(at, 1.0, seed), 0);
+w.sleep(between(w, [2500, 5000], 3)).await;
+// here `_fire` goes out of scope, and the fire goes out
+```
+
+There is no call to stop it. It ends when the variable does: at the end of the block, when a `race` drops the script,
+or when the unit dies. The name matters: `let _fire` keeps it, but `let _ = ..` drops it at once. A script can hold
+four at a time.
+
+## 8. A new death
+
+When a unit's health is gone, its script is dropped where it stands and a second one starts: its death. The unit no
+longer moves, shoots or is shot at, but it is still there until that script ends. This one lets sparks fly for a
+second and a half, then blows the unit up. Add it to [`deaths.rs`](src/deaths.rs):
+
+```rust
+/// Sparks fly for a second and a half, then it blows up. Nothing is left.
+async fn burnout(u: Unit) -> Fate {
+    let n = names_of(u);
+    let sparks = data::effect_id("damage_sparks");
+    for k in 0..3 {
+        let at = u.at_bone(n.spine, [0.0; 3]);
+        let seed = fx::seed(u.entity(), u.tick(), sparks as u64, k);
+        effect::spawn(u.tick(), sparks, effect::At::new(at.pos, 1.0, seed));
+        u.sleep(500).await;
+    }
+    blast(u, n); // its death weapon goes off
+    Fate::Remove
+}
+```
+
+`Fate::Remove` takes the unit out of the game. After 8 seconds it is removed in any case (`CAP_MS`).
+
+Give it a name next to the others, at the top of the file:
+
+```rust
+const BURNOUT: u64 = ae_sdk::abi::name_id("burnout");
+```
+
+and add it to the `match` in `death`, which picks the script:
+
+```rust
+BURNOUT => burnout(u).await,
+```
+
+`is_machine` tells mechs from beasts by their death, so tell it that this is a mech's too. Otherwise they bleed:
+
+```rust
+matches!(u.get::<Death>().script, MACHINE | BURNOUT)
+```
+
+Then use it. In [`units.json`](content/defs/units.json) the def `unit` has a `Death`, which all mechs take from it:
+
+```json
+"Death": { "script": "burnout", "weapon": "unit_death" }
+```
+
+Watch it in a battle:
+
+```sh
+cargo run --release -p ae-client -- --battle --units 300
+```
+
+The mechs now leave no wrecks. The deaths that do are `machine` and `beast` in the same file: they play the falling
+clip, then `leave(u, how)` puts the wreck in the unit's place.
+
+## 9. Give something else a script
+
+Not only units have scripts: buildings, wrecks and burning trees do too. Three things make an entity run one. For the
+trees, all in [`props.rs`](src/props.rs) but the second:
+
+**1. It has the components.** `Script` holds where its script is, `Callins` its messages, `FxSlots` the effects it
+holds. A tree gets them when it catches fire:
+
+```rust
+add(e, &Script::default());
+add(e, &Callins::default());
+add(e, &FxSlots::default());
+```
+
+Units and buildings have them from the start: their defs in `units.json` list `"Script": {}` and the others.
+
+**2. Its function is in the list of scripts**, in `lib.rs`. The game sets memory aside for waiting scripts, and
+has to know the largest:
+
+```rust
+ae_sdk::script_slots!(
+    SLOTS, // the most scripts at once: 65,536
+    with_death(unit, deaths::death),
+    deaths::building,
+    props::burning,
+    wreck_scripts::wreck
+);
+```
+
+Only the function a system starts is listed. `look_around` is not: it is part of `unit`.
+
+**3. A system runs it**, and is named in `schedule!` like every system:
+
+```rust
+#[system(read(Prop, Position, Felled, Stand), write(Script, Callins, FxSlots))]
+pub fn burning_props(run: &Run) {
+    script::resume(run, burning);
+}
+```
+
+`resume` starts the script of each new entity and goes on with those whose wait is over. Which entities those are
+follows from the list: here, those with a `Prop`. For something that can be killed, `resume_with_death` takes the
+script of its life and the one of its death.
+
+## 10. How a unit fights
+
+You need this only to change aiming or firing. The systems and the script take turns, through the component `Weapons`:
+
+1. The system `acquire` picks a target, writes the direction to it as a numbered request, and posts `AIM`.
+2. The script (`aim`) turns the chest, then the head or the gun arm, until the gun points there.
+3. The script answers: "request number so-and-so is done", with `set_aimed`.
+4. The system `fire` sees the answer, shoots once the weapon is loaded, and posts `FIRED`.
+5. The script plays the recoil. When the last target is gone `LOST` comes, and `relax` lowers the gun.
+
+So **a unit does not fire until its script has answered**. If yours aims for ever and never shoots, step 3 is missing.
+When the unit itself turns, `face` posts `AIM` again. All this is for the first weapon: the others aim by themselves.
+
+## 11. Check your change
+
+Scripts are part of the simulation, which has to come out the same on every machine. This runs a match on one worker
+and on four, and must end with `digests equal at every worker count`:
+
+```sh
+cargo run --release -p ae-headless -- --game skirmish --content games/skirmish/content --nav land \
+  --map-cells 128 --units 0 --param-hi 51204 --ticks 900 --workers 1,4 --script bot --digest
+```
+
+A new behaviour changes the checksum itself. That is expected, but tests that compare with a stored one fail until it is
+updated (`cargo test -p ae_services --test skirmish`), and older snapshots and replays no longer fit.
+
+## Reference
+
+### Waits
 
 | Await | Until |
 |---|---|
-| `u.sleep(ms)` | That many milliseconds have passed, rounded up to whole ticks; at least one tick |
-| <code>u.until(&#124;&#124; condition)</code> | The condition holds; it is checked every tick, so prefer a callin where there is one |
-| `u.callin(kinds)` | One of these [callins](#callins) comes; gives those that came |
-| `u.turned(bone)`, `u.moved(bone)`, `u.scaled(bone)` | The bone has arrived; `false` if another command replaced the movement |
-| `u.ended(layer)` | The clip played `once` on this layer has ended; `false` if something replaced it |
+| `u.sleep(ms)` | The time has passed, rounded up to whole ticks, at least one |
+| `u.turned(bone)`, `u.moved(bone)`, `u.scaled(bone)` | The bone has arrived. `false`: another command took over |
+| `u.ended(layer)` | The clip played `once` on this layer is over. `false`: another took its place |
+| `u.callin(kinds)` | One of these callins comes. Gives those that came |
+| <code>u.until(&#124;&#124; condition)</code> | The condition holds. It is checked every tick, so prefer a callin |
+| `join(a, b)` | Both are done |
+| `race(a, b)` | One is done; the other is dropped |
 
-Two ways to do several things at once:
+### Animation
 
-- `join(a, b).await` runs both and waits for both. A unit fights and shows its damage like this.
-- `race(a, b).await` runs both until one is done, and drops the other where it stands. It gives `Either::Left` or
-  `Either::Right`. This is how something is interrupted.
+All start with `u.anim()`, and none of them waits.
 
-`or_callin` in `lib.rs` is the race used most: wait for a movement, unless something more urgent happens.
+| Call | What it does |
+|---|---|
+| `turn(bone, axis, angle, speed)` | Turns it to an angle from its rest position |
+| `turn_by(bone, axis, angle, speed)` | Turns it by an angle from where it is |
+| `turn_toward(bone, axis, direction, speed)` | Turns it to point somewhere |
+| `spin(bone, axis, speed)`, `stop_spin(bone, slowing)` | Turns it for ever |
+| `move_to(bone, offset, speed)`, `scale_to(bone, factor, speed)` | Moves it, changes its size |
+| `release(bone, ms)` | Gives it back to the clips |
+| `play(layer, clip).once()` | Plays a clip. The gait uses layers 0 and 1, the shot `SHOOT_LAYER` |
 
-```rust
-u.anim().turn_by(n.head, Axis::RIGHT, deg(-15.0), deg(720.0)).ramp(deg(3600.0));
-let k = or_callin(u, u.turned(n.head)).await;
-if k != 0 {
-    return k; // it was hit, has to aim, or lost its target
-}
-```
+- Angles are in radians: write `deg(50.0)`.
+- `Axis::UP` turns left (a negative angle: right), `Axis::RIGHT` tips up, `Axis::FORWARD` rolls.
+- `.ramp(deg(360.0))` after a movement makes it start and stop softly. `.additive()` after `play` adds the clip to what
+  the body does already, as the recoil does.
+- The simulation does not know how a playing clip moves the bones, only how scripts do.
+  [animation.md](../../docs/animation.md) explains why.
 
-## Callins
-
-A callin tells a script that something happened. It is a bit in the unit's `Callins`, set by any system that has
-`write(Callins)`:
-
-```rust
-posts[i].post(callin::HIT);
-```
+### Callins
 
 | Callin | Posted by | When |
 |---|---|---|
@@ -122,159 +450,45 @@ posts[i].post(callin::HIT);
 | `callin::HIT` | `on_hit` | The unit was hit |
 | `HURT` | `on_hit` | It was hit, and has 70% of its health or less |
 | `LOST` | `acquire` | Its last target is gone |
-| `callin::KILLED` | `on_hit`, by `life::kill`; for a wreck, the system that breaks it | It is dead |
+| `callin::KILLED` | `on_hit`; for a wreck, the system that breaks it | It is dead. The death script starts by itself |
 | `CRUSHED`, `MAKE_ROOM` | `crushed_wrecks`, `thin_wrecks` | A wreck was walked over; there are too many wrecks |
 
-- **A callin nobody waits for is lost.** `scripts` clears them on every visit. What a script must not miss belongs in a
-  component: after each callin, `fights` asks `Weapons::wants_aim` again instead of trusting that it saw every `AIM`.
-- **One waiter takes it.** If both halves of a `join` wait for the same kind, only the first gets it. That is why
-  there is `HURT` beside `HIT`: `fights` takes one, `damaged` the other.
-- The game's own kinds start at `callin::GAME`. The next free one is `callin::GAME << 4`.
+### Where the scripts are
 
-## Animation
+| Script | File | What it does |
+|---|---|---|
+| `unit` | [`lib.rs`](src/lib.rs) | A living unit: runs `fights` beside `damaged` or `wounded` |
+| `fights`, `aim`, `relax`, `flinch` | [`lib.rs`](src/lib.rs) | Aims, recoils, lowers the gun, flinches. `flinch` is short and good to read first |
+| `damaged`, `wounded` | [`damage.rs`](src/damage.rs) | A mech sparks, smokes and burns; a beast bleeds |
+| `death`: `machine`, `beast` | [`deaths.rs`](src/deaths.rs) | How a unit dies |
+| `building` | [`deaths.rs`](src/deaths.rs) | A building waits to be killed, then blows up bit by bit |
+| `wreck` | [`wreck_scripts.rs`](src/wreck_scripts.rs) | A wreck burns, lies there, sinks |
+| `burning` | [`props.rs`](src/props.rs) | A felled tree burns for a while |
 
-`u.anim()` gives a unit's animation commands. They take effect at the end of the tick, in `animate`.
+### Rules
 
-**Clips** play on four layers. Skirmish plays the gait on layers 0 and 1, and the shot on layer 2 (`SHOOT_LAYER`):
+- **Keep no `Vec`, `String` or `Box` across an `await`.** Used after it, it stops the game. Arrays and numbers are fine.
+- **Keep little across an `await`.** Every waiting script has room for the largest one, 65,536 times. Read a component
+  again instead of keeping a copy.
+- **Await only what is listed above**, and `async` functions made of it. There are no threads, files or timers.
+- **Change only your own unit.** To act on another, emit an event or call `add`, `despawn` or `Spawn`.
+- **Count time in milliseconds**, not in ticks.
+- [The same on every machine](../../docs/ecs.md#the-same-on-every-machine) holds for scripts too.
 
-```rust
-let _ = u.anim().play(SHOOT_LAYER, n.shoot).additive().once();
-```
+### When it goes wrong
 
-**Bones** can be moved over the clips, one at a time: `turn`, `turn_by`, `turn_toward`, `spin`, `move_to` and
-`scale_to`, each at a speed, with `.ramp(..)` for a soft start and stop. From then on the bone is the script's.
-`release(bone, ms)` gives it back to the clips; without it, it stays as it was left.
-
-`names_of(u)` gives the clips and bones of the unit's model as `Names`: `n.head`, `n.spine2` (the chest), `n.arm`,
-`n.shoot`, `n.death`. It hides that mechs and monsters have different skeletons.
-
-The simulation knows the bones that scripts move, but not where a playing clip puts one: it takes such a bone to be at
-rest. [animation.md](../../docs/animation.md) explains why.
-
-## Aiming and firing
-
-The script and the systems share the work through `Weapons`:
-
-1. `acquire` picks a target, writes the direction with a request number, and posts `AIM`. `face` asks again when
-   the unit turns under the gun.
-2. The script turns the chest, then the head or the gun arm (`aim`), until the muzzle points there.
-3. It answers: <code>u.update(&#124;w: &amp;mut Weapons&#124; w.set_aimed(0, w.asked[0]))</code>.
-4. `fire` shoots once the weapon is loaded, the request is answered and the line of fire is clear, and posts `FIRED`.
-5. The script plays the recoil. When the last target is gone, `LOST` comes and `relax` lowers the gun.
-
-So **a unit does not fire until its script has answered**. A unit that aims forever and never shoots has a script that
-never gets to step 3. The script aims the first weapon; the others turn by themselves.
-
-## Effects
-
-Effects are named in [`effects.json`](content/data/effects.json).
-
-```rust
-// Over by itself: sparks, a puff, a blast
-effect::spawn(u.tick(), data::effect_id("damage_sparks"), at);
-
-// On for as long as `_fire` lives
-let _fire = effect::hold(u, data::effect_id("wreck_fire"), at, 0);
-u.sleep(3_000).await;
-```
-
-`hold` is for effects marked `held` in that file. The value it returns keeps the effect on, so it stops when that part of
-the script ends, for whatever reason: the block is left, a `race` is lost or the unit dies. Nothing has to be cleaned
-up. A script can hold four at once (`FX_SLOTS`). Do not write `let _ = effect::hold(..)`: that drops it at once.
-
-## Dying
-
-`life::kill` posts `KILLED` and marks the unit `Dying`: it no longer moves, shoots or is a target, but it is still
-there. `resume_with_death` then drops the `unit` script where it waits and starts `deaths::death`, which picks
-the script named in the unit's def:
-
-```json
-"Death": { "script": "machine", "weapon": "unit_death" }
-```
-
-- A death ends with `Fate::Remove`, and the unit is despawned. After 8 seconds (`CAP_MS`) it is removed in any case.
-- `Blow` says what killed it: the weapon, the direction, and how much more damage it did than was needed. A blast well
-  beyond what was needed blows a machine apart; otherwise it falls.
-- `leave(u, how)` puts the wreck in its place, in the same tick, so that no frame shows both or neither.
-
-## Add a behaviour
-
-Units that stand around for a while could twitch. Write it in `lib.rs`:
-
-```rust
-/// Now and then a unit with nothing to do goes through the motions of a shot.
-async fn fidgets(u: Unit, n: Names) {
-    loop {
-        u.sleep(between(u, [6_000, 12_000], 40)).await;
-        let body = u.get::<Body>();
-        let moves = body.vx != 0.0 || body.vy != 0.0;
-        if moves || u.get::<Weapons>().wants_aim(0) {
-            continue;
-        }
-        let _ = u.anim().play(SHOOT_LAYER, n.shoot).additive().once();
-        u.ended(SHOOT_LAYER).await;
-    }
-}
-```
-
-and run it beside the rest in `unit`:
-
-```rust
-join(fights(u, n), join(damage::damaged(u, n), fidgets(u, n))).await;
-```
-
-That is all. `Body`, `Weapons` and `AnimCmd` are already declared by `scripts`; the slots grow by themselves, since
-`unit` is in `script_slots!`; and when the unit dies, `fidgets` goes with it.
-
-- `between(u, [least, most], salt)` is the scripts' random number: another one for each unit, tick and salt, and the
-  same on every machine. Give each use its own salt.
-- To react to something new, declare a callin (`pub const MINE: u32 = callin::GAME << 4;`), post it from a system with
-  `write(Callins)`, and wait for it with `u.callin(MINE)`.
-
-Try it with a battle, then check that every worker count gives the same result:
-
-```sh
-cargo run --release -p ae-client -- --battle --units 500
-cargo run --release -p ae-headless -- --game skirmish --content games/skirmish/content --nav land \
-  --map-cells 256 --units 0 --param-hi 51208 --ticks 600 --workers 1,4 --script bot --digest
-```
-
-A new behaviour changes the simulation's checksum, so tests that pin one
-(`cargo test -p ae_services --test skirmish`) need their values updated on purpose. Snapshots and replays from
-before the change no longer fit.
-
-## Add a death
-
-1. In [`deaths.rs`](src/deaths.rs), name it: `const DRONE: u64 = ae_sdk::abi::name_id("drone");`
-2. Write it: `async fn drone(u: Unit, blow: Option<Blow>) -> Fate`, ending in `Fate::Remove`.
-3. Add it to the `match` in `death`: `DRONE => drone(u, blow).await,`
-4. Use it in the def: `"Death": { "script": "drone", "weapon": "unit_death" }`
-
-`is_machine` compares with `machine`, so a unit with a new death shows damage as a beast does until that is
-extended.
-
-## Rules
-
-- **Keep nothing on the heap across an `await`.** A `Vec`, `String` or `Box` made before one and used after it stops the
-  simulation. Use arrays and plain values.
-- **Await only what the SDK gives**, and `async` functions made of it. There are no threads, files or timers.
-- **What is kept across an `await` makes every slot larger**, times 65,536. Ask a component again after the wait
-  instead of keeping a copy; it may have changed anyway.
-- **Every loop needs an `await`.** One without never returns, and the tick with it.
-- **Time is in milliseconds.** Do not count ticks.
-- **Write only your own unit.** To act on another, emit an event or send a command (`spawn`, `add`, `despawn`).
-- The rest of the simulation's rules hold too: [ecs.md](../../docs/ecs.md#the-same-on-every-machine).
-
-## When it goes wrong
-
-| Message or symptom | Cause |
+| What you see | Why |
 |---|---|
-| `system has no query term for T` | The script uses a component that its `#[system]` does not declare |
-| `the script future does not fit a slot` | The function given to `resume` is not in `script_slots!` |
-| `no script slot for entity ..: all .. are in use` | More unfinished scripts than `SLOTS` |
-| `heap_survived_an_await` in the backtrace | Something on the heap was kept across an `await` |
-| `a script waits for something that is not the engine's` | An `await` on a future from elsewhere |
-| `a script holds more effects than it has slots for` | More than four `Held` at once |
-| `model .. lacks a clip or bone the script uses` | A new model without one of the names `Names` needs |
-| A unit aims but never fires | The script does not answer with `set_aimed` |
+| Nothing happens | No other script runs yours: see [step 2](#2-a-first-script) |
+| The game hangs | A `loop` without an `await` |
+| A bone jerks to and fro | Two scripts move it: see [step 4](#4-stop-when-something-happens) |
 | A bone stays bent | It was never given back with `release` |
+| A unit aims but never fires | The script does not answer with `set_aimed` |
+| An effect does not show, or only for a moment | `let _ = effect::hold(..)` instead of `let _fire = ..` |
+| `system has no query term for T` | The script uses a component that its system does not declare |
+| `the script future does not fit a slot` | The function given to `resume` is not in `script_slots!` |
+| `no script slot for entity ..: all .. are in use` | More scripts at once than `SLOTS` |
+| `heap_survived_an_await` in the backtrace | A `Vec`, `String` or `Box` was kept across an `await` |
+| `a script waits for something that is not the engine's` | An `await` on something else |
+| `a script holds more effects than it has slots for` | More than four at once |
+| `model .. lacks a clip or bone the script uses` | A new model without one of the names `Names` needs |

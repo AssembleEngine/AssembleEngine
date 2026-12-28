@@ -267,7 +267,7 @@ somewhere. `script_slots!` reserves that memory:
 A module without scripts leaves the line out.
 
 [Using the ECS in game code](docs/ecs.md) explains components, systems, events and the schedule, and
-[Unit scripts in Skirmish](games/skirmish/UNIT_SCRIPTS.md) what scripts can do in a full game and how to add one.
+[Unit scripts in Skirmish](games/skirmish/UNIT_SCRIPTS.md) builds a script step by step in a full game.
 
 To try it, copy `games/sandbox` to `games/wander`. In its `Cargo.toml`, name the crate
 `ae_game_wander` and give the `ae-sdk` dependency `features = ["script"]`. Then put the code in
@@ -422,7 +422,7 @@ machine. [docs/PLAN.md](docs/PLAN.md) (§ README benchmarks) has the conditions 
 | [command-line.md](docs/command-line.md) | Commands by task, client controls, GPU profiling |
 | [multiplayer.md](docs/multiplayer.md), [SNAPSHOT_PROBE.md](docs/SNAPSHOT_PROBE.md) | Network games and replays; snapshots |
 | [ecs.md](docs/ecs.md) | Using the ECS in game code: components, systems, events |
-| [UNIT_SCRIPTS.md](games/skirmish/UNIT_SCRIPTS.md) | How Skirmish scripts its units, and how to add a behaviour |
+| [UNIT_SCRIPTS.md](games/skirmish/UNIT_SCRIPTS.md) | Writing a unit script in Skirmish, step by step |
 | [GAME_RENDERING.md](docs/GAME_RENDERING.md), [game-ui.md](docs/game-ui.md) | Writing a game's renderer and its HUD |
 | [animation.md](docs/animation.md), [models.md](docs/models.md), [wrecks.md](docs/wrecks.md) | How animation works, models, wrecks |
 | [lighting.md](docs/lighting.md), [water.md](docs/water.md), [tilesets.md](docs/tilesets.md) | Light and HDR, water, ground materials |
