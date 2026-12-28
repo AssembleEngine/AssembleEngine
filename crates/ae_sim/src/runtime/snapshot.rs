@@ -481,7 +481,14 @@ impl Runtime {
         self.capture_at(w, self.digest(w)?.total)
     }
     /// Reuse the digest computed for this exact tick before any more changes.
+    /// The memory's copy runs on the pool of the last tick, which is idle
+    /// between ticks; the image does not depend on its workers. Not to be
+    /// called from a thread of that pool.
     pub fn capture_at(&self, w: &World, digest: u128) -> Result<Capture> {
+        self.capture_on(w, digest, self.ticked_on, crate::gather::PIECE_BYTES)
+    }
+
+    fn capture_on(&self, w: &World, digest: u128, active: usize, piece: usize) -> Result<Capture> {
         self.check_world(w)?;
         ensure!(self.at_boundary, "cannot snapshot a failed tick");
         let h = Header {
@@ -534,13 +541,16 @@ impl Runtime {
         // systems' states are encoded (`Body::encode`).
         ensure!(len <= MAX_BYTES, "snapshot exceeds size limit");
         let t0 = std::time::Instant::now();
-        let mut memory = Vec::new();
-        memory.try_reserve_exact(len)?;
-        for (at, len) in ranges {
-            // SAFETY: validated against the current memory extent above.
-            // No worker can enter the guest while this runtime is borrowed.
-            memory.extend_from_slice(unsafe { std::slice::from_raw_parts(self.memory.ptr(at as u32), len) });
-        }
+        // SAFETY: the ranges were validated against the current memory extent
+        // above, and guest memory is initialised. Nothing writes it
+        // meanwhile: a guest or a host system runs only in a tick or a
+        // stream, which borrow this runtime mutably, and the crew's workers
+        // only copy here.
+        let memory = unsafe {
+            crate::gather::gather(self.memory.ptr(0), &ranges, piece, |job| {
+                self.crew.lead(active, |crew| crew.gather(job))
+            })
+        }?;
         (cost.memory, cost.memory_bytes) = (t0.elapsed(), len);
         Ok(Capture {
             header: h,
@@ -800,6 +810,56 @@ mod tests {
                 left.iter().zip(right).position(|(x, y)| x != y)
             );
         }
+        Ok(())
+    }
+
+    /// The copy in pieces is the copy it replaced, one thread extending a
+    /// buffer range by range: the same memory and image of one world, on any
+    /// count of workers and with pieces that do and do not divide the ranges.
+    #[test]
+    fn snapshot_copy_in_pieces_is_the_serial_copy() -> Result<()> {
+        let wasm = crate::build::game("sandbox")?;
+        let cfg = RuntimeConfig {
+            max_workers: 4,
+            memory_pages: 256,
+            range_rows: 16,
+            parallel_min_rows: 1,
+            pool_skew_pages: 13,
+            ..Default::default()
+        };
+        let mut rt = Runtime::new(&wasm, cfg)?;
+        let mut w = rt.world_with([256 | (60000 << 32), 0], 4)?;
+        for _ in 0..8 {
+            rt.tick(&mut w, 4)?;
+        }
+        let digest = rt.digest(&w)?.total;
+        let serial = || -> Result<Capture> {
+            let mut c = rt.capture_on(&w, digest, 1, usize::MAX)?;
+            let ranges = rt.ranges_for(&w, &c.header, &c.meta)?;
+            assert!(ranges.len() > 1);
+            // One shorter than the largest piece below, and one that the
+            // pieces of 100,000 bytes do not divide.
+            assert!(ranges.iter().any(|r| r.1 < 8 << 20), "{ranges:?}");
+            assert!(ranges.iter().any(|r| r.1 % 100_000 != 0), "{ranges:?}");
+            c.memory = Vec::new();
+            for (at, len) in ranges {
+                // SAFETY: validated ranges, and no guest runs.
+                let bytes = unsafe { std::slice::from_raw_parts(rt.memory.ptr(at as u32), len) };
+                c.memory.extend_from_slice(bytes);
+            }
+            Ok(c)
+        };
+        let memory = serial()?.memory;
+        let image = serial()?.encode()?;
+        for workers in [1, 2, 4] {
+            for piece in [4096, 100_000, crate::gather::PIECE_BYTES, 8 << 20] {
+                let c = rt.capture_on(&w, digest, workers, piece)?;
+                assert!(c.memory == memory, "{workers} workers, pieces of {piece}");
+                assert!(c.encode()? == image, "{workers} workers, pieces of {piece}");
+            }
+        }
+        assert!(rt.snapshot(&w)? == image);
+        assert_eq!(rt.digest(&w)?.total, digest);
         Ok(())
     }
 

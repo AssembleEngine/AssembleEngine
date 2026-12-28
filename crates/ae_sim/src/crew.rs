@@ -6,7 +6,8 @@
 //! worker runs which job does not matter for the result: every command and
 //! event is keyed by `{system position, range, seq}` and merged by key.
 //! Between ticks the same workers run the stream systems and their copies
-//! into the render world ([`crate::stream`]).
+//! into the render world ([`crate::stream`]), and a capture's copy
+//! ([`crate::gather`]).
 //!
 //! **One pool for everything a tick runs.** [`Crew::lead`] moves a tick to a
 //! thread of the pool, which leads the others ([`ae_threads::SimPool`]): they
@@ -20,6 +21,7 @@
 
 use crate::command::{Command, CommandKey, Sent};
 use crate::events::EventLog;
+use crate::gather::Gather;
 use crate::host::SpatialIndex;
 use crate::imports::{SchemaTables, StreamKey, StreamRequest, WorkerCtx, WorldPtr};
 use crate::stream::{Fill, Part};
@@ -162,6 +164,17 @@ impl Worker {
                 let _zone = ae_profile::zone_dyn("stream: copies");
                 WorkerOut {
                     error: fill.run().err(),
+                    busy_ns: started.map_or(0, |t| t.elapsed().as_nanos() as u64),
+                    running: running.at_start(),
+                    ..Default::default()
+                }
+            }
+            Work::Gather(gather) => {
+                let running = ae_profile::par::running();
+                let started = ae_profile::par::enabled().then(std::time::Instant::now);
+                let _zone = ae_profile::zone_dyn("snapshot: copy");
+                gather.run();
+                WorkerOut {
                     busy_ns: started.map_or(0, |t| t.elapsed().as_nanos() as u64),
                     running: running.at_start(),
                     ..Default::default()
@@ -339,11 +352,12 @@ fn table_columns(table: &[u8], rows: usize) -> impl Iterator<Item = std::ops::Ra
         })
 }
 
-/// What the crew runs: guest calls, or a stream run's copies.
+/// What the crew runs: guest calls, a stream run's copies, or a capture's.
 #[derive(Clone)]
 enum Work {
     Batch(Arc<Batch>),
     Fill(Arc<Fill>),
+    Gather(Arc<Gather>),
 }
 
 impl Work {
@@ -351,6 +365,7 @@ impl Work {
         match self {
             Work::Batch(b) => b.jobs.len(),
             Work::Fill(f) => f.jobs(),
+            Work::Gather(g) => g.jobs(),
         }
     }
 }
@@ -435,6 +450,12 @@ impl Lead<'_> {
     pub fn fill(&self, fill: Arc<Fill>) -> Result<()> {
         let (outs, ()) = self.run_named("stream: copies".into(), Work::Fill(fill), || ());
         outs.into_iter().find_map(|o| o.error).map_or(Ok(()), Err)
+    }
+
+    /// Run a capture's copy on the crew.
+    #[track_caller]
+    pub fn gather(&self, gather: Arc<Gather>) {
+        self.run_named("snapshot: copy".into(), Work::Gather(gather), || ());
     }
 
     /// [`Self::run`], but the caller first runs `first` while the helpers

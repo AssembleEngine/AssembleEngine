@@ -158,6 +158,9 @@ pub struct Runtime {
     snapshot_check: std::sync::OnceLock<Result<(), String>>,
     owner_globals: Option<(u32, u32)>,
     at_boundary: bool,
+    /// Workers the last tick was asked for (1 before the first): their pool
+    /// is the one a capture's copy runs on.
+    ticked_on: usize,
     pub schema: Schema,
     /// Over all systems, module and host, in `schedule!` order (see
     /// [`Self::system_name`]).
@@ -627,6 +630,7 @@ impl Runtime {
         Ok(Self {
             identity: Arc::new(()),
             at_boundary: true,
+            ticked_on: 1,
             module_bytes: wasm.into(),
             module_hash: xxhash_rust::xxh3::xxh3_128(wasm),
             schema_hash: xxhash_rust::xxh3::xxh3_128(&crate::schema::custom_sections(wasm, ae_abi::SCHEMA_SECTION)?),
@@ -926,6 +930,7 @@ impl Runtime {
     pub fn tick_with(&mut self, w: &mut World, workers: usize, bundle: &crate::input::TickBundle) -> Result<TickStats> {
         let crew = self.crew.clone();
         self.at_boundary = false;
+        self.ticked_on = workers;
         let result = crew.lead(workers, |crew| self.tick_on(crew, w, bundle));
         self.at_boundary = result.is_ok();
         result
