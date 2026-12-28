@@ -3164,9 +3164,9 @@ async fn fights(u: Unit, n: Names) {
         w.aim_from = [n.spine2; ae_sdk::aim::WEAPONS];
         w.fire_from = [n.arm.map_or(n.head, |a| a.palm); ae_sdk::aim::WEAPONS];
     });
-    let mut next = 0;
+    let mut unhandled = 0;
     loop {
-        let c = match core::mem::take(&mut next) {
+        let c = match core::mem::take(&mut unhandled) {
             0 => u.callin(WAKE).await,
             c => c,
         };
@@ -3176,14 +3176,14 @@ async fn fights(u: Unit, n: Names) {
             let _ = u.anim().play(SHOOT_LAYER, n.shoot).additive().once();
         }
         if c & callin::HIT != 0 && !anim::is_custom(u.entity(), n.spine2) {
-            next |= flinch(u, n).await;
+            unhandled |= flinch(u, n).await;
         }
         if c & LOST != 0 {
             // Its beam is still on: the gun stays up till it goes off.
             // (Asked before the match: else a copy of `Arms` stays in every
             // script's slot over the waits.)
             let on = u.get::<Arms>().beam_was_on(0, u.tick());
-            next |= match on {
+            unhandled |= match on {
                 true => match or_callin(u, u.sleep(BEAM_WAIT_MS)).await {
                     k if k & callin::AIM != 0 => k,
                     k => k | LOST,
@@ -3198,7 +3198,7 @@ async fn fights(u: Unit, n: Names) {
             if on_target(u, n) {
                 u.update(|w: &mut Weapons| w.set_aimed(0, w.asked[0]));
             } else {
-                next |= aim(u, n).await;
+                unhandled |= aim(u, n).await;
             }
         }
     }

@@ -143,19 +143,60 @@ where they stand. The result has a place for each, in the same order: `Some` of 
 the rest. So its first place tells whether the first one won.
 
 Together they say "look around until something happens". First undo the change in `unit`, so that it reads
-`join!(fights(u, n), damage::damaged(u, n))` again. Then find the place in `fights` where it has nothing to do:
+`join!(fights(u, n), damage::damaged(u, n))` again. The place for `look_around` is the loop in `fights`, so read that
+first. In its simplest form it would wait for a callin, deal with it, and wait for another:
 
 ```rust
-let c = match core::mem::take(&mut next) {
-    0 => u.callin(WAKE).await,
-    c => c,
-};
+loop {
+    let c = u.callin(WAKE).await;
+    if c & callin::HIT != 0 {
+        flinch(u, n).await; // jerks the head up and back
+    }
+    // ... and so on for the other callins: recoil, aim, lower the gun
+}
 ```
 
-and let it look around there:
+Callins are bits of one number, so several can come at once. `c & callin::HIT != 0` asks whether `HIT` is among them.
+
+This loop has a fault. A flinch takes a moment, and the unit may be hit again before it is over. `flinch` listens for
+that: it stops where it is and returns the callin that stopped it, here `HIT`, or 0 if it got to its end. The loop above
+throws that answer away. The game does not send the callin a second time, so the second hit is forgotten, and the head
+stays bent halfway.
+
+So the real loop has a variable for it, `unhandled`: **the callins that cut the last action short, to be dealt with in
+the next round.**
 
 ```rust
-let c = match core::mem::take(&mut next) {
+let mut unhandled = 0; // 0: nothing was cut short
+loop {
+    let c = match core::mem::take(&mut unhandled) {
+        0 => u.callin(WAKE).await, // nothing left from the last round: wait
+        c => c,                    // something left: deal with it now, do not wait
+    };
+    if c & callin::HIT != 0 {
+        unhandled |= flinch(u, n).await; // keep what cut the flinch short
+    }
+    // ...
+}
+```
+
+`core::mem::take(&mut unhandled)` is plain Rust: it reads `unhandled` and sets it back to 0, so that nothing is dealt
+with twice.
+
+A unit that is hit twice, step by step:
+
+| What happens | What the loop does | `unhandled` after it |
+|---|---|---|
+| The first hit | The wait ends with `HIT`. The flinch starts | 0 |
+| The second hit, in the middle of the flinch | `flinch` stops and returns `HIT` | `HIT` |
+| The next round starts | It takes `HIT` out of `unhandled` and does not wait. A new flinch starts | 0 |
+| No more hits | The flinch gets to its end and returns 0 | 0 |
+| The next round starts | `unhandled` is 0: it waits for a callin | 0 |
+
+So the `0 =>` line is where the unit has nothing to do. Let it look around there:
+
+```rust
+let c = match core::mem::take(&mut unhandled) {
     0 => {
         let (came, _) = race!(u.callin(WAKE), look_around(u, n)).await;
         u.anim().release(n.head, 200);
