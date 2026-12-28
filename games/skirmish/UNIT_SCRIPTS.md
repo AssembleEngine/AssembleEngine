@@ -480,7 +480,7 @@ All start with `u.anim()`, and none of them waits.
 | What you see | Why |
 |---|---|
 | Nothing happens | No other script runs yours: see [step 2](#2-a-first-script) |
-| The game hangs | A `loop` without an `await` |
+| The game hangs (watchdog planned) | A `loop` without an `await` |
 | A bone jerks to and fro | Two scripts move it: see [step 4](#4-stop-when-something-happens) |
 | A bone stays bent | It was never given back with `release` |
 | A unit aims but never fires | The script does not answer with `set_aimed` |
