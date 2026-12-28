@@ -14,6 +14,9 @@
 //!   live bone where the new turn puts it;
 //! * waits on, and a release of, a bone that is not custom return false and
 //!   change nothing;
+//! * a callin starts its function (`on!`) in the tick it is seen and drops the
+//!   one that runs, unless its `if` does not hold or that one waits for it
+//!   itself;
 //! * released bones are despawned once faded, and the digests are equal.
 
 use ae_sdk::anim::{BoneAnim, BoneId};
@@ -25,7 +28,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 const TICKS: u64 = 150;
-const ROLES: u32 = 10;
+const ROLES: u32 = 11;
 const TRUE: u32 = 1;
 const FALSE: u32 = 2;
 
@@ -102,6 +105,11 @@ fn check(out: &Outcome, head: u16) -> Result<()> {
             8 => ensure!(
                 near(yaws[0], 40_000) && heads == [false],
                 "{what}: one live head after the retake"
+            ),
+            10 => ensure!(
+                waits == [1, 2, 3, 5, 1, 4, 1]
+                    && log.ticks[..7] == [0, 7, 10, 13, 13, 16, 16].map(|t| log.ticks[0] + t),
+                "{what}: a function for each callin"
             ),
             _ => ensure!(
                 waits == [FALSE, FALSE] && bones.is_empty(),

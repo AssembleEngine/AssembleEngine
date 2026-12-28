@@ -3,20 +3,22 @@
 //! ticks and be resumed on any worker instance.
 //!
 //! ```ignore
-//! use ae_sdk::script::{self, Callins, Script, Unit, callin, race};
+//! use ae_sdk::script::{self, Callins, Script, Unit, callin, on};
 //!
 //! ae_sdk::script_slots!(16384, unit);
 //!
 //! async fn unit(u: Unit) {
-//!     loop {
-//!         if u.callin(callin::STOPPED_MOVING).await != 0 {
-//!             // Look around until it walks again (the race drops the look).
-//!             let (_, walks) = race!(look_around(u), u.callin(callin::STARTED_MOVING)).await;
-//!             if walks.is_some() {
-//!                 u.update(|c: &mut Counter| c.interrupted += 1);
-//!             }
-//!         }
+//!     on! {
+//!         callin::HIT => on_hit(u),
+//!         callin::STARTED_MOVING => on_start_moving(u),
+//!         _ => look_around(u), // while none of the others runs
 //!     }
+//!     .await;
+//! }
+//!
+//! async fn on_hit(u: Unit) {
+//!     u.update(|c: &mut Counter| c.hits += 1);
+//!     u.sleep(500).await;
 //! }
 //!
 //! #[system(write(Script, Callins, Counter))]
@@ -63,9 +65,13 @@
 //!   polled that tick anyway; either way it is cleared then, so callins
 //!   nobody waits for are dropped (as Recoil's are when no thread listens).
 //!   State the script checks later belongs in components, not callins.
-//! * **Several things at once** without more futures per unit: [`join!`]
-//!   (all of them) and [`race!`] (the first; the others are dropped, which is
-//!   Recoil's `Signal` killing a thread).
+//! * **A function for each callin**: [`on!`]. A callin starts its function, and
+//!   drops the one that runs (Recoil's `Signal` and `SetSignalMask`).
+//! * **Several things at once** without more futures per unit: [`parallel!`]
+//!   (all of them) and [`first!`] (the first; the others are dropped).
+//! * **Random numbers** ([`Unit::random`], [`Unit::seed`]) follow from the unit,
+//!   the tick and how many it has drawn in this poll: the same on every machine,
+//!   with nothing to store.
 //! * **Every way round a loop waits.** A poll that never returns would stop
 //!   the tick for good, so a script that calls its [`Unit`] more than
 //!   [`MOST_CALLS`] times in one poll traps, and the message names the unit
@@ -83,9 +89,12 @@
 //! other units; effects at joints.
 
 use crate::abi::script as abi_script;
+#[cfg(feature = "aim")]
+use crate::aim::Weapons;
 use crate::{Component, Entity, Run};
 use core::cell::Cell;
 use core::future::Future;
+use core::ops::Range;
 use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
 use std::alloc::Layout;
@@ -277,6 +286,8 @@ struct PollCx {
     waits: Cell<u32>,
     /// Calls the script made to its [`Unit`], up to [`MOST_CALLS`].
     calls: Cell<u32>,
+    /// Random numbers it has drawn in this poll ([`Unit::seed`]).
+    draws: Cell<u32>,
 }
 
 /// The most calls a script makes to its [`Unit`] in one poll (each access of
@@ -325,7 +336,8 @@ fn waits() {
 fn never_waits(c: &PollCx) -> ! {
     panic!(
         "the script of entity {:#x} never waits: {MOST_CALLS} calls to its unit in tick {} without a stop. A loop has a \
-         way round without an `.await`, or its awaits are over at once (a `u.until` that is already true)",
+         way round without an `.await`, or its awaits are over at once (a `u.until` that is already true, an `on!` \
+         whose `_` does not wait)",
         c.entity.0, c.tick
     );
 }
@@ -444,13 +456,73 @@ impl Unit {
         waits();
         CallinWait { kinds }
     }
+
+    /// A random number, another one at every call: for `effect`'s seeds and
+    /// the like. ([`Unit::random`] gives one in a range.)
+    #[track_caller]
+    pub fn seed(&self) -> u32 {
+        let c = called();
+        let n = c.draws.get();
+        c.draws.set(n + 1);
+        draw(c.entity, c.tick, n)
+    }
+
+    /// A random number of `range` (its end is not in it), another one at
+    /// every call: `u.sleep(u.random(3_000..8_000)).await`.
+    #[track_caller]
+    pub fn random(&self, range: Range<u32>) -> u32 {
+        in_range(self.seed(), range)
+    }
+}
+
+/// The `n`th random number of `unit`'s poll in `tick`: a hash of the three (a
+/// unit is polled at most once a tick, so no two draws share them).
+fn draw(unit: Entity, tick: u64, n: u32) -> u32 {
+    // splitmix64's finaliser.
+    let mix = |mut h: u64| {
+        h ^= h >> 30;
+        h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        h ^= h >> 27;
+        h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
+        h ^ (h >> 31)
+    };
+    // (The odd constant keeps it apart from `fx::seed`'s.)
+    (mix(mix(mix(unit.0 ^ 0x9e37_79b9_7f4a_7c15) ^ tick) ^ n as u64) >> 32) as u32
+}
+
+/// `share` of the 32 bits' whole, as a number of `range`.
+#[track_caller]
+fn in_range(share: u32, range: Range<u32>) -> u32 {
+    assert!(range.start < range.end, "no number is in {range:?}");
+    range.start + ((share as u64 * (range.end - range.start) as u64) >> 32) as u32
 }
 
 #[cfg(feature = "aim")]
 impl Unit {
+    /// Answer weapon `w`'s aim request: `turn` gets the world direction asked
+    /// for (unit length) and turns the bones; when it is done the weapon counts
+    /// as aimed, and may fire. For the `AIM` line of an [`on!`]:
+    ///
+    /// ```ignore
+    /// callin::AIM => u.aim(0, |to| on_aim(u, to)),
+    /// ```
+    ///
+    /// Dropped before it is done, it answers nothing: a new request starts it
+    /// again, with the new direction. `turn` is best done at once where the
+    /// weapon points along `to` already, as it is asked over and over. Needs
+    /// `write(Weapons)` in the resuming system.
+    pub async fn aim<F: Future<Output = ()>>(self, w: usize, turn: impl FnOnce([f32; 3]) -> F) {
+        let (request, to) = {
+            let weapons = self.get::<Weapons>();
+            (weapons.asked[w], weapons.dir(w))
+        };
+        turn(to).await;
+        self.update(|weapons: &mut Weapons| weapons.set_aimed(w, request));
+    }
+
     /// A world direction in its frame, by its `Orientation` (a term of the
-    /// resuming system): what an aim request gives, as `anim::dir_in`
-    /// takes it.
+    /// resuming system): what [`Unit::aim`] gives, as `anim::dir_in` takes
+    /// it.
     pub fn to_unit(&self, dir: [f32; 3]) -> [f32; 3] {
         self.get::<crate::aim::Orientation>().to_unit(dir)
     }
@@ -652,7 +724,122 @@ impl Future for CallinWait {
     }
 }
 
-/// A future run inside [`join`]: running, then its output.
+/// Take the callins of `kinds` that came (0: none): what [`on!`] looks at
+/// between two functions.
+#[doc(hidden)]
+#[track_caller]
+pub fn take_callins(kinds: u32) -> u32 {
+    let c = called();
+    assert!(
+        c.callins,
+        "a script waits for a callin, and the resuming system does not write Callins"
+    );
+    let got = c.seen.get() & kinds;
+    c.seen.set(c.seen.get() & !got);
+    got
+}
+
+/// One function of an [`on!`] as it runs: 0 when it is over, or the arm that
+/// `pick` gives for a callin of `kinds`, which ends it.
+#[doc(hidden)]
+#[must_use = "a wait does nothing unless awaited"]
+pub struct Handling<'a, F, P> {
+    pub kinds: u32,
+    pub run: F,
+    pub pick: &'a P,
+}
+
+impl<F: Future<Output = ()>, P: Fn(u32) -> u32> Future for Handling<'_, F, P> {
+    type Output = u32;
+
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<u32> {
+        // SAFETY: `run` is pinned with `self`: polled in place, never moved.
+        let this = unsafe { self.get_unchecked_mut() };
+        // First, so that a callin it waits for itself is its own.
+        if unsafe { Pin::new_unchecked(&mut this.run) }.poll(context).is_ready() {
+            return Poll::Ready(0);
+        }
+        let got = take_callins(this.kinds);
+        if got != 0 {
+            let arm = (this.pick)(got);
+            if arm != 0 {
+                return Poll::Ready(arm);
+            }
+        }
+        let c = cx();
+        c.waits.set(c.waits.get() | this.kinds);
+        Poll::Pending
+    }
+}
+
+/// A function for each callin: `on! { .. }.await` waits for callins and runs
+/// the `async` function of the one that came. It never ends.
+///
+/// ```ignore
+/// on! {
+///     LOST => on_lost(u),
+///     callin::AIM => on_aim(u),
+///     callin::HIT if !aims(u) => on_hit(u),
+///     _ => look_around(u),
+/// }
+/// .await;
+/// ```
+///
+/// * **One runs at a time.** A callin drops the function that runs, where it
+///   waits, and starts its own, from the top (the same one again, too). What
+///   should run side by side goes into an `on!` each, in a [`parallel!`].
+/// * **`if`**: while it does not hold, the callin is ignored, and what runs goes
+///   on.
+/// * **`_`** (last, may be left out) runs whenever none of the others does, over
+///   and over. Any callin of the list drops it.
+/// * **Several in one tick**: the first of the list whose `if` holds is dealt
+///   with, the others are lost.
+/// * **A function that waits for a callin itself** ([`Unit::callin`]) gets it,
+///   and is not dropped by it.
+///
+/// `A | B => ..` is one function for two callins. The memory it takes is that of
+/// the largest function. Needs `write(Callins)` in the resuming system.
+#[macro_export]
+macro_rules! on {
+    ($($($($kind:ident)::+)|+ $(if $guard:expr)? => $run:expr),+ $(, _ => $idle:expr)? $(,)?) => {
+        async {
+            let kinds: u32 = $(($($($kind)::+)|+))|+;
+            // The arm (from 1) for the callins `got`, 0 for none.
+            let pick = |got: u32| -> u32 {
+                let mut arm = 0u32;
+                $(
+                    arm += 1;
+                    if got & ($($($kind)::+)|+) != 0 $(&& $guard)? {
+                        return arm;
+                    }
+                )+
+                let _ = arm;
+                0
+            };
+            let mut next = 0u32;
+            loop {
+                if next == 0 {
+                    next = pick($crate::script::take_callins(kinds));
+                }
+                let mut arm = 0u32;
+                $(
+                    arm += 1;
+                    if next == arm {
+                        next = $crate::script::Handling { kinds, run: $run, pick: &pick }.await;
+                        continue;
+                    }
+                )+
+                let _ = arm;
+                next = $crate::script::Handling { kinds, run: $crate::on!(@idle $($idle)?), pick: &pick }.await;
+            }
+        }
+    };
+    (@idle) => { ::core::future::pending::<()>() };
+    (@idle $idle:expr) => { $idle };
+}
+pub use crate::on;
+
+/// A future run inside [`parallel`]: running, then its output.
 enum Branch<F: Future> {
     Running(F),
     Done(F::Output),
@@ -688,22 +875,22 @@ impl<F: Future> Branch<F> {
 }
 
 /// Run `a` and `b` together; done when both are. For any number of them,
-/// [`join!`].
-pub fn join<A: Future, B: Future>(a: A, b: B) -> Join<A, B> {
-    Join {
+/// [`parallel!`].
+pub fn parallel<A: Future, B: Future>(a: A, b: B) -> Parallel<A, B> {
+    Parallel {
         a: Branch::Running(a),
         b: Branch::Running(b),
     }
 }
 
-/// [`join()`].
-#[must_use = "a join does nothing unless awaited"]
-pub struct Join<A: Future, B: Future> {
+/// [`parallel()`].
+#[must_use = "a parallel does nothing unless awaited"]
+pub struct Parallel<A: Future, B: Future> {
     a: Branch<A>,
     b: Branch<B>,
 }
 
-impl<A: Future, B: Future> Future for Join<A, B> {
+impl<A: Future, B: Future> Future for Parallel<A, B> {
     type Output = (A::Output, B::Output);
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -718,17 +905,17 @@ impl<A: Future, B: Future> Future for Join<A, B> {
 }
 
 /// Run any number of futures together; done when all are:
-/// `join!(fights(u), smokes(u), looks(u)).await`. Every poll runs them in
-/// the order given. It is [`join`](fn@crate::script::join) in itself, so the
+/// `parallel!(fights(u), smokes(u), looks(u)).await`. Every poll runs them in
+/// the order given. It is [`parallel`](fn@crate::script::parallel) in itself, so the
 /// results come nested: `(a, (b, c))`.
 #[macro_export]
-macro_rules! join {
+macro_rules! parallel {
     ($a:expr $(,)?) => { $a };
     ($a:expr, $($rest:expr),+ $(,)?) => {
-        $crate::script::join($a, $crate::join!($($rest),+))
+        $crate::script::parallel($a, $crate::parallel!($($rest),+))
     };
 }
-pub use crate::join;
+pub use crate::parallel;
 
 /// Run any number of futures together (up to eight) until one is done; the
 /// others are dropped where they wait. The result has a place for each, in
@@ -736,24 +923,24 @@ pub use crate::join;
 /// rest.
 ///
 /// ```ignore
-/// let (hit, _) = race!(u.callin(callin::HIT), look_around(u)).await;
+/// let (hit, _) = first!(u.callin(callin::HIT), look_around(u)).await;
 /// if hit.is_some() { flinch(u).await }
 /// ```
 ///
 /// Every poll runs them in that order, and ends with the first that is done.
 #[macro_export]
-macro_rules! race {
-    ($($f:expr),+ $(,)?) => { $crate::script::Race(($($f,)+)) };
+macro_rules! first {
+    ($($f:expr),+ $(,)?) => { $crate::script::First(($($f,)+)) };
 }
-pub use crate::race;
+pub use crate::first;
 
-/// [`race!`]: a tuple of futures.
-#[must_use = "a race does nothing unless awaited"]
-pub struct Race<T>(#[doc(hidden)] pub T);
+/// [`first!`]: a tuple of futures.
+#[must_use = "a first does nothing unless awaited"]
+pub struct First<T>(#[doc(hidden)] pub T);
 
-macro_rules! race_of {
+macro_rules! first_of {
     ($($F:ident $k:tt),+) => {
-        impl<$($F: Future),+> Future for Race<($($F,)+)> {
+        impl<$($F: Future),+> Future for First<($($F,)+)> {
             type Output = ($(Option<$F::Output>,)+);
 
             fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -772,14 +959,14 @@ macro_rules! race_of {
         }
     };
 }
-race_of!(A 0);
-race_of!(A 0, B 1);
-race_of!(A 0, B 1, C 2);
-race_of!(A 0, B 1, C 2, D 3);
-race_of!(A 0, B 1, C 2, D 3, E 4);
-race_of!(A 0, B 1, C 2, D 3, E 4, F 5);
-race_of!(A 0, B 1, C 2, D 3, E 4, F 5, G 6);
-race_of!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7);
+first_of!(A 0);
+first_of!(A 0, B 1);
+first_of!(A 0, B 1, C 2);
+first_of!(A 0, B 1, C 2, D 3);
+first_of!(A 0, B 1, C 2, D 3, E 4);
+first_of!(A 0, B 1, C 2, D 3, E 4, F 5);
+first_of!(A 0, B 1, C 2, D 3, E 4, F 5, G 6);
+first_of!(A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7);
 
 struct Slots {
     base: usize,
@@ -919,6 +1106,7 @@ pub fn resume<Fut: Future<Output = ()> + 'static>(run: &Run, script: impl Fn(Uni
             due: Cell::new(u64::MAX),
             waits: Cell::new(0),
             calls: Cell::new(0),
+            draws: Cell::new(0),
         };
         CX.with(|c| c.set(&poll_cx));
         bump_enter();
@@ -981,12 +1169,12 @@ where
     L: Future<Output = ()>,
     D: Future<Output = crate::life::Fate>,
 {
-    let (killed, _) = race!(u.callin(callin::KILLED), life(u)).await;
+    let (killed, _) = first!(u.callin(callin::KILLED), life(u)).await;
     if killed.is_none() {
         // Life ended on its own: wait for a kill all the same.
         u.callin(callin::KILLED).await;
     }
-    let (fate, _) = race!(death(u), u.sleep(cap_ms)).await;
+    let (fate, _) = first!(death(u), u.sleep(cap_ms)).await;
     // (None: the cap ran out.)
     let fate = fate.unwrap_or(crate::life::Fate::Remove);
     if fate == crate::life::Fate::Remove {
@@ -1154,15 +1342,17 @@ pub fn snapshot_test_arena(expected: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use super::{draw, in_range};
+    use crate::Entity;
     use core::cell::RefCell;
     use core::future::{Future, poll_fn};
     use core::pin::pin;
     use core::task::{Context, Poll, Waker};
 
-    /// `join!` polls in the order given, leaves the finished ones alone and
+    /// `parallel!` polls in the order given, leaves the finished ones alone and
     /// is done with the last of them.
     #[test]
-    fn join_runs_all_in_order() {
+    fn parallel_runs_all_in_order() {
         let log = RefCell::new(Vec::new());
         let after = |name: char, polls: u32| {
             let (log, mut left) = (&log, polls);
@@ -1172,7 +1362,7 @@ mod tests {
                 if left == 0 { Poll::Ready(name) } else { Poll::Pending }
             })
         };
-        let mut all = pin!(join!(after('a', 2), after('b', 1), after('c', 3),));
+        let mut all = pin!(parallel!(after('a', 2), after('b', 1), after('c', 3),));
         let mut cx = Context::from_waker(Waker::noop());
         assert_eq!(all.as_mut().poll(&mut cx), Poll::Pending);
         assert_eq!(all.as_mut().poll(&mut cx), Poll::Pending);
@@ -1180,10 +1370,10 @@ mod tests {
         assert_eq!(log.borrow().iter().collect::<String>(), "abcacc");
     }
 
-    /// `race!` polls in the order given and ends with the first that is
+    /// `first!` polls in the order given and ends with the first that is
     /// done, whose place in the result says which it was.
     #[test]
-    fn race_ends_with_the_first_done() {
+    fn first_ends_with_the_first_done() {
         let log = RefCell::new(Vec::new());
         let after = |name: char, polls: u32| {
             let (log, mut left) = (&log, polls);
@@ -1195,13 +1385,33 @@ mod tests {
         };
         let number = async { 7 };
         let mut cx = Context::from_waker(Waker::noop());
-        let mut some = pin!(race!(after('a', 3), after('b', 2), after('c', 2),));
+        let mut some = pin!(first!(after('a', 3), after('b', 2), after('c', 2),));
         assert_eq!(some.as_mut().poll(&mut cx), Poll::Pending);
         // `b` and `c` would both be done: the earlier one is.
         assert_eq!(some.as_mut().poll(&mut cx), Poll::Ready((None, Some('b'), None)));
         assert_eq!(log.borrow().iter().collect::<String>(), "abcab");
         // The outputs may be of different types.
-        let mut two = pin!(race!(after('d', 9), number));
+        let mut two = pin!(first!(after('d', 9), number));
         assert_eq!(two.as_mut().poll(&mut cx), Poll::Ready((None, Some(7))));
+    }
+
+    /// Draws differ by the unit, the tick and their number, stay in their
+    /// range, and reach all of it.
+    #[test]
+    fn draws_differ_and_fill_their_range() {
+        let mut all = std::collections::BTreeSet::new();
+        let mut seen = [0u32; 5];
+        for unit in 1..21 {
+            for tick in 0..20 {
+                for n in 0..10 {
+                    let d = draw(Entity(unit), tick, n);
+                    all.insert(d);
+                    seen[in_range(d, 10..15) as usize - 10] += 1;
+                }
+            }
+        }
+        assert!(all.len() > 3_990, "{} of 4000 differ", all.len());
+        assert!(seen.iter().all(|&k| (700..900).contains(&k)), "{seen:?}");
+        assert_eq!((in_range(0, 3..9), in_range(u32::MAX, 3..9)), (3, 8));
     }
 }

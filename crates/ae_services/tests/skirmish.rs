@@ -1006,7 +1006,10 @@ fn the_bot_match_is_the_same_at_one_worker() -> Result<()> {
 }
 
 /// The golden bot match's world parameter.
-const MATCH_PARAM: u64 = EXTENT << 24 | UNITS << 40;
+const MATCH_PARAM: u64 = EXTENT << 24 | MATCH_UNITS << 40;
+/// Its units a side at the start. The bots leave about one match in three
+/// undecided at [`MATCH_CAP`], whatever the size: this one ends.
+const MATCH_UNITS: u64 = 10;
 
 /// A factory makes its units inside it, and they walk out: each unit seen in a
 /// factory came into the world there, is out within 10 s, and none comes in
@@ -1089,7 +1092,7 @@ fn at_the_golden(winner: u32, at: u64, d: u128, parts: &Parts) -> Result<()> {
         parts_table(parts)
     );
     ensure!(
-        (winner, at, d) == (0, 21132, 0x02f2_f394_2bd5_8d28_ff29_d231_08bf_7288),
+        (winner, at, d) == (1, 14267, 0x802f_a161_8d5e_5ff5_322d_cf4c_0472_85ee),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     Ok(())
@@ -1100,60 +1103,60 @@ type Parts = Vec<(String, u128, u64)>;
 
 /// The golden bot match's digest parts, in digest order.
 const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
-    ("Stance", 0x58e45ba4554c966b273ad45964e22460, 107),
-    ("Arms", 0xa136ef95846b53d608069f10f7359a57, 107),
-    ("Fx", 0x06f9b128ef50fae66313a28d7526a43f, 6),
-    ("BoneId", 0x7c869a30e497459e7e05d697f9571a22, 3),
-    ("NavAgent", 0x203c195c332b30a21dcd9dd3b0daaa5b, 107),
-    ("Attacked", 0xb57a9805f41c2a0934a88a6bc518d8b2, 109),
-    ("NavMode", 0xbb03708563a3a5573325ee4001286fd2, 107),
-    ("Team", 0xa8f2c57a0d5ea4b628991d7b68eb30f6, 109),
-    ("BoneAnim", 0x7664d607ceaad9b97d1c9bc743f43e91, 3),
-    ("Orientation", 0x9e9368806c1095e3fb701f228274b308, 107),
-    ("Look", 0x05cb6e54042cca19da6fcfb62e58f41f, 109),
-    ("Seek", 0xf5c4f6bf44931f59a380cfd0795937bd, 107),
-    ("Volume", 0x8bdc75f6d562e3425b519bc9eb052ae0, 109),
-    ("Weapons", 0x2fd26696d9f855839ddac66423378c9b, 107),
-    ("ShotLook", 0x2d8635de628c33d2e0e7c3d76f491190, 7),
+    ("Stance", 0x91c09828c5530f17f3e6b36b01e7cfd1, 107),
+    ("Arms", 0xed447e0ec894d03f579050ae9ade6ce2, 107),
+    ("Fx", 0x8239e78950a2252845e0b25a437d19cf, 7),
+    ("BoneId", 0x6dabf1d6027f257940fff93d707deb5f, 25),
+    ("NavAgent", 0x5604e21a949acaed203d504c5ac95b72, 107),
+    ("Attacked", 0x2703ce629d7b69a17626c3dfb7856de9, 109),
+    ("NavMode", 0xc49dfb74497d41b2f67c0e713bf43642, 107),
+    ("Team", 0x666dbfab9286ff5b33f77a55c53a2c2b, 109),
+    ("BoneAnim", 0x528f24b5aa15b30ffb807f34c84cf297, 25),
+    ("Orientation", 0x29ed663a9067e02fef36cb61206e1d97, 107),
+    ("Look", 0xec65ca0fd9427996e0585c1f3111371f, 109),
+    ("Seek", 0x6c13d36b8cb263507e48590bdf76f1dd, 107),
+    ("Volume", 0xbae1df03699571b379d4e1fc8d71a0de, 109),
+    ("Weapons", 0xeda4bbb016e23e8b73eaad93fa9baad8, 107),
+    ("ShotLook", 0x46766bfea30ba1701683867a5150ea8d, 29),
     ("Cover", 0x00000000000000000000000000000000, 0),
-    ("Obstacle", 0x0157c93da122675f3583922ee6a466cd, 17),
-    ("Shot", 0x80fa87645a5207240cb4bb1c75429b6e, 7),
+    ("Obstacle", 0x391052095c9c3a97c03fd36c9fa7046d, 31),
+    ("Shot", 0x85783ccd8131785c67781e541d2fddf8, 29),
     ("Felled", 0x00000000000000000000000000000000, 0),
-    ("Upright", 0xb4bbde6eada6593dbe335ff1bf581b84, 107),
-    ("FxSlots", 0x18e30c32c1f2f35a68754b9b8b083556, 125),
-    ("Script", 0x53bcfbd508353fd64998113034666f34, 127),
-    ("Wreck", 0xc080c0d55d287f47effaf91660208bdb, 18),
-    ("Ground", 0xd258c5bebcaf319ec81f66075009dc00, 127),
-    ("Beam", 0x00000000000000000000000000000000, 0),
+    ("Upright", 0x0a2d6196f0c17ff5c6ac618cd4189f13, 107),
+    ("FxSlots", 0x53be1eda65a2abcdf4c5bad9e1aee620, 144),
+    ("Script", 0xb24a63c59558ab4ddd6e447cbe9180c3, 146),
+    ("Wreck", 0x87d44022fecdf7c3d3a51de589e4e200, 37),
+    ("Ground", 0xe541e3c44e6f933ec188542828fee3c9, 146),
+    ("Beam", 0x6016e226ecc2f104e9e30015c4b8bcb8, 3),
     ("Stand", 0x00000000000000000000000000000000, 0),
     ("Prop", 0x00000000000000000000000000000000, 0),
-    ("Callins", 0x4f026a5f3efd930cb17501e92bdc47ab, 127),
-    ("Death", 0xa76883b176c42e03b6cd0de2faaadd63, 109),
-    ("Health", 0x2b67dbd33b27aa1fbbab3a7c191553c7, 127),
-    ("BeamLine", 0x00000000000000000000000000000000, 0),
-    ("Position", 0x4306ee263f6243f45bdabf65a378c1c0, 127),
-    ("Remains", 0x3a6a3b22a059da92736878dae301bb03, 109),
+    ("Callins", 0x6fb2f1beca210459466bf898fe32e72a, 146),
+    ("Death", 0xe8fca7fc8fd9329f23195116fac17883, 109),
+    ("Health", 0xefbeaf2bd482af8de69ba4d8487c3d09, 145),
+    ("BeamLine", 0x13280ede06021815b6a90dc45f92917b, 3),
+    ("Position", 0x1b95ae3722742ac03cc9d6c2f86ffcaa, 146),
+    ("Remains", 0x2ea6297d9f53892821dea590c8175dab, 109),
     ("Goal", 0x00000000000000000000000000000000, 0),
-    ("Queue", 0x0f6d3c6dc16b0dd67f99c510445c06ee, 107),
-    ("Factory", 0x9bca0f2613e7017952c314bcb85788f2, 2),
-    ("Sensor", 0x69f649e1f3ce34f8f5a0888a24cfdd6c, 109),
-    ("Expires", 0xf99be373e4a7abc934824f80a0901192, 4),
-    ("Layers", 0x14fe2ea60fc0f77715a26e60a5d5985b, 107),
-    ("Def", 0x8ee0862a62c945f9ec33e4fae3a650e4, 109),
-    ("Engage", 0xa29a25975079f441dfd89f5fd0cbba53, 107),
-    ("Dying", 0x23cfae75ae7624ec0ac9c0c9fb6cf442, 1),
-    ("Loadout", 0xcaff5bd13cdb4416d397671c4d3ae63c, 107),
-    ("Blow", 0x1fde0fb49719dd2681b8099e26c83897, 1),
-    ("Armor", 0x60438de47674e73337a733932253ccfb, 109),
-    ("Body", 0x96b7c539555f2252900a96062e3a4854, 109),
-    ("ShotMotion", 0xc17109ade4d5c5d676ef5a23adbdf7f5, 7),
-    ("Visibility", 0xff850361738f1f36b7c3a141f2424739, 1),
-    ("Match", 0x9361734d161b051e7716b34be27d0559, 1),
-    ("(hierarchy)", 0x4a1b56be6f5230d54deeace80692d220, 3),
-    ("(events)", 0x92982e9c3f52cf0f4eea6624910eb602, 3),
-    ("(host catalog_spawn)", 0xcf36282c57f29a886c9cc7b22dcc3578, 5),
-    ("(host ground)", 0x8476e1fbf5442b0f8d4aa3c05370d9d3, 6),
-    ("(host nav)", 0x9c7e3e73c961a154cfc0789fa9dda497, 8),
+    ("Queue", 0x7c271ab56a8facb7c8884a231607549f, 107),
+    ("Factory", 0x922711d0a909f0a6557056851b583935, 2),
+    ("Sensor", 0x35a3dc155f6ed4cf5f830684e76164f4, 109),
+    ("Expires", 0x90bdaba80c8d5d6d929b06809c0d40a2, 4),
+    ("Layers", 0x57f0461d93071b9b65a87710ab1c3597, 107),
+    ("Def", 0xaae6f9b42577c8bba088610e07d95f6a, 109),
+    ("Engage", 0x17cef28c4d8f388a1b5d9bb54aa51044, 107),
+    ("Dying", 0x044830c149bba84146dba6d1e849145a, 3),
+    ("Loadout", 0x0514682fb1fbbd45c912507a05ed4ec6, 107),
+    ("Blow", 0x2265af7f43d9b07309c453c04f6b6388, 3),
+    ("Armor", 0x4641bb5a099ad82e6459ba37fb8d029a, 109),
+    ("Body", 0x39b84f4fc4ebb933121c2464d3315784, 109),
+    ("ShotMotion", 0x41d1e3d4247cd3577170cceb6fe90547, 29),
+    ("Visibility", 0x27167bd317a51043ba1c3474c8cdea6a, 1),
+    ("Match", 0x3710e97daa97911249c7876bc42a3432, 1),
+    ("(hierarchy)", 0x835991c062b5989b9b79c92909cc385a, 25),
+    ("(events)", 0x2b28750dd34d2442dbc0de2a655b3939, 0),
+    ("(host catalog_spawn)", 0x96a078f64da0a044674e2f1c454a566d, 5),
+    ("(host ground)", 0xb214ec3bd54250a7293b71199b628251, 6),
+    ("(host nav)", 0x313c7f990d188fa86d6213f3b7bd4dcd, 8),
 ];
 
 /// One line for each part of `parts` that differs from `pinned`, by
@@ -5916,7 +5919,7 @@ fn the_hurt_and_the_dying_show_it() -> Result<()> {
             let y = 400.0f32 + (i % 40 / 4) as f32 * 14.0;
             rt.poke(&mut world, id, "Position", "x", x.to_bits())?;
             rt.poke(&mut world, id, "Position", "y", y.to_bits())?;
-            // Every second machine lives on, hurt, and the others soon die.
+            // Every second machine is hurt, and the others soon die.
             let hp = match (teams[&id], i % 2) {
                 (1, _) => 130,
                 (_, 0) => 75,
@@ -5924,6 +5927,12 @@ fn the_hurt_and_the_dying_show_it() -> Result<()> {
             };
             rt.poke(&mut world, id, "Health", "hp", hp)?;
         }
+        // Some of the hurt live on, whatever hits them: their fires go out.
+        let kept: Vec<u64> = (units.iter().enumerate())
+            .filter(|&(i, id)| teams[id] == 0 && i % 8 == 0)
+            .map(|(_, &id)| id)
+            .collect();
+        ensure!(!kept.is_empty(), "no machine lives on");
         // Allyteam 1's building, nearly gone, in reach of 0's units.
         let factories = rt.rows(&world, "Factory")?;
         let den = factories.iter().map(|r| r.0).find(|e| teams[e] == 1).unwrap();
@@ -5935,6 +5944,9 @@ fn the_hurt_and_the_dying_show_it() -> Result<()> {
         let mut dead = BTreeSet::new();
         let (mut dying, mut gone) = (None, None);
         for _ in 0..900 {
+            for &id in &kept {
+                rt.poke(&mut world, id, "Health", "hp", 75)?;
+            }
             rt.tick(&mut world, workers)?;
             for (name, from) in fx.take() {
                 if name.starts_with("damage_") {

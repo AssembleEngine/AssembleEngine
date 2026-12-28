@@ -47,8 +47,8 @@
 //! felled.
 
 use crate::{
-    BLOW_BEAM, BLOW_BLAST, BLOW_CRUSHED, BLOW_SHOT, BROKEN, Blow, Felled, FxSlots, Health, Prop, RUBBLE, Stand,
-    between, data, effect, hooks,
+    BLOW_BEAM, BLOW_BLAST, BLOW_CRUSHED, BLOW_SHOT, BROKEN, Blow, Felled, FxSlots, Health, Prop, RUBBLE, Stand, data,
+    effect, hooks,
 };
 use ae_sdk::abi::name_id;
 use ae_sdk::aim::Orientation;
@@ -521,15 +521,14 @@ pub fn burning_props(run: &Run) {
 /// Felled wood burns where it fell, for a while.
 pub async fn burning(w: Unit) {
     let (kind, r) = (&kinds()[w.get::<Prop>().kind as usize], w.get::<Stand>().radius);
-    for k in 0..between(w, [1, 4], 1) as u16 {
+    for _ in 0..w.random(1..4) {
         // Somewhere along where it lies.
         let (p, f) = (w.get::<Position>(), w.get::<Felled>());
-        let along = 0.01 * between(w, [20, 80], 2) as f32 * kind.height * r;
+        let along = 0.01 * w.random(20..80) as f32 * kind.height * r;
         let effect = data::effect_id(WOOD_FIRE);
-        let seed = fx::seed(w.entity(), w.tick(), effect as u64, k);
         let at = [p.x + along * f.dx, 0.3, p.y + along * f.dy];
-        let _fire = effect::hold(w, effect, effect::At::new(at, (0.2 * r).clamp(0.6, 1.6), seed), 0);
-        w.sleep(between(w, [2500, 5000], 3)).await;
+        let _fire = effect::hold(w, effect, effect::At::new(at, (0.2 * r).clamp(0.6, 1.6), w.seed()), 0);
+        w.sleep(w.random(2500..5000)).await;
     }
 }
 

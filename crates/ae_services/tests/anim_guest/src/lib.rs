@@ -14,14 +14,14 @@
 //! * `animate`, `bones`: `ae_sdk::anim::apply` and `reap`.
 
 use ae_sdk::anim::{self, AnimCmd, Animator, Axis, BoneAnim, BoneId, Bones, Layers, deg, math, model_id};
-use ae_sdk::script::{self, Callins, Script, Unit, join};
+use ae_sdk::script::{self, Callins, Script, Unit, callin, first, on, parallel};
 use ae_sdk::{Component, Run, Spawn, schedule, system};
 
 pub const SLOTS: u32 = 4096;
 ae_sdk::script_slots!(SLOTS, case);
 
 pub const MODEL: &str = "fox";
-pub const ROLES: u32 = 10;
+pub const ROLES: u32 = 11;
 pub const UNITS_PER_ROLE: u32 = 12;
 
 /// A wait's result in the log: 1 true, 2 false.
@@ -130,6 +130,42 @@ fn log_yaw(u: Unit, bone: u16) {
     });
 }
 
+/// Role 10: `on!`. Each function logs its number as it starts, by `step`.
+async fn on_case(u: Unit) {
+    on! {
+        callin::HIT => async {
+            step(u, 3);
+            // Its own, though the list has a function for it.
+            u.callin(callin::KILLED).await;
+            step(u, 5);
+        },
+        // Ignored: its `if` does not hold.
+        callin::FIRED if u.get::<Log>().waits != 1 => async { step(u, 9) },
+        callin::AIM | callin::STOPPED_MOVING => async {
+            step(u, 2);
+            u.sleep(u32::MAX).await;
+        },
+        callin::KILLED => async {
+            // Over at once: `_` is on again in the same tick.
+            step(u, 4);
+        },
+        _ => async {
+            step(u, 1);
+            u.sleep(u32::MAX).await;
+        },
+    }
+    .await;
+}
+
+fn step(u: Unit, n: u32) {
+    let tick = u.tick() as u32;
+    u.update(|l: &mut Log| {
+        let k = l.waits as usize;
+        (l.results[k], l.ticks[k]) = (n, tick);
+        l.waits += 1;
+    });
+}
+
 async fn case(u: Unit) {
     let model = u.get::<Layers>().model;
     let bone = |name: &str| anim::bone(model, name).unwrap();
@@ -148,7 +184,7 @@ async fn case(u: Unit) {
         // ends.
         1 => {
             a.turn(head, Axis::UP, deg(90.0), deg(45.0));
-            let (first, ()) = join(u.turned(head), async {
+            let (first, ()) = parallel(u.turned(head), async {
                 u.sleep(200).await;
                 u.anim().turn(head, Axis::UP, deg(-30.0), deg(180.0));
             })
@@ -162,7 +198,7 @@ async fn case(u: Unit) {
         // its spin-down ends.
         2 => {
             a.turn(head, Axis::UP, deg(90.0), deg(45.0));
-            let (first, ()) = join(u.turned(head), async {
+            let (first, ()) = parallel(u.turned(head), async {
                 u.sleep(200).await;
                 u.anim().spin(head, Axis::UP, deg(90.0));
             })
@@ -177,7 +213,7 @@ async fn case(u: Unit) {
         // Released with a fade: false; the bone is gone once it faded.
         3 => {
             a.turn(head, Axis::UP, deg(90.0), deg(45.0));
-            let (first, ()) = join(u.turned(head), async {
+            let (first, ()) = parallel(u.turned(head), async {
                 u.sleep(200).await;
                 u.anim().release(head, 300);
             })
@@ -187,7 +223,7 @@ async fn case(u: Unit) {
         // Released at once (despawned): false.
         4 => {
             a.turn(head, Axis::UP, deg(90.0), deg(45.0));
-            let (first, ()) = join(u.turned(head), async {
+            let (first, ()) = parallel(u.turned(head), async {
                 u.sleep(200).await;
                 u.anim().release(head, 0);
             })
@@ -201,7 +237,7 @@ async fn case(u: Unit) {
             let ended = u.ended(0).await;
             log_wait(u, ended);
             u.anim().play(0, clip("Walk")).once();
-            let (over, ()) = join(u.ended(0), async {
+            let (over, ()) = parallel(u.ended(0), async {
                 u.sleep(100).await;
                 u.anim().play(0, clip("Run"));
             })
@@ -237,6 +273,19 @@ async fn case(u: Unit) {
             u.anim().turn_now(head, Axis::UP, deg(40.0));
             u.sleep(0).await;
             log_yaw(u, head);
+        }
+        // A function for each callin ([`on_case`]).
+        10 => {
+            let _ = first!(on_case(u), async {
+                // (`HIT` and `AIM` at once: the first of the list.)
+                let (two, killed) = (callin::HIT | callin::AIM, callin::KILLED);
+                for kinds in [callin::FIRED, callin::AIM, two, killed, killed] {
+                    u.sleep(100).await;
+                    u.update(|c: &mut Callins| c.post(kinds));
+                }
+                u.sleep(200).await;
+            })
+            .await;
         }
         // Waits on, and a release of, a bone that is not custom: false,
         // and nothing happens.

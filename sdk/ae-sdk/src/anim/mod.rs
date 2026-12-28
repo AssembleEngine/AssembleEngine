@@ -682,6 +682,14 @@ pub fn aim_angle(axis: Axis, pointing: Axis, dir: [f32; 3]) -> f32 {
     crate::math::atan2(math::dot(a, math::cross(p, d)), math::dot(p, d))
 }
 
+/// Direction `dir` as the bones that one carries see it, once that one has
+/// turned by `angle` about `axis` (from its rest pose; `dir` as it sees it
+/// itself, [`dir_in`]). A turn counts for [`dir_in`] only from the next frame
+/// on: with this a turret and its barrel start in the same one.
+pub fn after_turn(axis: Axis, angle: f32, dir: [f32; 3]) -> [f32; 3] {
+    math::qrot(math::axis_angle(math::norm(axis.v), -angle), dir)
+}
+
 /// A model's id: [`abi::name_id`] of its name (`models/<name>.*` in the
 /// content).
 pub const fn model_id(name: &str) -> u64 {

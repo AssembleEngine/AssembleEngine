@@ -20,7 +20,7 @@
 //! the model its `Layers` names: `scout` (Scout, the mech Leela) and `alien`,
 //! `heavy` (Heavy, Mike) and `orc`, `amphibian` (Amphibious, George) and
 //! `frog`, `gunner` (Scout, Stan) and `demon`. A monster def is its mech
-//! def on another model. Each runs a script ([`unit`]) over its model's rig ([`names`]): it
+//! def on another model. Each runs a script ([`unit_script`]) over its model's rig ([`names`]): it
 //! aims its weapon by turning its chest, then its gun arm (George, Mike,
 //! Stan, and every monster: the left arm, whose hand holds the Demon's
 //! trident and the Orc's axe) or its neck and head (Leela); it plays its
@@ -160,7 +160,7 @@
 //! (the explosion) is an entity of its own until it expires.
 
 use ae_sdk::aim::{Orientation, Weapons, bone_world};
-use ae_sdk::anim::{self, AnimCmd, Animator, Axis, BoneAnim, BoneId, Layers, aim_angle, deg};
+use ae_sdk::anim::{self, AnimCmd, Animator, Axis, BoneAnim, BoneId, Layers};
 use ae_sdk::catalog::{SpawnRequest, def_id};
 use ae_sdk::expire::{Expires, despawn_expired};
 use ae_sdk::fx;
@@ -169,7 +169,7 @@ use ae_sdk::nav::{
     ANY_DEPTH, Body, CELL_SIZE, Ground, MapProp, MapStart, MovementClass, NavAgent, Obstacle, Position, Team,
     TerrainCrater, start_ground, start_water,
 };
-use ae_sdk::script::{self, Callins, Script, Unit, callin, join, race};
+use ae_sdk::script::{self, Callins, Script, Unit, callin};
 use ae_sdk::shots::{self, Launch, Shot, ShotMotion};
 use ae_sdk::spatial::{HIT_COVER, HIT_GROUND, HIT_NONE, HIT_UNIT, HIT_WATER, Ray, RayHit};
 use ae_sdk::weapons::{
@@ -249,7 +249,7 @@ ae_sdk::use_catalog!();
 pub const SLOTS: u32 = 1 << 16;
 ae_sdk::script_slots!(
     SLOTS,
-    with_death(unit, deaths::death),
+    with_death(unit_script::unit, deaths::death),
     deaths::building,
     props::burning,
     wreck_scripts::wreck
@@ -268,6 +268,7 @@ pub mod hooks;
 pub mod near;
 pub mod props;
 mod seen;
+pub mod unit_script;
 pub mod view;
 pub mod wreck_scripts;
 pub mod wrecks;
@@ -918,15 +919,6 @@ fn names(model: u64) -> Option<Names> {
 }
 
 impl Names {
-    /// The bones the aim turns, in order: the chest about up, then each
-    /// of the rest to point along the aim.
-    fn chain(&self) -> ([u16; 3], usize) {
-        match self.arm {
-            Some(a) => ([self.spine2, a.upper, 0], 2),
-            None => ([self.spine2, self.neck, self.head], 3),
-        }
-    }
-
     /// The bone that points along the aim, and where it points at rest:
     /// the upper arm (along the arm) or the head (forward).
     fn muzzle(&self) -> (u16, Axis) {
@@ -1056,7 +1048,7 @@ fn crossfade(anim: &Animator, l: &Layers, clip: u16, ms: u32) -> anim::Cmd {
 /// a pace that follows its ground speed, and idles while it stands. A body turning faster than
 /// [`RESOLVE_TURN`] carries the aim chain off its solve, so then a unit
 /// that has a target is asked to aim again: it answers (and fires) once
-/// its body has settled. One that backs off ([`state::BACK`]) faces its
+/// its gun points there again. One that backs off ([`state::BACK`]) faces its
 /// target and runs backwards.
 #[system(
     read(Position, Body, Arms, Layers, Ground, Upright, Queue),
@@ -1140,7 +1132,7 @@ fn lose(a: &Arms, s: usize, posts: &mut Callins) {
 }
 
 /// Whether the script holds the bones the shots leave from: it has answered
-/// an aim since it last gave them to the clips ([`relax`]). Before, the sim
+/// an aim since it last gave them to the clips ([`unit_script`]). Before, the sim
 /// takes a gun arm to be as at rest, straight out, not where it is drawn.
 fn raised(w: &Weapons) -> bool {
     w.aimed[0] != 0
@@ -1838,7 +1830,7 @@ const WADE: f32 = 0.1;
     emits(AnimCmd)
 )]
 fn scripts(run: &Run) {
-    script::resume_with_death(run, unit, deaths::death, CAP_MS);
+    script::resume_with_death(run, unit_script::unit, deaths::death, CAP_MS);
 }
 
 /// Each armed unit's slots: a slot off cooldown, with a target and its aim
@@ -3107,234 +3099,13 @@ fn judge(run: &Run) {
     }
 }
 
-/// The callins a unit's script wakes for.
-const WAKE: u32 = callin::AIM | callin::FIRED | callin::HIT | LOST;
-
 fn names_of(u: Unit) -> Names {
     let model = u.get::<Layers>().model;
     names(model).unwrap_or_else(|| panic!("model {model:#x} lacks a clip or bone the script uses (see `names`)"))
 }
 
-/// `wait`, or the first callin of [`WAKE`] (its bits; 0: `wait` ended, as
-/// it did or not).
-async fn or_callin<T>(u: Unit, wait: impl Future<Output = T>) -> u32 {
-    let (_, came) = race!(wait, u.callin(WAKE)).await;
-    came.unwrap_or(0)
-}
-
-/// A number from `least` up to below `most`, another for each unit, tick and
-/// `salt`.
-pub(crate) fn between(u: Unit, [least, most]: [u32; 2], salt: u16) -> u32 {
-    let share = fx::seed(u.entity(), u.tick(), 0, salt) as u64;
-    least + (share * (most - least) as u64 >> 32) as u32
-}
-
 /// How long a bone the script gives back to the clips fades over, ms.
 const RELEASE_MS: u32 = 200;
-/// How often a gun with no target looks whether its beam has gone off, ms.
-const BEAM_WAIT_MS: u32 = 100;
-
-/// `dir` (in the unit's frame) as `bone` sees it ([`anim::dir_in`]).
-fn dir_in(u: Unit, bone: u16, dir: [f32; 3]) -> [f32; 3] {
-    anim::dir_in(u.entity(), u.get::<Layers>().model, bone, u.tick(), dir)
-}
-
-/// A unit's script: it fights ([`fights`]), and a damaged machine shows it
-/// ([`damage`](mod@damage)).
-async fn unit(u: Unit) {
-    let n = names_of(u);
-    if deaths::is_machine(u) {
-        join!(fights(u, n), damage::damaged(u, n)).await;
-    } else {
-        join!(fights(u, n), damage::wounded(u, n)).await;
-    }
-}
-
-/// How a unit fights (the gait is `face`'s): it aims weapon 0 when asked,
-/// recoils when it fires, flinches when hit while not aiming, and gives
-/// its aim bones back to the clips when its target is lost. Its other
-/// weapons turn on their own, like turrets (`acquire` answers them), once the
-/// gun is up; with nothing for weapon 0 it is asked to point at theirs.
-async fn fights(u: Unit, n: Names) {
-    // Aimed from the chest (a stable origin), fired from the head or the
-    // gun arm's palm (the muzzle): the head's forward, or the upper arm,
-    // follows the chest-to-target line. The other weapons from the same
-    // bones.
-    u.update(|w: &mut Weapons| {
-        w.aim_from = [n.spine2; ae_sdk::aim::WEAPONS];
-        w.fire_from = [n.arm.map_or(n.head, |a| a.palm); ae_sdk::aim::WEAPONS];
-    });
-    let mut unhandled = 0;
-    loop {
-        let c = match core::mem::take(&mut unhandled) {
-            0 => u.callin(WAKE).await,
-            c => c,
-        };
-        if c & callin::FIRED != 0 {
-            // The recoil, added over the gait (an arm the aim holds keeps
-            // its aim).
-            let _ = u.anim().play(SHOOT_LAYER, n.shoot).additive().once();
-        }
-        if c & callin::HIT != 0 && !anim::is_custom(u.entity(), n.spine2) {
-            unhandled |= flinch(u, n).await;
-        }
-        if c & LOST != 0 {
-            // Its beam is still on: the gun stays up till it goes off.
-            // (Asked before the match: else a copy of `Arms` stays in every
-            // script's slot over the waits.)
-            let on = u.get::<Arms>().beam_was_on(0, u.tick());
-            unhandled |= match on {
-                true => match or_callin(u, u.sleep(BEAM_WAIT_MS)).await {
-                    k if k & callin::AIM != 0 => k,
-                    k => k | LOST,
-                },
-                false => relax(u, n).await,
-            };
-        }
-        if u.get::<Weapons>().wants_aim(0) {
-            // A request the head already points along (a re-ask at the same
-            // target, `acquire`'s every `AIM_EVERY` ticks) is answered as
-            // is; only one it does not turns the chain.
-            if on_target(u, n) {
-                u.update(|w: &mut Weapons| w.set_aimed(0, w.asked[0]));
-            } else {
-                unhandled |= aim(u, n).await;
-            }
-        }
-    }
-}
-
-/// The muzzle bone ([`Names::muzzle`]) points within [`AIM_COS`] of
-/// weapon 0's last request.
-fn on_target(u: Unit, n: Names) -> bool {
-    let (bone, pointing) = n.muzzle();
-    let f = bone_world(
-        u.entity(),
-        u.get::<Layers>().model,
-        bone,
-        u.tick(),
-        &u.get::<Position>(),
-        &u.get::<Body>(),
-        &u.get::<Orientation>(),
-        // Only the direction is used: no height needed.
-        &Ground::default(),
-    )
-    .dir(pointing);
-    let d = u.get::<Weapons>().dir(0);
-    f[0] * d[0] + f[1] * d[1] + f[2] * d[2] >= AIM_COS
-}
-
-/// The head jerked up and back, then given back to the clips.
-async fn flinch(u: Unit, n: Names) -> u32 {
-    u.anim()
-        .turn_by(n.head, Axis::RIGHT, deg(-15.0), deg(720.0))
-        .ramp(deg(3600.0));
-    let k = or_callin(u, u.turned(n.head)).await;
-    if k != 0 {
-        return k;
-    }
-    u.anim()
-        .turn_by(n.head, Axis::RIGHT, deg(15.0), deg(240.0))
-        .ramp(deg(1200.0));
-    let k = or_callin(u, u.turned(n.head)).await;
-    if k == 0 {
-        u.anim().release(n.head, RELEASE_MS);
-    }
-    k
-}
-
-/// The aim bones turned back to rest, then given back to the clips
-/// (unless a callin comes first: its bits). A gun arm's rest (a T-pose or
-/// an A-pose) is no pose to turn back to: its chain fades back to the
-/// clips from where it aims at once, and its
-/// answer goes with it (no request, none answered: an answer given this
-/// tick no longer holds); the script sleeps through the fade before it
-/// answers an aim again: the releases land at the tick's end, and until
-/// then the sim still sees the arm where it aimed. Callins that come
-/// during the sleep are lost (every visit takes them); an aim asked for
-/// meanwhile is not, as [`fights`] then checks `Weapons::wants_aim`.
-async fn relax(u: Unit, n: Names) -> u32 {
-    let anim = u.anim();
-    if let Some(a) = n.arm {
-        for bone in [n.spine2, a.upper, a.lower] {
-            anim.release(bone, RELEASE_MS);
-        }
-        u.update(|w: &mut Weapons| {
-            w.asked[0] = 0;
-            w.aimed[0] = 0;
-        });
-        u.sleep(RELEASE_MS).await;
-        return 0;
-    }
-    for bone in [n.spine2, n.neck, n.head] {
-        if anim::is_custom(u.entity(), bone) {
-            anim.turn(bone, Axis::UP, 0.0, deg(180.0)).ramp(deg(720.0));
-        }
-    }
-    let k = or_callin(u, async {
-        join!(u.turned(n.spine2), u.turned(n.neck), u.turned(n.head)).await;
-    })
-    .await;
-    if k == 0 {
-        for bone in [n.spine2, n.neck, n.head] {
-            u.anim().release(bone, RELEASE_MS);
-        }
-    }
-    k
-}
-
-/// Answer weapon 0's requests: the chest about up, then the rest of the
-/// chain ([`Names::chain`]: the neck and head, or the gun arm) toward the
-/// asked direction; a new request retargets the turn in progress. A gun
-/// arm fades in from its clips ([`ARM_FADE_MS`]; its rest is a T-pose or
-/// an A-pose) with its lower arm held as at rest. Returns the callins
-/// other than `AIM`
-/// that came meanwhile; a [`LOST`] ends it.
-async fn aim(u: Unit, n: Names) -> u32 {
-    let mut other = 0;
-    let (chain, len) = n.chain();
-    let (_, pointing) = n.muzzle();
-    if let Some(a) = n.arm.filter(|a| !anim::is_custom(u.entity(), a.lower)) {
-        let _ = u.anim().turn(a.lower, Axis::UP, 0.0, deg(720.0)).fade_in(ARM_FADE_MS);
-    }
-    while u.get::<Weapons>().wants_aim(0) {
-        for &bone in &chain[..len] {
-            loop {
-                // As the bone sees it, its parents where they are going.
-                let d = dir_in(u, bone, u.to_unit(u.get::<Weapons>().dir(0)));
-                if bone == n.spine2 {
-                    let yaw = aim_angle(Axis::UP, Axis::FORWARD, d);
-                    u.anim().turn(bone, Axis::UP, yaw, deg(180.0)).ramp(deg(720.0));
-                } else if n.arm.is_some() {
-                    u.anim()
-                        .turn_toward(bone, pointing, d, deg(720.0))
-                        .ramp(deg(3600.0))
-                        .fade_in(ARM_FADE_MS);
-                } else {
-                    u.anim()
-                        .turn_toward(bone, Axis::FORWARD, d, deg(720.0))
-                        .ramp(deg(3600.0));
-                }
-                let k = or_callin(u, u.turned(bone)).await;
-                other |= k & !callin::AIM;
-                if k & LOST != 0 {
-                    return other;
-                }
-                if k == 0 {
-                    break;
-                }
-            }
-        }
-        // The body carries the chain while it turns: answer the newest
-        // request once the muzzle points along it, else go round the chain
-        // again.
-        if !on_target(u, n) {
-            continue;
-        }
-        u.update(|w: &mut Weapons| w.set_aimed(0, w.asked[0]));
-    }
-    other
-}
 
 /// Each [`VOLUME_FIT`] volume fitted (once its row exists): a box around
 /// the model as it stands (its stance's bounds: a T-pose's arms are not

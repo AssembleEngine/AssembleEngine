@@ -4,11 +4,11 @@
 //! then after. Its script starts and stops them ([`damaged`], next to the one
 //! it fights by).
 
-use crate::{Health, Names, between, data, deaths, effect};
+use crate::{Health, Names, data, deaths, effect};
 use ae_sdk::anim::Axis;
-use ae_sdk::fx;
 use ae_sdk::nav::Body;
-use ae_sdk::script::{Unit, callin, race};
+use ae_sdk::script::{Unit, callin, first};
+use core::ops::Range;
 
 /// The callin of a unit hit that has [`SPARKS`] of its health or less left.
 pub const HURT: u32 = callin::GAME << 3;
@@ -19,9 +19,9 @@ const SMOKES: f32 = 0.5;
 const FIRES: [f32; 3] = [0.3, 0.2, 0.1];
 /// How long nothing shows between two times something breaks out, at least and
 /// at most, unless a hit starts it.
-const QUIET_MS: [u32; 2] = [1500, 5000];
+const QUIET_MS: Range<u32> = 1500..5000;
 /// How long smoke or fire lasts, at least and at most.
-const LASTS_MS: [u32; 2] = [4000, 9000];
+const LASTS_MS: Range<u32> = 4000..9000;
 /// One hit in this many shows.
 const HITS: u32 = 3;
 
@@ -37,10 +37,10 @@ pub async fn damaged(u: Unit, n: Names) {
         u.callin(HURT).await;
     }
     loop {
-        let (quiet, _) = race!(u.sleep(between(u, QUIET_MS, 3)), hit(u)).await;
+        let (quiet, _) = first!(u.sleep(u.random(QUIET_MS)), hit(u)).await;
         let left = left(&u.get::<Health>());
         // By itself it may be nothing this time.
-        if left > SPARKS || (quiet.is_some() && between(u, [0, 4], 4) == 0) {
+        if left > SPARKS || (quiet.is_some() && u.random(0..4) == 0) {
             continue;
         }
         sparks(u, n);
@@ -48,7 +48,7 @@ pub async fn damaged(u: Unit, n: Names) {
             continue;
         }
         // Out when these go: in a while, or as the unit dies.
-        let first = between(u, [0, SPOTS], 7);
+        let first = u.random(0..SPOTS);
         let _on: [Option<effect::Held>; FIRES.len()] = core::array::from_fn(|k| {
             let burns = left <= FIRES[k];
             let shows = if burns { "damage_fire" } else { "damage_smoke" };
@@ -58,7 +58,7 @@ pub async fn damaged(u: Unit, n: Names) {
                 effect::hold(u, effect, at, 0)
             })
         });
-        race!(u.sleep(between(u, LASTS_MS, 5)), async {
+        first!(u.sleep(u.random(LASTS_MS)), async {
             loop {
                 hit(u).await;
                 sparks(u, n);
@@ -77,7 +77,7 @@ const SPLASHES: u32 = 2;
 /// A beast bleeds as it is hit, and its wounds stay open until it dies, one
 /// more the worse it is hurt.
 pub async fn wounded(u: Unit, n: Names) {
-    let first = between(u, [0, SPOTS], 7);
+    let first = u.random(0..SPOTS);
     let mut open: [Option<effect::Held>; WOUNDS.len()] = [const { None }; WOUNDS.len()];
     loop {
         let left = left(&u.get::<Health>());
@@ -90,7 +90,7 @@ pub async fn wounded(u: Unit, n: Names) {
             }
         }
         u.callin(HURT).await;
-        if between(u, [0, SPLASHES], 6) == 0 {
+        if u.random(0..SPLASHES) == 0 {
             spurt(u, n, "wound_spurt");
         }
     }
@@ -100,7 +100,7 @@ pub async fn wounded(u: Unit, n: Names) {
 async fn hit(u: Unit) {
     loop {
         u.callin(HURT).await;
-        if between(u, [0, HITS], 6) == 0 {
+        if u.random(0..HITS) == 0 {
             return;
         }
     }
@@ -112,7 +112,7 @@ fn sparks(u: Unit, n: Names) {
 
 /// Effect `name`, over at once, at one of its spots.
 fn spurt(u: Unit, n: Names, name: &str) {
-    let (effect, at) = on(u, n, name, between(u, [0, SPOTS], 8));
+    let (effect, at) = on(u, n, name, u.random(0..SPOTS));
     effect::spawn(
         u.tick(),
         effect,
@@ -152,11 +152,10 @@ fn on(u: Unit, n: Names, name: &str, spot: u32) -> (u32, effect::At) {
     let along = |k: usize| radius * (forward * Axis::FORWARD.v[k] + up * Axis::UP.v[k] + right * Axis::RIGHT.v[k]);
     let offset = [along(0), along(1), along(2)];
     let at = u.at_bone(bone, offset);
-    let seed = fx::seed(u.entity(), u.tick(), effect as u64, spot as u16);
     let scale = (0.35 * radius).clamp(0.8, 2.0);
     (
         effect,
-        effect::At::new(at.pos, scale, seed)
+        effect::At::new(at.pos, scale, u.seed())
             .on(u.entity(), at.local)
             .joint(bone, offset),
     )

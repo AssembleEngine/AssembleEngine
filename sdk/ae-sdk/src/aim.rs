@@ -91,7 +91,7 @@ pub const WEAPONS: usize = 4;
 /// shots leave from (the script writes them, and may alternate barrels by
 /// changing `fire_from` after each shot), and its aim requests. Whoever
 /// asks a weapon to aim ([`Weapons::ask`]) posts the `AIM` callin; the
-/// script turns its bones and answers ([`Weapons::set_aimed`]).
+/// script turns its bones and answers (`script::Unit::aim`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
 pub struct Weapons {

@@ -10,11 +10,12 @@
 //! ([`broken`]); a system only tells its script so, by a callin.
 
 use crate::wrecks::{self, Lies, kind};
-use crate::{FxSlots, WRECK_SINKS_MS, WRECK_SMOKE, WRECKS_STAY, Wreck, between, data, effect};
+use crate::{FxSlots, WRECK_SINKS_MS, WRECK_SMOKE, WRECKS_STAY, Wreck, data, effect};
 use ae_sdk::nav::{Crushed, Ground, Position};
-use ae_sdk::script::{self, Callins, Script, Unit, callin, race};
-use ae_sdk::{Run, despawn, fx, ms_ticks, system};
+use ae_sdk::script::{self, Callins, Script, Unit, callin, first};
+use ae_sdk::{Run, despawn, ms_ticks, system};
 use core::future::Future;
+use core::ops::Range;
 
 /// The callin of a wreck a unit walked over.
 const CRUSHED: u32 = callin::GAME << 1;
@@ -25,7 +26,7 @@ const MAKE_ROOM: u32 = callin::GAME << 2;
 /// it burns, at least and at most: each its own, so that a battle's do not
 /// blow up together.
 const COOKS_FROM_MS: u32 = 600;
-const COOKS_MS: [u32; 2] = [1900, 3400];
+const COOKS_MS: Range<u32> = 1900..3400;
 /// How long a wreck that is destroyed takes to go into the ground.
 pub const SINKS_MS: u32 = 1800;
 const FIRE: &str = "wreck_fire";
@@ -86,10 +87,10 @@ async fn cook_off(w: Unit) {
     let r = w.get::<Wreck>().radius;
     if w.get::<Wreck>().breaks == u64::MAX {
         w.sleep(COOKS_FROM_MS).await;
-        let cooks = between(w, COOKS_MS, 2);
+        let cooks = w.random(COOKS_MS);
         let fire = data::effect_id(FIRE);
         // (Shot apart meanwhile, it stops burning.)
-        let _fire = effect::hold(w, fire, at(w, fire, (0.35 * r).clamp(0.8, 2.5)), cooks);
+        let _fire = effect::hold(w, fire, at(w, (0.35 * r).clamp(0.8, 2.5)), cooks);
         w.sleep(cooks).await;
         w.update(|x: &mut Wreck| x.breaks = x.breaks.min(w.tick()));
     }
@@ -118,7 +119,7 @@ async fn lie(w: Unit) {
 
 /// `life`, until the wreck is shot apart or run over.
 async fn unless_broken(w: Unit, life: impl Future<Output = ()>) -> End {
-    let (by, _) = race!(w.callin(callin::KILLED | CRUSHED), life).await;
+    let (by, _) = first!(w.callin(callin::KILLED | CRUSHED), life).await;
     match by {
         Some(by) => broken(w, by & CRUSHED != 0).await,
         None => End::Gone,
@@ -164,15 +165,14 @@ async fn wait_till(w: Unit, tick: u64) {
     }
 }
 
-/// Where the wreck shows `effect`, low in its middle.
-fn at(w: Unit, effect: u32, scale: f32) -> effect::At {
+/// Where the wreck shows an effect, low in its middle.
+fn at(w: Unit, scale: f32) -> effect::At {
     let (p, r) = (w.get::<Position>(), w.get::<Wreck>().radius);
-    let seed = fx::seed(w.entity(), w.tick(), effect as u64, 1);
-    effect::At::new([p.x, 0.3 * r, p.y], scale, seed)
+    effect::At::new([p.x, 0.3 * r, p.y], scale, w.seed())
 }
 
 fn show(w: Unit, effect: u32, scale: f32) {
-    effect::spawn(w.tick(), effect, at(w, effect, scale));
+    effect::spawn(w.tick(), effect, at(w, scale));
 }
 
 /// The wrecks units went through this tick.

@@ -14,16 +14,15 @@
 use crate::wrecks::{self, How};
 use crate::{
     APART, BLOW_BLAST, Blow, CAP_MS, Death, Factory, LIE_MS, Names, RELEASE_MS, Remains, SHOOT_LAYER, Upright,
-    WRECK_SMOKE, between, crossfade, data, effect, explode, gait, names_of, untilted,
+    WRECK_SMOKE, crossfade, data, effect, explode, gait, names_of, untilted,
 };
 use ae_sdk::aim::Orientation;
 use ae_sdk::anim::Layers;
-use ae_sdk::fx;
-
 use ae_sdk::life::Fate;
 use ae_sdk::nav::{Body, Ground, Obstacle, Position};
 use ae_sdk::script::{self, Callins, Script, Unit, with_death};
 use ae_sdk::{Run, system};
+use core::ops::Range;
 
 /// The scripts' names in the defs.
 const MACHINE: u64 = ae_sdk::abi::name_id("machine");
@@ -33,7 +32,7 @@ const BUILDING: u64 = ae_sdk::abi::name_id("building");
 /// The blasts that go off over a building before it is its wreck, and how
 /// long it is between two, at least and at most.
 const BLASTS: u16 = 4;
-const BLASTS_EVERY_MS: [u32; 2] = [150, 450];
+const BLASTS_EVERY_MS: Range<u32> = 150..450;
 const BUILDING_BLAST: &str = "wreck_burst";
 
 /// Whether `u` is a machine, by the death its def gives it.
@@ -77,14 +76,13 @@ async fn building_dies(u: Unit) -> Fate {
         for k in 0..BLASTS {
             // Each in its own quarter round the middle.
             let (cos, sin) = crate::cos_sin((k as f32 + 0.5) * core::f32::consts::FRAC_PI_2);
-            let out = 0.01 * r * between(u, [20, 70], 10 + k) as f32;
-            let up = 0.01 * r * between(u, [20, 90], 20 + k) as f32;
+            let out = 0.01 * r * u.random(20..70) as f32;
+            let up = 0.01 * r * u.random(20..90) as f32;
             let p = u.get::<Position>();
             let effect = data::effect_id(BUILDING_BLAST);
-            let seed = fx::seed(u.entity(), u.tick(), effect as u64, k);
-            let at = effect::At::new([p.x + out * cos, up, p.y + out * sin], 0.4 * r, seed);
+            let at = effect::At::new([p.x + out * cos, up, p.y + out * sin], 0.4 * r, u.seed());
             effect::spawn(u.tick(), effect, at);
-            u.sleep(between(u, BLASTS_EVERY_MS, 30 + k)).await;
+            u.sleep(u.random(BLASTS_EVERY_MS)).await;
         }
     }
     let p = u.get::<Position>();
@@ -168,13 +166,12 @@ async fn fall(u: Unit, n: Names) -> Fate {
     u.ended(layer).await;
     // The sim sees a clip-posed bone at rest (standing): the smoke goes on
     // the ground, under the model's root.
-    let (at, bone) = (u.at_bone(0, [0.0, 0.2 * r, 0.0]), 0);
+    let at = u.at_bone(0, [0.0, 0.2 * r, 0.0]);
     // Walked over while it fell, it no longer stands in the way.
     let crushed = in_the_way(u).is_some() && u.get_of::<Obstacle>(u.entity()).is_none();
     let how = if crushed { How::Crushed } else { How::Fallen };
     if leave(u, how).is_none() {
-        let seed = smoke_seed(u, bone);
-        let on = effect::At::new(at.pos, r, seed).on(u.entity(), at.local);
+        let on = effect::At::new(at.pos, r, u.seed()).on(u.entity(), at.local);
         effect::spawn(u.tick(), data::effect_id(WRECK_SMOKE), on);
         u.sleep(LIE_MS).await;
     }
@@ -213,11 +210,7 @@ fn leave(u: Unit, how: How) -> Option<()> {
         lean: 1.0 - u.get_of::<Upright>(u.entity()).map_or(1.0, |u| u.u.clamp(0.0, 1.0)),
     };
     wrecks::leave(u.tick(), &left, place, how);
-    let smoke = effect::At::new(low, r, smoke_seed(u, 0));
+    let smoke = effect::At::new(low, r, u.seed());
     effect::spawn(u.tick(), data::effect_id(WRECK_SMOKE), smoke);
     Some(())
-}
-
-fn smoke_seed(u: Unit, bone: u16) -> u32 {
-    fx::seed(u.entity(), u.tick(), data::effect_id(WRECK_SMOKE) as u64, bone)
 }
