@@ -443,5 +443,5 @@ License, Version 2.0 ([LICENSE](LICENSE)), and so is `ae_ecs`, in its own reposi
 submitted to either is under the same licence, as its section 5 says, unless the contributor states
 otherwise.
 
-Third-party code and data keep their own licences: [THIRD_PARTY.md](THIRD_PARTY.md) lists what the
-binaries carry, and models, tilesets, music and sounds have a `LICENSE.md` or `SOURCES.md` with them.
+Third-party code, data and art keep their own licences: [THIRD_PARTY.md](THIRD_PARTY.md) lists them, and
+models, tilesets, music and sounds have a `LICENSE.md` or `SOURCES.md` with them.

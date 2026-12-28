@@ -112,10 +112,18 @@ def shipped_crates(manifest, roots, features=()):
 
 
 def licence_texts(package):
-    """Licence files in the crate (any depth: native code keeps its own), or
-    at the root of the git checkout it came from."""
+    """Licence files in the crate (any depth: native code keeps its own; a
+    `LICENSES` directory names its files after the licences, and the GPL is
+    there only as a choice not taken), or at the root of the git checkout it
+    came from."""
     root = Path(package["manifest_path"]).parent
-    found = [p for p in root.rglob("*") if p.is_file() and LICENCE_FILE.match(p.name) and p.suffix not in (".rs", ".py")]
+    found = [
+        p
+        for p in root.rglob("*")
+        if p.is_file()
+        and p.suffix not in (".rs", ".py")
+        and (LICENCE_FILE.match(p.name) or (p.parent.name == "LICENSES" and not p.name.startswith("GPL")))
+    ]
     if not found and package["source"].startswith("git+"):
         for above in list(root.parents)[:3]:
             found = [p for p in above.glob("*") if p.is_file() and LICENCE_FILE.match(p.name)]
@@ -163,6 +171,7 @@ def notices(out):
         *sorted((content / "models").glob("*.LICENSE.md")),
         *sorted((content / "tilesets").glob("*/LICENSE.md")),
         content / "audio/music/LICENSE.md",
+        ROOT / "games/skirmish/sounds/SOURCES.md",
     ]
     for path in notices:
         parts.append(path.read_text(encoding="utf-8").strip())
