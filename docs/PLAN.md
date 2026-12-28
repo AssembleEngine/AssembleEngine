@@ -2424,6 +2424,15 @@ until 2026-12-16):
   client started again there had its image after 2.1 s and stayed behind the game to the end, 107 s
   later, so it gave no orders and could not be a donor. With the fix the same match had it playing
   3.1 s after connecting. No digest differed in either.
+- The capture's memory copy runs on the crew of the last tick, in pieces of 2 MiB
+  (`ae_sim::gather`; it was one thread). Measured on 2026-12-28 with 10,000 a side, the donor
+  alone in its game, eight workers: the sim's pause went from 44.0 to 22.4 ms on the PC and from
+  44.5 to 16.3 ms on the Spark, the copy of 141.9 MB from 35.7 to 13.8 ms and from 35.4 to 7.1 ms
+  (medians of nine; one of the PC's three matches before the change copied in 26 ms). With one
+  worker the PC gains 8 ms and the Spark nothing. A buffer kept between captures was left out:
+  with eight workers and huge pages it would save 3 to 4 ms more, for 124 to 142 MB held all
+  match; a donor with one worker and 4 KiB pages would gain most from it. Conditions and the
+  page-fault split: [snapshot guide](SNAPSHOT_PROBE.md), "What the capture costs".
 - Not built: free pages that fault; save and load controls in the HUD (saves are
   `--save`, `AE_AUTOSAVE` and `AE_LOAD_SNAPSHOT`); recording a resumed game (a replay file has
   no first world), and a join by a player's image in one; a hash of the client-only files (`ui/`,

@@ -179,7 +179,29 @@ Two things were wrong, and neither was the copy:
 - **Nav wrote each shared value at every holder.** The same battle recorded offline (deterministic, tick 1,830) had 57.6 MB of slots repeating fields whose cache was 17.1 MB. Written once, nav's save there went from about 78.7 MB to 21.7 MB, and a recording of it with one keyframe (recordings held them then) from 25.3 MB to 14.7 MB, with the same final digest. (That battle is not the network match of the table: its bots order without a network between them, and it held more fields at that tick, so its 21.7 MB and the table's 13.3 MB are two different worlds.)
 - **Encoding ran on the sim thread, and nav's bytes went through it three times.** They were encoded, wrapped in a second postcard value by its host system, then placed inside the metadata's postcard value, which writes a byte string one byte at a time. Host states are now raw bytes after the metadata, and every encoding runs on the worker.
 
-What is left on the sim thread is the copy (20 to 28 ms for 95 MB with the new build, on either machine) and nav's changing state (9 to 15 ms): 33 to 46 ms in all, so still about one 33 ms tick or a little more. Not built: a copy that does not stop the sim (copy-on-write pages, or copying only what changed since the last image).
+That left the copy (20 to 28 ms for 95 MB, on either machine) and nav's changing state (9 to 15 ms) on the sim thread: 33 to 46 ms in all.
+
+### The copy on the sim's crew
+
+The copy is now cut into pieces of 2 MiB, which the workers of the last tick share (`ae_sim::gather`, run by `Crew::lead` like the stream pass's copies). They are idle at a tick boundary, and no second pool is woken. With one worker the calling thread copies the pieces. The image is the same byte for byte (`snapshot_copy_in_pieces_is_the_serial_copy`).
+
+Measured on 2026-12-28, both machines idle, release, loopback matches with 10,000 units a side and `AE_PLACE=off`: a donor alone in its game (one bot), and three spectators one after another, each given a new image (`--image-age 0`). Three matches of each build, alternating, so nine captures a value: median, then lowest to highest, in ms. The captures are at ticks 330 to 450 (180 to 240 with one worker, whose relay ran at 15 Hz). The occupied memory grows with the donor's workers: 123.9 MB with one, 132.1 MB with four, 141.9 MB with eight. That is another game than the table's above, so compare the builds here, not the two tables.
+
+| Machine, donor's workers | Pause, before | Pause, after | Copy, before | Copy, after |
+|---|---|---|---|---|
+| PC (x86), 1 | 29.4 (29.0 to 34.8) | 21.3 (21.0 to 27.8) | 22.1 (21.9 to 22.4) | 14.1 (13.8 to 15.0) |
+| PC, 4 | 32.3 (31.0 to 40.2) | 21.0 (20.5 to 28.4) | 23.6 (23.4 to 24.9) | 13.2 (12.8 to 13.4) |
+| PC, 8 | 44.0 (33.5 to 55.0) | 22.4 (21.3 to 29.5) | 35.7 (25.6 to 38.9) | 13.8 (13.5 to 14.3) |
+| PC, 8, no huge pages | 96.8 (94.2 to 110.5) | 19.2 (18.2 to 27.2) | 88.9 (86.2 to 94.1) | 11.1 (10.5 to 11.4) |
+| Spark (arm64), 1 | 32.2 (31.2 to 40.7) | 33.2 (31.0 to 39.1) | 25.6 (24.8 to 30.0) | 26.3 (24.8 to 28.7) |
+| Spark, 4 | 37.0 (32.0 to 53.1) | 19.0 (16.0 to 28.9) | 28.7 (25.4 to 34.7) | 10.1 (9.3 to 10.7) |
+| Spark, 8 | 44.5 (34.9 to 55.8) | 16.3 (14.1 to 25.1) | 35.4 (27.9 to 37.2) | 7.1 (6.7 to 7.4) |
+
+- **Two levels before.** With eight workers on the PC, two of the three matches before the change copied in about 36 ms and one in 26 ms; why was not looked into. After it all three took 14 ms.
+- **Page faults.** A new buffer's pages are faulted in and zeroed as the copy first writes them. The PC's kernel gives a large buffer huge pages when it has them, the Spark's only to a program that asks (`madvise`). In an offline battle on the PC (141 MB, other work on the machine, so a guide only) touching a new buffer took 7 ms with huge pages and 41 to 71 ms where most fell back to 4 KiB ones; copying into pages already there took 25 to 34 ms either way. The "no huge pages" row had them turned off for the match's processes. The crew shares the faults with the copy.
+- **Pieces on one thread.** The same matches with eight workers and the pieces copied by one thread: on the PC the copy took 16.3 ms with huge pages and 49.8 ms without, on the Spark 36.0 ms. So on the PC with huge pages the pieces alone give most of the gain, and elsewhere the crew does. With one worker the Spark gains nothing.
+- **The first capture of a match** pauses the sim for longer than later ones: 28 to 30 ms against 20 to 23 on the PC (huge pages) and 20 to 29 against 14 to 19 on the Spark, with four or eight workers. The copy takes the same; the rest is outside it. The first capture also checks the game module (`Runtime::check_world`), which was not timed alone.
+- **Not built.** A buffer kept from one capture to the next: with the crew's copy, pages already there would save about 3 to 4 ms more on the PC with huge pages (the offline battle, eight workers), for as much memory as the world's (124 to 142 MB here) held for the whole match. A donor with one worker and 4 KiB pages has no crew to share the faults with and would gain most from it; that was not measured on the Spark. A copy that does not stop the sim (copy-on-write pages, or copying only what changed since the last image).
 
 ```sh
 systemd-run --user --scope -p MemoryMax=10G env CARGO_BUILD_JOBS=8 cargo test --release -p ae_services --test skirmish -- --ignored --exact snapshot_large_bot_battle

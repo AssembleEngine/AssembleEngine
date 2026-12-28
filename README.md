@@ -393,12 +393,13 @@ Median time a tick by the number of simulation workers. The results are identica
 
 Matches of 10,000 a side between the PC and a DGX Spark (arm64), connected over Wi-Fi, 2026-12-20. The
 range of five joins; other work ran on the PC, so the times are a guide, not a benchmark. The pause is in the
-simulation of the player whose world is copied; compressing the copy runs on another thread.
+simulation of the player whose world is copied; compressing the copy runs on another thread. It was measured
+again on 2026-12-28, on each machine alone and idle, with four and eight workers.
 
 | | |
 |---|---|
 | Snapshot size | 8.5 to 11.5 MB |
-| Pause while the world's memory is copied, once per snapshot | 37 to 44 ms |
+| Pause while the world's memory is copied, once per snapshot | 14 to 30 ms |
 | Restoring it | 175 to 271 ms |
 | From connecting to playing live | 2.3 to 2.9 s |
 
