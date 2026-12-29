@@ -50,18 +50,30 @@ float unitSunMaskAt(ivec2 pixel, out vec3 tint) {
 // (`water.churn`'s fourth channel): how much of the bed at `world` it hides.
 // It is thick by the bed and clears a few metres up, and drifts apart in
 // clumps that turn over as they settle.
+// The waves' patch has it about the camera's target, and past that the far patch, of
+// coarser texels (words z and w: its origin). `footprint`: metres a pixel.
 const float SILT_TALL = 2.6;
-float siltAt(vec3 world) {
-    vec2 at = patchUV(world.xz);
-    float weight = patchWeight(at);
+float siltIn(uint image, vec2 at) {
+    return textureLod(sampler2D(ae_images[image], ae_samplers[AE_SAMPLER(1)]), at, 0.0).a;
+}
+// A clump finer than a pixel is its mean.
+float clump(vec2 p, float freq, float footprint) {
+    float shows = 1.0 - smoothstep(0.35, 0.9, freq * footprint);
+    return shows > 0.0 ? mix(0.5, valueNoise(p), shows) : 0.5;
+}
+float siltAt(vec3 world, float footprint) {
+    vec2 far = (world.xz - uintBitsToFloat(ae.words.zw)) / FAR_SPAN;
+    float nearly = patchWeight(patchUV(world.xz)), weight = max(nearly, patchWeight(far));
     if (weight <= 0.0) return 0.0;
     float t = u.water.w;
     vec2 p = world.xz;
     vec2 bend = vec2(valueNoise(p * 0.21 + vec2(0.0, 0.13 * t)), valueNoise(p * 0.21 + vec2(31.7, -0.11 * t))) - 0.5;
-    float silt = textureLod(sampler2D(ae_images[ae.words.x], ae_samplers[AE_SAMPLER(1)]), at + 2.2 * bend / patchSpan(), 0.0).a;
+    float silt = 0.0;
+    if (nearly > 0.0) silt += nearly * siltIn(ae.words.x, patchUV(p + 2.2 * bend));
+    if (nearly < 1.0) silt += (1.0 - nearly) * siltIn(ae.words.y - 1u, far + 2.2 * bend / FAR_SPAN);
     if (silt <= 0.002) return 0.0;
-    float clumps = 0.55 * valueNoise(p * 0.42 + 1.7 * bend + 0.05 * t) + 0.3 * valueNoise(p * 1.1 - 2.3 * bend - 0.08 * t)
-        + 0.15 * valueNoise(p * 2.7 + 3.0 * bend);
+    float clumps = 0.55 * clump(p * 0.42 + 1.7 * bend + 0.05 * t, 0.42, footprint)
+        + 0.3 * clump(p * 1.1 - 2.3 * bend - 0.08 * t, 1.1, footprint) + 0.15 * clump(p * 2.7 + 3.0 * bend, 2.7, footprint);
     float up = max(world.y - sampleHeight(world.xz / u.map.w), 0.0);
     float thick = silt * mix(0.35, 1.75, clumps) * exp(-pow(up / SILT_TALL, 2.0));
     return (1.0 - exp(-SILT_THICK * thick)) * weight;
@@ -125,7 +137,7 @@ void main() {
     float clear = 1.0;
 #ifdef WATER_MESH
     // Under the water's own colour: the silt is by the bed.
-    float silt = ae.words.y != 0u ? siltAt(world) : 0.0;
+    float silt = ae.words.y != 0u ? siltAt(world, footprint) : 0.0;
     if (silt > 0.0) {
         // (The units' shadows lie on it as on the bed close under it.)
         vec3 tint;

@@ -7,7 +7,11 @@ const float WAVE_BOUND = 4.0;
 
 vec2 patchOrigin() { return uintBitsToFloat(ae.words2.xy); }
 float patchSpan() { return uintBitsToFloat(ae.words2.z); }
+// The side of the far patch, metres, which has the silt past this one (waves.rs
+// FAR_SPAN).
+const float FAR_SPAN = 2400.0;
 vec2 patchUV(vec2 world) { return (world - patchOrigin()) / max(patchSpan(), 0.001); }
+// How much of the patch shows at `uv`: none at its edge.
 float patchWeight(vec2 uv) {
     vec2 edge = min(uv, 1.0 - uv);
     return smoothstep(0.0, 0.09, min(edge.x, edge.y));

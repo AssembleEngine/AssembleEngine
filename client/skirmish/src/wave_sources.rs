@@ -19,7 +19,7 @@ use std::f32::consts::TAU;
 /// The most of each kind at once, and of units under way.
 pub const MAX_POINTS: usize = 32_768;
 pub const MAX_RINGS: usize = 4_096;
-pub const MAX_SEGMENTS: usize = 65_536;
+pub const MAX_SEGMENTS: usize = 131_072;
 pub const MAX_HEADS: usize = 16_384;
 pub const POINT_WORDS: usize = 20;
 pub const RING_WORDS: usize = 8;
@@ -46,13 +46,18 @@ const BLAST_SILT_LIFE: f32 = 18.0;
 /// A wake reaches this many of its unit's radii behind it, and a stretch of it
 /// is this many long at most.
 pub const WAKE_RADII: f32 = 22.0;
-const STRETCH_RADII: f32 = 2.0;
+pub const STRETCH_RADII: f32 = 2.0;
+/// The same of a unit that only the far patch reaches, whose texels are coarser: with
+/// the short ones a battle of 2,000 a side ran out of slots.
+pub const FAR_STRETCH_RADII: f32 = 4.0 * STRETCH_RADII;
 /// Silt stays up this many seconds.
 const SILT_LIFE: f32 = 11.0;
 /// Slower than this (m/s), a unit lays no wake.
 const LEAST_SPEED: f32 = 0.6;
 /// A turn this far (its cosine) ends a stretch early.
 const TURN: f32 = 0.94;
+/// The same for the long ones: the cosine of 40 degrees. (Units in a crowd sway.)
+const FAR_TURN: f32 = 0.766;
 /// How high a unit's waves are, a share of its radius (`water_silt.frag`).
 const WAVE_HEIGHT: f32 = 0.32;
 
@@ -294,7 +299,8 @@ impl Sources {
     }
 
     /// The wakes of the units in `feed` the observer owns or sees, once a tick,
-    /// near the wave patch (`reaches`): `floats` says which classes are on the
+    /// where they show (`stretch`: how long the stretches there are, in radii, 0: none
+    /// are laid): `floats` says which classes are on the
     /// surface, the rest walk the bed, `level` is the water's. The frame draws
     /// `alpha` of a tick of `dt` seconds after the tick's start at `time`. Then
     /// the dead go. A new observer starts with still water.
@@ -303,7 +309,7 @@ impl Sources {
         feed: &Feed,
         floats: &[bool],
         level: f32,
-        reaches: impl Fn(Vec2) -> bool,
+        stretch: impl Fn(Vec2) -> f32,
         (time, alpha, dt): (f32, f32, f32),
     ) {
         self.heads_new = false;
@@ -320,14 +326,14 @@ impl Sources {
                 self.tracks.clear();
             }
             self.last = Some((feed.observer, feed.tick));
-            self.lay(feed, floats, level, reaches, time - alpha * dt, dt);
+            self.lay(feed, floats, level, stretch, time - alpha * dt, dt);
         }
         self.points.expire(time);
         self.rings.expire(time);
         self.segments.expire(time);
     }
 
-    fn lay(&mut self, feed: &Feed, floats: &[bool], level: f32, reaches: impl Fn(Vec2) -> bool, start: f32, dt: f32) {
+    fn lay(&mut self, feed: &Feed, floats: &[bool], level: f32, stretch: impl Fn(Vec2) -> f32, start: f32, dt: f32) {
         self.heads.clear();
         self.heads_new = true;
         self.next.clear();
@@ -350,7 +356,8 @@ impl Sources {
             let was = Vec2::new(f(ATTR_PREV_X, row), f(ATTR_PREV_Y, row));
             let path = now - was;
             let speed = path.length() / dt;
-            if speed < LEAST_SPEED || !reaches(now) {
+            let longest = stretch(now);
+            if speed < LEAST_SPEED || longest <= 0.0 {
                 continue;
             }
             let entity = feed.entities[row];
@@ -382,14 +389,15 @@ impl Sources {
                 },
             };
             let seed = hash01(entity as u32, 5);
-            let long = from.at.distance(end.at) >= STRETCH_RADII * radius;
+            let long = from.at.distance(end.at) >= longest * radius;
             let track = Track {
                 entity,
                 from,
                 end,
                 radius,
             };
-            if long || from.way.dot(end.way) < TURN {
+            let turn = if longest > STRETCH_RADII { FAR_TURN } else { TURN };
+            if long || from.way.dot(end.way) < turn {
                 self.close(track, share);
                 from = end;
             } else if self.heads.len() < MAX_HEADS {
@@ -453,7 +461,7 @@ mod tests {
         for k in from..from + ticks {
             let x = |k: u64| k as f32 * speed * DT;
             let feed = walks(k, [x(k - 1), 0.0], [x(k), 0.0], ground);
-            s.update(&feed, &[false], 10.0, |_| true, (k as f32 * DT, 0.0, DT));
+            s.update(&feed, &[false], 10.0, |_| STRETCH_RADII, (k as f32 * DT, 0.0, DT));
         }
     }
 
@@ -471,17 +479,48 @@ mod tests {
         // It stops: what it was laying is closed, and in time all of it goes.
         walk(&mut s, 56, 1, 0.0, 9.0);
         assert_eq!((s.segments.len(), s.heads.len()), (3, 0));
-        s.update(&Feed::default(), &[false], 10.0, |_| true, (60.0, 0.0, DT));
+        s.update(&Feed::default(), &[false], 10.0, |_| STRETCH_RADII, (60.0, 0.0, DT));
         assert_eq!(s.segments.len(), 0);
     }
 
     #[test]
-    fn only_units_in_the_water_near_the_patch_and_in_sight_lay_wakes() {
+    fn a_far_unit_lays_long_stretches_and_small_turns_do_not_end_them() {
+        // It sways by 25 degrees every fifth of a second.
+        let lays = |longest: f32| {
+            let mut s = Sources::default();
+            let mut was = [0.0, 0.0];
+            for k in 1..=300 {
+                let side = if k / 6 % 2 == 0 { 0.22 } else { -0.22 };
+                let now = [was[0] + 6.0 * DT, was[1] + side * 6.0 * DT];
+                s.update(
+                    &walks(k, was, now, 9.0),
+                    &[false],
+                    10.0,
+                    |_| longest,
+                    (k as f32 * DT, 0.0, DT),
+                );
+                was = now;
+            }
+            s.segments.len()
+        };
+        // 61 m of path, in stretches of 16 m.
+        assert_eq!(lays(FAR_STRETCH_RADII), 3);
+        assert!(lays(STRETCH_RADII) > 40);
+    }
+
+    #[test]
+    fn only_units_in_the_water_near_a_patch_and_in_sight_lay_wakes() {
         let lays = |change: &dyn Fn(&mut Feed), near: bool| {
             let mut s = Sources::default();
             let mut feed = walks(1, [0.0, 0.0], [0.3, 0.0], 9.0);
             change(&mut feed);
-            s.update(&feed, &[false, true], 10.0, |_| near, (DT, 0.0, DT));
+            s.update(
+                &feed,
+                &[false, true],
+                10.0,
+                |_| if near { STRETCH_RADII } else { 0.0 },
+                (DT, 0.0, DT),
+            );
             !s.heads.is_empty()
         };
         assert!(lays(&|_| (), true));
@@ -510,7 +549,7 @@ mod tests {
         assert!(s.segments.len() > 1);
         let mut other = walks(91, [0.0, 0.0], [0.2, 0.0], 9.0);
         other.observer = 2;
-        s.update(&other, &[false], 10.0, |_| true, (91.0 * DT, 0.0, DT));
+        s.update(&other, &[false], 10.0, |_| STRETCH_RADII, (91.0 * DT, 0.0, DT));
         assert_eq!(s.segments.len(), 0, "still water for a new observer");
     }
 
@@ -540,7 +579,7 @@ mod tests {
         s.blast([0.0, 0.0], 0.2, 2.0, 1);
         assert_eq!((s.points.len(), s.rings.len()), (1 + BOIL as usize + 2, 1));
         // All of it goes.
-        s.update(&Feed::default(), &[], 0.0, |_| true, (60.0, 0.0, DT));
+        s.update(&Feed::default(), &[], 0.0, |_| STRETCH_RADII, (60.0, 0.0, DT));
         assert_eq!((s.points.len(), s.rings.len()), (0, 0));
         assert!(!s.stirred());
     }

@@ -42,6 +42,10 @@ const PROTOTYPE_TEXEL: f32 = 600.0 / 2048.0;
 const MESH_DEPTH: u32 = 16;
 const MESH_TREE_DEPTH: u32 = MESH_DEPTH - 5;
 const MESH_LEAVES: u64 = 1 << MESH_DEPTH;
+/// The side of the far patch (`water_patch.glsl`), metres: silt shows this far.
+const FAR_SPAN: f32 = 2400.0;
+/// The far patch lies ahead of the camera's target by at most this.
+const FAR_AHEAD: f32 = 700.0;
 const SHORE_FORMAT: u32 = 76; // R16_SFLOAT
 const SEED_FORMAT: u32 = 81; // R16G16_UINT
 const SHORE_GROUP: u32 = 8;
@@ -62,6 +66,19 @@ impl Patch {
         Self {
             origin: (center / texel).floor() * texel - span * 0.5,
             span,
+        }
+    }
+
+    /// The silt's past the waves' patch. The more the camera is tilted, the farther
+    /// ahead of its target it lies.
+    pub fn far(f: &FrameData) -> Self {
+        let target = Vec2::new(f.focus[0], f.focus[2]);
+        let ahead = target - Vec2::new(f.eye[0], f.eye[2]);
+        let texel = FAR_SPAN / SIZE as f32;
+        let center = target + ahead.clamp_length_max(FAR_AHEAD);
+        Self {
+            origin: (center / texel).floor() * texel - FAR_SPAN * 0.5,
+            span: FAR_SPAN,
         }
     }
 
@@ -113,6 +130,8 @@ impl Swell {
 pub struct WaveImages {
     pub waves: ImageId,
     pub churn: ImageId,
+    /// The churn again, over the far patch: for its silt.
+    pub far: ImageId,
     pub shore: ImageId,
     pub leaves: BufferId,
     pub indirect: BufferId,
@@ -151,6 +170,7 @@ pub struct Waves {
     /// swell, time, whether the shore bakes.
     push: Push,
     pub patch: Patch,
+    pub far: Patch,
     pub swell: Swell,
     time: f32,
     /// A bake is pending, and this frame's.
@@ -184,6 +204,7 @@ impl Waves {
         };
         let raw = image(g, "water.raw", vk::USAGE_COLOR_ATTACHMENT);
         let churn = image(g, "water.churn", vk::USAGE_COLOR_ATTACHMENT);
+        let far = image(g, "water.far", vk::USAGE_COLOR_ATTACHMENT);
         let waves = image(g, "water.waves", vk::USAGE_STORAGE);
         let storage = vk::BUFFER_STORAGE;
         let kept = |g: &mut Graph<M>, name: &str, records: usize, words: usize| {
@@ -252,6 +273,12 @@ impl Waves {
             })
         };
         let splat_pipeline = |g: &mut Graph<M>, name: &'static str, vertex: &'static [u8], fragment: &'static [u8]| {
+            // Where clouds of silt lie over one another it is as thick as the thickest: were
+            // they added up, a crowd's would stay a closed sheet until they all end.
+            let blend = match name {
+                "water churn" | "water silt" => Blend::AdditiveMaxAlpha,
+                _ => Blend::Additive,
+            };
             g.pipeline(&Pipeline::Graphics {
                 name,
                 vertex,
@@ -260,7 +287,7 @@ impl Waves {
                 polygon: tvk::POLYGON_FILL,
                 cull: tvk::CULL_NONE,
                 depth: None,
-                colors: vec![ColorTarget::new(FORMAT, Blend::Additive)],
+                colors: vec![ColorTarget::new(FORMAT, blend)],
                 flags: 0,
                 extra: Extra::default(),
             })
@@ -294,7 +321,11 @@ impl Waves {
                     w.record_shore(r)
                 }),
         );
-        for (name, target, churning) in [("water splat", raw, false), ("water churn", churn, true)] {
+        for (name, target, churning, afar) in [
+            ("water splat", raw, false, false),
+            ("water churn", churn, true, false),
+            ("water silt", far, true, true),
+        ] {
             g.add_pass(
                 Pass::raster(name)
                     .read(points, vs)
@@ -303,7 +334,7 @@ impl Waves {
                     .color_clear(target, [0.0; 4])
                     .executes(move |m: &mut M, r| {
                         let (w, _) = get(m);
-                        w.record_sources(r, churning)
+                        w.record_sources(r, if afar { w.far } else { w.patch }, churning)
                     }),
             );
         }
@@ -348,6 +379,7 @@ impl Waves {
             images: WaveImages {
                 waves,
                 churn,
+                far,
                 shore,
                 leaves,
                 indirect,
@@ -380,6 +412,7 @@ impl Waves {
             samplers,
             push: Push::default(),
             patch: Patch::default(),
+            far: Patch::default(),
             swell: Swell::of(&c.water_params),
             time: 0.0,
             bake: true,
@@ -418,14 +451,23 @@ impl Waves {
         }
         self.bake_now = std::mem::take(&mut self.bake);
         self.patch = Patch::of(f);
+        self.far = Patch::far(f);
         self.swell = Swell::of(&c.water_params);
         self.time = f.lod[1];
-        let patch = self.patch;
-        let reaches = |p: Vec2| patch.reaches(p, 0.5);
+        let (patch, far) = (self.patch, self.far);
+        let stretch = |p: Vec2| {
+            if patch.reaches(p, 0.15) {
+                wave_sources::STRETCH_RADII
+            } else if far.reaches(p, 0.1) {
+                wave_sources::FAR_STRETCH_RADII
+            } else {
+                0.0
+            }
+        };
         let still = Feed::default();
         let level = c.ground.water_level.unwrap_or(0.0);
         let dt = (1.0 / crate::TICKS_PER_SECOND) as f32;
-        (self.live).update(feed.unwrap_or(&still), floats, level, reaches, (self.time, f.alpha, dt));
+        (self.live).update(feed.unwrap_or(&still), floats, level, stretch, (self.time, f.alpha, dt));
         let whole = f.flags & FRAME_STATE_FRESH != 0;
         let live = &mut self.live;
         let at = |slot: usize, words: usize| 4 * (slot * words) as u64;
@@ -483,10 +525,10 @@ impl Waves {
         let _ = sun_direction;
     }
 
-    /// The wave sources into the raw waves, or (`churning`) into the churn.
+    /// The wave sources over `patch` into the raw waves, or (`churning`) into the churn.
     /// Push words: x where in the buffer the first is, y the buffer, z the
     /// water clock, w the slots that wrap round (0: none do).
-    fn record_sources(&self, r: &mut Recorder<'_>, churning: bool) {
+    fn record_sources(&self, r: &mut Recorder<'_>, patch: Patch, churning: bool) {
         let time = self.time.to_bits();
         let mut draw =
             |pipeline: PipelineId, buffer: BufferId, vertices: u32, [first, count]: [u32; 2], wrap: usize| {
@@ -495,6 +537,7 @@ impl Waves {
                 }
                 let mut push = self.push;
                 push.words = [first, r.storage_buffer(buffer), time, wrap as u32];
+                patch.push(&mut push);
                 push.words2[3] = u32::from(churning);
                 r.bind(pipeline);
                 r.push(&push);

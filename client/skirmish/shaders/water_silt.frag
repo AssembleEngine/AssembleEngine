@@ -30,7 +30,7 @@ void main() {
     foam = min(foam, 0.6);
     foam = max(foam, min(wave * WAKE_FOAM * smoothstep(0.3, 1.1, crest), 0.6) * exp(-behind / (12.0 * r)));
     // The silt it stirred: a cloud that spreads and settles.
-    float wide = 0.9 * r + 0.75 * sqrt(age);
+    float wide = siltWide(r, age);
     float life = SILT_LIFE * share;
     float silt = way.w * exp(-(y * y) / (wide * wide)) * (0.9 * r / wide) * smoothstep(0.0, 0.7, age)
         * exp(-age / (0.5 * life)) * (1.0 - smoothstep(0.6 * life, life, age));

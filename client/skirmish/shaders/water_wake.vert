@@ -45,7 +45,7 @@ void main() {
     float wide;
     if (churnPass()) {
         gone = gone || (youngest > 0.4 * reach && now - s.timeSpeed.y > SILT_LIFE * share);
-        wide = max(2.2 * (0.9 * r + 0.75 * sqrt(max(age, 0.0))), 1.4 * r + 0.42 * min(behind, 0.8 * reach));
+        wide = max(2.2 * siltWide(r, max(age, 0.0)), 1.4 * r + 0.42 * min(behind, 0.8 * reach));
     } else {
         gone = gone || youngest > reach || max(s.waveSilt.x, s.waveSilt.y) < 0.004;
         wide = 1.5 * r + 0.42 * min(behind, reach);

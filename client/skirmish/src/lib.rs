@@ -1057,6 +1057,7 @@ impl SceneModule for Scene {
         }
         if let Some(wt) = self.water.as_mut() {
             wt.ride = ride;
+            wt.far = self.waves.as_ref().map_or(glam::Vec2::ZERO, |wv| wv.far.origin);
             wt.stirred = self.waves.as_ref().is_some_and(|wv| wv.live.stirred());
             wt.surface_push = self
                 .waves

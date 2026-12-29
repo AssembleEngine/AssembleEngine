@@ -127,6 +127,8 @@ pub struct Water {
     pub ride: Option<(Patch, u32)>,
     /// Whether the churn image has anything in it (`Sources::stirred`).
     pub stirred: bool,
+    /// The far patch's origin.
+    pub far: glam::Vec2,
     pub surface_push: Option<Push>,
     /// This frame's: the volume is drawn ([`Water::volume_shows`]).
     pub volume_drawn: bool,
@@ -211,7 +213,7 @@ impl Water {
             .uniform(terrain.frame, gs)
             .uniform(terrain.table, gs);
         let pass = match waves {
-            Some(wv) => pass.sampled(wv.waves, fs).sampled(wv.churn, fs),
+            Some(wv) => pass.sampled(wv.waves, fs).sampled(wv.churn, fs).sampled(wv.far, fs),
             None => pass,
         };
         // The units' shadow from the sun mask (images 7 and 8), as the
@@ -240,9 +242,11 @@ impl Water {
                 push.image(15, image);
             }
             if let Some(wv) = waves {
-                // The silt (its fourth channel), and whether there may be any.
+                // The silt (their fourth channel): the far one's index from one, 0
+                // where there is none, and where it lies.
                 push.words[0] = r.sampled(wv.churn);
-                push.words[1] = u32::from(w.stirred);
+                push.words[1] = if w.stirred { r.sampled(wv.far) + 1 } else { 0 };
+                push.words[2..].copy_from_slice(&w.far.to_array().map(f32::to_bits));
             }
             r.bind(underwater);
             r.push(&push);
@@ -356,6 +360,7 @@ impl Water {
             waves,
             ride: None,
             stirred: false,
+            far: glam::Vec2::ZERO,
             surface_push: None,
             volume_drawn: false,
         }

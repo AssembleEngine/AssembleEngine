@@ -19,4 +19,7 @@ float waterClock() { return uintBitsToFloat(ae.words.z); }
 bool churnPass() { return ae.words2.w != 0u; }
 float patchTexel() { return patchSpan() / PATCH_TEXELS; }
 vec4 onPatch(vec2 world) { return vec4(patchUV(world) * 2.0 - 1.0, 0.0, 1.0); }
+// How far a cloud of silt of a unit of radius `r` spreads to a side by `age`. (Thinner than
+// a texel it would come and go as its unit walks.)
+float siltWide(float r, float age) { return max(0.9 * r + 1.3 * sqrt(age), 1.2 * patchTexel()); }
 const vec4 NOWHERE = vec4(2.0, 2.0, 2.0, 1.0);
