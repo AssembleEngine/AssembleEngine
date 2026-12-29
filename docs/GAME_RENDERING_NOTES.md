@@ -803,7 +803,7 @@ decides what goes on it, as it does for rows.
   `content/data/effects.json` lists the effects and the pieces they are made of. Each
   effect has a `life` (seconds) and layers. A layer is a piece, a burst or an emitter of particles, a
   scar or a blast in the waves. It can have a delay, a height, the surfaces it shows on (`ground`, `water`,
-  `underwater`), and can follow the effect's `from` entity or spread from it to its `to`. Its
+  `underwater`, `air`), and can follow the effect's `from` entity or spread from it to its `to`. Its
   particles may be aimed (`aim`, `cone`), and their values follow curves over their life
   (`docs/PLAN.md` § The effect editor). A layer of particles names its `picture` and says all of
   itself; the file's `pieces` are lists of such layers, and an effect has a piece for a layer

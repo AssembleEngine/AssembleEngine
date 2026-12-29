@@ -14517,6 +14517,10 @@ weapons physical and re-pins.
   - Golden match, re-pinned: allyteam 1 at tick 14,207, digest `20910987…`, the same at 4 and 1 workers. Without the
     `intercept` and at a `health` of 16 it is the old one, bit for bit.
   - A gun no longer fires at a rocket whose flight ended in the same tick.
+  - A rocket shot down goes off where it was. It was drawn on the ground under it, scorch mark and all: the sim sent its
+    height, but a layer with a `y` of its own is that far above the ground. The record says now that it
+    is in the air (`FX_AIR`, a blast's `medium::AIR` too): such layers are `y` above where it went off, and `air` is a surface a
+    layer (and a sound) may name in `on`. `cannon_blast` leaves out its dust ring, low smoke and scorch there.
   - **Cost** (2026-12-29, Ryzen 9 5900X, idle, 8 workers, headless): both bots, 10,000 a side on the Mesas, the
     bases 1,465 m apart so the armies meet at once, ticks 300 to 899. The old weapon data (no `intercept`,
     `health` 16) and the new in turn, three runs each, means in ms:

@@ -113,7 +113,7 @@ These do not change how far a sound carries:
 - `silent`: effects with no sound of their own (a beam's burning ground: the beam is what is heard). Every
   effect of the game is either here or under `effects`.
 - `files`: the recordings; one is picked per event.
-- `on`: the surfaces an effect sounds on (`ground`, `water`, `underwater`).
+- `on`: the surfaces an effect sounds on (`ground`, `water`, `underwater`, `air`).
 - `delay`: seconds after the event that the sound starts.
 - `underwater`: what the water does to a sound under it: `level` is added to its own (dB), and `cutoff` (Hz)
   dulls it, more the lower it is.
