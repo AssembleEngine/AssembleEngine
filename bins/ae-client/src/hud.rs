@@ -2040,7 +2040,12 @@ pub(crate) mod tests {
             (is(&hud, "effect"), is(&hud, "place")),
             ("explosion".into(), "ground".into())
         );
-        assert_eq!(on(&hud).len(), 4);
+        let file = std::fs::read(crate::skirmish_content().join("data/effects.json"))?;
+        let file: Value = serde_json::from_slice(&file)?;
+        let mut effects = file["effects"].as_array().into_iter().flatten();
+        let explosion = effects.find(|e| e["name"] == "explosion").context("no explosion")?;
+        let rows = explosion["layers"].as_array().map(Vec::len);
+        assert_eq!(Some(on(&hud).len()), rows, "a row for each layer of the file");
         // The keys, and an effect with no layers.
         let mut router = Router::default();
         let space = |down| Input::Key {
