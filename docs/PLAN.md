@@ -4446,7 +4446,7 @@ Steps (commit and stop for compaction after each):
     Schlick F; `kD = (1 - F) * (1 - metallic)`, since 2026-12-20 with the rough lobe's
     directional albedo for F (lighting.md § Speculars); the receiver cosine applied once. The sun and
     the clustered list use the same functions (`brdfLight`, `lightsSurface`,
-    `lightsSpecular`); the sun carries the hills'/units' shadows and the particles' tint, the
+    `lightsSpecularDiffuse`); the sun carries the hills'/units' shadows and the particles' tint, the
     lights none.
   - **Materials**: glTF's metallic and roughness factors and the metallic-roughness texture
     (linear, its own UV set and `KHR_texture_transform`) in the model material table (288
@@ -17352,6 +17352,15 @@ units that wade left no wake, and nothing showed that they stir up the bed. What
 
   In `water-overview`, `water-close`, `water-under` and `live-mech` (two runs each, before the
   spray was made anew) `gpu_total` is within 0.6% of master's. `water underwater` takes 0.011 ms more in `water-close`, for the light that waves gather on the bed.
+- **At 3840×1600** (400 a side in shallow water, tick 600, the GPU at about 1,890 MHz): from the start camera a frame
+  is 11 ms on the GPU, on master and on the branch; 50 to 120 m from the fight it is 27 to 29 ms on both. There the
+  beams are 5.4 to 8 ms, the water's surface 7 to 8 and the particles' packets 3.
+  - Half of the surface's time was the beams' lights, which `water.frag` walked twice at every pixel, for the glints and
+    for the foam. It walks them once now, and for the foam only where there is foam (`lightsSpecularDiffuse`): 7.2 to
+    5.5 ms at 120 m and 6.6 to 5.2 ms at 50 m (tick 640, two runs each), with the same picture.
+  - These are from before § Close-up beams, which has the cause of the long frames in the blend and the cheaper beams.
+    On top of that work the fight at 50 m takes 26.0 ms without this branch and 24.1 with it (two runs each by turns):
+    the surface 7.0 and 5.3, the blend 2.3 and 2.1, `water underwater` 0.54 and 0.67.
 - **Tests.** Six in `wave_sources.rs`, one in `stage.rs`, one in `seen.rs`; `thrown_water_is_the_same_in_both_renderers`
   holds the packets against the sorted quads; the effect tests follow the new pieces.
 
