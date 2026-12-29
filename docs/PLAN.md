@@ -17185,6 +17185,49 @@ only, Ryzen 9 5900X and RTX 3060 Ti, a desktop with a browser open, one run at a
 - **Older figures** in the README: the window's frames a second and the ticks over budget are § Unit commands',
   the joins between two machines `docs/SNAPSHOT_PROBE.md`'s.
 
+## A tick's work ahead of the frame (2026-12-29, branch `feed-thread`)
+
+At `--sim-speed max`, close to moving units, the window drew half the frames it draws at that view otherwise.
+The hand-over waits for nobody, but the frame that takes a tick did all of the module's work on it, about 13 ms
+of the render thread against under 4 for a frame between two ticks, and at about 84 ticks a second 98% of the
+frames took one.
+
+- **Built.** The module's work on the units' rows (`feed::read`, `Feed::build` with the poses, `Feed::rows`, the
+  HUD's view, the movement hum) runs on the thread `render-ahead`, in a second instance of the client module
+  over the same memory with a stack and thread locals of its own (`SceneWasm::start_worker`,
+  `client/skirmish/src/ahead.rs`). Always on in a window. Captures, benches and the effect editor run without
+  it, and draw the newest tick at once.
+- **The hand-over.** The render world has a fourth store, A (`ae_store::render::Ahead`): the worker takes the
+  newest frame into it, and the reader takes it from there when its work is done. What the worker made waits in a
+  place per store, so the thread that has the store has what was made of it, and taking it is a swap. One frame at a
+  time and none dropped: the poses are changes to the GPU's table since the feed before. A feed that does not
+  follow the one drawn last (the table made again, a redeclaration) is made again by the render thread.
+- **Interpolation.** A frame counts as published when its work is done, so its interpolation does not begin
+  the work's time late.
+- **Measured** (RTX 3060 Ti, Ryzen 9 5900X, mailbox, `--battle --observer all`, 10,000 a side, ticks counted from
+  the start; off, on, on, off with a switch since removed; frames a second, then the 99th percentile between
+  two presents):
+
+  | View | Without | With |
+  |---|---|---|
+  | close up, max speed, default window, `--msaa 4`, ticks 400 to 850 | 77, 15.3 ms | 132, 11.3 ms |
+  | the same, maximized | 77, 15.8 ms | 105, 14.1 ms |
+  | the same, default window, 1x, ticks 400 to 700 (one run each) | 210, 12.1 ms | 231, 10.1 ms |
+  | both armies in view, max speed, maximized, ticks 300 to 1,500 | 156, 14.4 ms | 157, 10.5 ms |
+  | the same, ticks 1,500 to 1,980 | 115, 18.0 ms | 120, 12.7 ms |
+  | the same, 1x, ticks 300 to 950 | 173, 11.3 ms | 173, 8.4 ms |
+
+  Close up is `--camera 2300,2084,120,0.6,0.5`. With both armies in view the GPU sets the pace, so only the
+  slowest frames gain. Close up the frame that takes a tick went from 13.1 to 9.8 ms of the render thread. The sim ran at
+  the same speed within 2%.
+- **Costs.** A fourth store's pages, and with ticks faster than frames a frame may show a tick up to about a frame
+  older. Neither is measured.
+- **Tests.** `the_worker_draws_what_the_module_does_alone` (GPU: the same picture and unit buffers with the
+  worker and without, over 24 ticks), `the_gpus_table_follows_whoever_makes_the_ticks`,
+  `a_worker_works_on_each_frame_before_the_module_takes_it`, and two in `ae_store --test render`.
+- **Found on the way:** a pose slot freed before the GPU's table was made again was not written whole when it was
+  taken anew, so it could keep cells of the old table (`Poser`'s `lost`).
+
 ## TODO (open, not a priority now)
 
 - **Unit commands** (§ Unit commands):
@@ -17550,11 +17593,10 @@ only, Ryzen 9 5900X and RTX 3060 Ti, a desktop with a browser open, one run at a
 - **The custom-record pool** is shared by all units and holds 2 records per unit of capacity (at
   least 16); once it is full, further custom bones get no record and pose from their clips. Size
   it from the content, or grow it.
-- **The module's unit feed on the render thread**: 3.3 ms of `cpu_frame` on each new tick at
-  16,655 posed foxes (`build` 17%, `pack_slot` 16%, `pose` 14%, `read` 14%, `record` 14%;
-  measured before the animation redesign, which replaced `pack_slot` and `pose`),
-  where the native packer ran off the render thread. Next: skip rows that did not change, or
-  pack on a second module instance beside the render thread.
+- **What a new tick still costs the render thread** (§ A tick's work ahead of the frame): about 6 ms
+  more than a frame between two ticks, close up on 10,000 a side. By the code it is the icons' groups,
+  the uploads of the rows' columns and the beams; not profiled at that view. The feed itself also still
+  goes over every row each tick: skip the ones that did not change.
 - **The module's passes cost more than master's identical shaders** (measured above):
   tonemap +4 µs, scar terrain +29 µs, scorched particles +1 ms, scorched terrain about +0.45
   ms at master's band. Compare a pass's inputs and state with master's under a GPU profiler

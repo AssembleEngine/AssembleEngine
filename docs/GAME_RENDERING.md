@@ -264,7 +264,8 @@ changes. It returns the whole graph, which the engine checks and turns into a pl
 
 1. The HUD handles input.
 2. The engine calls your `update`, with the camera, the time and the frame's flags. Here you do the CPU work
-   and write the `Upload` buffers.
+   and write the `Upload` buffers. Work that only a new tick needs can be done
+   [before the frame](#work-on-a-tick-before-the-frame), on another thread.
 3. It calls every pass's callback, in the order of declaration.
 4. It goes through the passes in the plan's order. For each it places the barriers that are needed, checks the
    commands against what the pass declared, and records them.
@@ -734,6 +735,47 @@ if let Some(frame) = world::acquire() {
 
 [ecs.md](ecs.md#what-the-client-sees) explains
 where these rows come from, and [`feed.rs`](../client/skirmish/src/feed.rs) is how Skirmish reads them.
+
+### Work on a tick before the frame
+
+Most frames show a tick that an earlier frame already took. The frame that takes a new one has all its rows to
+read, and with the simulation at full speed nearly every frame is such a frame. A module can do that work ahead,
+on a thread of its own. It exports a second function with `scene_ahead!`:
+
+```rust
+use ae_render_sdk::world::{self, STORES};
+use std::sync::Mutex;
+
+/// What the work makes, one place for each store of the render world.
+static MADE: [Mutex<Option<(u64, Vec<[f32; 2]>)>>; STORES] = [const { Mutex::new(None) }; STORES];
+
+fn ahead(tick: u64, _observer: u32) {
+    // Reads the rows with `world::Query`, as `update` does. It does not acquire.
+    *MADE[world::store()].lock().unwrap() = Some((tick, positions()));
+}
+ae_render_sdk::scene_ahead!(ahead);
+
+// In `update`:
+if let Some(frame) = world::acquire() {
+    let made = MADE[world::store()].lock().unwrap().take().filter(|m| m.0 == frame.tick);
+    let ahead = made.is_some();
+    let at = made.map_or_else(positions, |m| m.1);
+    world::go_on(ahead); // the thread may begin the next tick
+    // copy `at` into the upload
+}
+```
+
+- The engine runs `ahead` in a second instance of the module over the same memory. A `static` is shared
+  between the two; a `thread_local!` is not, and one whose value has a destructor must not be used there.
+- A tick reaches `acquire` only once `ahead` is done with it. Until then frames go on drawing the tick
+  before, so nothing waits. The thread works on one tick at a time and takes the newest one next.
+- `update` must be able to do the work itself, as above. Captures, benchmarks and the effect editor run without
+  the thread, and what it made may not fit any more (Skirmish: the pose table was made again).
+- A panic in `ahead` ends the drawing with an error, like one in `update`.
+
+In Skirmish ([`ahead.rs`](../client/skirmish/src/ahead.rs)) the thread reads the units' rows and makes their
+instance columns and poses, the HUD's view of them and the movement hum. The icons' groups, the beams and the
+uploads are made in the frame.
 
 ## When it goes wrong
 

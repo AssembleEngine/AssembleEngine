@@ -121,7 +121,9 @@ final encode and present. The boundary is described in [docs/GAME_RENDERING.md](
 
 The sim never waits for the renderer. After each tick, the game's stream system decides what each
 player may see, and the engine copies those rows into the client module's memory. The render thread
-runs freely and interpolates between the last two ticks.
+runs freely and interpolates between the last two ticks. The module's work on a new tick (the units' rows,
+their poses, the HUD's view) runs on a thread of its own before a frame takes the tick, so a frame that
+shows a new tick costs less of the render thread.
 
 What Skirmish's module draws today:
 

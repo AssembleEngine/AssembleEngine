@@ -70,6 +70,7 @@ Three rules explain most of the code:
 | nav job pool (`nav-worker-N`, rayon) | flow-field builds, hierarchy repairs with their parallel steps, freeing the hierarchies nav has replaced | change results by thread count |
 | loading threads (`load-N`, one per CPU) | compiling WASM modules (wasmtime), the water's detail maps; they end with the work | run a tick's work |
 | render thread | the client step (input routing, the camera, the game's client module: its HUD half, then its scene half), RmlUi, frame graph bake, recording, submit | wait for a tick |
+| `render-ahead` (client) | the client module's work on each new tick before the render thread takes it (`ae_render_ahead`: Skirmish's unit feed, poses, HUD view, movement hum), in a second instance of the module over the same memory; asleep between ticks | draw, touch the HUD or the module's thread locals, run in a capture, a bench or the effect editor |
 | sim thread (client) | `Runtime::tick_with` at game rate, asleep while the pool runs the tick; in a network game also the connection (`ae_net_client::Session`), each bundle run when this client's clock says it is due (`ae_net::playout`) | block the window |
 | ground thread (client) | the ground version shown: takes nav's latest version and its rects (`GroundOut`), each tick one comes → texture regions, and makes it the source's ground (camera, picks) | affect the digest, wait on the sim |
 | audio loader (client) | reading and decoding sounds, building the `hrtf` processor, freeing what the mixer retired | run the mixer |
@@ -84,6 +85,8 @@ Three rules explain most of the code:
  sim thread     [ tick t ]   [ tick t+1 ]   [ tick t+2 ]   ──────▸ 30 Hz, fixed step
                      │            │              │
                      └────────────┴──────────────┴──▸ capture ─▸ view build ──┐
+                                                                              │
+ render-ahead   ◂─────────────────────────────────────────────────────────────┤  the tick's work on the units
                                                                               │
  render thread  ◂─────────────────────────────────────────────────────────────┘  free-running frame loop
                      each frame: interpolate the previous → latest transform
@@ -303,9 +306,11 @@ take no physical memory on Linux and macOS.
 ```
 
 The split is the point: **topology is declared once** (or when it changes), **commands are per
-frame**. The module is one instance with two halves, its HUD (`ae_ui_*`, through `ae-ui-sdk`) and
+frame**. The module has two halves in one instance on the render thread, its HUD (`ae_ui_*`, through `ae-ui-sdk`) and
 its scene (the render contract), which share its memory: the scene draws the HUD's selection from
-the same state, with no trip through the sim or the unit stream. The game's module draws the whole scene; the engine keeps the device, the graph's bake and
+the same state, with no trip through the sim or the unit stream. A second instance over the same memory does
+the module's work on each new tick ahead of the frame that takes it (`crates/ae_render/src/module.rs`,
+`SceneWasm::start_worker`; `docs/GAME_RENDERING.md` § Work on a tick before the frame). The game's module draws the whole scene; the engine keeps the device, the graph's bake and
 execution, the tail, the loaders and the CPU work on the map (`docs/GAME_RENDERING.md` § The
 boundary). The client loads `client/skirmish`, or the module `--client-module` names, and swaps it
 while running when its sources change; a module that fails to declare or traps keeps the last good
@@ -366,12 +371,15 @@ depend on it. Version 10 adds `ae_world` `single`: the frame's value of a single
 engine streams and fades them, outside the voices. Without a sink every `Play`'s handle ends at once. When the render thread stops
 making frames (the window minimized; `RenderApp::frames_stopped`), the scene fades every voice of
 its module out (`AudioSink::end_all`), as it does when the module traps. Its music stands still
-until the module's next batch.
+until the module's next batch. A module may also export `ae_render_ahead` (the SDK's `scene_ahead!`), its work
+on a tick ahead of the frame; `ae_world` `store` says which store the frame read is in, where the two
+instances meet, and `go_on` lets the next tick's work begin. Both are additions that a module without them
+does not see, so the version is still 12.
 
 ### Draw sources are data
 
 ```
- sim columns ──stream system──▸ W ──publish──▸ R (the module's memory)
+ sim columns ──stream system──▸ W ──publish──▸ A (worked on ahead) ──▸ R (the module's memory)
                                                 │
                          the module's feed: rows → instance attributes, poses
                                                 │
@@ -603,7 +611,7 @@ refused when the world is made.
  │   commit (ids non-zero, unique, index below 2^20)                │
  └──────┬───────────────────────────────────────────────────────────┘
         ▼
-   W of the player's render world (R/M/W, ae_store::render)
+   W of the player's render world (R/A/M/W, ae_store::render)
 ```
 
 **Catalogue spawning (`ae_services::catalog`)**

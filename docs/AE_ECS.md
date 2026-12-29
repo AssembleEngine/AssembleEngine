@@ -228,7 +228,10 @@ Considered, not taken:
     stamped with tick and time); its one `Reader` takes the newest frame (R ⇄ M). Neither
     waits on the other's work. Guest-chosen rows never panic the writer (`ae_ecs`'s
     `try_reserve` / `try_commit`). `ae_store --test render`: rotation, bad rows, and 400 frames
-    against a reader that only ever sees whole ones.
+    against a reader that only ever sees whole ones. Since 2026-12-29 a fourth store, A, is for work
+    ahead of the reader (`Ahead`): with a worker the newest frame goes M → A, and the reader takes it
+    from there (R ⇄ A) once the work on it is done. The worker takes the next only after the reader took
+    this one, so no work is dropped. The writer and the reader still wait for nobody.
   - *The sim's stream system* (`#[system(stream, read(..))]`, `MODE_STREAM`):
     `Runtime::stream(world, observer, workers, frame)` runs its ranges on the workers between ticks and replays what it
     asks into W: `Run::stream_view` (a level per row of the current range; the SDK picks the

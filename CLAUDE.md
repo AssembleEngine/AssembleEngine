@@ -19,7 +19,8 @@ AssembleEngine is an RTS-first engine. It has three parts:
   see `docs/AE_ECS.md`),
 - game logic in WASM modules that run on many workers over one shared memory,
 - a Vulkan 1.3 frame-graph renderer; the game's WASM client module (`client/skirmish`: its HUD
-  and its scene, one instance on the render thread) draws the scene and fills the HUD, and the
+  and its scene, one instance on the render thread, and a second one that works on each tick ahead
+  of it) draws the scene and fills the HUD, and the
   engine keeps the tail (RmlUi, encode, present), the loaders and the map's CPU work
   (`docs/GAME_RENDERING.md`).
 
@@ -191,7 +192,10 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
   return for 10 s (`AE_HANG_SECONDS`, 0: off). A guest with scripts denies `unused_must_use` in its
   `Cargo.toml`, so a forgotten `.await` does not compile.
 - **Threads.** The sim runs at a fixed 30 Hz on its own thread. The render thread runs free and
-  interpolates between the last two end-of-tick captures. Nothing in the render path may stall a
+  interpolates between the last two end-of-tick captures. The client module's work on a new tick
+  runs before a frame takes it, on the `render-ahead` thread, in a second instance over the same
+  memory (`client/skirmish/src/ahead.rs`): code there shares `static`s with the render thread, not
+  thread locals, and uses none that has a destructor. Nothing in the render path may stall a
   tick. Terrain edits reach the renderer as ground versions: `host(ground)` publishes each
   commit to a `GroundOut` (`ae_ground::out`), and the client's ground thread takes the latest one
   and turns it into texture regions off the render and sim threads (`bins/ae-client/src/ground.rs`).
