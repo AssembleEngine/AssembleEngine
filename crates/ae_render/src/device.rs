@@ -290,9 +290,9 @@ pub struct GpuDevice {
     pub pipeline_statistics: bool,
     /// A compute pipeline can pin 32-lane, full subgroups
     /// (`subgroupSizeControl` and `computeFullSubgroups` are enabled, 32 is in
-    /// the size range for compute, eight subgroups fit a workgroup, and
-    /// compute has the basic, ballot and arithmetic operations), as the
-    /// tile-binned particle blend needs
+    /// the size range for compute, eight subgroups fit a workgroup, which can
+    /// share 32 KB, and compute has the basic, ballot and arithmetic
+    /// operations), as the tile-binned particle blend needs
     /// ([`crate::pipeline::compute_pipeline_subgroup32`]).
     pub compute_subgroups_32: bool,
     /// `multiDrawIndirect`, `shaderDrawParameters` and
@@ -457,6 +457,7 @@ impl GpuDevice {
                 .push_next(&mut control)
                 .push_next(&mut subgroup);
             unsafe { vk_instance.get_physical_device_properties2(physical, &mut properties2) };
+            let shared = properties2.properties.limits.max_compute_shared_memory_size;
             features13.subgroup_size_control == vk::TRUE
                 && features13.compute_full_subgroups == vk::TRUE
                 && (control.min_subgroup_size..=control.max_subgroup_size).contains(&32)
@@ -464,6 +465,7 @@ impl GpuDevice {
                     .required_subgroup_size_stages
                     .contains(vk::ShaderStageFlags::COMPUTE)
                 && control.max_compute_workgroup_subgroups >= 8
+                && shared >= 32 << 10
                 && subgroup.supported_stages.contains(vk::ShaderStageFlags::COMPUTE)
                 && subgroup.supported_operations.contains(
                     vk::SubgroupFeatureFlags::BASIC

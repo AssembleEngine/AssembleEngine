@@ -138,13 +138,22 @@ bool effectsInTile;
 // the remaining fragments in a final walk on overflow.
 const uint EFFECTS_ORDERED = 16u;
 const uint EFFECT_BINS = 8u;
+#ifdef SHORT_LISTS
 uint nearNodes[EFFECTS_ORDERED];
 float nearDepths[EFFECTS_ORDERED];
-#ifndef SHORT_LISTS
-vec4 binColor[EFFECT_BINS]; // summed colour; what they cover, summed
-vec4 binGlow[EFFECT_BINS];  // summed glow; what they let through together
-vec2 binDepth[EFFECT_BINS]; // summed depth, how many
+#define NEAR(j) nearNodes[j]
+#define NEAR_Z(j) nearDepths[j]
+#else
+// The lanes' lists stand in shared memory, and a depth is read back from its record:
+// in private arrays both take the registers of every pixel.
+shared uint nearNodes[EFFECTS_ORDERED * gl_WorkGroupSize.x];
+#define NEAR(j) nearNodes[(gl_SubgroupID * 32u + gl_SubgroupInvocationID) * EFFECTS_ORDERED + (j)]
+#define NEAR_Z(j) uintBitsToFloat(fxWords[NEAR(j) + 1u])
 #endif
+// The bin at hand (binEffect).
+vec4 binColor; // summed colour; what they cover, summed
+vec4 binGlow;  // summed glow; what they let through together
+vec2 binDepth; // summed depth, how many
 // Light this much dimmed is not worth more puffs, plasma's neither.
 const float EFFECT_EPS = 1e-4;
 
@@ -207,7 +216,7 @@ void gatherEffects(inout Pixel p) {
     p.nextDepth = nearDepths[0];
 #else
     // Keep the sort indices constant after unrolling. Only advanceEffect
-    // and binEffects need the dynamically indexed copy, written once below.
+    // and binEffect need the dynamically indexed copy, written once below.
     uint ids[EFFECTS_ORDERED];
     float depths[EFFECTS_ORDERED];
     [[unroll]] for (uint j = 0u; j < EFFECTS_ORDERED; ++j) {
@@ -243,53 +252,52 @@ void gatherEffects(inout Pixel p) {
         }
     }
     [[unroll]] for (uint j = 0u; j < EFFECTS_ORDERED; ++j) {
-        nearNodes[j] = ids[j];
-        nearDepths[j] = depths[j];
+        NEAR(j) = ids[j];
     }
     // Defer payload comparisons until the nearest depths are known.
     // Revisit the list only if an equal-depth group straddles the cut.
     float cut = depths[EFFECTS_ORDERED - 1u];
     if (p.more && cut == discarded) {
         uint first = EFFECTS_ORDERED - 1u;
-        while (first > 0u && nearDepths[first - 1u] == cut) --first;
+        while (first > 0u && NEAR_Z(first - 1u) == cut) --first;
         uint n = first;
         for (uint i = p.head; i != 0u; i = effectNext(i, size)) {
             if (uintBitsToFloat(fxWords[i + 1u]) != cut) continue;
             uint k = n;
-            while (k > first && effectBefore(i, nearNodes[k - 1u])) {
-                if (k < EFFECTS_ORDERED) nearNodes[k] = nearNodes[k - 1u];
+            while (k > first && effectBefore(i, NEAR(k - 1u))) {
+                if (k < EFFECTS_ORDERED) NEAR(k) = NEAR(k - 1u);
                 --k;
             }
-            if (k < EFFECTS_ORDERED) nearNodes[k] = i;
+            if (k < EFFECTS_ORDERED) NEAR(k) = i;
             n = min(n + 1u, EFFECTS_ORDERED);
         }
     }
-    for (uint j = 1u; j < p.gathered; ++j) {
-        if (nearDepths[j] != nearDepths[j - 1u]) continue;
+    [[unroll]] for (uint j = 1u; j < EFFECTS_ORDERED; ++j) {
+        if (j >= p.gathered || depths[j] != depths[j - 1u]) continue;
         uint k = j;
-        uint i = nearNodes[j];
-        while (k > 0u && nearDepths[j] == nearDepths[k - 1u] && effectBefore(i, nearNodes[k - 1u])) {
-            nearNodes[k] = nearNodes[k - 1u];
+        uint i = NEAR(j);
+        while (k > 0u && depths[j] == NEAR_Z(k - 1u) && effectBefore(i, NEAR(k - 1u))) {
+            NEAR(k) = NEAR(k - 1u);
             --k;
         }
-        nearNodes[k] = i;
+        NEAR(k) = i;
     }
-    p.node = nearNodes[0];
+    p.node = ids[0];
     p.nextDepth = depths[0];
 #endif
 }
 
-#ifdef SHORT_LISTS
-// Bin `b` of the fragments past the sorted ones: as binEffects has it, but one at a
-// time and each time it is asked for. Few pixels have so many here, and the bins of
+// Bin `b` of the fragments past the sorted ones, by depth from the last of those to
+// the farthest; the list's order changes only the sums' rounding. One at a time, each
+// a walk of the list: few pixels have so many here, and the bins of
 // all in arrays take the registers of every pixel (203, not 64: the pass was twice
 // as slow).
 void binEffect(Pixel p, uint b, out vec4 color, out vec4 glow, out vec2 depth) {
     color = vec4(0.0);
     glow = vec4(0.0, 0.0, 0.0, 1.0);
     depth = vec2(0.0);
-    uint last = nearNodes[EFFECTS_ORDERED - 1u];
-    float from = nearDepths[EFFECTS_ORDERED - 1u];
+    uint last = NEAR(EFFECTS_ORDERED - 1u);
+    float from = NEAR_Z(EFFECTS_ORDERED - 1u);
     float scale = float(EFFECT_BINS) / max(p.farthest - from, 1e-3);
     uvec2 size = uvec2(ae.width, ae.height);
     for (uint i = p.head; i != 0u; i = effectNext(i, size)) {
@@ -303,55 +311,20 @@ void binEffect(Pixel p, uint b, out vec4 color, out vec4 glow, out vec2 depth) {
         depth += vec2(z, 1.0);
     }
 }
-#else
-// The fragments past the sorted ones, by depth from the last of those to
-// the farthest. The list's order changes only the sums' rounding.
-void binEffects(Pixel p) {
-    for (uint b = 0u; b < EFFECT_BINS; ++b) {
-        binColor[b] = vec4(0.0);
-        binGlow[b] = vec4(0.0, 0.0, 0.0, 1.0);
-        binDepth[b] = vec2(0.0);
-    }
-    uint last = nearNodes[EFFECTS_ORDERED - 1u];
-    float from = nearDepths[EFFECTS_ORDERED - 1u];
-    float scale = float(EFFECT_BINS) / max(p.farthest - from, 1e-3);
-    uvec2 size = uvec2(ae.width, ae.height);
-    for (uint i = p.head; i != 0u; i = effectNext(i, size)) {
-        if (!effectBefore(last, i)) continue;
-        float z = uintBitsToFloat(fxWords[i + 1u]);
-        uint b = uint(clamp((z - from) * scale, 0.0, float(EFFECT_BINS - 1u)));
-        vec4 c = effectColor(i);
-        binColor[b] += c;
-        binGlow[b].rgb += effectGlow(i);
-        binGlow[b].a *= 1.0 - c.a;
-        binDepth[b] += vec2(z, 1.0);
-    }
-}
-
-#endif
 
 // The next of the sorted fragments, then of the bins; `node` is 0 past all.
 void advanceEffect(inout Pixel p) {
     ++p.ordered;
     if (p.ordered < p.gathered) {
-        p.node = nearNodes[p.ordered];
-        p.nextDepth = nearDepths[p.ordered];
+        p.node = NEAR(p.ordered);
+        p.nextDepth = NEAR_Z(p.ordered);
         return;
     }
     if (p.more) {
-#ifndef SHORT_LISTS
-        if (p.ordered == EFFECTS_ORDERED) binEffects(p);
-#endif
         for (; p.ordered < EFFECTS_ORDERED + EFFECT_BINS; ++p.ordered) {
-#ifdef SHORT_LISTS
-            vec4 c, g;
-            vec2 d;
-            binEffect(p, p.ordered - EFFECTS_ORDERED, c, g, d);
-#else
-            vec2 d = binDepth[p.ordered - EFFECTS_ORDERED];
-#endif
-            if (d.y > 0.0) {
-                p.nextDepth = d.x / d.y;
+            binEffect(p, p.ordered - EFFECTS_ORDERED, binColor, binGlow, binDepth);
+            if (binDepth.y > 0.0) {
+                p.nextDepth = binDepth.x / binDepth.y;
                 return;
             }
         }
@@ -376,18 +349,10 @@ void blendEffects(inout Pixel p, float depth) {
         } else {
             // Their mean colour by what they cover together (those that
             // cover nothing just add).
-            uint b = p.ordered - EFFECTS_ORDERED;
-#ifdef SHORT_LISTS
-            vec4 color, glow;
-            vec2 at;
-            binEffect(p, b, color, glow, at);
-#else
-            vec4 color = binColor[b], glow = binGlow[b];
-#endif
-            clear = glow.a;
-            float mean = color.a > 1e-4 ? (1.0 - clear) / color.a : 1.0;
-            c = color * mean;
-            g = glow.rgb * mean;
+            clear = binGlow.a;
+            float mean = binColor.a > 1e-4 ? (1.0 - clear) / binColor.a : 1.0;
+            c = binColor * mean;
+            g = binGlow.rgb * mean;
         }
         // Effect shaders emit exposed light. Accumulate in the same
         // physical units as puffs. Opacity masks both colour and bloom.
