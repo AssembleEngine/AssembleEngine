@@ -66,8 +66,9 @@ void main() {
 
     ShadowCaster current = ShadowCaster(vec4(0.0), vec4(0.0), vec4(0.0), uvec4(0u));
     if (row < casterCount && eligible(row)) current = currentCaster(row);
-    // Decor too small to see, or too low to cast.
-    if (current.positionSize.w <= 0.0 || (current.state.x != 0u && castsNone(current.state.x - 1u))) {
+    // Decor too small to see, or too low to cast; shots, which would draw
+    // their pages anew each frame, unless they are asked to.
+    if (current.positionSize.w <= 0.0 || (isShot(row) && u.shots.z == 0u) || (current.state.x != 0u && castsNone(current.state.x - 1u))) {
         current.state = uvec4(0u);
     }
 

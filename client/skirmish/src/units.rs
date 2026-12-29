@@ -118,6 +118,9 @@ pub struct Shape {
     /// (`units.mirror_cull`, default 1; 0: every unit in the mirror's
     /// frustum is drawn, the reference the cull must match).
     pub mirror_cull: bool,
+    /// Shots in flight with a model cast shadows (`shots.shadows`, default 0:
+    /// each draws the shadow pages it passes over anew every frame).
+    pub shot_shadows: bool,
     pub classes: [[f32; 4]; MAX_CLASSES],
     /// The model set (before the engine has made it, as when a graph is
     /// declared with no device: no commands).
@@ -175,6 +178,7 @@ impl Shape {
             lod_budget: env.setting_or("units.lod_budget", 0.0f32).max(0.0),
             mirror_tiles: env.setting_or("units.mirror_tiles", 1u8) != 0,
             mirror_cull: env.setting_or("units.mirror_cull", 1u8) != 0,
+            shot_shadows: env.setting_or("shots.shadows", 0u8) != 0,
             classes,
             models,
         }
@@ -237,8 +241,10 @@ struct FrameUbo {
     /// The wrecks of units' rows (the first, how many) and their palette
     /// ranges (the first entry, the joints a range; 0: none is fitted).
     wrecks: [u32; 4],
+    /// The shots' rows: the first, how many this frame, 1 = they cast shadows.
+    shots: [u32; 4],
     /// Per class, the pixels wide under which only its icon is drawn
-    /// ([`crate::icons::drop_pixels`]). After `wrecks`, as in
+    /// ([`crate::icons::drop_pixels`]). After `shots`, as in
     /// `units_common.glsl`'s `Frame`: the two orders must match.
     icon_drop: [[f32; 4]; MAX_CLASSES / 4],
 }
@@ -396,6 +402,8 @@ pub struct Units {
     wreck_fit: WreckFit,
     /// Each wreck row's tick to break at, as the frame found them.
     pub wreck_breaks: Vec<u32>,
+    /// The frame's shots that have a model, a row each ([`Self::set_shots`]).
+    shots: Vec<[f32; 8]>,
     rows: u32,
     jobs: u32,
     writes: u32,
@@ -823,6 +831,7 @@ impl Units {
             pose_bones,
             wreck_fit,
             wreck_breaks: Vec::new(),
+            shots: Vec::new(),
             rows: 0,
             jobs: 0,
             writes: 0,
@@ -843,6 +852,19 @@ impl Units {
     pub fn change_props(&mut self, rows: &[(u32, [f32; 8])], copies: u32) {
         let rows = rows.iter().map(|&(at, row)| (at, (row, copies)));
         self.props_changed.extend(rows);
+    }
+
+    /// This frame's shots that have a model, a row each ([`crate::shells`]):
+    /// as many as there are rows for, those nearest to the `eye`. Before
+    /// [`Self::update`], which writes them.
+    pub fn set_shots(&mut self, mut shots: Vec<[f32; 8]>, eye: glam::Vec3) {
+        let most = self.props.shot_rows().1 as usize;
+        if shots.len() > most {
+            let apart = |s: &[f32; 8]| glam::Vec3::from_slice(&s[..3]).distance_squared(eye);
+            shots.sort_by(|a, b| apart(a).total_cmp(&apart(b)));
+            shots.truncate(most);
+        }
+        self.shots = shots;
     }
 
     /// The units' capacity, past which the rows that stand still are (the
@@ -1151,6 +1173,16 @@ impl Units {
         if f.upload_copies > 0 {
             self.props_changed.retain(|_, c| c.1 > 0);
         }
+        // The shots in flight, which move each frame: past them their rows
+        // are of no size (`loadShot`).
+        let of_shots = self.props.shot_rows().0;
+        if !self.shots.is_empty() {
+            up.write_pod(
+                self.instances,
+                first + of_shots as u64 * crate::props::ROW_BYTES,
+                &self.shots,
+            );
+        }
         // The wrecks' ticks to break at, all of them each frame (a word a
         // row kept for them).
         if self.wreck_fit.joints > 0 {
@@ -1255,6 +1287,12 @@ impl Units {
                     self.wreck_fit.joints,
                 ]
             },
+            shots: [
+                self.shape.capacity + self.props.shot_rows().0,
+                self.shots.len() as u32,
+                self.shape.shot_shadows as u32,
+                0,
+            ],
             icon_drop: {
                 let px: [f32; MAX_CLASSES] =
                     crate::icons::drop_pixels(&self.shape.icons, feed.shape.looks, f.height as f32);

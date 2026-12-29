@@ -1452,6 +1452,12 @@ fn units_setup(s: &sim::SimOptions, link: Arc<RenderLink>, min_pixels: f32) -> R
 /// The most wrecks of units drawn at once, of all models together.
 const WRECK_ROWS: u32 = 2048;
 
+/// The most shots in flight drawn as models at once, of all models together
+/// (a battle of 10,000 a side has some 400 rockets up).
+const SHOT_ROWS: u32 = 2048;
+/// [`Still::group`] of theirs.
+const SHOT: &str = "shot";
+
 /// What the side's colour burns to on a wreck (linear): its paint is a light
 /// grey in the texture (`ae.class_colour`; the props have none).
 const BURNT: [f32; 3] = [0.12; 3];
@@ -1461,7 +1467,9 @@ const BURNT: [f32; 3] = [0.12; 3];
 /// those for what is left of a prop of each of those kinds
 /// (`models/props/wrecks/<kind>`, and `<kind>_broken` for a large rock's first
 /// end), where the content has them, and for each
-/// wreck of a unit (`models/wrecks/<name>`, which `Wreck::model` names).
+/// wreck of a unit (`models/wrecks/<name>`, which `Wreck::model` names); last
+/// those of shots in flight (`models/shots/<name>`, which `effects.json`'s
+/// `shots` name), which the module moves.
 fn add_still(
     s: &sim::SimOptions,
     classes: &mut Vec<UnitClass>,
@@ -1475,6 +1483,10 @@ fn add_still(
         let mut model = ae_model::Model::from_bytes(&vfs.read(&file)?).with_context(|| file.clone())?;
         // A wreck's textures are those of the model it was.
         (model.fetch_textures(|f| vfs.read(f))).with_context(|| file.clone())?;
+        // A shot is drawn in its model's own metres, not fitted to a body.
+        if as_.group == SHOT {
+            model.footprint = Some(1.0);
+        }
         models.resize(classes.len(), None);
         classes.push(UnitClass {
             color: BURNT,
@@ -1502,7 +1514,7 @@ fn add_still(
                 let wreck = format!("models/props/wrecks/{left}.aemodel");
                 if list == PROPS_JSON && vfs.exists(&wreck) {
                     let name = ae_abi::name_id(&left);
-                    wrecks.push((wreck, Still { rows, name }));
+                    wrecks.push((wreck, Still { rows, name, group: "" }));
                 }
             }
         }
@@ -1515,7 +1527,20 @@ fn add_still(
             "{file}: a prop's wreck has its name"
         );
         let rows = WRECK_ROWS;
-        wrecks.push((file, Still { rows, name }));
+        wrecks.push((file, Still { rows, name, group: "" }));
+    }
+    for file in vfs.list("models/shots", "aemodel")? {
+        let name = file.trim_start_matches("models/shots/").trim_end_matches(".aemodel");
+        let name = ae_abi::name_id(name);
+        let rows = SHOT_ROWS;
+        wrecks.push((
+            file,
+            Still {
+                rows,
+                name,
+                group: SHOT,
+            },
+        ));
     }
     for (file, as_) in wrecks {
         add(file, as_)?;

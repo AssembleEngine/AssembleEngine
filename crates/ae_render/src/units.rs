@@ -184,11 +184,17 @@ pub struct Still {
     /// What the module finds it by, where its place among the classes does not
     /// say (0: none): the setting `units.still.named`.
     pub name: u64,
+    /// What kind of thing a named one is, for the module alone (may be
+    /// empty): the setting's last field.
+    pub group: &'static str,
 }
 
 impl From<u32> for Still {
     fn from(rows: u32) -> Self {
-        Self { rows, name: 0 }
+        Self {
+            rows,
+            ..Self::default()
+        }
     }
 }
 

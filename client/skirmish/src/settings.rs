@@ -70,6 +70,12 @@ pub struct Config {
     pub particles: bool,
     /// How many bolts hang about the focus (`bolts.show`).
     pub bolts_show: u32,
+    /// How many of each shot that has a model hang about the focus
+    /// (`shots.show`).
+    pub shots_show: u32,
+    /// The shots are drawn as their models (`shots.models`, default 1; 0: as
+    /// where the content has none).
+    pub shots_models: bool,
     /// And beams (`beams.show`).
     pub beams_show: u32,
     pub converge: bool,
@@ -186,6 +192,8 @@ impl Config {
             shadow_lod: crate::shadows::ShadowLod::new(env),
             particles: env.has(m::DECLARE_PARTICLES),
             bolts_show: env.setting_or("bolts.show", 0),
+            shots_show: env.setting_or("shots.show", 0),
+            shots_models: env.setting_or("shots.models", 1u8) != 0,
             converge: env.setting_or("beams.converge", 0u8) != 0,
             beams_show: env.setting_or("beams.show", 0),
             decals: env.setting_or("decals", 0u32) > 0,

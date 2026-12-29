@@ -1067,6 +1067,42 @@ fn named(layers: &[serde_json::Value]) -> Vec<Named> {
     layers.iter().map(of).collect()
 }
 
+/// What a gun's shot looks like while it flies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flies {
+    /// The bolt of that effect ([`Effect::bolt_line`]).
+    Bolt(u32),
+    /// That one of [`Catalogue::shots`].
+    Model(u32),
+}
+
+/// A shot drawn as a model (`models/shots/<model>`), its front the way it
+/// flies.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShotModel {
+    pub name: String,
+    /// The model's name as an id (`ae_abi::name_id`).
+    pub model: u64,
+    /// Of the model's own metres.
+    pub scale: f32,
+    /// How far the nose is in front of the model's origin, metres as drawn. The
+    /// nose is where the sim has the shot.
+    pub nose: f32,
+    /// From the nose to the tail, metres as drawn.
+    pub length: f32,
+    pub exhaust: Option<Exhaust>,
+}
+
+/// What burns at a shot's tail.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Exhaust {
+    /// The particle kinds.
+    pub flame: u32,
+    pub smoke: u32,
+    /// Its light's colour, BT.709.
+    pub color: [f32; 3],
+}
+
 /// What an effect's name starts with that is a piece of the file.
 pub const PIECE: &str = "piece:";
 
@@ -1077,8 +1113,8 @@ pub struct Effect {
     pub life: f32,
     /// The effect whose sounds it has, where that is another.
     pub sounds: Option<String>,
-    /// Of a gun's: the effect whose bolt its shot is while it flies.
-    pub flies: Option<u32>,
+    /// Of a gun's: what its shot is while it flies.
+    pub flies: Option<Flies>,
     pub layers: Vec<Layer>,
     /// By [`Layer::row`].
     pub rows: Vec<Named>,
@@ -1136,6 +1172,8 @@ pub struct Catalogue {
     pub bursts: Vec<Burst>,
     pub burst_names: Vec<String>,
     pub effects: Vec<Effect>,
+    /// By name.
+    pub shots: Vec<ShotModel>,
 }
 
 #[derive(Deserialize)]
@@ -1156,7 +1194,35 @@ struct FileSpec {
     /// Layers by the piece's name.
     #[serde(default)]
     pieces: std::collections::BTreeMap<String, PieceSpec>,
+    #[serde(default)]
+    shots: std::collections::BTreeMap<String, ShotSpec>,
     effects: Vec<EffectSpec>,
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+/// A [`ShotModel`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShotSpec {
+    model: String,
+    #[serde(default = "one")]
+    scale: f32,
+    #[serde(default)]
+    nose: f32,
+    length: f32,
+    exhaust: Option<ExhaustSpec>,
+}
+
+/// An [`Exhaust`], its particles by name.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExhaustSpec {
+    flame: String,
+    smoke: String,
+    color: [f32; 3],
 }
 
 #[derive(Deserialize)]
@@ -1741,15 +1807,32 @@ impl Catalogue {
                 rows: named(&f.pieces[name].layers),
             });
         }
+        for (name, s) in &f.shots {
+            let shot = c.shot(name, s).map_err(|e| format!("{FILE}: shot `{name}`: {e}"))?;
+            c.shots.push(shot);
+        }
         for (n, e) in f.effects.iter().enumerate() {
             let Some(flies) = &e.flies else { continue };
-            let of = c
+            let bolt = c
                 .effect(flies)
                 .filter(|&of| c.effects[of as usize].bolt_line().is_some());
-            if of.is_none() {
-                return Err(format!("{FILE}: effect `{}`: no effect `{flies}` with a bolt", e.name));
-            }
-            c.effects[n].flies = of;
+            let shot = c.shots.iter().position(|s| s.name == *flies);
+            c.effects[n].flies = match (bolt, shot) {
+                (Some(of), None) => Some(Flies::Bolt(of)),
+                (None, Some(of)) => Some(Flies::Model(of as u32)),
+                (None, None) => {
+                    return Err(format!(
+                        "{FILE}: effect `{}`: no shot `{flies}`, and no effect of that name with a bolt",
+                        e.name
+                    ));
+                }
+                (Some(_), Some(_)) => {
+                    return Err(format!(
+                        "{FILE}: effect `{}`: `{flies}` is both a shot and an effect with a bolt",
+                        e.name
+                    ));
+                }
+            };
         }
         match c.kinds.len() {
             0..=MOST_KINDS => Ok(c),
@@ -1757,6 +1840,30 @@ impl Catalogue {
                 "{FILE}: {n} kinds of particles, those of the layers' own among them: more than {MOST_KINDS}"
             )),
         }
+    }
+
+    fn shot(&self, name: &str, s: &ShotSpec) -> Result<ShotModel, String> {
+        let above = |v: f32| v.is_finite() && v > 0.0;
+        if !above(s.scale) || !above(s.length) || !s.nose.is_finite() {
+            return Err("`scale` and `length` are above 0".into());
+        }
+        let kind = |k: &String| self.kind(k).ok_or_else(|| format!("no particles `{k}`"));
+        let exhaust = match &s.exhaust {
+            Some(e) => Some(Exhaust {
+                flame: kind(&e.flame)?,
+                smoke: kind(&e.smoke)?,
+                color: e.color,
+            }),
+            None => None,
+        };
+        Ok(ShotModel {
+            name: name.to_owned(),
+            model: ae_sdk::abi::name_id(&s.model),
+            scale: s.scale,
+            nose: s.nose,
+            length: s.length,
+            exhaust,
+        })
     }
 
     /// The layer `l` of the file `f`, of an effect that a script holds (`held`) or

@@ -1,6 +1,12 @@
-//! The shots in flight as the player sees them: a solid model with a burning
-//! plume and a lingering trail for rockets; for a shell the bolt that its gun's
-//! effect names (`flies`), or a streak of particles where it names none.
+//! The shots in flight as the player sees them, by what their gun's effect
+//! says of them (`flies`): a solid model (the catalogue's `shots`), with a
+//! burning plume and a lingering trail where it has an exhaust; a bolt; or a
+//! streak of particles where it says nothing.
+//!
+//! A model is a glTF made into `models/shots/<name>.aemodel`, a class of its own
+//! that is drawn as the units and the props are (`props.rs`, `loadShot` in
+//! `units_common.glsl`): [`Shells::models`] says where each is. Without it, a
+//! shot is drawn as a rocket that a shader has (`rockets.vert`).
 //!
 //! The render world has a `ShotMotion` row (and its `.prev`) for every shot
 //! the observer sees (the sim's `view_shots`). A frame draws the time
@@ -9,7 +15,7 @@
 //! ([`PER_TICK`]), not once a frame, so it looks the same at any frame rate.
 
 use crate::beams::{ROCKET, Ribbon};
-use crate::effects::Catalogue;
+use crate::effects::{Catalogue, Exhaust, Flies, ShotModel};
 use crate::particles::Burst;
 use ae_sdk::Component;
 use ae_sdk::shots::ShotMotion;
@@ -25,20 +31,16 @@ pub const PER_TICK: f64 = 6.0;
 pub const MOST: usize = 512;
 /// The most ticks a frame looks back over (a stall is not made up for).
 const BACK: f64 = 3.0;
-/// Distance from the streamed tip to the exhaust, metres.
-const LENGTH: f32 = 2.65;
 
 #[derive(Clone, Copy)]
 pub struct Trails {
     shell: u32,
-    exhaust: Option<(u32, u32)>,
 }
 
 impl Trails {
     pub fn load(cat: &Catalogue) -> Option<Self> {
         Some(Self {
             shell: cat.kind("shell")?,
-            exhaust: cat.kind("rocket_flame").zip(cat.kind("rocket_smoke")),
         })
     }
 }
@@ -59,7 +61,8 @@ pub struct Shell {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Looks {
     Streak,
-    Rocket([Vec3; 2]),
+    /// That one of the catalogue's `shots`.
+    Model(u32, [Vec3; 2]),
     /// The bolt of an effect of the catalogue.
     Bolt(u32, [Vec3; 2]),
 }
@@ -80,12 +83,40 @@ impl Shell {
         Vec3::from(self.prev).lerp(self.pos.into(), a)
     }
 
-    fn nozzle(&self, a: f32) -> Vec3 {
-        match self.looks {
-            Looks::Rocket(vel) => self.tip(a) - way(vel, a) * LENGTH,
-            _ => self.tip(a),
+    /// The model it is, if it is one: which way it flies, and where its tail is.
+    fn model<'a>(&self, cat: &'a Catalogue, a: f32) -> Option<(&'a ShotModel, Vec3, Vec3)> {
+        let Looks::Model(of, vel) = self.looks else { return None };
+        let (model, way) = (cat.shots.get(of as usize)?, way(vel, a));
+        Some((model, way, self.tip(a) - way * model.length))
+    }
+}
+
+/// A shot as `loadShot` (`units_common.glsl`) reads it: `model`, of class
+/// `class`, with its nose at `tip`, flying `way`.
+fn row(model: &ShotModel, class: u32, tip: Vec3, way: Vec3) -> [f32; 8] {
+    let at = tip - way * model.nose;
+    [at.x, at.y, at.z, model.scale, way.x, way.y, way.z, class as f32]
+}
+
+/// `n` of each shot that has a model, hanging in the air about `focus`, each its
+/// own way (the `shots.show` setting).
+pub fn hang(n: u32, cat: &Catalogue, class: impl Fn(u64) -> Option<u32>, focus: Vec3) -> Vec<[f32; 8]> {
+    let shots: Vec<_> = (cat.shots.iter()).filter_map(|s| Some((s, class(s.model)?))).collect();
+    let mut out = Vec::new();
+    for (z, (model, class)) in shots.iter().enumerate() {
+        for k in 0..n {
+            let (turn, climb) = (0.9 * k as f32, 0.5 * (1.7 * k as f32).sin());
+            let way = Vec3::new(turn.cos() * climb.cos(), climb.sin(), turn.sin() * climb.cos());
+            let place = Vec3::new(k as f32 - 0.5 * (n - 1) as f32, 0.0, z as f32) * 1.3 * model.length;
+            out.push(row(
+                model,
+                *class,
+                focus + Vec3::Y * 4.0 + place + way * 0.5 * model.length,
+                way,
+            ));
         }
     }
+    out
 }
 
 /// The shots of the last frame the sim streamed, and the time drawn to.
@@ -102,7 +133,6 @@ pub fn read() -> Vec<Shell> {
     let (motion, motion_prev) = crate::feed::ids::<ShotMotion>();
     let mut rows = Vec::new();
     let cat = crate::fx::catalogue();
-    let rocket = cat.effect("rocket_launch");
     for chunk in Query::new(&[motion, motion_prev, ShotLook::ID]).chunks() {
         // SAFETY: the columns hold these components (the sim's layouts).
         let (now, prev) = unsafe { (chunk.column::<ShotMotion>(0), chunk.column::<ShotMotion>(1)) };
@@ -110,14 +140,14 @@ pub fn read() -> Vec<Shell> {
         let looks = unsafe { chunk.column::<ShotLook>(2) };
         for (k, &entity) in chunk.entities().iter().enumerate() {
             let (vel, launch) = ([prev[k].vel.into(), now[k].vel.into()], looks[k].launch);
-            let bolt = cat.effects.get(launch as usize).and_then(|e| e.flies);
+            let flies = cat.effects.get(launch as usize).and_then(|e| e.flies);
             rows.push(Shell {
                 entity,
                 prev: prev[k].pos,
                 pos: now[k].pos,
-                looks: match bolt {
-                    _ if Some(launch) == rocket => Looks::Rocket(vel),
-                    Some(of) => Looks::Bolt(of, vel),
+                looks: match flies {
+                    Some(Flies::Model(of)) => Looks::Model(of, vel),
+                    Some(Flies::Bolt(of)) => Looks::Bolt(of, vel),
                     None => Looks::Streak,
                 },
                 born: 0,
@@ -138,16 +168,38 @@ impl Shells {
         self.rows = rows;
     }
 
-    /// The rockets and the bolts at `tick - 1 + alpha`.
-    pub fn models(&self, cat: &Catalogue, tick: u64, alpha: f32, ticks_per_second: f32, out: &mut Vec<Ribbon>) {
+    /// The shots at `tick - 1 + alpha`: the rows of those that are models, of the
+    /// classes `class` says (by the model's name), and into `out` the bolts, the
+    /// light of the models' exhausts and the models it has no class for.
+    pub fn models(
+        &self,
+        cat: &Catalogue,
+        class: impl Fn(u64) -> Option<u32>,
+        (tick, alpha): (u64, f32),
+        ticks_per_second: f32,
+        out: &mut Vec<Ribbon>,
+    ) -> Vec<[f32; 8]> {
+        let mut rows = Vec::new();
         for s in &self.rows {
             let tip = s.tip(alpha);
             match s.looks {
                 Looks::Streak => {}
-                Looks::Rocket(_) => {
-                    let mut r = Ribbon::new(s.nozzle(alpha).into(), tip.into(), 1.0, 1.0, [1.0, 0.28, 0.035]);
-                    r.look[2] = ROCKET;
-                    out.push(r);
+                Looks::Model(..) => {
+                    let Some((model, way, tail)) = s.model(cat, alpha) else {
+                        continue;
+                    };
+                    let color = model.exhaust.map_or([0.0; 3], |e| e.color);
+                    let mut lit = Ribbon::new(tail.into(), tip.into(), 1.0, 1.0, color);
+                    lit.look[2] = ROCKET;
+                    match class(model.model) {
+                        Some(class) => {
+                            rows.push(row(model, class, tip, way));
+                            if model.exhaust.is_some() {
+                                out.push(lit.unseen());
+                            }
+                        }
+                        None => out.push(lit),
+                    }
                 }
                 Looks::Bolt(of, vel) => {
                     let bolt = cat.effects.get(of as usize).and_then(|e| e.bolt_line());
@@ -162,11 +214,19 @@ impl Shells {
                 }
             }
         }
+        rows
     }
 
     /// The particles born since the last frame drawn, up to `tick - 1 +
     /// alpha` for `observer` (another one's start there), of kind `kind`.
-    pub fn streaks(&mut self, tick: u64, alpha: f32, observer: u32, kind: Trails, ticks_per_second: f64) -> Vec<Burst> {
+    pub fn streaks(
+        &mut self,
+        cat: &Catalogue,
+        (tick, alpha): (u64, f32),
+        observer: u32,
+        kind: Trails,
+        ticks_per_second: f64,
+    ) -> Vec<Burst> {
         let start = tick as f64 - 1.0;
         let now = start + alpha as f64;
         let from = match self.drawn {
@@ -185,16 +245,16 @@ impl Shells {
                     return out;
                 }
                 let id = s.id();
-                let exhaust = match s.looks {
-                    Looks::Bolt(..) => continue,
-                    Looks::Rocket(_) => kind.exhaust,
-                    Looks::Streak => None,
+                let (pos, exhaust) = match (s.looks, s.model(cat, a)) {
+                    (Looks::Streak, _) => (s.tip(a), None),
+                    (_, Some((ShotModel { exhaust: Some(e), .. }, _, tail))) => (tail, Some(*e)),
+                    _ => continue,
                 };
                 let b = Burst {
-                    pos: s.nozzle(a).into(),
+                    pos: pos.into(),
                     ground: false,
                     ground_at: None,
-                    effect: exhaust.map_or(kind.shell, |(fire, _)| fire),
+                    effect: exhaust.map_or(kind.shell, |e| e.flame),
                     count: 1,
                     scale: 1.0,
                     seed: (id ^ (k as u32).wrapping_mul(0x9E37_79B9)).wrapping_mul(0x85EB_CA6B),
@@ -203,7 +263,7 @@ impl Shells {
                 };
                 out.push(b);
                 // Smoke swells to fill the space between samples as the flame recedes.
-                if let Some((_, smoke)) = exhaust {
+                if let Some(Exhaust { smoke, .. }) = exhaust {
                     if k % 2 == 0 && out.len() < MOST {
                         out.push(Burst {
                             effect: smoke,
@@ -222,9 +282,27 @@ impl Shells {
 mod tests {
     use super::*;
 
-    const TRAILS: Trails = Trails {
-        shell: 9,
-        exhaust: Some((10, 11)),
+    const TRAILS: Trails = Trails { shell: 9 };
+
+    /// A catalogue of one shot, a model whose origin is 1 m behind its nose.
+    fn missile(exhaust: Option<Exhaust>) -> Catalogue {
+        Catalogue {
+            shots: vec![ShotModel {
+                name: "missile".into(),
+                model: 77,
+                scale: 2.0,
+                nose: 1.0,
+                length: 3.0,
+                exhaust,
+            }],
+            ..Catalogue::default()
+        }
+    }
+
+    const EXHAUST: Exhaust = Exhaust {
+        flame: 10,
+        smoke: 11,
+        color: [1.0, 0.5, 0.25],
     };
 
     /// A shell that has gone 3 m along x each tick: at `3 t` at time `t`.
@@ -251,7 +329,8 @@ mod tests {
             }
             let tick = t as u64 + 1;
             s.set(rows(tick), tick as u32);
-            for b in s.streaks(tick, (t - t.floor()) as f32, 0, TRAILS, 30.0) {
+            let none = Catalogue::default();
+            for b in s.streaks(&none, (tick, (t - t.floor()) as f32), 0, TRAILS, 30.0) {
                 assert!(!b.ground && b.count == 1 && b.effect == 9);
                 out.push((b.pos[0], t - b.age as f64 * 30.0));
             }
@@ -276,30 +355,66 @@ mod tests {
         }
     }
 
+    /// Half a turn from +x to +z, `a` of the way: the model's row, its light and
+    /// its exhaust.
     #[test]
-    fn exhaust_starts_at_the_interpolated_nozzle() {
+    fn a_model_has_its_nose_at_the_shot_and_burns_at_its_tail() {
         let mut s = Shells::default();
-        let mut row = rows(12)[0];
-        row.looks = Looks::Rocket([Vec3::X, Vec3::Z]);
-        s.set(vec![row], 12);
-        let mut models = Vec::new();
-        s.models(&Catalogue::default(), 12, 0.5, 30.0, &mut models);
-        let r = models[0];
-        assert_eq!(r.look[2], ROCKET);
-        let axis = Vec3::from_slice(&r.to) - Vec3::from_slice(&r.from);
-        assert!((axis - (Vec3::X + Vec3::Z).normalize() * LENGTH).length() < 1e-5);
-        s.streaks(12, 0.0, 0, TRAILS, 30.0);
-        let p = s.streaks(12, 0.5, 0, TRAILS, 30.0);
-        assert_eq!(p[0].pos, r.from[..3]);
+        let mut shot = rows(12)[0];
+        shot.looks = Looks::Model(0, [Vec3::X, Vec3::Z]);
+        s.set(vec![shot], 12);
+        let cat = missile(Some(EXHAUST));
+        let way = (Vec3::X + Vec3::Z).normalize();
+        let tip = Vec3::new(34.5, 10.0, 5.0);
+        let mut lines = Vec::new();
+        let rows = s.models(&cat, |m| (m == 77).then_some(40), (12, 0.5), 30.0, &mut lines);
+        assert_eq!(rows.len(), 1);
+        assert!(
+            (Vec3::from_slice(&rows[0][..3]) - (tip - way)).length() < 1e-5,
+            "{rows:?}"
+        );
+        assert!((Vec3::from_slice(&rows[0][4..7]) - way).length() < 1e-6);
+        assert_eq!((rows[0][3], rows[0][7]), (2.0, 40.0));
+        // Its light alone among the lines, from the tail to the nose.
+        let light = lines[0];
+        assert_eq!(
+            (light.look[0], light.look[2], &light.glow[..3]),
+            (1, ROCKET, &EXHAUST.color[..])
+        );
+        let axis = Vec3::from_slice(&light.to) - Vec3::from_slice(&light.from);
+        assert!((axis - way * 3.0).length() < 1e-5);
+        s.streaks(&cat, (12, 0.0), 0, TRAILS, 30.0);
+        let p = s.streaks(&cat, (12, 0.5), 0, TRAILS, 30.0);
+        assert_eq!(p[0].pos, light.from[..3]);
         assert_eq!(p.iter().map(|b| b.effect).collect::<Vec<_>>(), [10, 10, 11, 10]);
         assert_eq!(p[1].pos, p[2].pos);
+        // Of no class: the shader's own rocket, seen.
+        lines.clear();
+        assert!(s.models(&cat, |_| None, (12, 0.5), 30.0, &mut lines).is_empty());
+        assert_eq!((lines.len(), lines[0].look[0], lines[0].look[2]), (1, 0, ROCKET));
+    }
+
+    /// A solid shell: no flame, no smoke, no light.
+    #[test]
+    fn a_model_with_no_exhaust_leaves_nothing_behind() {
+        let mut s = Shells::default();
+        let mut shot = rows(12)[0];
+        shot.looks = Looks::Model(0, [Vec3::X; 2]);
+        s.set(vec![shot], 12);
+        let (cat, mut lines) = (missile(None), Vec::new());
+        assert_eq!(s.models(&cat, |_| Some(40), (12, 0.5), 30.0, &mut lines).len(), 1);
+        assert!(lines.is_empty());
+        s.streaks(&cat, (12, 0.0), 0, TRAILS, 30.0);
+        assert!(s.streaks(&cat, (12, 0.9), 0, TRAILS, 30.0).is_empty());
     }
 
     #[test]
     fn a_shell_flies_as_the_bolt_its_gun_names() {
         let cat = crate::fx::tests::cat();
         let gun = &cat.effects[cat.effect("muzzle_flash").unwrap() as usize];
-        let torpedo = gun.flies.expect("the heavy's shot");
+        let Some(Flies::Bolt(torpedo)) = gun.flies else {
+            panic!("the heavy's shot: {:?}", gun.flies)
+        };
         assert_eq!(cat.effects[torpedo as usize].name, "torpedo");
         let (_, length, plasma) = cat.effects[torpedo as usize].bolt_line().unwrap();
         let mut s = Shells::default();
@@ -308,9 +423,12 @@ mod tests {
             let mut row = rows(tick)[0];
             row.looks = Looks::Bolt(torpedo, vel);
             s.set(vec![row], tick as u32);
-            assert!(s.streaks(tick, alpha, 0, TRAILS, 30.0).is_empty(), "no particles");
+            assert!(
+                s.streaks(cat, (tick, alpha), 0, TRAILS, 30.0).is_empty(),
+                "no particles"
+            );
             let mut all = Vec::new();
-            s.models(cat, tick, alpha, 30.0, &mut all);
+            assert!(s.models(cat, |_| None, (tick, alpha), 30.0, &mut all).is_empty());
             all[0]
         };
         // Half a tick out of the gun 1.5 m of it are, later all.
@@ -333,7 +451,18 @@ mod tests {
         );
         let c = Catalogue::parse(&std::fs::read(file).unwrap()).unwrap();
         let trails = Trails::load(&c).unwrap();
-        assert!(trails.exhaust.is_some());
+        // The rocket launcher's shot is a model, which the content has.
+        let launch = &c.effects[c.effect("rocket_launch").unwrap() as usize];
+        let Some(Flies::Model(of)) = launch.flies else {
+            panic!("the rocket launcher's shot: {:?}", launch.flies)
+        };
+        let rocket = &c.shots[of as usize];
+        assert!(rocket.exhaust.is_some() && rocket.model == ae_sdk::abi::name_id("rocket"));
+        let model = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../games/skirmish/content/models/shots/rocket.aemodel"
+        );
+        assert!(std::path::Path::new(model).is_file());
         let kind = &c.kinds[trails.shell as usize];
         // Nothing of its own: where the shell was, and no light a burst.
         assert!(kind.speed == [0.0; 2] && kind.spread == 0.0 && kind.light.is_none());
@@ -341,26 +470,29 @@ mod tests {
 
     #[test]
     fn stalls_switches_and_crowds_are_bounded() {
-        let mut s = Shells::default();
+        let (mut s, none) = (Shells::default(), Catalogue::default());
         s.set(rows(11), 11);
         assert!(
-            s.streaks(11, 0.0, 0, TRAILS, 30.0).is_empty(),
+            s.streaks(&none, (11, 0.0), 0, TRAILS, 30.0).is_empty(),
             "nothing before the first frame"
         );
         s.set(rows(111), 111);
         assert_eq!(
-            s.streaks(111, 0.0, 0, TRAILS, 30.0).len(),
+            s.streaks(&none, (111, 0.0), 0, TRAILS, 30.0).len(),
             (BACK * PER_TICK) as usize,
             "a stall is not made up for"
         );
         s.set(rows(112), 112);
         assert!(
-            s.streaks(112, 0.5, 1, TRAILS, 30.0).is_empty(),
+            s.streaks(&none, (112, 0.5), 1, TRAILS, 30.0).is_empty(),
             "another observer starts here"
         );
-        assert!(s.streaks(112, 0.5, 1, TRAILS, 30.0).is_empty(), "a frame drawn twice");
+        assert!(
+            s.streaks(&none, (112, 0.5), 1, TRAILS, 30.0).is_empty(),
+            "a frame drawn twice"
+        );
         let one = rows(113)[0];
         s.set((0..800).map(|k| Shell { entity: k, ..one }).collect(), 112);
-        assert_eq!(s.streaks(113, 0.5, 1, TRAILS, 30.0).len(), MOST);
+        assert_eq!(s.streaks(&none, (113, 0.5), 1, TRAILS, 30.0).len(), MOST);
     }
 }

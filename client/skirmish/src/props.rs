@@ -16,6 +16,10 @@
 //! (`models/wrecks/<name>`) is an entity of the sim, a [`Wreck`], which takes
 //! one of the rows kept for them while it is in sight ([`Wrecks`]).
 //!
+//! A shot in flight that has a model (`models/shots/<name>`) takes one of the
+//! rows kept for those, each frame anew (`shells.rs`): it is in the air, where
+//! its row says.
+//!
 //! All are drawn as the units are, by the same cull, levels of detail,
 //! prepass, shading and shadow pages, as the rows after the units' capacity
 //! (`units_common.glsl`'s `isStill`; the decor's the last, `isDecor`), so
@@ -59,10 +63,13 @@ struct File {
 /// The rows as the shaders read them, two `vec4` each.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Props {
-    /// The props', then those for the wrecks of units, then the decor's.
+    /// The props', then those for the wrecks of units, those for the shots in
+    /// flight, then the decor's.
     pub rows: Vec<[f32; 8]>,
     /// How many of them are props.
     pub props: u32,
+    /// The shots' first.
+    shots: u32,
     /// The decor's first.
     pub decor: u32,
     /// The classes that cast no shadow ([`FLAT`]), a bit each.
@@ -74,6 +81,8 @@ pub struct Props {
     left: BTreeMap<(u32, u32), u32>,
     /// The class of a unit's wreck, by its model's name.
     pub(crate) wrecks: BTreeMap<u64, u32>,
+    /// The class of a shot's model, by its name.
+    pub shot_models: BTreeMap<u64, u32>,
     /// Each piece of a wreck of a unit lies on the ground under it
     /// (`units_wrecks_fit.comp`; the setting `wrecks.fit`, default 1).
     fit: bool,
@@ -93,17 +102,28 @@ const HOLDS: u32 = i32::MAX as u32;
 /// the shader fits a class of 2 to this many (`piecesFitted`).
 pub const WRECK_JOINTS: u32 = 34;
 
+/// A still class that the engine names: the most rows it has, and whether it is
+/// a shot's (else it is what is left of a prop or a unit).
+#[derive(Clone, Copy, Debug)]
+struct Named {
+    class: u32,
+    rows: u32,
+    name: u64,
+    shot: bool,
+}
+
 /// The still classes the engine names (`units.still.named`), in their order
-/// after those it does not: `class:rows:name` each.
-fn named(setting: &str) -> Vec<(u32, u32, u64)> {
+/// after those it does not: `class:rows:name:group` each.
+fn named(setting: &str) -> Vec<Named> {
     let one = |s: &str| {
         let mut w = s.split(':');
         let (class, rows, name) = (w.next()?, w.next()?, w.next()?);
-        Some((
-            class.parse().ok()?,
-            rows.parse().ok()?,
-            u64::from_str_radix(name, 16).ok()?,
-        ))
+        Some(Named {
+            class: class.parse().ok()?,
+            rows: rows.parse().ok()?,
+            name: u64::from_str_radix(name, 16).ok()?,
+            shot: w.next() == Some("shot"),
+        })
     };
     setting.split(',').map(|s| one(s).expect("units.still.named")).collect()
 }
@@ -153,7 +173,13 @@ impl Props {
     /// The rows kept for the wrecks of units: the first (after the units'
     /// capacity) and how many.
     pub fn wreck_rows(&self) -> (u32, u32) {
-        (self.props, self.decor - self.props)
+        (self.props, self.shots - self.props)
+    }
+
+    /// The rows kept for the shots in flight: the first (after the units'
+    /// capacity) and how many.
+    pub fn shot_rows(&self) -> (u32, u32) {
+        (self.shots, self.decor - self.shots)
     }
 
     /// The joints of each wreck row's palette range (0: no wreck's pieces
@@ -164,8 +190,9 @@ impl Props {
 
     /// The `named` classes are the wrecks of the props' `kinds`, kind k being
     /// class `first` + k, and the others the units', which get rows after the
-    /// props': as many as the engine draws of one.
-    fn name(&mut self, kinds: &[String], first: u32, named: &[(u32, u32, u64)]) {
+    /// props': as many as the engine draws of one. The shots' have theirs after
+    /// those.
+    fn name(&mut self, kinds: &[String], first: u32, named: &[Named]) {
         self.props = self.rows.len() as u32;
         let kinds: BTreeMap<u64, (u32, u32)> = (kinds.iter().zip(first..))
             .flat_map(|(k, class)| {
@@ -173,8 +200,19 @@ impl Props {
                 [(name_id(k), (class, RUBBLE)), (broken, (class, BROKEN))]
             })
             .collect();
-        let mut rows = 0;
-        for &(class, most, name) in named {
+        let (mut rows, mut shots) = (0, 0);
+        for &Named {
+            class,
+            rows: most,
+            name,
+            shot,
+        } in named
+        {
+            if shot {
+                self.shot_models.insert(name, class);
+                shots = shots.max(most);
+                continue;
+            }
             match kinds.get(&name) {
                 Some(&left) => {
                     self.left.insert(left, class);
@@ -185,7 +223,8 @@ impl Props {
                 }
             }
         }
-        self.decor = self.props + rows;
+        self.shots = self.props + rows;
+        self.decor = self.shots + shots;
         self.rows.resize(self.decor as usize, EMPTY);
     }
 
@@ -336,7 +375,7 @@ impl Wrecks {
         whole: bool,
         out: &mut Vec<(u32, [f32; 8])>,
     ) {
-        let rows = (props.decor - props.props) as usize;
+        let rows = props.wreck_rows().1 as usize;
         if whole {
             *self = Self::default();
         }
@@ -518,14 +557,17 @@ mod tests {
             ..Props::default()
         };
         let engine = format!(
-            "7:1:{:x},8:1:{:x},9:40:{:x},10:1:{:x}",
+            "7:1:{:x}:,8:1:{:x}:,9:40:{:x}:,10:1:{:x}:,11:6:{:x}:shot",
             name_id("rock"),
             name_id("tree_a"),
             name_id("stan"),
-            name_id("rock_broken")
+            name_id("rock_broken"),
+            name_id("stan")
         );
         props.name(&names, 4, &named(&engine));
-        assert_eq!((props.props, props.decor, props.rows.len()), (3, 43, 43));
+        assert_eq!((props.props, props.decor, props.rows.len()), (3, 49, 49));
+        assert_eq!((props.wreck_rows(), props.shot_rows()), ((3, 40), (43, 6)));
+        assert_eq!(props.shot_models, BTreeMap::from([(name_id("stan"), 11)]));
         assert_eq!(props.wrecks, BTreeMap::from([(name_id("stan"), 9)]));
         let rock = props.felled(0, 0, [0.0, 1.0], RUBBLE);
         assert_eq!(rock[..7], props.rows[0][..7]);
@@ -567,7 +609,7 @@ mod tests {
             rows: vec![[1.0; 8]; 5],
             ..Props::default()
         };
-        props.name(&[], 4, &[(9, 2, 77)]);
+        props.name(&[], 4, &named("9:2:4d:,10:3:4d:shot"));
         let wreck = |tick: u64| Wreck {
             model: 77,
             tick,

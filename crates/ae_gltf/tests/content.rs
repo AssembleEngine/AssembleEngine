@@ -136,6 +136,12 @@ fn frog() -> Result<()> {
 
 #[test]
 #[ignore = "converts a whole model: run after a converter, format or model change"]
+fn rocket() -> Result<()> {
+    converted("shots/rocket", "assets/models/shots/rocket.glb", None, None)
+}
+
+#[test]
+#[ignore = "converts a whole model: run after a converter, format or model change"]
 fn station() -> Result<()> {
     converted("station", "assets/models/buildings/station.glb", None, None)
 }

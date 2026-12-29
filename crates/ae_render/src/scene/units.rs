@@ -199,10 +199,10 @@ impl Units {
         let still = &self.setup.still;
         let _ = writeln!(s, "units.still.first={}", self.setup.classes.len() - still.len());
         let _ = writeln!(s, "units.still={}", still.len());
-        // `class:rows:name` each.
+        // `class:rows:name:group` each.
         let named: Vec<String> = (still.iter().zip(self.setup.classes.len() - still.len()..))
             .filter(|(s, _)| s.name != 0)
-            .map(|(s, class)| format!("{class}:{}:{:x}", s.rows, s.name))
+            .map(|(s, class)| format!("{class}:{}:{:x}:{}", s.rows, s.name, s.group))
             .collect();
         if !named.is_empty() {
             let _ = writeln!(s, "units.still.named={}", named.join(","));

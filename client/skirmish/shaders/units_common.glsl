@@ -72,6 +72,7 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame
     vec4 vision;         // the vision grid (vision.glsl), w 0: everything is seen
     uvec4 decor;         // x: the decor's first row (isDecor); y, z: the classes that cast no shadow, a bit each (castsNone); w: the fog of war's look (vision.glsl)
     uvec4 wrecks;        // the wrecks of units (src/props.rs, Wrecks): x their first row, y their rows, z the palette's first entry of their ranges, w the joints a range (0: no wreck's pieces are fitted; units_wrecks_fit.comp)
+    uvec4 shots;         // the shots in flight that have a model (src/shells.rs): x their first row (isShot; the decor's follows their last), y how many there are this frame, z: 1 = they cast shadows
     vec4 iconDrop[MAX_CLASSES / 4]; // per class: the pixels wide under which only its icon is drawn (0: never; src/icons.rs, drop_pixels)
 // The mirror frame (src/water/reflect.rs) and the camera's inverse
 // view-projection: written whenever the scene has water (the cull reads
@@ -180,8 +181,9 @@ bool selectedRow(uint i) {
     return (i >> 5) < u.lists.z && (ae_Selected[u.lists.y].bits[i >> 5] & (1u << (i & 31u))) != 0u;
 }
 
-// The rows from the capacity on stand still: the map's props, the wrecks of
-// units, then the map's decor (isDecor; src/props.rs). Each has two vec4 after the units' columns: x, z, the body radius, the metres it is sunk into the
+// The rows from the capacity on are no units: the map's props, the wrecks of
+// units, the shots in flight (isShot), then the map's decor (isDecor;
+// src/props.rs). Each has two vec4 after the units' columns: x, z, the body radius, the metres it is sunk into the
 // ground; then its turn about the vertical (the sine and cosine of half the
 // angle), how far it leans to the ground's normal (0 to 1; below 0 it falls
 // over, loadStill) and its class.
@@ -189,6 +191,10 @@ bool selectedRow(uint i) {
 // smallest size on the screen, and every observer sees them.
 bool isStill(uint i) { return i >= u.counts.y; }
 bool isDecor(uint i) { return i >= u.decor.x; }
+// Those between the wrecks and the decor are shots in flight: nothing of
+// them is on the ground. Theirs are the place (x, y, z) and the scale; the way
+// they fly (a unit vector) and the class. New each frame.
+bool isShot(uint i) { return i >= u.shots.x && i < u.decor.x; }
 // A class so low that the shadow map loses it (src/props.rs, FLAT).
 // Those are among the first 64: only wrecks come after.
 bool castsNone(uint cls) { return cls < 64u && (u.decor[1u + (cls >> 5u)] >> (cls & 31u) & 1u) != 0u; }
@@ -332,8 +338,30 @@ float decorShown(uint i, vec3 pos, float radius) {
     return ceil(clamp(pixels / own - 0.6, 0.0, 1.0) * 8.0) / 8.0;
 }
 
+// Shot i where it flies (of no size past the frame's last): its model's
+// front (+x) the way it goes and its top up, with no roll.
+Unit loadShot(uint i) {
+    vec4 a = propAt(i, 0u), b = propAt(i, 1u);
+    Unit unit;
+    unit.cls = rowClass(i);
+    unit.pos = a.xyz;
+    unit.size = i - u.shots.x < u.shots.y ? a.w : 0.0;
+    // The turn about +y, then the climb about the side it has by then.
+    float level = length(b.xz);
+    float turn = level > 1e-5 ? 0.5 * atan(-b.z, b.x) : 0.0;
+    float climb = 0.5 * atan(b.y, max(level, 1e-6));
+    unit.rot = vec4(sin(turn) * sin(climb), sin(turn) * cos(climb), cos(turn) * sin(climb), cos(turn) * cos(climb));
+#if defined(CULL) && !defined(MIRROR)
+    unitMirrorY = unit.pos.y;
+#endif
+    return unit;
+}
+
 // Prop or decor i on the ground as it is now: a crater under it lowers it.
 Unit loadStill(uint i) {
+    if (isShot(i)) {
+        return loadShot(i);
+    }
     Unit unit;
     vec4 a = propAt(i, 0u), b = propAt(i, 1u);
     vec2 p = a.xy;

@@ -927,9 +927,21 @@ impl SceneModule for Scene {
         let alpha = shown.map_or(1.0, |s| s.1);
         self.fx
             .advance(now, self.made.as_ref().map(|m| &m.feed), alpha, &mut self.started);
+        // The class of a shot's model, where the content has it.
+        let classes = (self.units.as_ref()).filter(|_| self.config.shots_models);
+        let class = |model: u64| classes.and_then(|u| u.props.shot_models.get(&model).copied());
+        let mut solid = Vec::new();
         if let Some((tick, ..)) = shown {
             let lines = &mut self.started.lines;
-            (self.shells).models(fx::catalogue(), tick, alpha, TICKS_PER_SECOND as f32, lines);
+            let at = (tick, alpha);
+            solid = (self.shells).models(fx::catalogue(), class, at, TICKS_PER_SECOND as f32, lines);
+        }
+        if self.config.shots_show > 0 {
+            let focus = glam::Vec3::new(f.focus[0], f.focus[1], f.focus[2]);
+            solid.extend(shells::hang(self.config.shots_show, fx::catalogue(), class, focus));
+        }
+        if let Some(u) = self.units.as_mut() {
+            u.set_shots(solid, glam::Vec3::new(f.eye[0], f.eye[1], f.eye[2]));
         }
         if self.config.bolts_show > 0 {
             let focus = glam::Vec3::new(f.focus[0], f.focus[1], f.focus[2]);
@@ -953,7 +965,8 @@ impl SceneModule for Scene {
                 p.emit(&left.vapor);
             }
             if let (Some((tick, alpha, observer)), Some(kind)) = (shown, self.shell_kind) {
-                p.emit(&self.shells.streaks(tick, alpha, observer, kind, TICKS_PER_SECOND));
+                let shells = &mut self.shells;
+                p.emit(&shells.streaks(fx::catalogue(), (tick, alpha), observer, kind, TICKS_PER_SECOND));
             }
         }
         if let Some(d) = self.decals.as_mut() {

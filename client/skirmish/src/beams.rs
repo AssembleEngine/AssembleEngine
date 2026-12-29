@@ -56,6 +56,7 @@ const BOLT_LIGHT: f32 = 0.35;
 pub const SHEET: u32 = 0;
 pub const RAY: u32 = 1;
 pub const BOLT: u32 = 2;
+/// A rocket whose model the content lacks (`rockets.vert` has one of its own).
 pub const ROCKET: u32 = 3;
 /// `flares.rs` has these; their fields are `flares.vert`'s and `sparks.vert`'s.
 pub const FLARE: u32 = 4;
@@ -110,6 +111,16 @@ impl Ribbon {
         self.flight = [age, length, ahead.max(0.0), room];
         self.look = [which as u32 + 1, seed, BOLT, 0];
         self
+    }
+
+    /// The exhaust's light alone of a rocket that is drawn as a model.
+    pub fn unseen(mut self) -> Self {
+        self.look = [1, 0, ROCKET, 0];
+        self
+    }
+
+    fn is_unseen(&self) -> bool {
+        self.look[2] == ROCKET && self.look[0] != 0
     }
 
     /// As a beam of the catalogue's look `which`, `age` seconds on by its
@@ -891,6 +902,7 @@ impl Beams {
         let near = order.iter().map(|&k| &ribbons[k as usize]);
         let focus = Vec3::from_slice(&f.focus);
         lit.extend(lights(near, focus, &cat.looks, &t, |glow| c.working.unit_tint(glow)));
+        order.retain(|&k| !ribbons[k as usize].is_unseen());
         // The farthest first, as they cover each other; but the nearest where
         // they are captured and sorted later: what finds the pool full is
         // drawn behind the rest, and then it is behind.

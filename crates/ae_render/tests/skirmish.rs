@@ -7950,6 +7950,148 @@ fn props_are_drawn_as_units_that_stand_still() {
     assert_clean(&gpu);
 }
 
+/// A shot whose gun's effect names a model (`effects.json`'s `shots`; here the
+/// ones that `shots.show` hangs up) is drawn as a unit of that model would be
+/// whose nose is there and that points the way it flies: three, each its own way.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn shots_are_drawn_as_their_models_in_the_air() {
+    use ae_render::thread::{TargetInfo, run_headless};
+    use ae_render::units::{Still, UnitClass, UnitsSetup};
+    use glam::{Quat, Vec3};
+
+    let gpu = gpu();
+    const GROUND: f32 = 50.0;
+    // The rocket's of the content: its length, nose to tail.
+    const LENGTH: f32 = 2.65;
+    // Longer than wide and with a top, so that no turn looks like another;
+    // moved by `by`, in its own frame.
+    let model = |by: Vec3| {
+        let mut m = (*red_box_model()).clone();
+        (m.vertices, m.indices, m.primitives) = Default::default();
+        let (min, max) = (Vec3::new(-LENGTH, -0.3, -0.25) + by, Vec3::new(0.0, 0.6, 0.25) + by);
+        model_box(&mut m, min.to_array(), max.to_array(), 0);
+        m.bounds = ae_model::Bounds {
+            min: min.to_array(),
+            max: max.to_array(),
+        };
+        m.footprint = Some(1.0);
+        m.validate().unwrap();
+        Arc::new(m)
+    };
+    // As `shells::hang` places them about the focus.
+    let shots: Vec<(Vec3, Vec3)> = (0..3)
+        .map(|k| {
+            let (turn, climb) = (0.9 * k as f32, 0.5 * (1.7 * k as f32).sin());
+            let way = Vec3::new(turn.cos() * climb.cos(), climb.sin(), turn.sin() * climb.cos());
+            let place = Vec3::new((k as f32 - 1.0) * 1.3 * LENGTH, 4.0, 0.0);
+            let nose = Vec3::new(512.0, GROUND, 512.0) + place + way * 0.5 * LENGTH;
+            (nose, way)
+        })
+        .collect();
+    let extent = vk::Extent2D {
+        width: 480,
+        height: 320,
+    };
+    let render = |name: &str, as_units: bool, show: bool| -> Vec<u8> {
+        let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
+        let mut models = vec![None];
+        for (k, &(nose, way)) in shots.iter().enumerate().filter(|_| as_units) {
+            // Its front up by the climb, then round: never rolled.
+            let level = Vec3::new(way.x, 0.0, way.z).normalize();
+            let rot = Quat::from_rotation_arc(level, way) * Quat::from_rotation_y((-level.z).atan2(level.x));
+            let q = rot.to_array();
+            let words = [nose.x, nose.z, nose.x, nose.z]
+                .into_iter()
+                .chain(q)
+                .chain(q)
+                .chain([1.0]);
+            for (c, v) in words.enumerate() {
+                columns[c].push(v.to_bits());
+            }
+            columns[13].push(k as u32 + 1);
+            columns[ATTR_VIEW].push(0);
+            // A unit stands on the ground: its model is what is up there.
+            models.push(Some(model(rot.inverse() * (Vec3::Y * (nose.y - GROUND)))));
+        }
+        let looks = models.len();
+        models.push(Some(model(Vec3::ZERO)));
+        let class = UnitClass {
+            gamut: ae_render::colorspace::Gamut::Bt709,
+            color: [0.45, 0.45, 0.45],
+            floats: false,
+        };
+        let heightmap = ae_render::terrain::heightmap::Heightmap {
+            width: 129,
+            height: 129,
+            data: vec![0.5; 129 * 129],
+        };
+        let mut app = App::new(source(heightmap, 8.0, 100.0, None)).with_units(UnitsSetup {
+            world: unit_world(1, columns, looks as u32),
+            looks: looks as u32,
+            posed: Vec::new(),
+            capacity: 16,
+            tick_hz: 30,
+            classes: vec![class; models.len()],
+            still: vec![Still {
+                rows: 4,
+                name: ae_abi::name_id("rocket"),
+                group: "shot",
+            }],
+            min_pixels: 0.0,
+            models,
+        });
+        if show {
+            app.settings += "shots.show=3\n";
+        }
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera.target = glam::Vec2::new(512.0, 512.0);
+            view.camera.distance = 16.0;
+            view.camera.pitch = 0.6;
+            view.fog = false;
+        }
+        let target = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        let config = ExecutorConfig {
+            frames_in_flight: 2,
+            profile: false,
+            bake: BakeOptions::default(),
+            record_threads: 1,
+        };
+        run_headless(&gpu, &mut app, target, 8, config).unwrap();
+        let pixels = app.readback().unwrap();
+        capture(name, &pixels, extent.width, extent.height);
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let bare = render("shots-none", false, false);
+    let shown = render("shots", false, true);
+    let units = render("shots-as-units", true, false);
+    let (seen, off) = (pixels_differing(&units, &bare, 3), pixels_differing(&units, &shown, 3));
+    // Covered in one and not in the other.
+    let covers = |of: &[u8]| -> Vec<bool> {
+        let pixels = of.chunks(4).zip(bare.chunks(4));
+        pixels.map(|(p, q)| (0..3).any(|c| p[c].abs_diff(q[c]) > 3)).collect()
+    };
+    let outline = (covers(&units).iter().zip(covers(&shown)))
+        .filter(|(a, b)| **a != *b)
+        .count();
+    println!("{seen} pixels show the shots; {outline} are off their outline, {off} of another colour than the units'");
+    assert!(seen > 2000, "the shots show: {seen} pixels");
+    assert!(
+        outline * 200 < seen,
+        "{outline} of {seen} pixels are off the units' outline"
+    );
+    // (Some along the edges: the units' vertices are 4 m up, as halves.)
+    assert!(off * 40 < seen, "{off} of {seen} pixels differ from the units'");
+    assert_clean(&gpu);
+}
+
 /// One frame of what stands still on level ground: `props` and `decor` (x, z,
 /// turn in degrees, radius) of `model`, the camera 130 m from (512, 512).
 fn still_frame(

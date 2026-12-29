@@ -26,7 +26,7 @@
 #define FOG_LOOK int(u.decor.w)
 #include "vision.glsl"
 // A prop: part of the land, so the fog of war dims it as the ground (a unit
-// out of sight has no row).
+// or a shot out of sight has no row).
 bool inProp;
 vec3 inWorld;
 vec3 inNormal;
@@ -150,7 +150,7 @@ void resolveModel() {
     uvDy = b.ddy.x * s0.uv + b.ddy.y * s1.uv + b.ddy.z * s2.uv;
     inColor = l.x * s0.color + l.y * s1.color + l.z * s2.color;
     inClass = unit.cls;
-    inProp = isStill(row);
+    inProp = isStill(row) && !isShot(row);
     inMaterial = d.material | (min(d.level, 7u) << 28u) | (selectedRow(row) ? 0x80000000u : 0u);
 #ifdef SUB
     inSceneAlpha = rowWater(row) > 0.0 ? 0.5 : 1.0;
