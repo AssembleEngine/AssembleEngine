@@ -14779,7 +14779,7 @@ works and its settings.
   depth, each at its mean depth. A pixel's list is walked twice at most.
 - **Lights**: 512 beams and 512 flares (64 and 64 before), nearest to the orbit target. A cluster lists up to 1,024
   lights, as a tile does, where 256 cut the lists of many beams at one place.
-- **Looks**: the steady beam's is `heavy_sweep` (`gamma` since 2026-12-28), with blur and a 220 ms wake; flashes and flares follow the units they
+- **Looks**: the steady beam's is `heavy_sweep` (`gamma` since 2026-12-28), with blur and a 220 ms wake (neither in `gamma` since 2026-12-29); flashes and flares follow the units they
   touch; instant lasers last 230 ms and fade over 130.
 - **Zooming** (2026-12-14). The flares, beams and bolts took a whole number of steps by their size on the screen, so
   each change of it moved every sample and the noise jumped. `march.glsl` keeps the places, a power of two apart, and
@@ -17260,7 +17260,13 @@ Frames in which the blend took more than 6 ms, per fight of 5 s with every frame
 
 The lists in shared memory help only while the driver profiles; without that the blend takes 3.3 ms in both.
 
-Not built yet: the sweeps' trails (22M fragments, 1.3 ms), and lists by 16x16 tiles in blocks of their own.
+- **The steady beams leave no trail and no motion blur** (`gamma` has no `sweep` of its own in `effects.json`). In a
+  fight the trails overlapped into a violet haze over the water, and the blur showed only when amplified. Without the
+  trail the median frame went from 26.9 to 25.6 ms (3 runs each by turns, the driver's profiling off): the beams' pass
+  from 6.1 to 5.0 ms, the blend from 3.0 to 2.7. The blur took about 0.1 ms of the beams' pass. `heavy_sweep` still
+  has both.
+
+Not built yet: lists by 16x16 tiles in blocks of their own.
 
 ## TODO (open, not a priority now)
 
