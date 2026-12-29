@@ -60,7 +60,7 @@ use ae_store::channel::{Channel, Channels};
 use ae_store::pages::PagePool;
 use ae_store::render::RenderWorld;
 use ae_wasm::Metering;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1105,7 +1105,7 @@ fn at_the_golden(winner: u32, at: u64, d: u128, parts: &Parts) -> Result<()> {
         parts_table(parts)
     );
     ensure!(
-        (winner, at, d) == (1, 14267, 0x9af4_14b9_6ebb_c879_4133_f82c_9685_ffd0),
+        (winner, at, d) == (1, 14207, 0x2091_0987_aed0_b6ef_3b9d_e1c5_2714_9832),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     Ok(())
@@ -1116,60 +1116,60 @@ type Parts = Vec<(String, u128, u64)>;
 
 /// The golden bot match's digest parts, in digest order.
 const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
-    ("Stance", 0x91c09828c5530f17f3e6b36b01e7cfd1, 107),
-    ("Arms", 0xed447e0ec894d03f579050ae9ade6ce2, 107),
-    ("Fx", 0x8239e78950a2252845e0b25a437d19cf, 7),
-    ("BoneId", 0x6dabf1d6027f257940fff93d707deb5f, 25),
-    ("NavAgent", 0x5604e21a949acaed203d504c5ac95b72, 107),
-    ("Attacked", 0x2703ce629d7b69a17626c3dfb7856de9, 109),
-    ("NavMode", 0xc49dfb74497d41b2f67c0e713bf43642, 107),
-    ("Team", 0x666dbfab9286ff5b33f77a55c53a2c2b, 109),
-    ("BoneAnim", 0x528f24b5aa15b30ffb807f34c84cf297, 25),
-    ("Orientation", 0x29ed663a9067e02fef36cb61206e1d97, 107),
-    ("Look", 0xec65ca0fd9427996e0585c1f3111371f, 109),
-    ("Seek", 0x6c13d36b8cb263507e48590bdf76f1dd, 107),
-    ("Volume", 0xbae1df03699571b379d4e1fc8d71a0de, 109),
-    ("Weapons", 0xeda4bbb016e23e8b73eaad93fa9baad8, 107),
-    ("ShotLook", 0x46766bfea30ba1701683867a5150ea8d, 29),
+    ("Stance", 0x38a6d04aad326a9816ea06076bee93f4, 100),
+    ("Arms", 0x817c5935d41c8dde57d05d14ee5f1df4, 100),
+    ("Fx", 0x195b10014d527e60e6a659d98ce8e77e, 6),
+    ("BoneId", 0x73133df8cfa7926339e2be7641a20563, 51),
+    ("NavAgent", 0x84d8d9cd3b9c45d4e578278fab73d0ad, 100),
+    ("Attacked", 0x284e2f45ea24183100eda8cea592e3e1, 102),
+    ("NavMode", 0x6e8888f179e3b8192f0f36a3f0e81172, 100),
+    ("Team", 0x510f0a6e4ca7652297351676e45c1bd2, 102),
+    ("BoneAnim", 0x0eca8f28d04b6d78fc601efe515c8369, 51),
+    ("Orientation", 0x2b435b5c900f1039f4cb3b96eea0bf71, 100),
+    ("Look", 0x141e83b837494dfeaae58bc995f772fb, 102),
+    ("Seek", 0xc420cc89ec110a7350715806b55309f3, 100),
+    ("Volume", 0x858fd26c742d61291e9d3c68e2cedd20, 102),
+    ("Weapons", 0xff5940d9a184a5e9de0564bf7503eb17, 100),
+    ("ShotLook", 0xb34fd702bb856e22fa287ed55582bc46, 20),
     ("Cover", 0x00000000000000000000000000000000, 0),
-    ("Obstacle", 0x391052095c9c3a97c03fd36c9fa7046d, 31),
-    ("Shot", 0x85783ccd8131785c67781e541d2fddf8, 29),
+    ("Obstacle", 0x7876e18bacd8b1fc6a7d4541acd66732, 33),
+    ("Shot", 0x5d4fb1f1657ff423fa8156d168735ae7, 21),
     ("Felled", 0x00000000000000000000000000000000, 0),
-    ("Upright", 0x0a2d6196f0c17ff5c6ac618cd4189f13, 107),
-    ("FxSlots", 0x53be1eda65a2abcdf4c5bad9e1aee620, 144),
-    ("Script", 0xcd0ed71d76b613d1ec746d5d50a4faa5, 146),
-    ("Wreck", 0x87d44022fecdf7c3d3a51de589e4e200, 37),
-    ("Ground", 0xe541e3c44e6f933ec188542828fee3c9, 146),
-    ("Beam", 0x6016e226ecc2f104e9e30015c4b8bcb8, 3),
+    ("Upright", 0x999d15c3093cc56cc4323e74fef2a14d, 100),
+    ("FxSlots", 0xde15ec99b0b3381cb33b0784bf709bd4, 137),
+    ("Script", 0x9cfc93cf2885fea8a83d54fe2aa2a491, 139),
+    ("Wreck", 0xc2425227e4d8ee2685076626622e1673, 37),
+    ("Ground", 0xf0eaffe0707a1d4d8494ef38be5e08bc, 139),
+    ("Beam", 0x0951a044b562d6298ef6bd66893520ec, 4),
     ("Stand", 0x00000000000000000000000000000000, 0),
     ("Prop", 0x00000000000000000000000000000000, 0),
-    ("Callins", 0x6fb2f1beca210459466bf898fe32e72a, 146),
-    ("Death", 0xe8fca7fc8fd9329f23195116fac17883, 109),
-    ("Health", 0xefbeaf2bd482af8de69ba4d8487c3d09, 145),
-    ("BeamLine", 0x13280ede06021815b6a90dc45f92917b, 3),
-    ("Position", 0x1b95ae3722742ac03cc9d6c2f86ffcaa, 146),
-    ("Remains", 0x2ea6297d9f53892821dea590c8175dab, 109),
+    ("Callins", 0xa1123a8015387fe82e377610d4320cd9, 139),
+    ("Death", 0xbe365adbb5b7e01df43c37f02327d1bb, 102),
+    ("Health", 0x5392c962096bdcfa4daa93666595e023, 139),
+    ("BeamLine", 0x9ebf4675bcacc5abb6c3f674df8cb08f, 4),
+    ("Position", 0xf5ada043508983d18698b71bc8e839aa, 139),
+    ("Remains", 0xf0205c970a3ece8520affee21728266d, 102),
     ("Goal", 0x00000000000000000000000000000000, 0),
-    ("Queue", 0x7c271ab56a8facb7c8884a231607549f, 107),
-    ("Factory", 0x922711d0a909f0a6557056851b583935, 2),
-    ("Sensor", 0x35a3dc155f6ed4cf5f830684e76164f4, 109),
-    ("Expires", 0x90bdaba80c8d5d6d929b06809c0d40a2, 4),
-    ("Layers", 0x57f0461d93071b9b65a87710ab1c3597, 107),
-    ("Def", 0xaae6f9b42577c8bba088610e07d95f6a, 109),
-    ("Engage", 0x17cef28c4d8f388a1b5d9bb54aa51044, 107),
-    ("Dying", 0x044830c149bba84146dba6d1e849145a, 3),
-    ("Loadout", 0x0514682fb1fbbd45c912507a05ed4ec6, 107),
-    ("Blow", 0x2265af7f43d9b07309c453c04f6b6388, 3),
-    ("Armor", 0x4641bb5a099ad82e6459ba37fb8d029a, 109),
-    ("Body", 0x39b84f4fc4ebb933121c2464d3315784, 109),
-    ("ShotMotion", 0x41d1e3d4247cd3577170cceb6fe90547, 29),
-    ("Visibility", 0x27167bd317a51043ba1c3474c8cdea6a, 1),
-    ("Match", 0x3710e97daa97911249c7876bc42a3432, 1),
-    ("(hierarchy)", 0x835991c062b5989b9b79c92909cc385a, 25),
-    ("(events)", 0x2b28750dd34d2442dbc0de2a655b3939, 0),
-    ("(host catalog_spawn)", 0x96a078f64da0a044674e2f1c454a566d, 5),
-    ("(host ground)", 0xb214ec3bd54250a7293b71199b628251, 6),
-    ("(host nav)", 0x313c7f990d188fa86d6213f3b7bd4dcd, 8),
+    ("Queue", 0x666d30376cab5c55f19136b3c9cd465f, 100),
+    ("Factory", 0xe7f68580981b998a353ddedf6faa564c, 2),
+    ("Sensor", 0x8df30cad91598db414c26f628967f4fb, 102),
+    ("Expires", 0xc993859e921a8d5d288cfe5cf4c31e11, 1),
+    ("Layers", 0xef95213d7cddfa3f1eeed9d0ab4cd3e9, 100),
+    ("Def", 0x066143cbc0bfa2abac9be958b91c695f, 102),
+    ("Engage", 0x08e5dfd60aa3d1841b7fbf6491ecaeb3, 100),
+    ("Dying", 0xad5696b86bcc0336da5a7843ea2bc6c8, 2),
+    ("Loadout", 0x7ad1ab76d4f4e431b38dd1d3832ae139, 100),
+    ("Blow", 0xbc591ff5467cbf7c02367eddfc50d95c, 2),
+    ("Armor", 0xb057e946b514f6eee1844ec3be5d3a79, 102),
+    ("Body", 0xab121ebfba726029dbe1f8a491a7a464, 102),
+    ("ShotMotion", 0x0fe23964ee37f2e7a1bdd2de3b83d524, 21),
+    ("Visibility", 0xa6ae1c606595fb44ff7c40334ebd02da, 1),
+    ("Match", 0xc1fff94f01310203fca77142ecef2ce8, 1),
+    ("(hierarchy)", 0x9104081fd4a3406ebadafe2e482ea7ab, 51),
+    ("(events)", 0x403977f8e93383ebe634be203d8355b6, 0),
+    ("(host catalog_spawn)", 0xbc96386b6c2e72790f3bda3a0bcf70e1, 5),
+    ("(host ground)", 0x8928ec463c1fb2ee66e1341db3901e85, 6),
+    ("(host nav)", 0xd01e2798c194b6d4e33f4d98b6cf9276, 8),
 ];
 
 /// One line for each part of `parts` that differs from `pinned`, by
@@ -4001,17 +4001,21 @@ fn rockets_do_not_keep_a_gun_at_a_hidden_enemy() -> Result<()> {
         Fighter::new("scout_gun", 1, (65.0, 0.0)).passive(),
         Fighter::new("amphibian_gun", 1, (-85.0, 175.0)).rooted(),
     ];
-    let f = fight(game, Spot::Level(14.0, 45.0), &who, false, 3 * ticks_of(PATIENCE))?;
+    let f = fight(game, Spot::Level(14.0, 45.0), &who, false, 6 * ticks_of(PATIENCE))?;
     let slot = |k: usize| &f.ticks[k][0].arms;
     let blocked = (0..f.ticks.len()).find(|&k| slot(k).blocked[1] == blocked::GROUND);
     let gave_up = (0..f.ticks.len()).find(|&k| slot(k).given_up[ae_sdk::weapons::GIVEN_UP].0 == f.who[1]);
     let turns = (1..f.ticks.len())
         .filter(|&k| slot(k).at_shot(1) && !slot(k - 1).at_shot(1))
         .count();
-    println!("blocked {blocked:?}, gave up {gave_up:?}, turned to {turns} rockets");
+    // The clock stands while it shoots at a rocket, however long that takes.
+    let waited = blocked
+        .zip(gave_up)
+        .map(|(b, g)| (b..g).filter(|&k| !slot(k).at_shot(1)).count());
+    println!("blocked {blocked:?}, gave up {gave_up:?} after {waited:?} at no rocket, turned to {turns} rockets");
     ensure!(
-        turns >= 2 && blocked.is_some_and(|b| gave_up.is_some_and(|g| g - b < 2 * ticks_of(PATIENCE))),
-        "blocked {blocked:?}, gave up {gave_up:?}, {turns} rockets"
+        turns >= 2 && waited.is_some_and(|w| w.abs_diff(ticks_of(PATIENCE)) <= 15),
+        "blocked {blocked:?}, gave up {gave_up:?} after {waited:?}, {turns} rockets"
     );
     Ok(())
 }
@@ -4922,6 +4926,86 @@ fn rockets_are_shot_down() -> Result<()> {
     Ok(())
 }
 
+/// With the content's own rockets and machine guns: no rocket is gone before
+/// the first bolt fired at it can have got there. (It prints how many get
+/// through one gun and two.)
+#[test]
+fn bolts_take_their_time_to_shoot_a_rocket_down() -> Result<()> {
+    let data = |file: &str| -> Result<serde_json::Value> { Ok(serde_json::from_slice(&Game::new()?.vfs.read(file)?)?) };
+    let drawn = data("data/effects.json")?["pieces"]["gun_bolt"]["layers"][0]["line"]["speed"].as_f64();
+    let flown = data("data/weapons.json")?["weapons"]["heavy_mg"]["intercept"]["speed"].as_f64();
+    ensure!(
+        flown.is_some() && flown == drawn,
+        "a bolt is drawn at {drawn:?} m/s, flies at {flown:?}"
+    );
+    let bolt = flown.unwrap() as f32;
+    for guns in [1, 2] {
+        let game = Game::with_weapons(&format!("bolts_{guns}"), |w| {
+            for gun in ["heavy_gun", "amphibian_gun"] {
+                w["weapons"][gun]["range"] = serde_json::json!(0.0);
+            }
+            // So that the fight goes on.
+            w["weapons"]["amphibian_rockets"]["damage"] = serde_json::json!(1);
+            // The second gun: there is one Heavy.
+            w["weapons"]["scout_gun"] = w["weapons"]["heavy_mg"].clone();
+        })?
+        .with_own_bases();
+        let mut who = vec![Fighter::new("amphibian_gun", 1, (-110.0, 0.0)).rooted()];
+        let armed = [("heavy_gun", -7.0), ("scout_gun", 7.0)];
+        who.extend((armed[..guns].iter()).map(|&(gun, y)| Fighter::new(gun, 0, (110.0, y)).rooted()));
+        let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 3600)?;
+        // Each rocket's last tick aloft and place then, and the first shot at
+        // it: the tick, and how far off it was.
+        let from = f.start[0].at;
+        let mut rockets: BTreeMap<u64, (usize, [f32; 3])> = BTreeMap::new();
+        let mut shot_at: BTreeMap<u64, (usize, f32)> = BTreeMap::new();
+        for (k, aloft) in f.aloft.iter().enumerate() {
+            for (&e, &at) in aloft {
+                if rockets.contains_key(&e) || apart([at[0], at[2]], from) < 12.0 {
+                    rockets.insert(e, (k, at));
+                }
+            }
+            for gun in 1..=guns {
+                let (now, was) = (&f.ticks[k][gun], &f.ticks[k.max(1) - 1][gun]);
+                // The Heavy's second.
+                let slot = usize::from(gun == 1);
+                let e = now.arms.target[slot].0;
+                if now.arms.shots[slot] != was.arms.shots[slot]
+                    && now.arms.at_shot(slot)
+                    && let Some(at) = aloft.get(&e)
+                {
+                    shot_at.entry(e).or_insert((k, apart([at[0], at[2]], now.at)));
+                }
+            }
+        }
+        rockets.retain(|_, (last, _)| *last + 1 < f.aloft.len());
+        // One that gets there ends at one of them.
+        let got = |at: &[f32; 3]| (1..=guns).any(|g| apart([at[0], at[2]], f.start[g].at) < 9.0);
+        let past = rockets.values().filter(|(_, at)| got(at)).count();
+        let mut soonest = f32::MAX;
+        for (e, (last, at)) in rockets.iter().filter(|(_, (_, at))| !got(at)) {
+            let &(fired, off) = shot_at.get(e).context("a rocket is gone and nothing shot at it")?;
+            // (It comes nearer meanwhile, by at most 80 m/s.)
+            let least = off / (bolt + 80.0) / TICK_SECONDS;
+            let took = (last + 1 - fired) as f32;
+            soonest = soonest.min(took - least);
+            ensure!(
+                took + 1.0 >= least,
+                "{off} m off at tick {fired}, gone after {took} ticks at {at:?}: a bolt takes {least}"
+            );
+        }
+        // Any hit takes 1 off each it reaches.
+        let hit: BTreeSet<usize> = (1..=guns).flat_map(|g| f.hurts(g)).map(|h| h.0).collect();
+        println!(
+            "{guns} guns: {past} of {} rockets end at one, {} hits; the soonest gone {soonest} ticks after a bolt could be there",
+            rockets.len(),
+            hit.len()
+        );
+        ensure!(rockets.len() >= 20 && shot_at.len() >= 20, "{} rockets", rockets.len());
+    }
+    Ok(())
+}
+
 /// A shell hurts those beside the one it meets, less.
 #[test]
 fn shells_splash() -> Result<()> {
@@ -5495,6 +5579,43 @@ fn bad_weapon_files_stop_the_first_tick() -> Result<()> {
         ensure!(got.is_err(), "a beam with {more} is taken");
     }
     first_tick("good_beam", &|w| beam(w, serde_json::json!({})))?;
+    // How a gun's shots at shots fly.
+    let flies = serde_json::json!({ "speed": 350.0, "near": 1.0 });
+    for (k, (gun, field, value)) in [
+        (
+            "heavy_mg",
+            "intercept",
+            serde_json::json!({ "speed": 0.0, "near": 1.0 }),
+        ),
+        (
+            "heavy_mg",
+            "intercept",
+            serde_json::json!({ "speed": 3000.0, "near": 1.0 }),
+        ),
+        (
+            "heavy_mg",
+            "intercept",
+            serde_json::json!({ "speed": 350.0, "near": 0.0 }),
+        ),
+        (
+            "heavy_mg",
+            "intercept",
+            serde_json::json!({ "speed": 350.0, "near": 65.0 }),
+        ),
+        ("heavy_mg", "intercept", serde_json::json!({ "speed": 350.0 })),
+        ("heavy_mg", "target_only", serde_json::json!(true)),
+        // These pick no shots, or are not instant.
+        ("scout_gun", "intercept", flies.clone()),
+        ("heavy_gun", "intercept", flies),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let got = first_tick(&format!("bad_intercept{k}"), &|w| {
+            w["weapons"][gun][field] = value.clone()
+        });
+        ensure!(got.is_err(), "`{gun}`'s `{field}`: {value} is taken");
+    }
     // A projectile's, in the cannon (its range 220 m).
     let shell = serde_json::json!({ "family": "projectile", "speed": 100.0, "gravity": 20.0 });
     let with = |name: &str, more: serde_json::Value| {

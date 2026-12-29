@@ -10,7 +10,7 @@ use crate::{
 };
 use ae_sdk::life::Dying;
 use ae_sdk::nav::{Body, CELL_SIZE, Ground, Position, start_ground, start_water};
-use ae_sdk::shots::{self, Shot, ShotImpact, ShotMotion};
+use ae_sdk::shots::{self, SHOT_RADIUS, Shot, ShotImpact, ShotMotion};
 use ae_sdk::spatial::{HIT_COVER, HIT_NONE, HIT_SHOT, HIT_UNIT, HIT_WATER};
 use ae_sdk::weapons::{Explosion, amount, collide, domain, falloff, medium};
 use ae_sdk::{Entity, Run, despawn, emit, fx, system};
@@ -105,7 +105,8 @@ pub fn incoming(run: &Run) {
             continue;
         }
         let (at, walks, radius) = if let Some(t) = run.get_of::<ShotMotion>(e) {
-            (t.pos, t.vel, 0.0)
+            // What `host(shots)` takes for a hit.
+            (t.pos, t.vel, shot.fuse.max(SHOT_RADIUS))
         } else if let (Some(p), Some(g), Some(b)) = (
             run.get_of::<Position>(e),
             run.get_of::<Ground>(e),

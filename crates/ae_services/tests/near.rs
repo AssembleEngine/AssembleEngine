@@ -160,7 +160,8 @@ fn every_search_finds_what_a_look_at_all_does() {
                 held.then(far(a).total_cmp(&far(b))).then(a.seq.cmp(&b.seq))
             });
             shots.truncate(PROBES);
-            let got = near.shots(me, [x, up, y], r, held);
+            let (mut all, mut got) = (Vec::new(), Vec::new());
+            near.shots(me, [x, up, y], r, held, &mut all, &mut got);
             assert_eq!(seqs(&got.iter().collect::<Vec<_>>()), seqs(&shots), "shots");
 
             match want.as_slice() {

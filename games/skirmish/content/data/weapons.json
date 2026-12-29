@@ -54,6 +54,10 @@
       "reload": 0.2,
       "fire": "laser_muzzle",
       "trace": "heavy_bolts",
+      "intercept": {
+        "speed": 350.0,
+        "near": 0.8
+      },
       "spread_h": 0.02,
       "spread_v": 0.02,
       "explosion": {}
@@ -86,7 +90,7 @@
           "gravity": 20.0
         }
       ],
-      "health": 16,
+      "health": 40,
       "retarget": 60.0,
       "range": 240.0,
       "damage": 45,

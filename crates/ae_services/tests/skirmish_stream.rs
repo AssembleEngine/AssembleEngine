@@ -607,8 +607,9 @@ fn shells_come_out_of_the_fog() -> Result<()> {
 }
 
 /// A frame's shots against the sim's: observer `o`'s own side's and those it
-/// `sees`, each as the sim has it now and had it a tick ago, and no other.
-/// How many are its own, in its sight and out of it.
+/// `sees`, each as the sim has it now and had it a tick ago, and no other. One
+/// with no `ShotLook` (a gun's at a rocket: its trace is what is seen) shows to
+/// nobody. How many are its own, in its sight and out of it.
 fn check_shots(
     rt: &Runtime,
     world: &World,
@@ -629,8 +630,13 @@ fn check_shots(
     let motions: BTreeMap<u64, Vec<u8>> = rt.rows(world, "ShotMotion")?.into_iter().collect();
     let before: BTreeMap<u64, Vec<u8>> = rt.shadow_rows(world, "ShotMotion")?.into_iter().collect();
     let shots: BTreeMap<u64, Vec<u8>> = rt.rows(world, "Shot")?.into_iter().collect();
+    let looking: BTreeMap<u64, Vec<u8>> = rt.rows(world, "ShotLook")?.into_iter().collect();
     let mut kinds = [0; 3];
     for (e, shot) in &shots {
+        if !looking.contains_key(e) {
+            ensure!(!now.contains_key(e), "shot {e:#x} has no look and shows");
+            continue;
+        }
         ensure!(shot.len() == size_of::<Shot>(), "a `Shot`'s bytes");
         let shot = unsafe { shot.as_ptr().cast::<Shot>().read_unaligned() };
         let at = |k: usize| f32::from_le_bytes(motions[e][k..k + 4].try_into().unwrap());

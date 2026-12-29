@@ -1204,6 +1204,8 @@ fn acquire(run: &Run) {
     let (near, flying) = (Near::new(run.events::<Seen>()), run.events::<Flying>());
     let tick = run.tick();
     let mut cache = NameCache::new();
+    let (mut all, mut seen) = (Vec::new(), Vec::new());
+    let (mut rays, mut hits): (Vec<Ray>, Vec<RayHit>) = (Vec::new(), Vec::new());
     for i in run.rows() {
         let (me, at, b, a) = (teams[i].ally, positions[i], bodies[i], &mut arms[i]);
         // The slots asked to aim, at a new target or in their turn.
@@ -1246,7 +1248,8 @@ fn acquire(run: &Run) {
                     false => Entity(0),
                 };
                 let mid = [at.x, grounds[i].y + b.radius, at.y];
-                let mut seen = near.shots(me, mid, r, held);
+                near.shots(me, mid, r, held, &mut all, &mut seen);
+                let mut open = None;
                 if !seen.is_empty() {
                     let from = eye();
                     if let Some(f) = &w.flight {
@@ -1264,24 +1267,28 @@ fn acquire(run: &Run) {
                         true => collide::WATER | w.avoid,
                         false => collide::WATER,
                     };
-                    let rays: Vec<Ray> = seen
-                        .iter()
-                        .map(|p| Ray {
+                    let mut clear = |seen: &[Seen]| {
+                        rays.clear();
+                        rays.extend(seen.iter().map(|p| Ray {
                             from,
                             to: [p.x, p.up, p.y],
                             skip: ids[i],
                             flags: collide::GROUND | (w.collide & w.line() & stops),
                             ally: me,
-                        })
-                        .collect();
-                    let mut hits = vec![RayHit::default(); rays.len()];
-                    if !rays.is_empty() {
-                        ae_sdk::spatial::rays(&rays, &mut hits);
-                    }
-                    let mut hits = hits.iter();
-                    seen.retain(|_| hits.next().is_some_and(|h| h.kind == HIT_NONE));
+                        }));
+                        hits.clear();
+                        hits.resize(rays.len(), RayHit::default());
+                        if !rays.is_empty() {
+                            ae_sdk::spatial::rays(&rays, &mut hits);
+                        }
+                        hits.iter().position(|h| h.kind == HIT_NONE)
+                    };
+                    // Mostly the first is in the open: the others are looked at
+                    // only when it is not.
+                    let (first, others) = seen.split_at(seen.len().min(1));
+                    open = clear(first).or_else(|| Some(1 + clear(others)?)).map(|k| seen[k]);
                 }
-                if let Some(p) = seen.first() {
+                if let Some(p) = open {
                     let new = held != p.entity;
                     if new {
                         a.arc[s] = arc::LOW;
@@ -1947,6 +1954,10 @@ fn fire(run: &Run) {
             if s > 0 && !raised(&aimed[i]) && !a.beam_was_on(s, tick) {
                 continue;
             }
+            // The shot it is to shoot down ended this tick (`impacts`).
+            if a.at_shot(s) && run.get_of::<ShotMotion>(a.target[s]).is_none() {
+                continue;
+            }
             // An arc is several rays: a blocked one is looked at again now and
             // then, not every tick. Counted from its last look: a fixed tick
             // could be one it is never aimed in, as it turns on every ask.
@@ -1985,8 +1996,8 @@ fn fire(run: &Run) {
                 beam: 0,
             };
             hooks.prepare(ctx, a, s, &mut x);
-            // A shot it is to shoot down: along rays always hit, else met by
-            // one that flies to it.
+            // A shot it is to shoot down: met by one that flies to it, else
+            // (along rays) always hit.
             let at_shot = w.targets & domain::PROJECTILE != 0
                 && x.direct != Entity(0)
                 && run.get_of::<ShotMotion>(x.direct).is_some();
@@ -1995,7 +2006,8 @@ fn fire(run: &Run) {
                 // Where it is: it has moved since `acquire`.
                 x.point = run.get_of::<ShotMotion>(x.direct).map_or(x.point, |m| m.pos);
             }
-            let physical = !w.target_only && !(at_shot && w.flight.is_none());
+            let flight = w.flight.as_ref().or(w.intercept.as_ref().filter(|_| at_shot));
+            let physical = !w.target_only && !(at_shot && flight.is_none());
             let muzzle = (w.fire.is_some() || w.trace.is_some() || physical).then(|| {
                 muzzle(
                     &mut cache,
@@ -2030,8 +2042,8 @@ fn fire(run: &Run) {
                 avoid: w.avoid,
                 line: w.line(),
                 medium: w.phases.first().filter(|_| w.dives()).map(|p| p.medium),
-                flight: w.flight.as_ref().filter(|_| physical),
-                high: w.flight.as_ref().is_some_and(|f| takes_high(f, a.arc[s])),
+                flight: flight.filter(|_| physical),
+                high: flight.is_some_and(|f| takes_high(f, a.arc[s])),
                 launch: None,
                 life: 0.0,
                 range: data::reach(a, s),
@@ -2254,6 +2266,7 @@ fn fire(run: &Run) {
             }
             // A straight one ends at its range.
             f.life = length / speed;
+            f.end = [0, 1, 2].map(|c| from[c] + l.vel[c] * (dist / speed));
             f.outcome = outcome::FLYING;
             continue;
         }
@@ -2364,13 +2377,15 @@ fn fire(run: &Run) {
                     false => tick + data::ticks(f.life) + 1,
                 };
             }
-            Spawn::new()
-                .with(&shot)
-                .with(&ShotMotion { pos, vel: l.vel })
-                .with(&ShotLook {
+            let row = Spawn::new().with(&shot).with(&ShotMotion { pos, vel: l.vel });
+            // An instant weapon's is seen as its trace alone: no client gets it.
+            match w.flight {
+                Some(_) => row.with(&ShotLook {
                     launch: w.fire.unwrap_or(u32::MAX),
-                })
-                .submit();
+                }),
+                None => row,
+            }
+            .submit();
         } else if f.outcome != outcome::LOST {
             go_off(run, &mut f.x);
         }

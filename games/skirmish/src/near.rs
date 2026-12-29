@@ -201,9 +201,19 @@ impl<'a> Near<'a> {
 
     /// The enemy shots that can be shot down within `r` of `at` (its `up`
     /// counts) and that those on their way will not shoot down: `held` first,
-    /// while it is one, then the nearest, at most [`PROBES`].
-    pub fn shots(&self, me: u32, at: [f32; 3], r: f32, held: Entity) -> Vec<Seen> {
-        let mut all: Vec<(bool, f32, u32, usize)> = Vec::new();
+    /// while it is one, then the nearest, at most [`PROBES`]. Into `out`, by way
+    /// of `all`: the caller keeps both from unit to unit, as every allocation
+    /// waits for the heap's one lock.
+    pub fn shots(
+        &self,
+        me: u32,
+        at: [f32; 3],
+        r: f32,
+        held: Entity,
+        all: &mut Vec<(bool, f32, u32, usize)>,
+        out: &mut Vec<Seen>,
+    ) {
+        all.clear();
         let mut limit = r * r;
         for ally in (0..ALLIES).filter(|&a| a != me) {
             self.of_side(ALLIES + ally, at[0], at[2], &mut limit, |d2, k, _| {
@@ -215,7 +225,8 @@ impl<'a> Near<'a> {
             });
         }
         all.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
-        all.iter().take(PROBES).map(|k| self.seen[k.3]).collect()
+        out.clear();
+        out.extend(all.iter().take(PROBES).map(|k| self.seen[k.3]));
     }
 
     /// The `Presence`s of another allyteam than `me` within `r` of `(x, y)`,

@@ -90,7 +90,17 @@
 //! `targets` says what the weapon picks: `ground`, `surface` (on water),
 //! `underwater` (the default: all three) and `projectile`, enemy shots that
 //! can be shot down, which it prefers. Such shots are those of a weapon with
-//! `health`, the damage that takes. A shot along rays at one always hits it.
+//! `health`, the damage that takes. A shot along rays at one always hits it,
+//! at once, unless its `instant` weapon has an `intercept`:
+//!
+//! ```json
+//! "intercept": { "speed": 350.0, "near": 0.8 }
+//! ```
+//!
+//! Its shots at a `projectile` (those alone) then fly, straight and `speed`
+//! metres a second fast, at where that will be, spread as its others are, and
+//! hit if they pass within `near` metres of it (above 0, at most 64). The
+//! client draws the `trace` for them: `speed` is to be its bolt's.
 //!
 //! Every field but the effects' names has a default: `family` `instant`,
 //! `collide` `enemy, neutral, ground, water`,
@@ -220,9 +230,13 @@ pub struct WeaponDef {
     pub family: Family,
     /// With [`Family::Projectile`].
     pub flight: Option<Flight>,
+    /// With [`Family::Instant`]: how its shots at shots fly (`None`: they
+    /// hit at once).
+    pub intercept: Option<Flight>,
     /// With [`Family::Beam`].
     pub beam: Option<BeamDef>,
-    /// Its flight's, at least one with [`Family::Projectile`].
+    /// Its flight's, at least one with [`Family::Projectile`], and one with an
+    /// `intercept`.
     pub phases: &'static [Phase],
     /// What it picks (`ae_sdk::weapons::domain` bits).
     pub targets: u32,
@@ -377,9 +391,46 @@ struct WeaponSpec {
     throw: Option<f32>,
     retarget: Option<f32>,
     health: Option<u32>,
+    intercept: Option<InterceptSpec>,
     targets: Option<Vec<String>>,
     duration: Option<f32>,
     sweep: Option<f32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InterceptSpec {
+    speed: f32,
+    near: f32,
+}
+
+/// How an instant weapon's shots at shots fly, checked: the flight and its one
+/// phase.
+fn intercept(i: &InterceptSpec) -> Result<(Flight, Phase), &'static str> {
+    if !((1.0..=MAX_SPEED).contains(&i.speed) && i.near > 0.0 && i.near <= MOST_FUSE) {
+        return Err("an `intercept`'s `speed` is 1 to 2,000 m/s, its `near` above 0 and at most 64 m");
+    }
+    let flight = Flight {
+        speed: i.speed,
+        gravity: 0.0,
+        arc: Arc::Low,
+        lead: 1.0,
+        climbs: false,
+        throw: 0.0,
+    };
+    let phase = Phase {
+        medium: Medium::Air,
+        speed: i.speed,
+        accel: 0.0,
+        gravity: 0.0,
+        drag: 0.0,
+        turn_rate: 0.0,
+        fuel: 0,
+        height: 0.0,
+        fuse: i.near,
+        time: 0,
+    };
+    Ok((flight, phase))
 }
 
 #[derive(Deserialize, Default)]
@@ -644,6 +695,16 @@ fn parse(weapons: &[u8], effects: &[u8]) -> Result<Tables, String> {
             }
             _ => None,
         };
+        let at_shots = match &w.intercept {
+            None => None,
+            Some(_) if w.family != Family::Instant || w.target_only || targets & domain::PROJECTILE == 0 => {
+                return bad("an `intercept` is an instant weapon's that `targets` a `projectile`, not `target_only`");
+            }
+            Some(i) => match intercept(i) {
+                Ok(i) => Some(i),
+                Err(what) => return bad(what),
+            },
+        };
         let (flight, phases) = match w.family {
             Family::Instant | Family::Beam => {
                 if w.speed.is_some()
@@ -659,7 +720,7 @@ fn parse(weapons: &[u8], effects: &[u8]) -> Result<Tables, String> {
                         "`speed`, `gravity`, `arc`, `lead`, `phases`, `throw`, `retarget` and `health` are a projectile's",
                     );
                 }
-                (None, Vec::new())
+                (None, at_shots.iter().map(|i| i.1).collect())
             }
             Family::Projectile => {
                 if w.target_only {
@@ -732,6 +793,7 @@ fn parse(weapons: &[u8], effects: &[u8]) -> Result<Tables, String> {
             WeaponDef {
                 family: w.family,
                 flight,
+                intercept: at_shots.map(|i| i.0),
                 beam,
                 // Read once and kept for good, as the table is.
                 phases: Vec::leak(phases),
