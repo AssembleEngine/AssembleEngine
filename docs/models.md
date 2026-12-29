@@ -274,6 +274,50 @@ ground in view (checked to fail when the cascades take only the units the camera
 module's host tests (`client/skirmish/src/pose_tests.rs`) tie the reference to the Fox's keys,
 to the sim's synced chain and to `Segment::distance`.
 
+## Shots in flight
+
+A shot can be drawn as a model of its own (Skirmish: the Amphibian's rockets). It takes a glTF, one
+command and two entries of `games/skirmish/content/data/effects.json`; the sim's data does not change.
+
+```text
+ae-tool model convert missile.glb games/skirmish/content/models/shots/missile.aemodel
+```
+
+```json
+"shots": {
+  "missile": {
+    "model": "missile", "length": 2.65, "nose": 0.0, "scale": 1.0,
+    "exhaust": {"flame": "rocket_flame", "smoke": "rocket_smoke", "color": [1.0, 0.28, 0.035]}
+  }
+}
+```
+
+and `"flies": "missile"` on the gun's `fire` effect (`flies` names a shot, or an effect with a bolt).
+
+- **Axes and size**: the glTF's front (+Z) goes the way the shot flies, its top stays up, and it does not
+  roll. It is drawn in its own metres times `scale` (default 1), not fitted to a body.
+- **`nose`** (default 0): how far the nose is in front of the model's origin, metres as drawn. The nose is
+  where the sim has the shot, so a model with its origin in the middle says half its length.
+- **`length`**: metres from the nose to the tail. The exhaust burns there.
+- **`exhaust`** (may be left out: a solid shell): the particle kinds of the flame and the smoke, and the
+  colour (linear BT.709) of the light along the model.
+- **`--set shots.show=N`** hangs N of each up about the camera's target, each its own way, to look at one
+  that nobody has fired. It needs a scene with units (not `--units 0`):
+  `ae-client --battle --units 20 --camera 1500,1500,14,0.6,0.35 --set shots.show=5`.
+- The model stands at its rest pose: clips do not play. A `KHR_lights_punctual` light of it does not shine.
+
+`tools/shot_models.py` writes the rocket (`assets/models/shots/rocket.glb`: 464 triangles, seven materials,
+no textures).
+
+The engine reads `models/shots/*.aemodel` as classes of their own (`add_still`, `bins/ae-client/src/lib.rs`),
+with 2,048 rows for all of them together. The module writes a row a shot each frame (`client/skirmish/src/shells.rs`:
+place, scale, way, class) between the wrecks' rows and the decor's, and the shaders place it in the air
+(`loadShot`, `units_common.glsl`). From there a shot is drawn as the units are: culled, with levels of detail,
+in the depth prepass, lit by the same shading and in the water's reflection. With more shots than rows those
+nearest to the eye are drawn. They cast no shadow unless `shots.shadows=1`: each would draw the shadow pages
+it passes over anew every frame, and what that costs is not measured. Where the content lacks the model
+(or with `shots.models=0`) the shot is drawn as the rocket `rockets.vert` builds.
+
 ## The client
 
 ```text

@@ -518,10 +518,13 @@ Compare `--bench lasers --set beams.show=529` with the same command plus
 `--set beams.lights=64 --set bursts.lights=64` for the previous budgets.
 For timing, leave the counters off to skip the peak tracking and overlay.
 
-Shots stream a public `ShotLook` alongside `ShotMotion`. The launch effect
-`rocket_launch` selects a small procedural mesh (`rockets.vert`) aligned to
-interpolated velocity. The streamed position is the tip. The nozzle emits
-`rocket_flame` six times per tick and `rocket_smoke` three times per tick.
+Shots stream a public `ShotLook` alongside `ShotMotion`. The launch effect's
+`flies` selects a bolt or one of the catalogue's `shots`, a model aligned to
+interpolated velocity ([models.md](models.md), Shots in flight). The streamed
+position is the tip. The tail of one with an exhaust emits its flame
+(`rocket_flame`) six times per tick and its smoke (`rocket_smoke`) three times
+per tick. A shot whose model the content lacks is a small procedural mesh
+(`rockets.vert`).
 These world-space particles share the shell tracer budget and age independently
 after the shot ends. Other shots keep their `shell` tracer.
 

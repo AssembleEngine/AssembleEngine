@@ -17001,7 +17001,7 @@ edited in the window's panel or in a text editor; the window plays either as it 
     along the shot's velocity, growing out of the gun (`client/skirmish/src/shells.rs`). The sim's speed
     and arc are kept (the heavy's: 100 m/s, falling), so the 70 m/s of `torpedo` is the editor's alone.
     A gun's effect without `flies` has the streak of particles as before. The parser refuses one that
-    names no effect with a bolt. The panel has no row for it.
+    names neither an effect with a bolt nor a shot with a model (§ Shots drawn as glTF models). The panel has no row for it.
   - `torpedo` as a whole (its flash, bolt and hit) is on no weapon: it is where the bolt is edited and seen.
   - What they cost is in the table under the next point (`this branch, green beam`).
 - **The beam that stays on is violet** (2026-12-28; picked by the user from green and violet
@@ -17429,6 +17429,30 @@ TODO:
   soonest: a splash lives up to 1.9 s. The sort key has 16 bits for the slot. The puffs of fire that `standsFor` hides
   from afar still start; not starting them, as the splashes' do not, would give some back.
 - A wake's waves are as long for a fast unit as for a slow one.
+
+## Shots drawn as glTF models (2026-12-29, branch `projectile-models`)
+
+The Amphibian's rockets are drawn from a glTF. Until now `rockets.vert` built them in code, and the
+launch effect's name (`rocket_launch`) chose them. [models.md](models.md) § Shots in flight says how to add one.
+
+- **On the units' path.** A shot is a row past the units' capacity, as a prop or a wreck is, so it has the
+  materials, levels of detail, depth prepass, reflection and lights that models have, with no pipeline of
+  its own. Its row says a place in the air and a way in place of a turn on the ground.
+- **The sim knows nothing of it**: the model is named in `effects.json`, of which the sim reads names and
+  lifetimes only.
+- **The rocket** (`tools/shot_models.py`) has the old one's length and layout, with a rounded nose, fins that
+  have a thickness, a nozzle that goes in, and a red stripe.
+- **Checked**: `shots_are_drawn_as_their_models_in_the_air` (GPU) compares three shots with units of the same
+  model that stand and point as they do: the same outline.
+- **`rockets.vert` stays** as what is drawn where the content lacks the model.
+- **Not measured**: the frame time against the old rockets (every cull and shadow mark goes over 2,048 rows
+  more, also with no shot up), and shadows (`shots.shadows=1`, off).
+
+Not built yet:
+
+- A row for `flies` and the `shots` in the effect editor's panel.
+- Clips and roll of a shot's model.
+- The side's colour on it.
 
 ## TODO (open, not a priority now)
 
