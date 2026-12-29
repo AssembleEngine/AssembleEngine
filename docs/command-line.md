@@ -147,6 +147,20 @@ Ctrl+B blend weights, Ctrl+O water, Ctrl+H shadows, Ctrl+Z bloom, Ctrl+X explosi
 it). The fog of war's look is set at the start: `--set fog.look=today`, `a`, `b`, `c` or `d` (the
 default).
 
+Workarounds for particular GPU drivers are switched with `--set driver.KEY=1` or `=0`, in the
+window, a capture, a bench and the effect editor. Each is for one driver, a range of its versions
+and one or more of Windows, Linux and macOS, and has a default
+(`crates/ae_render/src/driver_shenanigans.rs`). At the start a line per wanted workaround says
+whether it is on or why not; an unknown key prints them all. There is one:
+
+- `driver.nvidia_no_shader_pgo` (default 1; NVIDIA 620.* on Linux, tested on 620.85.02). This driver profiles
+  shaders as they run and compiles them again: one after another they are 2 to 7 times slower for 5
+  to 12 frames, and may be faster after. With it off, the profiling thread is never started. In 5 s
+  fights of 400 a side at 3840x1600 on an RTX 3060 Ti, every frame read back, 3 runs each by turns
+  (2026-12-29): the particles' blend took more than 6 ms in 4 to 5 frames a run (at worst 25 ms)
+  without the workaround and in none (at worst 5.3 ms) with it, at a median frame of 27.7 and 27.6 ms.
+  The committed bench baselines were recorded without it (`=0`).
+
 F8 (or `--gpu-profile` at start; off by default, and off costs nothing: no query pools, no
 queries) times every pass and every draw and dispatch, each with a pipeline-statistics query. The
 title shows the GPU total and the three costliest passes. Ctrl+P prints the camera line and then the

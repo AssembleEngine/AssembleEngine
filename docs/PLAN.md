@@ -17228,6 +17228,40 @@ frames took one.
 - **Found on the way:** a pose slot freed before the GPU's table was made again was not written whole when it was
   taken anew, so it could keep cells of the old table (`Poser`'s `lost`).
 
+## Close-up beams, the particles' blend and the driver's profiling (2026-12-29, branch `laser-cost`)
+
+Measured at 3840x1600 on an RTX 3060 Ti (NVIDIA 620.85.02, Linux) in a fight of 400 a side seen from 50 m.
+
+- **The noise marches in the sheath only.** Most of a beam's pixels are its glow, where the noise shows little.
+  `rays.frag` takes one step there, with no finer field, and its full count where the sheath gives more than a
+  quarter of the light. The rays' draw went from 5.5 to 4.15 ms. In a still 0.55% of the pixels changed by more than
+  4 levels of 255, by 39 at most.
+- **The sorted lists of the particles' blend are in shared memory** (`particles_packets.comp`, dense tiles), and a
+  bin past the 16 nearest is summed when it is reached. The dense shader takes 80 registers, not 204. The picture is
+  the same (at most 1 level). It needs 32 KB of shared memory, which `GpuDevice::compute_subgroups_32` asks for.
+- **Long frames were the driver's.** It profiles shaders as they run and compiles them again. In 2,600 identical
+  frames one shader after another was 2 to 7 times slower for 5 to 12 frames, the sun's shadow mask and the tone map
+  too; the short lists then went from 1.32 to 0.73 ms, and after about 1,000 frames little changed. In such a frame
+  the arithmetic is the same, the writes to video memory about ten times as many. The driver's shader cache and ours
+  make no difference.
+- **`ae_render::driver_shenanigans`** is the table of workarounds for particular drivers: a key, the driver's maker,
+  its versions (all, a major one or a range), the systems (Windows, Linux, macOS), a default, why, and the fix. The
+  client takes `driver.KEY=0|1` out of `--set` and makes the fixes before its first Vulkan instance: this driver reads
+  its variables when it is loaded, so an instance of about 60 ms tells who the driver is and goes before they are set.
+  `driver.nvidia_no_shader_pgo` turns the profiling off, by default, for NVIDIA 620.* on Linux (tested on
+  620.85.02).
+
+Frames in which the blend took more than 6 ms, per fight of 5 s with every frame read back:
+
+| | driver's profiling on (10 runs each, by turns) | off (3 runs each) |
+|---|---|---|
+| master | 15.4 (13 to 22) | 0 |
+| this branch | 6.3 (4 to 12) | 0 |
+
+The lists in shared memory help only while the driver profiles; without that the blend takes 3.3 ms in both.
+
+Not built yet: the sweeps' trails (22M fragments, 1.3 ms), and lists by 16x16 tiles in blocks of their own.
+
 ## TODO (open, not a priority now)
 
 - **Unit commands** (§ Unit commands):
