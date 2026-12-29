@@ -484,11 +484,11 @@ Continuous beams are violet, with a muzzle and an impact of their own (`steady_m
 marched at places that hold still as the camera zooms (`march.glsl`): a step that a closer
 view adds fades in, so the noise does not jump.
 
-Continuous beams use `gamma`. A turn leaves 50 ms of motion blur and
-a 220 ms wake at any frame rate. The renderer samples up to eight intervals of beam history,
-clips each to the shorter of the two lengths and shades the wake with
-world-space noise. Its age keeps advancing after shutdown. Use
-`--set beams.look=unstable` to compare with the previous continuous look.
+Continuous beams use `gamma`, which leaves no motion blur and no wake. A look with a `sweep` of
+its own (`heavy_sweep`: 50 ms of blur, a 220 ms wake) leaves both as it turns, at any frame
+rate. The renderer samples up to eight intervals of beam history, clips each to the shorter of
+the two lengths and shades the wake with world-space noise. Its age keeps advancing after
+shutdown. `--set beams.look=NAME` shows another look.
 
 A shot's `FX_LINE` record carries the firing entity in `from` when the muzzle
 is visible. Seeing only the impact reveals the line but clears `from`.
@@ -554,6 +554,10 @@ module both need rebuilding to enable capture.
   on average, insertion sort touches only occupied slots. Denser tiles update all
   16 slots in parallel and revisit the list for ties across the cutoff. Both
   sorters trace every pixel and use the same ordering and overflow bins.
+  The dense sorter links what is past the 16 into a list a bin in one walk (`splitBins`), in
+  the pixel's own nodes: the blend writes the fragment buffer, and a pixel's list can be
+  read only once. The insertion sorter walks the whole list for each bin, as few of its
+  pixels have any.
   Foreground opacity attenuates both light and glow.
   In checkerboard mode a skipped pixel is traced where it or a neighbour has a captured fragment.
 - `particles bins` also writes a word for each 16x16 tile: whether a puff may touch it. The packet walk does not look for

@@ -17266,7 +17266,45 @@ The lists in shared memory help only while the driver profiles; without that the
   from 6.1 to 5.0 ms, the blend from 3.0 to 2.7. The blur took about 0.1 ms of the beams' pass. `heavy_sweep` still
   has both.
 
-Not built yet: lists by 16x16 tiles in blocks of their own.
+- **The bins past the nearest 16 are linked once** (2026-12-29, branch `oit-tiles`; `splitBins` in
+  `particles_packets.comp`). Each of a pixel's eight bins walked its whole list again, which was nearly all that the
+  sorting and blending of deep pixels took. One walk now links those fragments into a list a bin, in place, with no
+  more memory. Only the dense tiles do: with it in the short lists' shader too the fight was slower (1.53 to 1.78 ms
+  there).
+
+The blend, median ms (3840x1600, the driver's profiling off; the fight is two runs each by turns, the others
+one run of 100 frames each, with 6 explosions):
+
+| | before | now |
+|---|---|---|
+| the fight, 400 a side at 50 m | 3.03 | 2.69 |
+| 100 beams at one place | 8.38 | 3.89 |
+| 200 beams at one place | 6.62 | 4.06 |
+| 529 beams at one place | 8.92 | 4.37 |
+
+The pictures differ by at most 2 levels of 255 (100, 200 and 529 beams, a still of the fight), but for one pixel of the
+529 beams, by 109: a fragment of it is at the border of two bins, and moving the borders by a millionth in the old
+shader changes that pixel the same way. No test has pixels of more than 16 fragments; only these captures do.
+
+**Fragments in blocks by tile, tried and not kept** (2026-12-29). In place of a list a pixel, a subgroup's fragments in
+one tile of 8x4 pixels stood in a row under a mask of the pixels they are of, 16 blocks a tile in a table and the others
+linked. Medians in ms, the same machine and views:
+
+| | lists | blocks |
+|---|---|---|
+| the blend, fight | 3.10 | 5.62 |
+| the blend, still of the fight | 1.91 | 3.59 |
+| the blend, 529 beams at one place | 9.57 | 25.1 |
+| the capture (`beams`), fight | 5.2 | 5.7 |
+
+- There was little to save: with no fragment stored `beams` is at most 0.5 ms shorter in the fight and 1.2 with 200
+  beams at one place, and following the lists once takes 0.3 and 0.6. One allocation a subgroup, with the lists as they
+  are, gained nothing.
+- A block holds about 13 fragments, so a pixel looks at some 2.5 blocks for each fragment of its own.
+- The table is as large as the lists' heads, and the linked blocks take nodes of the pool. With many beams at one place
+  that raised the cut, so the 529 beams are not the same work in both.
+- All fragments in exact order, 16 at a time, took 2.6 ms in the fight and 17 to 30 with many beams at one place.
+- **Not measured**: any other GPU.
 
 ## TODO (open, not a priority now)
 
