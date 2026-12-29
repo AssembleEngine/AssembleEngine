@@ -248,6 +248,13 @@ void main() {
         float torn = min(layers.z * (1.0 + l.flow.w), most) * coronaGain;
         vec3 plasmaLight = max(max(l.cold.rgb, own_), l.hot.rgb) * dense * 2.25 + l.corona.rgb * torn;
         float plasmaHides = hides * (1.7 * dense + 0.7 * torn);
+        // How much of the light here is the sheath's: elsewhere the noise only
+        // tears the corona a little, and few places with no finer field do.
+        float ofSheath = most3(own_) * min(layers.y, most) * sheathGain;
+        float ofRest = most3(l.corona.rgb) * min(layers.z, most) * coronaGain + most3(l.halo.rgb) * min(layers.w, most) * haloGain;
+        float share = smoothstep(0.03, 0.25, ofSheath / max(ofSheath + ofRest, 1e-6));
+        count = mix(1.0, count, share);
+        fine *= share;
         noisy = !faint(plasmaLight * inShown.y, plasmaLight * (l.torn.z * inShown.y), plasmaHides * inShown.y);
 
         float coreMost = min(layers.x, 2.0 * most) * coreGain;
