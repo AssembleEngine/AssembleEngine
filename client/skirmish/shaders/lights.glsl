@@ -345,24 +345,6 @@ vec3 brdfSky(SurfaceBRDF s, vec3 N, vec3 V, vec3 L, vec3 sunE, vec3 openE, vec3 
     return diffuse * around + specular * reflected;
 }
 
-// The illuminance at p (lux) from the lights that reach it, times the
-// receiver cosine: what a Lambertian surface multiplies by albedo/pi.
-vec3 lightsDiffuse(uint cluster, vec3 p, vec3 n) {
-    if (!lightsOn()) {
-        return vec3(0.0);
-    }
-    bool unculled;
-    uvec2 range = lightRange(cluster, unculled);
-    vec3 sum = vec3(0.0);
-    for (uint k = 0u; k < range.y; ++k) {
-        Light l = lights[unculled ? k : lightIndex[range.x + k]];
-        vec3 L;
-        vec3 E = lightIlluminance(l, p, L);
-        sum += E * max(dot(n, L), 0.0);
-    }
-    return sum;
-}
-
 // The radiance (cd/m²) the cluster's lights add to a surface at p seen
 // from direction v (toward the eye): diffuse and specular in one walk of
 // the list. `s.albedo` is the base colour; lights with no cosine to give
@@ -386,9 +368,12 @@ vec3 lightsSurface(uint cluster, vec3 p, vec3 n, vec3 v, SurfaceBRDF s) {
     return sum;
 }
 
-// Only the specular the cluster's lights add (the water surface: its
-// diffuse is the foam, and its sky reflection is its ambient term).
-vec3 lightsSpecular(uint cluster, vec3 p, vec3 n, vec3 v, SurfaceBRDF s) {
+// Only the specular the cluster's lights add (the water surface: its sky
+// reflection is its ambient term), and in the same walk, where `diffuse`
+// asks for it, their illuminance at p (lux) times the receiver cosine, which
+// lights its foam (`lit`; 0 without).
+vec3 lightsSpecularDiffuse(uint cluster, vec3 p, vec3 n, vec3 v, SurfaceBRDF s, bool diffuse, out vec3 lit) {
+    lit = vec3(0.0);
     if (!lightsOn()) {
         return vec3(0.0);
     }
@@ -398,8 +383,14 @@ vec3 lightsSpecular(uint cluster, vec3 p, vec3 n, vec3 v, SurfaceBRDF s) {
     for (uint k = 0u; k < range.y; ++k) {
         Light l = lights[unculled ? k : lightIndex[range.x + k]];
         vec3 L;
-        vec3 E = lightIlluminance(l, p, L);
-        sum += brdfSpecular(s, n, v, L) * (max(dot(n, L), 0.0) * E);
+        vec3 E = lightIlluminance(l, p, L) * max(dot(n, L), 0.0);
+        if (max(E.r, max(E.g, E.b)) <= 0.0) {
+            continue;
+        }
+        sum += brdfSpecular(s, n, v, L) * E;
+        if (diffuse) {
+            lit += E;
+        }
     }
     return sum;
 }

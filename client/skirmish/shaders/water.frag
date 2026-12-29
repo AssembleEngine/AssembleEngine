@@ -187,10 +187,17 @@ void main() {
     vec3 sunE = aeUnitTint(AE_SUN_TINT, wide) * u.photometry.z * min(sunAt(P.xz, P.y), units) * tint;
     SurfaceBRDF s = SurfaceBRDF(vec3(0.0), vec3(0.06), max(roughness, 0.04), 0.0, 1.0);
     // `brdfSpecular` is before the receiver cosine; the lights below apply
-    // theirs in `lightsSpecular`.
+    // theirs in `lightsSpecularDiffuse`.
     vec3 spec = brdfSpecular(s, N, E, L) * (max(dot(N, L), 0.0) * sunE);
+    // What they light the foam and the bubbles with, asked for where there are any.
+    vec3 lit = vec3(0.0);
+#ifdef WATER_MESH
+    bool white = ocean.foam > 0.0 || ocean.bubbles > 0.0;
+#else
+    const bool white = true;
+#endif
     if (lightsOn()) {
-        spec += lightsSpecular(lightClusterFrag(gl_FragCoord), P, N, E, s);
+        spec += lightsSpecularDiffuse(lightClusterFrag(gl_FragCoord), P, N, E, s, white, lit);
     }
     vec3 glint = spec * WATER_SPECULAR_GAIN;
     // The bloom's light sources on the water: only the crisp glints (RA3's
@@ -255,7 +262,6 @@ void main() {
     if (lightsOn()) {
         // (A blast's light is a metre over its own foam: many at once would burn the
         // foam out to a white plate, so it takes no more than FOAM_LIT days of them.)
-        vec3 lit = lightsDiffuse(lightClusterFrag(gl_FragCoord), P, N);
         float most = FOAM_LIT * (u.photometry.z + u.photometry.w) + 1e-3;
         foamColor += foamTint * lit / (1.0 + max(lit.r, max(lit.g, lit.b)) / most) / AE_PI;
     }
