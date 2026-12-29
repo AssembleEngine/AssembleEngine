@@ -5,6 +5,7 @@
 //! - `display`: the window's HDR state and the surface's colour spaces (the
 //!   `--probe-display` report);
 //! - `device`: instance and device, validation counters;
+//! - `driver_shenanigans`: workarounds for particular drivers, by maker and version;
 //! - `swapchain`, `memory`, `pipeline`: Vulkan plumbing;
 //! - `executor`: realizes a baked [`ae_framegraph`] graph, records and submits;
 //! - `thread`: the GPU render thread and the `RenderApp` interface;
@@ -23,6 +24,7 @@ pub mod decals;
 mod decals_relief;
 pub mod device;
 pub mod display;
+pub mod driver_shenanigans;
 pub mod encode;
 pub mod executor;
 pub mod fullscreen;

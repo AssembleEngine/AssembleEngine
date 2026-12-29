@@ -369,7 +369,8 @@ struct Options {
     /// `--bolts-show N`: this many laser bolts hang about the camera target.
     bolts_show: u32,
     /// `--set KEY=VALUE`: settings for the client module, a line each (the
-    /// module's own, such as Skirmish's `beams.look`).
+    /// module's own, such as Skirmish's `beams.look`), and the engine's
+    /// `driver.*` ([`ae_render::driver_shenanigans`]), which [`run`] takes out.
     set: String,
     /// `--clouds X`: the share of the sky the clouds cover (0: none).
     clouds: f32,
@@ -2551,7 +2552,10 @@ fn profile_header(
     header
 }
 
-fn run(o: Options) -> Result<ExitCode> {
+fn run(mut o: Options) -> Result<ExitCode> {
+    let workarounds = ae_render::driver_shenanigans::take_choices(&mut o.set)?;
+    // Safety: this is the only thread yet, and there is no Vulkan instance.
+    unsafe { ae_render::driver_shenanigans::apply(&workarounds) };
     ae_threads::configure(o.workers);
     if o.probe_display {
         // A window is needed for a surface, and on Wayland the compositor
