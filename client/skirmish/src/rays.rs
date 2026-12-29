@@ -743,6 +743,14 @@ mod tests {
         vec![(7, [0.0; 3], [90.0 * turn.cos(), 0.0, 90.0 * turn.sin()])]
     }
 
+    /// The game's, whose steady beams have the look that leaves a blur and a
+    /// trail (`gamma`, the game's own, leaves neither).
+    fn sweeping() -> Catalogue {
+        let mut cat = crate::fx::tests::cat().clone();
+        cat.steady.look = cat.look("heavy_sweep").unwrap();
+        cat
+    }
+
     #[test]
     fn a_beam_is_all_there_at_once_and_its_core_goes_first() {
         let first = shown(&LIFE, 0.0, None);
@@ -808,7 +816,7 @@ mod tests {
 
     #[test]
     fn a_sweep_cools_at_the_same_rate_across_frame_rates() {
-        let cat = crate::fx::tests::cat();
+        let cat = &sweeping();
         for hz in [30, 60, 144, 240, 1000] {
             let mut rays = Rays::default();
             let mut out = Vec::new();
@@ -835,8 +843,21 @@ mod tests {
     }
 
     #[test]
-    fn a_beam_keeps_its_phase_while_it_turns_and_lingers_when_it_is_off() {
+    fn the_games_steady_beam_leaves_nothing_where_it_was() {
         let cat = crate::fx::tests::cat();
+        let (mut rays, mut out) = (Rays::default(), Vec::new());
+        for k in 0..60 {
+            rays.follow(k as f32 / 60.0, 0, at(0.02 * k as f32));
+            out.clear();
+            rays.draw(cat, &mut out);
+            assert!(out.iter().all(|r| r.look[2] != crate::beams::SHEET), "frame {k}");
+        }
+        assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn a_beam_keeps_its_phase_while_it_turns_and_lingers_when_it_is_off() {
+        let cat = &sweeping();
         let draw = |r: &mut Rays| {
             let mut out = Vec::new();
             r.draw(cat, &mut out);
