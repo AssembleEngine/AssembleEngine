@@ -19,7 +19,11 @@
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) buffer EffectLists {
 #else
 #define EFFECT_TABLE_SLOT 17
-layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer EffectLists {
+layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS)
+#ifndef EFFECT_RELINK
+    readonly
+#endif
+    buffer EffectLists {
 #endif
     uint words[];
 } effectLists[];

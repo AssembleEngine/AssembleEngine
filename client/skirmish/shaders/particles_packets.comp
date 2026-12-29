@@ -31,6 +31,12 @@
 #define AE_PUSH_WORDS uint width; uint height; uint bin_size; uint bins_x; uint summary_words; uint mask_words; uint smoke_words; uint aeTable;
 #define AE_TABLE ae.aeTable
 #include "particles_common.glsl"
+#if defined(EFFECT_OIT) && !defined(SHORT_LISTS)
+// What is past a pixel's sorted fragments is linked into a list a bin, in place
+// (splitBins). Not in the tiles of short lists: so few of their pixels have any that the
+// writes cost more than they save.
+#define EFFECT_RELINK
+#endif
 #include "effects_oit.glsl"
 
 #define depthTex AE_S2D(0, 0)
@@ -135,7 +141,7 @@ bool effectsInTile;
 // then payload. SHORT_LISTS inserts into the occupied prefix. The dense
 // sorter updates all 16 slots together and resolves ties afterwards,
 // revisiting the list only for ties across the cutoff. Both paths bin
-// the remaining fragments in a final walk on overflow.
+// the remaining fragments on overflow.
 const uint EFFECTS_ORDERED = 16u;
 const uint EFFECT_BINS = 8u;
 #ifdef SHORT_LISTS
@@ -287,23 +293,53 @@ void gatherEffects(inout Pixel p) {
 #endif
 }
 
-// Bin `b` of the fragments past the sorted ones, by depth from the last of those to
-// the farthest; the list's order changes only the sums' rounding. One at a time, each
-// a walk of the list: few pixels have so many here, and the bins of
-// all in arrays take the registers of every pixel (203, not 64: the pass was twice
-// as slow).
-void binEffect(Pixel p, uint b, out vec4 color, out vec4 glow, out vec2 depth) {
-    color = vec4(0.0);
-    glow = vec4(0.0, 0.0, 0.0, 1.0);
-    depth = vec2(0.0);
+// The bins: the fragments past the sorted ones, by depth from the last of those to the
+// farthest. A bin is summed when it is asked for: the bins of all in arrays take the
+// registers of every pixel (203, not 64: the pass was twice as slow).
+#ifdef EFFECT_RELINK
+// Links those fragments into a list a bin, in one walk of the pixel's list, which is no
+// more after it: nothing else reads it. The bins' first nodes stand where the sorted ones
+// did, all blended by now.
+void splitBins(Pixel p) {
     uint last = NEAR(EFFECTS_ORDERED - 1u);
     float from = NEAR_Z(EFFECTS_ORDERED - 1u);
     float scale = float(EFFECT_BINS) / max(p.farthest - from, 1e-3);
     uvec2 size = uvec2(ae.width, ae.height);
-    for (uint i = p.head; i != 0u; i = effectNext(i, size)) {
-        if (!effectBefore(last, i)) continue;
+    for (uint b = 0u; b < EFFECT_BINS; ++b) NEAR(b) = 0u;
+    uint base = effectNode(1u, size);
+    for (uint i = p.head, next; i != 0u; i = next) {
+        next = effectNext(i, size);
         float z = uintBitsToFloat(fxWords[i + 1u]);
+        if (z < from || (z == from && !effectBefore(last, i))) continue;
+        uint b = uint(clamp((z - from) * scale, 0.0, float(EFFECT_BINS - 1u)));
+        fxWords[i] = (fxWords[i] & 0xff000000u) | NEAR(b);
+        NEAR(b) = (i - base) / 4u + 1u;
+    }
+}
+#endif
+
+// Bin `b`; the list's order changes only the sums' rounding. Without lists of their own
+// each is a walk of the pixel's.
+void binEffect(Pixel p, uint b, out vec4 color, out vec4 glow, out vec2 depth) {
+    color = vec4(0.0);
+    glow = vec4(0.0, 0.0, 0.0, 1.0);
+    depth = vec2(0.0);
+    uvec2 size = uvec2(ae.width, ae.height);
+#ifdef EFFECT_RELINK
+    uint first = NEAR(b);
+    first = first != 0u ? effectNode(first, size) : 0u;
+#else
+    uint first = p.head;
+    uint last = NEAR(EFFECTS_ORDERED - 1u);
+    float from = NEAR_Z(EFFECTS_ORDERED - 1u);
+    float scale = float(EFFECT_BINS) / max(p.farthest - from, 1e-3);
+#endif
+    for (uint i = first; i != 0u; i = effectNext(i, size)) {
+        float z = uintBitsToFloat(fxWords[i + 1u]);
+#ifndef EFFECT_RELINK
+        if (!effectBefore(last, i)) continue;
         if (uint(clamp((z - from) * scale, 0.0, float(EFFECT_BINS - 1u))) != b) continue;
+#endif
         vec4 c = effectColor(i);
         color += c;
         glow.rgb += effectGlow(i);
@@ -321,6 +357,9 @@ void advanceEffect(inout Pixel p) {
         return;
     }
     if (p.more) {
+#ifdef EFFECT_RELINK
+        if (p.ordered == EFFECTS_ORDERED) splitBins(p);
+#endif
         for (; p.ordered < EFFECTS_ORDERED + EFFECT_BINS; ++p.ordered) {
             binEffect(p, p.ordered - EFFECTS_ORDERED, binColor, binGlow, binDepth);
             if (binDepth.y > 0.0) {

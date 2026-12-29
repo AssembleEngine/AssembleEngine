@@ -1083,7 +1083,8 @@ impl Particles {
             .sampled(self.ground.shadows, cs);
         pass = self.ground.sampled_clouds(pass, cs);
         if let Some(c) = pk.capture {
-            pass = pass.read(c.buffer, cs);
+            // Written too: a pixel's list is linked anew by its bins.
+            pass = pass.read_write(c.buffer, cs);
         }
         g.add_pass(pass.executes(move |m: &mut M, r| {
             let s = get(m);
