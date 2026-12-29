@@ -17491,7 +17491,10 @@ mask.
 - **Not checked**: the shadow's shimmer on the water in motion, and the fade at the screen's edge in a picture.
 
 TODO:
-- The lights' walk is the larger part of the water's cost in a fight (1.64 ms when removed).
+- The lights' walk on the water. The battle adds about 1.3 ms to the `water` pass now (2.7 ms in the fight above
+  against 1.37 with no units, 2026-12-30), which the walk shares with the churn and the impact foam: its own part is
+  not measured. The 1.64 ms above was measured with the units' shadow lookup still in the shader, and the two savings
+  overlapped.
 
 ## TODO (open, not a priority now)
 
