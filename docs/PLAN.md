@@ -17445,8 +17445,21 @@ launch effect's name (`rocket_launch`) chose them. [models.md](models.md) § Sho
 - **Checked**: `shots_are_drawn_as_their_models_in_the_air` (GPU) compares three shots with units of the same
   model that stand and point as they do: the same outline.
 - **`rockets.vert` stays** as what is drawn where the content lacks the model.
-- **Not measured**: the frame time against the old rockets (every cull and shadow mark goes over 2,048 rows
-  more, also with no shot up), and shadows (`shots.shadows=1`, off).
+- **Cost** (2026-12-29, RTX 3060 Ti, Ryzen 9 5900X, 3072x1208, `--msaa 4`): `live-mech` with 10,000 a side from
+  tick 2000 (a switch since removed), 460 rockets in the air, 300 frames a run, two runs each by turns. Means of
+  the runs' medians in ms; "off" is this branch with `shots.models=0`, so the 2,048 rows alone:
+
+  | | `rocket-intercept` | off | models |
+  |---|---|---|---|
+  | GPU, 500 m off | 17.89 | 17.97 | 17.98 |
+  | GPU, 130 m off, rockets in view | 19.34 | 19.37 | 19.34 |
+  | render thread's CPU, 500 m off | 14.56 | 14.60 | 14.62 |
+  | the same, 130 m off | 15.14 | 15.27 | 15.32 |
+
+  Two runs of one build differ by up to 0.15 ms on the GPU and 0.43 on the CPU, so no difference shows. At 500 m
+  `depth prepass` and `units` take 0.04 ms more each, `beams` 0.02 less; `units cull` is the same within 0.002.
+  400 more rockets in a row through the close view (`shots.show=400`, most of them outside it): 19.38 ms.
+- **Not measured**: shadows (`shots.shadows=1`, off).
 
 Not built yet:
 
