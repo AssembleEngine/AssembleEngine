@@ -219,7 +219,9 @@ shots in flight for what they will do to their targets and for those that can be
 `sort_seen` adds both to what `acquire` searches, and `guide` turns the shots that steer.
 A beam is a `Beam` row: after `fire`, `beam_aims` (over the units) sends each one that is on its muzzle and
 target point, and `beams` (over the beams) turns it, casts its ray and emits its `Explosion`s and craters.
-`shoot_down` (it reads the `Explosion`s and writes `Shot`) takes away those shot at. `on_hit` and
+`shoot_down` (it reads the `Explosion`s and writes `Shot`) takes away those shot at. An instant weapon with an
+`intercept` (the Heavy's machine gun) spawns a `Shot` row for its shots at shots only, with no `ShotLook`, so no client gets it:
+the player sees the weapon's `trace`. `on_hit` and
 `blasts` read the `Explosion` stream `impacts`, `fire` and `beams` emit, as `on_hit_props` does for the props, so they come after it, and their input is still ordered by the merge key; `blasts` (row-less,
 once a tick) shows each blast's effect and emits its crater, which `host(ground)` takes the next
 tick, as it takes `craters`'. `host(nav)` and `host(spatial)` sit in the list like any

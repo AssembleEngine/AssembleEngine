@@ -14492,13 +14492,56 @@ weapons physical and re-pins.
   takes them before units: the nearest in the open that its shots can meet. A shot along rays always hits
   one; a flying one must come within 0.5 m, or its fuse. Such a turn at a shot stops the clock of a block
   without ending it. `shoot_down` takes the damage off.
+- **Bolts that take their time (2026-12-29).** The Heavy's machine gun hit a rocket in the tick it fired,
+  always, while its bolts are drawn at 350 m/s: a rocket 150 m off, shot at by two, was gone after
+  0.2 s, when the first bolt takes at least 0.35 s to meet it.
+  - An instant weapon's `intercept` (`speed`, `near`) makes its shots at shots fly: a `Shot` each, straight,
+    at where the rocket will be, with the weapon's spread, that hits within `near` metres. At units the
+    weapon is as it was. `speed` is to be the drawn bolt's (`gun_bolt` in `effects.json`); a test compares
+    the two.
+  - The row has no `ShotLook`, so it is never streamed: the player sees the `trace`, now sent the way the bolt
+    flies and not at where the rocket was.
+  - `incoming` counts a shot at a shot within the reach that hits it (it was a reach of 0, so those with no
+    blast never counted). A bolt still counts for little until it is near, and two guns beside each other shoot
+    at the same rocket all the time.
+  - Content: `heavy_mg` has 350 m/s and 0.8 m; a rocket's `health` is 40 (was 16), five bolts.
+  - Rockets fired from 220 m straight at the guns, and how many hurt one
+    (`bolts_take_their_time_to_shoot_a_rocket_down`, and the same with a shorter reload; before, one gun let
+    none of 39 come near):
+
+    | `near`, `health` | one gun, a rocket every 3 s | one, every 0.75 s | two guns, every 3 s | two, every 0.75 s |
+    |---|---|---|---|---|
+    | 1.0 m, 32 | 0 of 39 | 105 of 151 | 0 of 39 | 3 of 151 |
+    | 0.8 m, 40 (the content's) | 17 of 39 | 150 of 151 | 0 of 39 | 15 of 151 |
+    | 0.8 m, 48 | 33 of 39 | 151 of 151 | 0 of 39 | 86 of 151 |
+  - Golden match, re-pinned: allyteam 1 at tick 14,207, digest `20910987…`, the same at 4 and 1 workers. Without the
+    `intercept` and at a `health` of 16 it is the old one, bit for bit.
+  - A gun no longer fires at a rocket whose flight ended in the same tick.
+  - **Cost** (2026-12-29, Ryzen 9 5900X, idle, 8 workers, headless): both bots, 10,000 a side on the Mesas, the
+    bases 1,465 m apart so the armies meet at once, ticks 300 to 899. The old weapon data (no `intercept`,
+    `health` 16) and the new in turn, three runs each, means in ms:
+
+    | | old data | new data |
+    |---|---|---|
+    | tick | 18.19 | 19.00 |
+    | its median, 99th percentile | 17.56, 30.1 | 18.50, 29.8 |
+    | `host(shots)` | 0.67 | 1.15 |
+    | `acquire` with `impacts` | 1.36 | 1.66 |
+    | stream (one observer) | 2.19 | 2.25 |
+
+    About 910 bolts are in the air (1,135 at most) and 404 rockets that can be shot down (245 before).
+  - It cost 2.1 ms at first (18.08 to 20.20, four runs each), 1.4 of it in `acquire`. A gun looked along
+    a ray at each of the up to 8 nearest rockets, then took the first in the open; now it looks at the others only when
+    the first is hidden (0.6 ms less). And it allocated its lists anew for each unit and tick, every time
+    waiting for the guest heap's one lock (another 0.7). Neither changes a result: the battle's
+    digest is the same before and after, with either data.
 - **`targets`**: `ground`, `surface`, `underwater`, `projectile`. `acquire` and an attack-move pass by
   what the weapon does not pick.
 - **Engine**: `Shot` has `drag`, `fuse`, `health`, `aim` and `fuel`; `host(shots)` does the drag, the fuse
   (it goes off where the shot passes nearest the middle of a unit, or leaves the fuse's reach) and shots
   that meet shots. `ae_spatial`'s `Solid::grown` and `Solid::leave` are for the fuse.
 - **Content**: the Amphibious carries `marsh_fox_rockets` in slot 1 (240 m, 45 damage, every 3 s, 15 m up,
-  16 health, retargeting within 60 m), and the Heavy's machine gun also picks rockets. Torpedoes,
+  16 health, 40 since 2026-12-29, retargeting within 60 m), and the Heavy's machine gun also picks rockets. Torpedoes,
   depth charges and flying interceptors are in tests only.
 - **Against the design**:
   - Content: the agreed list gives the Amphibious a depth charge, the Hover guided rockets and the Ship a
