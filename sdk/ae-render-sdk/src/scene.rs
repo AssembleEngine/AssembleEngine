@@ -877,3 +877,24 @@ macro_rules! scene_module {
         }
     };
 }
+
+/// Export `$f` (`fn(tick: u64, observer: u32)`) as the module's work on each
+/// frame of the render world before the render thread acquires it. The
+/// engine runs it on a second instance of the module, on a thread of its
+/// own, over the same memory: `$f` reads the frame through [`crate::world`]
+/// (it must not acquire), and hands what it made over in a `static` (a
+/// thread local is each instance's own), in a place per [`crate::world::store`].
+/// The engine may also not run it (a capture, a test): then `update` finds
+/// nothing there and does the work itself.
+///
+/// `$f` must use no thread local with a destructor: wasi-libc's pthread keys
+/// are the first instance's.
+#[macro_export]
+macro_rules! scene_ahead {
+    ($f:path) => {
+        #[unsafe(no_mangle)]
+        pub extern "C" fn ae_render_ahead(tick: u64, _period_us: u64, observer: u32) {
+            $f(tick, observer)
+        }
+    };
+}

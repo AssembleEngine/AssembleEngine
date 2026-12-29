@@ -248,6 +248,8 @@ pub struct SceneApp {
     /// The sound output: each module load gets its own sink from it
     /// (`None`: no sound).
     audio: Option<Arc<dyn crate::module::AudioOut>>,
+    /// See [`Self::with_worker`].
+    worker: bool,
 }
 
 impl SceneApp {
@@ -275,6 +277,7 @@ impl SceneApp {
             content: None,
             channels: Default::default(),
             audio: None,
+            worker: false,
         }
     }
 
@@ -301,6 +304,25 @@ impl SceneApp {
         self
     }
 
+    /// Whether each module load's work on a tick, if it has any apart
+    /// ([`crate::module::EXPORT_AHEAD`]), runs on a thread of its own before
+    /// the frame that takes the tick. Off unless said: a frame then draws the
+    /// newest tick published, at once.
+    pub fn with_worker(mut self, on: bool) -> Self {
+        self.worker = on;
+        self
+    }
+
+    /// Whether a tick the module has not drawn is ready for its next frame.
+    pub fn tick_pending(&self) -> bool {
+        self.scene.as_ref().is_some_and(|s| s.wasm_ref().world_pending())
+    }
+
+    /// The ticks the module took: the worker's work, its own.
+    pub fn ticks_made(&self) -> [u64; 2] {
+        self.scene.as_ref().map_or([0; 2], |s| s.wasm_ref().ticks_made())
+    }
+
     fn load_scene(&self, bytes: &[u8]) -> Result<ModuleScene> {
         let mut scene = ModuleScene::load(&self.engine, bytes)?;
         scene.wasm().set_content(self.content.clone());
@@ -308,6 +330,9 @@ impl SceneApp {
         scene.wasm().set_channels(self.channels.clone());
         if let Some(link) = self.inputs.render_link() {
             scene.attach_render_world(&link)?;
+            if self.worker {
+                scene.wasm().start_worker()?;
+            }
         }
         Ok(scene)
     }
@@ -596,10 +621,9 @@ impl RenderApp for SceneApp {
     }
 
     fn prepare_early(&mut self, early: Early) -> Result<()> {
-        let tick = || self.scene.as_ref().is_some_and(|s| s.wasm_ref().world_pending());
         let wanted = match early {
             Early::Never => false,
-            Early::NewTick => tick(),
+            Early::NewTick => self.tick_pending(),
             Early::Always => true,
         };
         if self.early || !wanted || !self.inputs.splits() || self.scene.is_none() {
@@ -666,6 +690,10 @@ impl RenderApp for SceneApp {
     fn destroy(&mut self, gpu: &Arc<GpuDevice>) {
         // The registry is gone with the executor by now; the handles die
         // with it. Destroy the GPU objects only.
+        if self.worker {
+            let [ahead, own] = self.ticks_made();
+            println!("ticks drawn: {ahead} made by the worker, {own} by the render thread");
+        }
         if let Some(scene) = self.scene.as_mut() {
             scene.destroy_gpu(gpu);
         }

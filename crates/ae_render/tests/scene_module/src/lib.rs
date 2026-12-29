@@ -8,10 +8,14 @@
 //!
 //! It also reads the render world when the host attached one: the sum of
 //! component `0x20` (a `u32`) over R's rows goes into the upload's second
-//! word (0 without a world, as the shader expects).
+//! word (0 without a world, as the shader expects). With the engine's worker
+//! the sum is the worker's; the fourth word says whose (1: `update`'s own,
+//! 2: the worker's).
 
 use ae_render_sdk::scene::*;
 use ae_render_sdk::{spirv, vk, world};
+use std::cell::Cell;
+use std::sync::Mutex;
 
 struct Test {
     params: BufferId,
@@ -114,14 +118,40 @@ impl SceneModule for Test {
     }
 
     fn update(&mut self, _frame: &FrameData, _ix: &Indices<'_>, uploads: &mut Uploads) {
-        let mut sum = 0u32;
-        if world::acquire().is_some() {
-            for chunk in world::Query::new(&[0x20]).chunks() {
-                sum += unsafe { chunk.column::<u32>(0) }.iter().sum::<u32>();
-            }
+        let (mut sum, mut by) = (0u32, 1.0);
+        if let Some(frame) = world::acquire() {
+            // What the worker made of this very frame, else the same here.
+            let made = SUMS[world::store()].lock().unwrap().filter(|m| m.0 == frame.tick);
+            world::go_on(made.is_some());
+            (sum, by) = made.map_or_else(|| (add(), 1.0), |m| (m.1, 2.0));
+            CALLS.with(|c| assert_eq!(c.get(), 0, "the worker's thread locals are its own"));
         }
-        uploads.write_pod(self.params, 0, &[self.red, sum as f32, 0.0, 1.0]);
+        uploads.write_pod(self.params, 0, &[self.red, sum as f32, 0.0, by]);
     }
 }
 
+/// Per store of the render world: the tick, and the worker's sum of it.
+static SUMS: [Mutex<Option<(u64, u32)>>; world::STORES] = [const { Mutex::new(None) }; world::STORES];
+
+thread_local! {
+    static CALLS: Cell<u32> = const { Cell::new(0) };
+}
+
+fn add() -> u32 {
+    let mut rows: Vec<u32> = Vec::new();
+    for chunk in world::Query::new(&[0x20]).chunks() {
+        rows.extend(unsafe { chunk.column::<u32>(0) });
+    }
+    rows.iter().sum()
+}
+
+/// The worker's part: component `0x20`'s sum (a panic at 13).
+fn ahead(tick: u64, _observer: u32) {
+    CALLS.with(|c| c.set(c.get() + 1));
+    let sum = add();
+    assert_ne!(sum, 13, "unlucky");
+    *SUMS[world::store()].lock().unwrap() = Some((tick, sum));
+}
+
 ae_render_sdk::scene_module!(Test);
+ae_render_sdk::scene_ahead!(ahead);

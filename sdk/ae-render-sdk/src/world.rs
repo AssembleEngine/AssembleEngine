@@ -54,6 +54,25 @@ pub fn acquire() -> Option<Frame> {
     })
 }
 
+/// Which of the render world's stores ([`STORES`]) the frame read is in. The
+/// worker ([`crate::scene_ahead!`]) and, once it has acquired the frame, the
+/// render thread get the same one, and nobody else has it meanwhile: a place
+/// per store hands over what the worker made of the frame.
+pub fn store() -> usize {
+    unsafe { host::store() as usize }
+}
+
+/// The render world's stores.
+pub const STORES: usize = 4;
+
+/// The worker may take its next frame: what it made of the one acquired is
+/// taken. Said when the frame's `update` and passes are done if not before.
+/// `ahead`: the tick is drawn from that, not from what the render thread made
+/// itself (the engine counts both).
+pub fn go_on(ahead: bool) {
+    unsafe { host::go_on(ahead as u32) }
+}
+
 /// Most components a query names.
 pub const MAX_COMPONENTS: usize = 16;
 
@@ -195,6 +214,8 @@ mod host {
     #[link(wasm_import_module = "ae_world")]
     unsafe extern "C" {
         pub fn acquire(out: u32) -> u32;
+        pub fn store() -> u32;
+        pub fn go_on(ahead: u32);
         pub fn query(ids: u32, n: u32) -> u32;
         pub fn chunks(query: u32, ids: u32, n: u32, out: u32, cap: u32) -> u32;
         pub fn single(id: u64) -> u32;
@@ -210,6 +231,10 @@ mod host {
     pub unsafe fn acquire(_: u32) -> u32 {
         0
     }
+    pub unsafe fn store() -> u32 {
+        0
+    }
+    pub unsafe fn go_on(_: u32) {}
     pub unsafe fn query(_: u32, _: u32) -> u32 {
         0
     }

@@ -2754,7 +2754,10 @@ fn run(o: Options) -> Result<ExitCode> {
             sound
                 .as_ref()
                 .map(|s| s.out.clone() as Arc<dyn ae_render::module::AudioOut>),
-        );
+        )
+        // (Not in the effect editor: it changes the rows the worker would
+        // read.)
+        .with_worker(o.stage.is_none());
         let world = play::World {
             terrain,
             source: source.clone(),

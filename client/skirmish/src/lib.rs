@@ -17,6 +17,7 @@
 
 #![allow(dead_code)] // the port is in progress: removed when every feature is wired
 
+mod ahead;
 mod beams;
 mod bursts;
 mod clouds;
@@ -133,7 +134,7 @@ pub fn view() -> Option<std::rc::Rc<View>> {
     {
         return Some(v);
     }
-    Some(set_view(frame.tick, frame.observer, &feed::read().0))
+    Some(set_view(View::of(frame.tick, frame.observer, &feed::read().0)))
 }
 
 /// The view [`view`] answers with and no read of R: the one `kept`, when
@@ -142,40 +143,49 @@ fn scene_s(read: bool, kept: Option<std::rc::Rc<View>>) -> Option<std::rc::Rc<Vi
     kept.filter(|_| read)
 }
 
-/// The view of `rows` (R's at `tick` for `observer`), kept for [`view`]:
-/// the scene sets it from the rows it read, and the HUD's next step takes
-/// it and does not read R.
-fn set_view(tick: u64, observer: u32, rows: &[feed::Row<'_>]) -> std::rc::Rc<View> {
-    let rows = rows
-        .iter()
-        .map(|r| ViewRow {
-            entity: r.entity,
-            shown: feed::shown(observer, r),
-            pos: r.pos,
-            placed: match (r.ground, r.volume) {
-                (Some(y), Some(volume)) if volume.shape != ae_skirmish_components::VOLUME_FIT => Some(pick::Placed {
-                    ground: glam::Vec3::new(r.pos[0], y, r.pos[1]),
-                    rot: r.rot.map_or(glam::Quat::IDENTITY, |(q, _)| {
-                        let q = glam::Quat::from_array(q);
-                        if q.length_squared() > 1e-12 {
-                            q.normalize()
-                        } else {
-                            glam::Quat::IDENTITY
-                        }
-                    }),
-                    volume,
-                }),
-                _ => None,
-            },
-            dead: r.dead,
-        })
-        .collect();
-    let view = std::rc::Rc::new(View {
-        tick,
-        observer,
-        rows,
-        ended: outcome::read().and_then(|m| outcome::outcome(&m, observer)),
-    });
+impl View {
+    /// The view of `rows` (the render world's frame at `tick`, for
+    /// `observer`).
+    fn of(tick: u64, observer: u32, rows: &[feed::Row<'_>]) -> Self {
+        let rows = rows
+            .iter()
+            .map(|r| ViewRow {
+                entity: r.entity,
+                shown: feed::shown(observer, r),
+                pos: r.pos,
+                placed: match (r.ground, r.volume) {
+                    (Some(y), Some(volume)) if volume.shape != ae_skirmish_components::VOLUME_FIT => {
+                        Some(pick::Placed {
+                            ground: glam::Vec3::new(r.pos[0], y, r.pos[1]),
+                            rot: r.rot.map_or(glam::Quat::IDENTITY, |(q, _)| {
+                                let q = glam::Quat::from_array(q);
+                                if q.length_squared() > 1e-12 {
+                                    q.normalize()
+                                } else {
+                                    glam::Quat::IDENTITY
+                                }
+                            }),
+                            volume,
+                        })
+                    }
+                    _ => None,
+                },
+                dead: r.dead,
+            })
+            .collect();
+        Self {
+            tick,
+            observer,
+            rows,
+            ended: outcome::read().and_then(|m| outcome::outcome(&m, observer)),
+        }
+    }
+}
+
+/// Keep `view` for [`view`]: the scene sets it from the rows it read, and
+/// the HUD's next step takes it and does not read R.
+fn set_view(view: View) -> std::rc::Rc<View> {
+    let view = std::rc::Rc::new(view);
     VIEW.with_borrow_mut(|v| *v = Some(view.clone()));
     view
 }
@@ -224,10 +234,9 @@ struct Scene {
     fallen_whole: bool,
     /// The wrecks of units this player sees.
     wrecks: props::Wrecks,
-    /// The render world's rows for the units (with units).
-    feed: Option<feed::Feed>,
-    /// The last refraction the feed's light offsets were made for.
-    feed_refract: bool,
+    /// What the last tick drawn made of the render world's rows (with
+    /// units).
+    made: Option<ahead::Made>,
     shadows: Option<shadows::Shadows>,
     hills: hills::Hills,
     clouds: clouds::Clouds,
@@ -689,7 +698,13 @@ impl SceneModule for Scene {
                 |s: &mut Scene| s.orders.as_ref().expect("orders"),
             )
         });
-        let feed = units.as_ref().map(|_| feed::Feed::new(units::feed_shape(env)));
+        let made = units.as_ref().map(|_| {
+            ahead::declare(units::feed_shape(env), c.ground.water_level);
+            ahead::Made {
+                feed: feed::Feed::new(units::feed_shape(env)),
+                ..Default::default()
+            }
+        });
         rays::start(env, fx::catalogue());
         let mut scene = Scene {
             config: c,
@@ -697,8 +712,7 @@ impl SceneModule for Scene {
             fallen: props::Fallen::default(),
             fallen_whole: true,
             wrecks: props::Wrecks::default(),
-            feed,
-            feed_refract: false,
+            made,
             shadows,
             hills,
             clouds,
@@ -733,9 +747,9 @@ impl SceneModule for Scene {
         // A redeclare (a resize, a new display, new settings) keeps what
         // the CPU side holds; the GPU state is kept by the host.
         if let Some(old) = previous {
-            if let (Some(new), Some(mut old)) = (scene.feed.as_mut(), old.feed) {
+            if let (Some(new), Some(mut old)) = (scene.made.as_mut(), old.made) {
                 // The table's slots stay; the shapes are the new ones.
-                old.shape = std::mem::take(&mut new.shape);
+                old.feed.shape = std::mem::take(&mut new.feed.shape);
                 *new = old;
             }
             scene.hills.baked = old.hills.baked;
@@ -792,52 +806,44 @@ impl SceneModule for Scene {
         self.fallen_whole |= f.flags & FRAME_STATE_FRESH != 0;
         // Until this frame takes R's newest, the HUD reads R itself.
         SCENE_READ.set(false);
-        if let (Some(feed), Some(u)) = (self.feed.as_mut(), self.units.as_ref()) {
+        if let (Some(made), Some(u)) = (self.made.as_mut(), self.units.as_ref()) {
             let fresh = f.flags & FRAME_STATE_FRESH != 0;
             let refract = u.refracts(&self.config, f);
+            ahead::frame(refract, f.focus[1]);
             match ae_render_sdk::world::acquire() {
                 Some(frame) => {
                     // R is this frame until the scene's next: the HUD's
                     // next step takes the view of it and reads nothing.
                     SCENE_READ.set(true);
+                    let (tick, observer) = (frame.tick, frame.observer);
                     let moved = stage::moved();
-                    let rebuilt = frame.tick != feed.tick || frame.observer != feed.observer || fresh || moved;
+                    let rebuilt = tick != made.feed.tick || observer != made.feed.observer || fresh || moved;
                     ticked = rebuilt;
                     if rebuilt {
-                        let (mut rows, bones) = feed::read();
-                        stage::lay(&mut rows);
-                        feed.build(frame.tick, frame.observer, &rows, &bones, fresh);
-                        set_view(frame.tick, frame.observer, &rows);
-                        // The rows the feed takes (at most its capacity):
-                        // a row not drawn does not hum.
-                        let drawn = &rows[..rows.len().min(feed.shape.capacity as usize)];
-                        movers = Some(sound::movers(
-                            drawn,
-                            frame.observer,
-                            feed.shape.tick_hz,
-                            water_level,
-                            f.focus[1],
-                        ));
+                        let theirs = ahead::take(tick, observer, fresh, moved, made);
+                        // The worker's next tick, while this one is drawn.
+                        ae_render_sdk::world::go_on(theirs);
+                        set_view(std::mem::take(&mut made.view));
+                        movers = Some(std::mem::take(&mut made.movers));
                         let (whole, felled) = (std::mem::take(&mut self.fallen_whole), props::felled());
-                        let (tick, observer) = (frame.tick, frame.observer);
                         (self.fallen).update(&u.props, tick, observer, felled.into_iter(), whole, &mut props);
                         self.wrecks.update(&u.props, tick, props::wrecks(), whole, &mut props);
-                        self.shells.set(shells::read(), frame.tick as u32);
+                        self.shells.set(shells::read(), tick as u32);
                         if let Some(b) = self.beams.as_mut() {
                             b.rows = beams::read();
                         }
                         // The rows' water motion.
-                        self.fx.motion(feed, &self.floats, water_level, &mut self.started);
+                        self.fx.motion(&made.feed, &self.floats, water_level, &mut self.started);
                     } else {
-                        feed.at.clear();
-                        feed.cells.clear();
+                        made.feed.at.clear();
+                        made.feed.cells.clear();
                     }
-                    if rebuilt || refract != self.feed_refract {
-                        feed.rows(refract);
-                        self.feed_refract = refract;
+                    if refract != made.refract {
+                        made.feed.rows(refract);
+                        made.refract = refract;
                     }
                     let alpha = frame.alpha();
-                    f.units = feed.len() as u32;
+                    f.units = made.feed.len() as u32;
                     f.tick = frame.tick as u32;
                     f.alpha = alpha;
                     if f.flags & FRAME_SIM_CLOCK != 0 && frame.tick > 0 {
@@ -846,8 +852,8 @@ impl SceneModule for Scene {
                     shown = Some((frame.tick, alpha, frame.observer));
                 }
                 None => {
-                    feed.at.clear();
-                    feed.cells.clear();
+                    made.feed.at.clear();
+                    made.feed.cells.clear();
                 }
             }
         }
@@ -919,7 +925,8 @@ impl SceneModule for Scene {
         // The client's explosions (the X key, `--exercise`).
         self.fx.shells(&f.shells, now);
         let alpha = shown.map_or(1.0, |s| s.1);
-        self.fx.advance(now, self.feed.as_ref(), alpha, &mut self.started);
+        self.fx
+            .advance(now, self.made.as_ref().map(|m| &m.feed), alpha, &mut self.started);
         if let Some((tick, ..)) = shown {
             let lines = &mut self.started.lines;
             (self.shells).models(fx::catalogue(), tick, alpha, TICKS_PER_SECOND as f32, lines);
@@ -932,9 +939,10 @@ impl SceneModule for Scene {
         stage::made(started.bursts.iter().map(|b| b.count).sum());
         if let Some(b) = self.beams.as_mut() {
             let observer = shown.map_or(0, |s| s.2);
-            let fresh = self.feed.as_ref().filter(|_| ticked);
+            let fresh = self.made.as_ref().map(|m| &m.feed).filter(|_| ticked);
             let at = (now, alpha, observer);
-            b.flares.follow(|id| fx::contact_at(self.feed.as_ref(), id, alpha));
+            b.flares
+                .follow(|id| fx::contact_at(self.made.as_ref().map(|m| &m.feed), id, alpha));
             b.advance(&self.config, f, at, &started.burns, &started.shots, fresh);
         }
         let left = self.beams.as_ref().map(|b| &b.flares.left);
@@ -985,7 +993,7 @@ impl SceneModule for Scene {
         let water_drawn = self.water.is_some() && f.flags & debug::WATER != 0;
         let fog_look = match self.vision.as_mut() {
             Some(v) => {
-                v.update(f, self.feed.as_ref(), is_selected, ix);
+                v.update(f, self.made.as_ref().map(|m| &m.feed), is_selected, ix);
                 v.uniforms(f)
             }
             None => [[0.0; 4]; 2],
@@ -1016,12 +1024,20 @@ impl SceneModule for Scene {
         // water read this frame.
         let ride = match self.waves.as_mut() {
             Some(wv) => {
-                wv.update(c, f, ix, &self.terrain, self.feed.as_ref(), &self.floats, up);
+                wv.update(
+                    c,
+                    f,
+                    ix,
+                    &self.terrain,
+                    self.made.as_ref().map(|m| &m.feed),
+                    &self.floats,
+                    up,
+                );
                 Some((wv.patch, ix.sampled(wv.images.waves)))
             }
             None => None,
         };
-        if let (Some(u), Some(feed)) = (self.units.as_mut(), self.feed.as_ref()) {
+        if let (Some(u), Some(feed)) = (self.units.as_mut(), self.made.as_ref().map(|m| &m.feed)) {
             u.ride = ride.filter(|_| u.waves.is_some());
             u.change_props(&props, f.upload_copies);
             u.wreck_breaks.clear();
@@ -1029,14 +1045,14 @@ impl SceneModule for Scene {
             u.update(c, f, feed, ix, unit_shadow, clouds, sky, up);
             (self.lights.unit_rows, self.lights.unit_lights) = u.light_rows();
         }
-        if let (Some(r), Some(feed)) = (self.radar.as_mut(), self.feed.as_ref()) {
+        if let (Some(r), Some(feed)) = (self.radar.as_mut(), self.made.as_ref().map(|m| &m.feed)) {
             let field = self.vision.as_ref().is_some_and(vision::Vision::live);
             r.update(c, f, feed, field, ix, up);
         }
-        if let (Some(i), Some(feed)) = (self.icons.as_mut(), self.feed.as_ref()) {
+        if let (Some(i), Some(feed)) = (self.icons.as_mut(), self.made.as_ref().map(|m| &m.feed)) {
             i.update(c, f, feed, ticked, ix, up);
         }
-        if let (Some(o), Some(feed)) = (self.orders.as_mut(), self.feed.as_ref()) {
+        if let (Some(o), Some(feed)) = (self.orders.as_mut(), self.made.as_ref().map(|m| &m.feed)) {
             o.update(c, f, feed, ix, up);
         }
         if let Some(wt) = self.water.as_mut() {
@@ -1120,6 +1136,7 @@ impl Scene {
 }
 
 ae_render_sdk::scene_module!(Scene);
+ae_render_sdk::scene_ahead!(ahead::work);
 
 #[cfg(test)]
 mod view_tests {

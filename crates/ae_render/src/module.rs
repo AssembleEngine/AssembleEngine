@@ -2,7 +2,7 @@
 //! `declare` and `frame` exports (contract in [`ae_render_abi::module`]),
 //! and building the in-repo modules (`render/<name>`).
 //!
-//! A game's client module is one instance with two halves: the scene (the
+//! A game's client module has two halves in one instance: the scene (the
 //! render contract) and, when it exports `ae_ui_*`, the UI
 //! ([`ae_ui::module`]), which share the module's memory and state. It is
 //! trusted (like the sim module) but gets its own store and memory, and no
@@ -30,7 +30,7 @@ use crate::encode::{DisplayLevels, OutputEncoding};
 use ae_render_abi::module::{self as abi, DeclareInput};
 use ae_store::ComponentId;
 use ae_store::channel::{Channel, Channels, Content, Side};
-use ae_store::render::{Query, Reader, RenderComponent, RenderWorld, Writer};
+use ae_store::render::{Ahead, Query, Reader, RenderComponent, RenderWorld, View, Writer};
 use ae_ui::module::{HasUi, Projector, UiExports, UiHost};
 use ae_wasm::LastCompiled;
 use ae_wasm::guest::{self, GuestHeap, GuestIo, GuestPages, GuestSpace};
@@ -40,8 +40,8 @@ use ash::vk;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use std::time::Instant;
 use wasmtime::{
@@ -174,10 +174,44 @@ pub fn engine() -> Engine {
 /// The render world the module reads (`ae_world` imports): its reader and
 /// the queries the module made, by their sorted components.
 struct WorldLink {
-    reader: Reader,
+    seat: Seat,
     queries: Vec<(Vec<u64>, Query)>,
     /// The models the `ae_model` imports answer about, by id.
     models: Arc<BTreeMap<u64, Arc<ae_model::Model>>>,
+    /// See [`SceneWasm::ticks_made`].
+    made: [u64; 2],
+}
+
+/// Whose instance it is: the frame its `ae_world` imports read.
+enum Seat {
+    /// The render thread's: R.
+    Render(Reader),
+    /// The worker's ([`Worker`]): the frame it works on, ahead of R.
+    Ahead(Ahead),
+}
+
+impl WorldLink {
+    fn world(&self) -> &Arc<RenderWorld> {
+        match &self.seat {
+            Seat::Render(r) => r.world(),
+            Seat::Ahead(a) => a.world(),
+        }
+    }
+
+    fn current(&self) -> Option<View<'_>> {
+        match &self.seat {
+            Seat::Render(r) => r.current(),
+            Seat::Ahead(a) => a.current(),
+        }
+    }
+
+    /// The render thread's reader (the worker's instance has none).
+    fn reader(&self) -> Option<&Reader> {
+        match &self.seat {
+            Seat::Render(r) => Some(r),
+            Seat::Ahead(_) => None,
+        }
+    }
 }
 
 /// The sound a module instance plays through (`ae_audio` imports): the
@@ -303,8 +337,10 @@ pub const MODULE_TARGET: &str = "wasm32-wasip1-threads";
 /// The flags every client module (scene and UI) is built with
 /// (`CARGO_ENCODED_RUSTFLAGS`, `\x1f`-separated; the caller's own flags are
 /// not passed on): 128-bit WASM SIMD, the constructors exported for the
-/// host to run, and a 4 GiB maximum memory (the target's own is 1 GiB).
-pub const MODULE_RUSTFLAGS: &str = "-Ctarget-feature=+simd128\x1f-Clink-arg=--export=__wasm_call_ctors\x1f-Clink-arg=--export=__wasi_init_tp\x1f-Clink-arg=--max-memory=4294967296";
+/// host to run, what a second instance needs to have a stack and thread
+/// locals of its own ([`Worker`]), and a 4 GiB maximum memory (the target's
+/// own is 1 GiB).
+pub const MODULE_RUSTFLAGS: &str = "-Ctarget-feature=+simd128\x1f-Clink-arg=--export=__wasm_call_ctors\x1f-Clink-arg=--export=__wasi_init_tp\x1f-Clink-arg=--export-if-defined=__stack_pointer\x1f-Clink-arg=--export-if-defined=__tls_base\x1f-Clink-arg=--export-if-defined=__tls_size\x1f-Clink-arg=--export-if-defined=__tls_align\x1f-Clink-arg=--export-if-defined=__wasm_init_tls\x1f-Clink-arg=--max-memory=4294967296";
 
 /// The source directory of an in-repo client module (`client/<name>`).
 pub fn module_dir(name: &str) -> PathBuf {
@@ -398,7 +434,75 @@ pub struct SceneWasm {
     declare_input: u32,
     input: u32,
     indices: Option<(u32, u32)>,
+    /// The compiled module, for [`Self::start_worker`]'s instance.
+    module: wasmtime::Module,
+    worker: Option<Worker>,
     pub loaded: Instant,
+}
+
+/// The module's export that works on a frame of the render world before the
+/// render thread takes it: `(tick, period_us, observer)`.
+pub const EXPORT_AHEAD: &str = "ae_render_ahead";
+type AheadFn = TypedFunc<(u64, u64, u32), ()>;
+
+/// The worker's stack, bytes.
+const WORKER_STACK: u32 = 1 << 20;
+
+/// A thread with a second instance of the module, over the same memory,
+/// that runs the module's [`EXPORT_AHEAD`] on each frame of the render
+/// world before the render thread gets it. The two share the module's
+/// statics and heap; its thread locals and stack are each one's own.
+struct Worker {
+    stop: Arc<AtomicBool>,
+    /// Why it ended, if it trapped.
+    failed: Arc<Mutex<Option<String>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Worker {
+    fn start(mut store: Store<ModuleHost>, run: AheadFn) -> Result<Self> {
+        let (stop, failed) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
+        let (stopped, says) = (stop.clone(), failed.clone());
+        let thread = std::thread::Builder::new()
+            .name("render-ahead".into())
+            .spawn(move || {
+                ae_threads::place(ae_threads::Role::Render);
+                while !stopped.load(Ordering::Relaxed) {
+                    let Some(Seat::Ahead(ahead)) = store.data_mut().world.as_mut().map(|w| &mut w.seat) else {
+                        return;
+                    };
+                    // (Now and then it looks whether it is to stop.)
+                    let Some(stamp) = ahead.next(Duration::from_millis(50)) else {
+                        continue;
+                    };
+                    guard(&mut store);
+                    let args = (stamp.tick, stamp.period.as_micros() as u64, stamp.observer);
+                    if let Err(e) = run.call(&mut store, args) {
+                        let e = with_output(&mut store, e.into());
+                        *says.lock().unwrap() = Some(format!("{e:#}"));
+                        return;
+                    }
+                    if let Some(Seat::Ahead(ahead)) = store.data_mut().world.as_mut().map(|w| &mut w.seat) {
+                        ahead.done();
+                    }
+                }
+            })
+            .context("the render module's worker thread")?;
+        Ok(Self {
+            stop,
+            failed,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
 }
 
 /// A call may run [`HANG_SECONDS`] from now; what the module writes from
@@ -425,6 +529,8 @@ const CHUNK_HEAD_WORDS: usize = 2;
 /// | Import | What it does |
 /// |---|---|
 /// | `acquire(out) -> u32` | make the newest published frame R; 1 and `{tick: u64, age_us: u64}` at `out`, or 0 before the first |
+/// | `store() -> u32` | which of the render world's stores (0..4) the frame read is in: the same place for the worker and, once it acquired the frame, for the render thread, and nobody else's meanwhile |
+/// | `go_on(ahead)` | the module took a tick, the worker's work on it (`ahead` 1) or its own (0); the worker may take its next frame ([`SceneWasm::start_worker`]): the render thread has what it made of the one acquired. Said for the module when its `frame` returns |
 /// | `query(ids, n) -> u32` | a query for rows holding all `n` component ids (`u64`s at `ids`); a handle |
 /// | `chunks(query, ids, n, out, cap) -> u32` | R's chunks the query matches: up to `cap` records at `out`, each `u32 rows, u32 entities` (offset of `rows` `u64` ids), then per component `u32` (offset of its column); returns the total |
 /// | `parents(ids, n, out)` | the parent in R of each of the `n` `u64` ids at `ids`, as `n` `u64`s at `out` (0: none, or not in R) |
@@ -459,8 +565,11 @@ fn link_world(linker: &mut Linker<ModuleHost>) -> Result<()> {
         "acquire",
         |mut caller: Caller<'_, ModuleHost>, out: u32| -> wasmtime::Result<u32> {
             let host = caller.data_mut();
-            let Some(link) = host.world.as_mut() else { return Ok(0) };
-            let Some(stamp) = link.reader.refresh() else {
+            // (The worker's frame is given to it: it takes none.)
+            let Some(Seat::Render(reader)) = host.world.as_mut().map(|w| &mut w.seat) else {
+                return Ok(0);
+            };
+            let Some(stamp) = reader.refresh() else {
                 return Ok(0);
             };
             let age = stamp.published.elapsed().as_micros() as u64;
@@ -473,6 +582,18 @@ fn link_world(linker: &mut Linker<ModuleHost>) -> Result<()> {
             Ok(1)
         },
     )?;
+    linker.func_wrap("ae_world", "store", |caller: Caller<'_, ModuleHost>| -> u32 {
+        let view = caller.data().world.as_ref().and_then(|l| l.current());
+        view.map_or(0, |v| v.store_index() as u32)
+    })?;
+    linker.func_wrap("ae_world", "go_on", |mut caller: Caller<'_, ModuleHost>, ahead: u32| {
+        if let Some(link) = caller.data_mut().world.as_mut()
+            && let Seat::Render(r) = &link.seat
+        {
+            r.go_on();
+            link.made[(ahead == 0) as usize] += 1;
+        }
+    })?;
     linker.func_wrap(
         "ae_world",
         "query",
@@ -482,7 +603,7 @@ fn link_world(linker: &mut Linker<ModuleHost>) -> Result<()> {
             let Some(link) = host.world.as_mut() else { return Ok(0) };
             // A component this world has none of matches no rows (a game's
             // optional one its sim does not declare).
-            if wanted.iter().any(|&c| link.reader.world().component_size(c).is_none()) {
+            if wanted.iter().any(|&c| link.world().component_size(c).is_none()) {
                 return Ok(0);
             }
             let mut key: Vec<u64> = wanted.iter().map(|c| c.0).collect();
@@ -490,7 +611,7 @@ fn link_world(linker: &mut Linker<ModuleHost>) -> Result<()> {
             if let Some(k) = link.queries.iter().position(|(q, _)| *q == key) {
                 return Ok(k as u32 + 1);
             }
-            let query = link.reader.world().query(&wanted).map_err(trap)?;
+            let query = link.world().query(&wanted).map_err(trap)?;
             link.queries.push((key, query));
             Ok(link.queries.len() as u32)
         },
@@ -507,7 +628,7 @@ fn link_world(linker: &mut Linker<ModuleHost>) -> Result<()> {
                     .queries
                     .get((query as usize).wrapping_sub(1))
                     .context("no such render world query")?;
-                let Some(view) = link.reader.current() else {
+                let Some(view) = link.current() else {
                     return Ok(0);
                 };
                 let chunks = view.chunks(*query, &wanted)?;
@@ -533,7 +654,7 @@ fn link_world(linker: &mut Linker<ModuleHost>) -> Result<()> {
         "single",
         |caller: Caller<'_, ModuleHost>, component: u64| -> u32 {
             let host = caller.data();
-            let view = host.world.as_ref().and_then(|l| l.reader.current());
+            let view = host.world.as_ref().and_then(|l| l.current());
             let base = host.memory.data().as_ptr() as usize;
             view.and_then(|v| v.single(ComponentId(component)))
                 .map_or(0, |p| (p as usize - base) as u32)
@@ -553,7 +674,7 @@ fn link_world(linker: &mut Linker<ModuleHost>) -> Result<()> {
                     .map(|b| u64::from_le_bytes(*b))
                     .collect();
                 let mut parents = vec![0u64; ids.len()];
-                if let Some(view) = host.world.as_ref().and_then(|l| l.reader.current()) {
+                if let Some(view) = host.world.as_ref().and_then(|l| l.current()) {
                     view.parents(&ids, &mut parents);
                 }
                 let bytes: Vec<u8> = parents.iter().flat_map(|p| p.to_le_bytes()).collect();
@@ -569,7 +690,7 @@ fn link_world(linker: &mut Linker<ModuleHost>) -> Result<()> {
             let host = caller.data();
             let run = || -> Result<u32> {
                 let mut kids = Vec::new();
-                if let Some(view) = host.world.as_ref().and_then(|l| l.reader.current()) {
+                if let Some(view) = host.world.as_ref().and_then(|l| l.current()) {
                     view.children(entity, &mut kids);
                 }
                 let bytes: Vec<u8> = kids.iter().take(cap as usize).flat_map(|c| c.to_le_bytes()).collect();
@@ -899,6 +1020,48 @@ fn with_output(store: &mut Store<ModuleHost>, error: anyhow::Error) -> anyhow::E
 /// The most upload bytes one frame may hand over.
 pub const MAX_UPLOAD_BYTES: usize = 256 << 20;
 
+/// A new instance of `module` over `space`'s memory, in a store of its own.
+fn instantiate(
+    engine: &Engine,
+    module: &wasmtime::Module,
+    space: &GuestSpace,
+) -> Result<(Store<ModuleHost>, wasmtime::Instance)> {
+    let mut linker = Linker::new(engine);
+    ae_ui::module::link(&mut linker)?;
+    guest::link_io(&mut linker)?;
+    link_world(&mut linker)?;
+    link_model(&mut linker)?;
+    link_channels(&mut linker)?;
+    link_audio(&mut linker)?;
+    let mut store = Store::new(
+        engine,
+        ModuleHost {
+            world: None,
+            ui: UiHost::default(),
+            memory: space.memory.clone(),
+            heap: space.heap.clone(),
+            pages: space.pages.clone(),
+            output: Vec::new(),
+            limits: StoreLimitsBuilder::new().instances(1).memories(1).tables(1).build(),
+            channels: Channels::default(),
+            turn: None,
+            content: None,
+            audio: None,
+            ended: Vec::new(),
+        },
+    );
+    linker.define(&store, "env", "memory", space.memory.clone())?;
+    // Clocks, files and the rest of WASI trap if called.
+    linker.define_unknown_imports_as_traps(module)?;
+    store.limiter(|host| &mut host.limits);
+    guard(&mut store);
+    let instance = linker
+        .instantiate(&mut store, module)
+        .map_err(anyhow::Error::from)
+        .context("instantiating the render module")?;
+    Ok((store, instance))
+}
+
 impl SceneWasm {
     pub fn load(engine: &Engine, bytes: &[u8]) -> Result<Self> {
         static LAST: LastCompiled = LastCompiled::new();
@@ -958,39 +1121,7 @@ impl SceneWasm {
                 heap_limit: None,
             },
         )?);
-        let mut linker = Linker::new(engine);
-        ae_ui::module::link(&mut linker)?;
-        guest::link_io(&mut linker)?;
-        link_world(&mut linker)?;
-        link_model(&mut linker)?;
-        link_channels(&mut linker)?;
-        link_audio(&mut linker)?;
-        let mut store = Store::new(
-            engine,
-            ModuleHost {
-                world: None,
-                ui: UiHost::default(),
-                memory: memory.clone(),
-                heap: space.heap.clone(),
-                pages: space.pages.clone(),
-                output: Vec::new(),
-                limits: StoreLimitsBuilder::new().instances(1).memories(1).tables(1).build(),
-                channels: Channels::default(),
-                turn: None,
-                content: None,
-                audio: None,
-                ended: Vec::new(),
-            },
-        );
-        linker.define(&store, "env", "memory", memory.clone())?;
-        // Clocks, files and the rest of WASI trap if called.
-        linker.define_unknown_imports_as_traps(&module)?;
-        store.limiter(|host| &mut host.limits);
-        guard(&mut store);
-        let instance = linker
-            .instantiate(&mut store, &module)
-            .map_err(anyhow::Error::from)
-            .context("instantiating the render module")?;
+        let (mut store, instance) = instantiate(engine, &module, &space)?;
         // What a reactor's `_initialize` does (a cdylib has none): wasi-libc's
         // main-thread record first (its thread list; pthread keys walk it),
         // then the constructors.
@@ -1045,6 +1176,8 @@ impl SceneWasm {
             declare_input,
             input,
             indices: None,
+            module,
+            worker: None,
             loaded: Instant::now(),
         };
         m.bytes(input, abi::FRAME_DATA_BYTES as u32)
@@ -1080,10 +1213,21 @@ impl SceneWasm {
         self.store.data_mut().end_sounds(IDLE_FADE);
     }
 
+    /// The ticks the module took since its render world came (`ae_world`'s
+    /// `go_on`): with the worker's work, and with its own.
+    pub fn ticks_made(&self) -> [u64; 2] {
+        self.store.data().world.as_ref().map_or([0; 2], |l| l.made)
+    }
+
     /// Whether the render world holds a frame the module has not taken (a
     /// new sim tick): its next `frame` does a tick's work.
     pub fn world_pending(&self) -> bool {
-        self.store.data().world.as_ref().is_some_and(|l| l.reader.pending())
+        self.store
+            .data()
+            .world
+            .as_ref()
+            .and_then(|l| l.reader())
+            .is_some_and(|r| r.pending())
     }
 
     /// The module trapped or hung: its voices fade out.
@@ -1158,15 +1302,62 @@ impl SceneWasm {
         components: &[RenderComponent],
         models: Arc<BTreeMap<u64, Arc<ae_model::Model>>>,
     ) -> Result<Writer> {
+        // The last world's worker goes with it.
+        self.worker = None;
         let world = Arc::new(RenderWorld::new(Box::new(self.space.pool.clone()), components)?);
         let writer = world.writer().context("a new world's writer")?;
         let reader = world.reader().context("a new world's reader")?;
         self.store.data_mut().world = Some(WorldLink {
-            reader,
+            seat: Seat::Render(reader),
             queries: Vec::new(),
+            made: [0; 2],
             models,
         });
         Ok(writer)
+    }
+
+    /// Run the module's [`EXPORT_AHEAD`] on each frame of the render world
+    /// before the render thread gets it, on a thread of its own, until the
+    /// next world or the module's end. False (and nothing changes) for a
+    /// module without the export, or with no render world.
+    pub fn start_worker(&mut self) -> Result<bool> {
+        let module = self.module.clone();
+        let Some(link) = self.store.data().world.as_ref() else {
+            return Ok(false);
+        };
+        if self.worker.is_some() || module.get_export(EXPORT_AHEAD).is_none() {
+            return Ok(self.worker.is_some());
+        }
+        let (world, models) = (link.world().clone(), link.models.clone());
+        let (store, instance) = instantiate(module.engine(), &module, &self.space)?;
+        let mut second = ae_wasm::Instance { store, instance };
+        // A stack and thread locals of its own, from the pool the memory's
+        // other users share (they go with the memory). The constructors ran
+        // in the first instance: what they made is in the memory.
+        let space = self.space.clone();
+        second.init_worker(WORKER_STACK, |bytes| {
+            space.take(bytes as u64, "the render worker's stack or TLS")
+        })?;
+        if module.get_export("__wasi_init_tp").is_some() {
+            second.func::<(), ()>("__wasi_init_tp")?.call(&mut second.store, ())?;
+        }
+        let run = second.func(EXPORT_AHEAD)?;
+        let ahead = world.ahead().context("the render world has a worker")?;
+        second.store.data_mut().world = Some(WorldLink {
+            seat: Seat::Ahead(ahead),
+            queries: Vec::new(),
+            made: [0; 2],
+            models,
+        });
+        self.worker = Some(Worker::start(second.store, run)?);
+        Ok(true)
+    }
+
+    /// The worker's error, if it trapped: the frames it would have worked
+    /// on do not come.
+    fn worker_failed(&self) -> Result<()> {
+        let failed = self.worker.as_ref().and_then(|w| w.failed.lock().unwrap().clone());
+        failed.map_or(Ok(()), |e| bail!("render module `{EXPORT_AHEAD}`: {e}"))
     }
 
     /// Bytes of pool pages the module's heap holds.
@@ -1243,10 +1434,14 @@ impl SceneWasm {
     }
 
     pub fn frame(&mut self, data: &abi::FrameData) -> Result<SceneFrame> {
+        self.worker_failed()?;
         self.write(self.input, &data.to_bytes())?;
         guard(&mut self.store);
         let called = self.frame.call(&mut self.store, ());
         end_turn(&mut self.store);
+        if let Some(r) = self.store.data().world.as_ref().and_then(|l| l.reader()) {
+            r.go_on();
+        }
         let ptr = called
             .map_err(|e| self.failed(e.into()))
             .context("render module `frame`")?;

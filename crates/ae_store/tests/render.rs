@@ -225,3 +225,106 @@ fn runs_and_packed_columns_cross_page_boundaries() {
     }
     assert_eq!(seen, want.len());
 }
+
+/// Work ahead of the reader: a frame reaches the reader only once its work
+/// is done, no work is dropped however many frames come meanwhile, and the
+/// writer waits for nothing.
+#[test]
+fn work_ahead_reaches_the_reader_one_frame_at_a_time() {
+    use std::time::Duration;
+    let w = world(16 << 20);
+    let (mut writer, mut reader) = (w.writer().unwrap(), w.reader().unwrap());
+    let mut put = |tick: u64| {
+        let mut f = writer.begin();
+        f.push(tick, &[(HP, bytes(&(tick as u32 * 10)))]).unwrap();
+        f.publish(tick);
+    };
+    let now = Duration::ZERO;
+    let mut ahead = w.ahead().unwrap();
+    assert!(w.ahead().is_none(), "one at a time");
+    assert!(ahead.next(now).is_none(), "nothing published yet");
+    put(1);
+    assert!(!reader.pending() && reader.acquire().is_none(), "not worked on yet");
+    let first = ahead.next(now).unwrap();
+    assert_eq!(first.tick, 1);
+    // The writer goes on while tick 1 is worked on, and while it waits.
+    put(2);
+    put(3);
+    assert_eq!(hps(&ahead.current().unwrap(), &w), [(1, 10)]);
+    assert!(reader.acquire().is_none(), "still worked on");
+    ahead.done();
+    assert!(ahead.current().is_none(), "it is the reader's now");
+    put(4);
+    assert!(
+        ahead.next(now).is_none(),
+        "tick 1 is not taken: its work is not dropped"
+    );
+    assert!(reader.pending());
+    let view = reader.acquire().unwrap();
+    assert_eq!((view.stamp().tick, hps(&view, &w)), (1, vec![(1, 10)]));
+    assert!(
+        view.stamp().published >= first.published,
+        "published as its work was done"
+    );
+    drop(view);
+    assert!(ahead.next(now).is_none(), "the reader has not said to go on");
+    reader.go_on();
+    assert_eq!(ahead.next(now).unwrap().tick, 4, "the newest, not 2 or 3");
+    // The reader keeps tick 1 while 4 is worked on.
+    assert_eq!(hps(&reader.current().unwrap(), &w), [(1, 10)]);
+    ahead.done();
+    assert_eq!(reader.acquire().unwrap().stamp().tick, 4);
+    // Without it the reader takes the writer's frames again.
+    put(5);
+    drop(ahead);
+    assert_eq!(reader.acquire().unwrap().stamp().tick, 5);
+}
+
+/// Three threads: whole frames, in order, none of the work skipped.
+#[test]
+fn a_worker_ahead_of_the_reader_never_sees_a_torn_frame() {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    const ROWS: u64 = 1000;
+    let w = world(64 << 20);
+    let (mut writer, mut reader) = (w.writer().unwrap(), w.reader().unwrap());
+    let mut ahead = w.ahead().unwrap();
+    let (over, worked) = (AtomicBool::new(false), AtomicU64::new(0));
+    let whole = |view: &ae_store::render::View<'_>| {
+        let tick = view.stamp().tick;
+        let rows = hps(view, &w);
+        assert_eq!(rows.len() as u64, ROWS);
+        assert!(rows.iter().all(|r| r.1 as u64 == tick), "torn at tick {tick}");
+        tick
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            for tick in 1..=400u64 {
+                let mut f = writer.begin();
+                let (ids, hp): (Vec<u64>, Vec<u32>) = (1..=ROWS).map(|e| (e, tick as u32)).unzip();
+                unsafe { f.copy(&[HP], ids.len(), ids.as_ptr(), &[hp.as_ptr().cast()]) }.unwrap();
+                f.publish(tick);
+            }
+            over.store(true, Ordering::Release);
+        });
+        s.spawn(|| {
+            while worked.load(Ordering::Acquire) < 400 {
+                if ahead.next(std::time::Duration::from_millis(1)).is_some() {
+                    let tick = whole(&ahead.current().unwrap());
+                    worked.store(tick, Ordering::Release);
+                    ahead.done();
+                }
+            }
+        });
+        let mut last = 0;
+        while last < 400 {
+            let before = worked.load(Ordering::Acquire);
+            if let Some(view) = reader.acquire() {
+                let tick = whole(&view);
+                assert!(tick >= last && (tick >= before || tick == last), "work skipped");
+                last = tick;
+            }
+            reader.go_on();
+        }
+    });
+    assert!(over.load(Ordering::Acquire));
+}

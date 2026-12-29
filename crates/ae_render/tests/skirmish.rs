@@ -309,6 +309,8 @@ pub struct App {
     probes: Vec<Probe>,
     /// The module's sound (`with_audio`).
     audio: Option<Arc<dyn ae_render::module::AudioOut>>,
+    /// The module's work on a tick runs on a thread of its own.
+    pub worker: bool,
     /// The map's `props.json`, beside the game's content.
     props: Option<String>,
     decor: Option<String>,
@@ -367,6 +369,7 @@ impl App {
             settings: String::new(),
             probes: Vec::new(),
             audio: None,
+            worker: false,
             props: None,
             decor: None,
             app: None,
@@ -677,7 +680,8 @@ impl App {
             Box::new(NoAssets),
         )
         .with_content(Some(files), Default::default())
-        .with_audio(self.audio.clone());
+        .with_audio(self.audio.clone())
+        .with_worker(self.worker);
         if let Some(frames) = self.ui.clone() {
             app = app.with_client(Box::new(move || {
                 Ok(Box::new(Publish(frames)) as Box<dyn ae_render::scene::ClientStep>)
@@ -7643,6 +7647,192 @@ fn units_pose_matches_the_cpu_reference() {
         );
         assert_clean(&gpu);
     }
+}
+
+/// The module's work on a tick done by the worker, on a thread and an
+/// instance of its own, draws what the module does by itself: Foxes that
+/// come, go, move and change their clips and heads' turns over some ticks
+/// have the same rows, animation table and picture either way.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU and the validation layer"]
+fn the_worker_draws_what_the_module_does_alone() {
+    use ae_render::terrain::heightmap::Heightmap;
+    use ae_render::units::UnitClass;
+    use ae_sdk::anim::{BoneAnim, BoneId, Layer, Layers, Segment, model_id, segment_kind};
+    use ae_store::ComponentId;
+    use glam::Vec2;
+
+    fn bytes<T: Copy>(v: &T) -> Vec<u8> {
+        unsafe { std::slice::from_raw_parts((v as *const T).cast::<u8>(), size_of::<T>()) }.to_vec()
+    }
+    let gpu = gpu();
+    let fox = Arc::new(
+        ae_gltf::convert_file(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/models/khronos/Fox/Fox.glb"),
+        )
+        .unwrap()
+        .model,
+    );
+    let id = model_id("fox");
+    let head = fox.bone("b_Head_05").unwrap();
+    let clips = ["Walk", "Run"].map(|name| fox.clip(name).unwrap() as u16 + 1);
+    let cid = |name: &str| ComponentId(ae_abi::name_id(name));
+    let write = |w: &mut ae_store::render::Writer, tick: u64| {
+        let mut frame = w.begin();
+        let mut links = Vec::new();
+        for k in (0..60u64).filter(|k| !(k + tick / 3).is_multiple_of(4)) {
+            let f = |v: &[f32]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
+            let at = |t: u64| {
+                f(&[
+                    430.0 + (k % 10) as f32 * 16.0 + t as f32,
+                    470.0 + (k / 10) as f32 * 16.0,
+                ])
+            };
+            let mut layers = Layers::new(id);
+            layers.layer[0] = Layer {
+                anchor: (tick / 4) * 4,
+                clip: clips[((k + tick / 4) % 2) as usize],
+                speed: 1.0,
+                w_to: 1.0,
+                ..Layer::default()
+            };
+            let (pos, prev, rot) = (at(tick), at(tick - 1), f(&yaw(1.0, 0.0)));
+            let (body, layers) = (f(&[0.0, 0.0, 40.0]), bytes(&layers));
+            let (team, look) = (0u32.to_le_bytes(), 0u32.to_le_bytes());
+            let unit = k + 1;
+            let values = [
+                (cid("Position"), &pos[..]),
+                (cid("Position.prev"), &prev[..]),
+                (cid("Team"), &team[..]),
+                (cid("Look"), &look[..]),
+                (cid("Body"), &body[..]),
+                (cid("Orientation"), &rot[..]),
+                (cid("Orientation.prev"), &rot[..]),
+                (cid("Layers"), &layers[..]),
+            ];
+            frame.push(unit, &values).unwrap();
+            if (k + tick / 2).is_multiple_of(3) {
+                let bone = bytes(&BoneId {
+                    bone: head as u16,
+                    reserved: 0,
+                });
+                let anim = bytes(&BoneAnim {
+                    rotation: Segment {
+                        anchor: tick / 2,
+                        start: fox.bones[head].rotation,
+                        dir: [0.0, 1.0, 0.0],
+                        length: 1.2,
+                        top: 2.0,
+                        accel: 4.0,
+                        decel: 4.0,
+                        kind: segment_kind::TURN,
+                        ..Segment::default()
+                    },
+                    w_to: 1.0,
+                    ..BoneAnim::default()
+                });
+                let values = [(cid("BoneId"), &bone[..]), (cid("BoneAnim"), &anim[..])];
+                frame.push(10_000 + unit, &values).unwrap();
+                links.push((10_000 + unit, unit));
+            }
+        }
+        frame.link(&links);
+        frame.publish_stamp(ae_store::render::Stamp {
+            tick,
+            published: Instant::now(),
+            period: Duration::ZERO,
+            observer: 0,
+        });
+    };
+    let probes = ["units.anim", "units.instances", "units.rows", "units.palette"];
+    let run = |worker: bool| -> Vec<Vec<u8>> {
+        let heightmap = Heightmap {
+            width: 129,
+            height: 129,
+            data: vec![0.5; 129 * 129],
+        };
+        let info = TerrainInfo::new(&heightmap, 8.0, 100.0, 0.0, None);
+        let c = |name: &str, size: usize, align: u32| ae_store::render::RenderComponent {
+            name: name.into(),
+            id: ae_abi::name_id(name),
+            size: size as u32,
+            align,
+        };
+        let mut components = unit_components();
+        components.extend([
+            c("Layers", size_of::<Layers>(), 8),
+            c("BoneId", size_of::<BoneId>(), 4),
+            c("BoneAnim", size_of::<BoneAnim>(), 8),
+        ]);
+        let link = Arc::new(
+            ae_render::units::RenderLink::new(components).with_models([(id, fox.clone())].into_iter().collect()),
+        );
+        let mut app = App::new(Arc::new(TerrainSource::corners(heightmap, info))).with_units(UnitsSetup {
+            still: Vec::new(),
+            world: link.clone(),
+            looks: 0,
+            posed: vec![Some(id)],
+            capacity: 64,
+            tick_hz: 30,
+            classes: vec![UnitClass {
+                color: [0.5; 3],
+                gamut: Gamut::Bt709,
+                floats: false,
+            }],
+            min_pixels: 6.0,
+            models: vec![Some(fox.clone())],
+        });
+        app.worker = worker;
+        for probe in probes {
+            app = app.with_probe(probe);
+        }
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera.target = Vec2::new(512.0, 512.0);
+            view.camera.pitch = 1.2;
+            view.camera.distance = 260.0;
+        }
+        let mut headless = ae_render::thread::Headless::new(&gpu, &mut app, target(320, 240), config()).unwrap();
+        for tick in 1..=24 {
+            link.write(|w| write(w, tick)).expect("the module's render world");
+            let waited = Instant::now();
+            while !app.inner().tick_pending() {
+                assert!(waited.elapsed() < Duration::from_secs(10), "tick {tick} never came");
+                std::thread::yield_now();
+            }
+            headless.frames(&mut app, 1 + tick as usize % 2).unwrap();
+        }
+        headless.wait().unwrap();
+        // (The first makes the pose table: it is the render thread's.)
+        let made = app.inner().ticks_made();
+        assert_eq!(made, if worker { [23, 1] } else { [0, 24] }, "worker {worker}");
+        let mut out = vec![app.readback().unwrap()];
+        out.extend(probes.map(|p| app.probed_named(p).unwrap()));
+        headless.finish().unwrap();
+        RenderApp::destroy(&mut app, &gpu);
+        out
+    };
+    let (alone, worked) = (run(false), run(true));
+    capture("worker_off", &alone[0], 320, 240);
+    capture("worker_on", &worked[0], 320, 240);
+    let greys = alone[0]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .collect::<std::collections::BTreeSet<_>>();
+    assert!(greys.len() > 50, "Foxes are drawn");
+    for (k, name) in ["the picture"].into_iter().chain(probes).enumerate() {
+        let (a, b) = (&alone[k], &worked[k]);
+        let other = a.iter().zip(b).filter(|(x, y)| x != y).count();
+        assert!(
+            a.len() == b.len() && other == 0,
+            "{name}: {other} of {} bytes differ",
+            a.len()
+        );
+        assert!(a.iter().any(|&x| x != 0), "{name} holds something");
+    }
+    assert_clean(&gpu);
 }
 
 /// A prop of the map's `props.json` is drawn, and casts its shadow, as a unit

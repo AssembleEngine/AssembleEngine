@@ -14,6 +14,20 @@
 //!  W ⇄ M         R ⇄ M          W ⇄ M          R ⇄ M
 //! ```
 //!
+//! **Work ahead of the reader.** With an [`Ahead`] taken, a third party (the
+//! client module's worker) works on each frame before the reader gets it,
+//! in a fourth store, **A**: [`Ahead::next`] swaps A and M, [`Ahead::done`]
+//! says its work is ready, and the reader's next refresh swaps R and A. One
+//! at a time: A takes no newer frame until the reader took this one and let
+//! it go on ([`Reader::go_on`]), so none of its work is ever dropped (it may
+//! be a difference from the work before). What the writer publishes
+//! meanwhile waits in M, the newest only. The writer waits for neither.
+//!
+//! ```text
+//!  publish n     next           done, acquire  go_on
+//!  W ⇄ M         A ⇄ M          R ⇄ A
+//! ```
+//!
 //! The columns, entity ids included, take pages from the [`PageSource`]
 //! the world is made with: in the client, the client module's page pool,
 //! so the module reads R in its own memory. What goes into W is the
@@ -37,7 +51,7 @@ use anyhow::{Context, Result, ensure};
 use std::alloc::Layout;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// Rows per page in every column of the render world (as the sim's, so a
@@ -62,8 +76,25 @@ struct Roles {
     write: usize,
     middle: usize,
     read: usize,
-    /// M holds a frame R has not seen.
+    /// The store worked on ahead of the reader (empty without an [`Ahead`]).
+    ahead: usize,
+    /// M holds a frame R (with an [`Ahead`]: A) has not seen.
     fresh: bool,
+    stage: Stage,
+}
+
+/// What A holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// There is no [`Ahead`]: the reader takes M.
+    Off,
+    /// Nothing: it takes the next frame.
+    Idle,
+    Working,
+    /// A frame whose work is done, for the reader.
+    Ready,
+    /// Nothing: the reader took its frame and has not said to go on.
+    Held,
 }
 
 /// A query of the render world ([`RenderWorld::query`]).
@@ -100,7 +131,9 @@ pub struct RenderWorld {
     ecs: ae_ecs::World,
     sizes: HashMap<ComponentId, usize>,
     roles: Mutex<Roles>,
-    stamps: [Mutex<Option<Stamp>>; 3],
+    /// For [`Ahead::next`]: a frame was published, A is free, or it is over.
+    work: Condvar,
+    stamps: [Mutex<Option<Stamp>>; 4],
     writer_taken: AtomicBool,
     reader_taken: AtomicBool,
 }
@@ -108,7 +141,7 @@ pub struct RenderWorld {
 impl RenderWorld {
     /// An empty render world over `pages` with `components` registered.
     pub fn new(pages: Box<dyn PageSource>, components: &[RenderComponent]) -> Result<Self> {
-        let mut ecs = ae_ecs::World::with_page_source(PAGE_ROWS, 3, pages, EntityColumns::Pages);
+        let mut ecs = ae_ecs::World::with_page_source(PAGE_ROWS, 4, pages, EntityColumns::Pages);
         let mut sizes = HashMap::new();
         for c in components {
             ensure!(c.size > 0, "component {} has no bytes", c.name);
@@ -140,8 +173,11 @@ impl RenderWorld {
                 write: 0,
                 middle: 1,
                 read: 2,
+                ahead: 3,
                 fresh: false,
+                stage: Stage::Off,
             }),
+            work: Condvar::new(),
             stamps: Default::default(),
             writer_taken: AtomicBool::new(false),
             reader_taken: AtomicBool::new(false),
@@ -156,6 +192,16 @@ impl RenderWorld {
     /// The world's one reader (`None` once taken).
     pub fn reader(self: &Arc<Self>) -> Option<Reader> {
         (!self.reader_taken.swap(true, Ordering::AcqRel)).then(|| Reader { world: self.clone() })
+    }
+
+    /// Work ahead of the reader from now on (`None` while there is another).
+    /// Dropped, the reader takes the frames from the writer again.
+    pub fn ahead(self: &Arc<Self>) -> Option<Ahead> {
+        let mut roles = self.roles.lock().unwrap();
+        (roles.stage == Stage::Off).then(|| {
+            roles.stage = Stage::Idle;
+            Ahead { world: self.clone() }
+        })
     }
 
     /// Byte size of `component`, if registered.
@@ -570,6 +616,74 @@ impl Frame<'_> {
         debug_assert_eq!(roles.write, index);
         std::mem::swap(&mut roles.write, &mut roles.middle);
         roles.fresh = true;
+        let wake = roles.stage == Stage::Idle;
+        drop(guard);
+        if wake {
+            world.work.notify_all();
+        }
+    }
+}
+
+/// Works on each frame before the reader takes it (see the module docs).
+pub struct Ahead {
+    world: Arc<RenderWorld>,
+}
+
+impl Ahead {
+    /// Wait for a frame to work on (at most `patience`: `None`) and take it
+    /// into A; its stamp.
+    pub fn next(&mut self, patience: Duration) -> Option<Stamp> {
+        let roles = self.world.roles.lock().unwrap();
+        let (mut roles, _) = (self.world.work)
+            .wait_timeout_while(roles, patience, |r| !(r.fresh && r.stage == Stage::Idle))
+            .unwrap();
+        if !(roles.fresh && roles.stage == Stage::Idle) {
+            return None;
+        }
+        let r = &mut *roles;
+        std::mem::swap(&mut r.ahead, &mut r.middle);
+        (r.fresh, r.stage) = (false, Stage::Working);
+        let index = r.ahead;
+        drop(roles);
+        *self.world.stamps[index].lock().unwrap()
+    }
+
+    /// The frame in A, while it is worked on.
+    pub fn current(&self) -> Option<View<'_>> {
+        let index = {
+            let roles = self.world.roles.lock().unwrap();
+            (roles.stage == Stage::Working).then_some(roles.ahead)?
+        };
+        let stamp = (*self.world.stamps[index].lock().unwrap())?;
+        Some(View {
+            store: self.world.ecs.read(index),
+            stamp,
+            index,
+        })
+    }
+
+    /// The work on A's frame is done: the reader may take it. It counts as
+    /// published now, so that the reader's interpolation starts where the
+    /// last frame's ended and not the work's time into it.
+    pub fn done(&mut self) {
+        let mut roles = self.world.roles.lock().unwrap();
+        if roles.stage == Stage::Working {
+            if let Some(stamp) = &mut *self.world.stamps[roles.ahead].lock().unwrap() {
+                stamp.published = Instant::now();
+            }
+            roles.stage = Stage::Ready;
+        }
+    }
+
+    pub fn world(&self) -> &Arc<RenderWorld> {
+        &self.world
+    }
+}
+
+impl Drop for Ahead {
+    fn drop(&mut self) {
+        let mut roles = self.world.roles.lock().unwrap_or_else(|p| p.into_inner());
+        roles.stage = Stage::Off;
     }
 }
 
@@ -592,9 +706,16 @@ impl Reader {
         let index = {
             let mut guard = self.world.roles.lock().unwrap();
             let roles = &mut *guard;
-            if roles.fresh {
-                std::mem::swap(&mut roles.read, &mut roles.middle);
-                roles.fresh = false;
+            match roles.stage {
+                Stage::Off if roles.fresh => {
+                    std::mem::swap(&mut roles.read, &mut roles.middle);
+                    roles.fresh = false;
+                }
+                Stage::Ready => {
+                    std::mem::swap(&mut roles.read, &mut roles.ahead);
+                    roles.stage = Stage::Held;
+                }
+                _ => {}
             }
             roles.read
         };
@@ -604,7 +725,22 @@ impl Reader {
     /// Whether a frame newer than R was published: the next
     /// [`refresh`](Self::refresh) moves R to it.
     pub fn pending(&self) -> bool {
-        self.world.roles.lock().unwrap().fresh
+        let roles = self.world.roles.lock().unwrap();
+        match roles.stage {
+            Stage::Off => roles.fresh,
+            stage => stage == Stage::Ready,
+        }
+    }
+
+    /// The [`Ahead`] may take its next frame: what the reader took from it
+    /// is in use. Without a frame just taken, nothing.
+    pub fn go_on(&self) {
+        let mut roles = self.world.roles.lock().unwrap();
+        if roles.stage == Stage::Held {
+            roles.stage = Stage::Idle;
+            drop(roles);
+            self.world.work.notify_all();
+        }
     }
 
     /// R as the last [`refresh`](Self::refresh) left it (`None` before the
@@ -637,7 +773,7 @@ impl View<'_> {
         self.stamp
     }
 
-    /// The store index R is (0..3).
+    /// The index of the store the frame is in (0..4).
     pub fn store_index(&self) -> usize {
         self.index
     }

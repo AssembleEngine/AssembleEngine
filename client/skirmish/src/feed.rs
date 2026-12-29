@@ -188,7 +188,12 @@ impl Shape {
 #[derive(Default)]
 pub struct Feed {
     pub shape: Shape,
-    poser: Poser,
+    /// (`ahead.rs` lends every feed the one it keeps.)
+    pub poser: Poser,
+    /// Which feed made it is, and the one its `at`/`cells` are the changes
+    /// since (`ahead.rs`; 0: none).
+    pub made: u64,
+    pub after: u64,
     /// The tick of the rows (0: none yet).
     pub tick: u64,
     pub observer: u32,
@@ -218,9 +223,15 @@ pub struct Feed {
     /// variants draw what the plain ones do.
     pub overlay_rows: u32,
     pub submerged_rows: u32,
-    /// Bumped by every [`Self::build`] and [`Self::rows`]: the uploads
-    /// of the rows follow it.
+    /// Another after every [`Self::build`] and [`Self::rows`], whichever feed's:
+    /// the uploads of the rows follow it.
     pub revision: u64,
+}
+
+fn revision() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 /// Default identity quaternion.
@@ -265,7 +276,7 @@ impl Feed {
         }));
         let rows = &rows[..rows.len().min(self.shape.capacity as usize)];
         let looks = self.shape.looks;
-        self.revision += 1;
+        self.revision = revision();
         self.tick = tick;
         self.observer = observer;
         self.entities.clear();
@@ -376,7 +387,7 @@ impl Feed {
     pub fn rows(&mut self, refract: bool) {
         let capacity = self.shape.capacity as usize;
         let rows = self.len();
-        self.revision += 1;
+        self.revision = revision();
         self.row_words.clear();
         self.row_words.resize(capacity, 0);
         self.light_offsets.clear();
@@ -425,7 +436,7 @@ struct Unit<'a> {
 /// The animation table as the module wrote it, and whose slot and record
 /// is whose.
 #[derive(Default)]
-struct Poser {
+pub struct Poser {
     /// The slot size the table was written with.
     slot_cells: usize,
     /// Units posed at the last tick, ascending by key: (key, model, slot).

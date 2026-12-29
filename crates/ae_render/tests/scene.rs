@@ -169,3 +169,97 @@ fn the_scene_module_reads_the_render_world() -> Result<()> {
     assert_eq!(second(&mut m)?, [5050.0], "the sum of R's rows");
     Ok(())
 }
+
+/// Not a GPU test: a second instance of the module, on a thread of its own,
+/// works on each frame of the render world before the module's `frame` takes
+/// it, over many frames with both using the heap at once; it stops with the
+/// world and the module; and its trap is the next frame's error.
+#[test]
+fn a_worker_works_on_each_frame_before_the_module_takes_it() -> Result<()> {
+    use ae_render::module::{DeclareTarget, SceneWasm, engine};
+    use ae_store::ComponentId;
+    use ae_store::render::{RenderComponent, Writer};
+    use std::time::{Duration, Instant};
+    let mut m = SceneWasm::load(&engine(), &module())?;
+    let target = DeclareTarget {
+        width: EXTENT.width,
+        height: EXTENT.height,
+        color_format: vk::Format::R8G8B8A8_SRGB,
+        flags: 0,
+        encoding: OutputEncoding::Sdr,
+        levels: DisplayLevels::FLAT,
+        working: WorkingSpace::Bt709,
+        gamut: Gamut::Bt709,
+    };
+    m.declare(&target, "", 2)?.expect("the module declares");
+    let data = FrameData {
+        width: EXTENT.width,
+        height: EXTENT.height,
+        ..FrameData::default()
+    };
+    let hp = || {
+        [RenderComponent {
+            name: "Hp".into(),
+            id: 0x20,
+            size: 4,
+            align: 4,
+        }]
+    };
+    let put = |w: &mut Writer, tick: u64, rows: u64, value: u32| -> Result<()> {
+        let mut frame = w.begin();
+        for e in 1..=rows {
+            frame.push(e, &[(ComponentId(0x20), &value.to_le_bytes())])?;
+        }
+        frame.publish(tick);
+        Ok(())
+    };
+    // The sum and who made it.
+    let drawn = |m: &mut SceneWasm| -> Result<[f32; 2]> {
+        let frame = m.frame(&data)?;
+        let (_, b) = frame.uploads.iter().find(|(_, b)| b.len() == 16).expect("the params");
+        Ok([4, 12].map(|at| f32::from_le_bytes(b[at..at + 4].try_into().unwrap())))
+    };
+    let until = |m: &mut SceneWasm, want: [f32; 2]| -> Result<()> {
+        let started = Instant::now();
+        loop {
+            let got = drawn(m)?;
+            if got == want {
+                return Ok(());
+            }
+            anyhow::ensure!(started.elapsed() < Duration::from_secs(10), "{got:?}, not {want:?}");
+        }
+    };
+    assert!(!m.start_worker()?, "no world to work on");
+    let mut writer = m.attach_render_world(&hp(), Default::default())?;
+    put(&mut writer, 1, 100, 1)?;
+    assert_eq!(drawn(&mut m)?, [100.0, 1.0], "no worker: the module's own sum");
+    assert!(m.start_worker()?);
+    assert!(m.start_worker()?, "started already");
+    for tick in 2..=500u64 {
+        put(&mut writer, tick, 300, tick as u32)?;
+        if tick % 7 == 0 {
+            until(&mut m, [300.0 * tick as f32, 2.0])?;
+        } else {
+            let [_, by] = drawn(&mut m)?;
+            assert!(tick < 8 || by == 2.0, "tick {tick}: all it draws now is the worker's");
+        }
+    }
+    // A new world stops the worker; one is started for it again.
+    let mut writer = m.attach_render_world(&hp(), Default::default())?;
+    put(&mut writer, 1, 5, 1)?;
+    assert_eq!(drawn(&mut m)?, [5.0, 1.0]);
+    assert!(m.start_worker()?);
+    put(&mut writer, 2, 6, 1)?;
+    until(&mut m, [6.0, 2.0])?;
+    put(&mut writer, 3, 13, 1)?;
+    let error = loop {
+        if let Err(e) = m.frame(&data) {
+            break format!("{e:#}");
+        }
+    };
+    assert!(
+        error.contains("unlucky") && error.contains("ae_render_ahead"),
+        "{error}"
+    );
+    Ok(())
+}
