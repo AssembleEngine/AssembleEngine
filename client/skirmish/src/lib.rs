@@ -599,6 +599,7 @@ impl SceneModule for Scene {
                 &terrain,
                 targets,
                 received,
+                sun,
                 lights.buffers,
                 reflection.as_ref().map(|r| r.color),
                 refraction,

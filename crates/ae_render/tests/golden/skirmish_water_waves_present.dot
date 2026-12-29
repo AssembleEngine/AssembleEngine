@@ -247,6 +247,7 @@ digraph frame_graph {
   p25 -> p35 [label="sun mask.tint"];
   p25 -> p37 [label="sun mask.tint"];
   p25 -> p39 [label="sun mask.tint"];
+  p25 -> p41 [label="sun mask.tint"];
   p25 -> p42 [label="depth"];
   p26 -> p27 [label="sun mask"];
   p26 -> p27 [label="sun mask.lit"];
@@ -255,6 +256,7 @@ digraph frame_graph {
   p27 -> p35 [label="sun mask"];
   p27 -> p37 [label="sun mask"];
   p27 -> p39 [label="sun mask"];
+  p27 -> p41 [label="sun mask"];
   p27 -> p42 [label="depth"];
   p28 -> p29 [label="visibility.spans"];
   p29 -> p30 [label="visibility.spans"];

@@ -16,8 +16,10 @@
 //!   plane left out. With a point sun they record nothing (the mask is the
 //!   bilinear lookup).
 //!
-//! The water's surface is not in the prepass's depth: it keeps the
-//! shadow map's own lookup, as do the units drawn over the water.
+//! The water's surface is not in the prepass's depth: it reads the mask at
+//! the pixel of the bed down the sun's ray from it (`water.frag`'s
+//! `unitSunMaskAt`), which the same units shade. The units drawn over the
+//! water keep the shadow map's own lookup.
 
 use crate::shadows::Shadows;
 use crate::terrain::{Received, Targets, Terrain};

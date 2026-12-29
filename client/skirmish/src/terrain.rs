@@ -125,7 +125,8 @@ impl Received {
     }
 
     /// Every image and buffer the terrain's shading reads (the water's
-    /// surface reads the same).
+    /// surface declares the same; of the units' shadows it reads the sun
+    /// mask, `water.rs`).
     pub fn sampled_all<M>(&self, pass: Pass<M>) -> Pass<M> {
         self.sampled(pass)
     }

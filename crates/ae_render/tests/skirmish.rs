@@ -14242,6 +14242,18 @@ fn refraction_probe(
     dart: Option<WaterDart>,
     shadows: bool,
 ) -> RefractionProbe {
+    refraction_probe_from(gpu, depth, water, dart, shadows, (glam::Vec2::splat(64.0), 0.0, 0.8))
+}
+
+/// The same, the camera at `view`: its target, yaw and pitch.
+fn refraction_probe_from(
+    gpu: &Arc<GpuDevice>,
+    depth: f32,
+    water: ae_render::water::WaterParams,
+    dart: Option<WaterDart>,
+    shadows: bool,
+    (target_at, yaw, pitch): (glam::Vec2, f32, f32),
+) -> RefractionProbe {
     use ae_render::terrain::heightmap::Heightmap;
     use ae_render::units::UnitClass;
 
@@ -14305,10 +14317,10 @@ fn refraction_probe(
     {
         let view = app.view();
         let mut view = view.lock().unwrap();
-        view.camera.target = glam::Vec2::splat(64.0);
+        view.camera.target = target_at;
         view.camera.distance = 62.0;
-        view.camera.pitch = 0.8;
-        view.camera.yaw = 0.0;
+        view.camera.pitch = pitch;
+        view.camera.yaw = yaw;
         view.time = Some(0.0);
         view.fog = false;
     }
@@ -14445,6 +14457,72 @@ fn refractive_water_masks_above_water_hulls_and_shadows_caustics() {
     assert!(
         masked > 30 && brightened > 100 && suppressed > 5,
         "masked {masked}, lit {brightened}, suppressed {suppressed}"
+    );
+    assert_eq!(gpu.instance.counters.errors(), 0);
+    assert_eq!(gpu.instance.counters.warnings(), 0);
+}
+
+/// The surface takes the units' shadow from the sun mask, which has the
+/// bed's: at the pixel of the bed down the sun's ray, not at its own. A box
+/// afloat on 6 m of water (12 m wide, 7.2 m tall), seen from where the sun
+/// mirrors in the water about it: its shadow puts out the glints on the
+/// 8 m of water to its lee. The bed's own shadow shows 13 m nearer the
+/// camera (the view is as steep as the sun) and dims the bed under the
+/// glints there, which stay.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn a_hulls_shadow_puts_out_the_glints_beside_it_on_deep_water() {
+    use ae_render::water::WaterParams;
+    let gpu = gpu();
+    let plain = WaterParams {
+        caustics: 0.0,
+        ..Default::default()
+    };
+    let hull = || {
+        Some(WaterDart {
+            depth: 0.0,
+            radius: 6.0,
+            view: 0,
+            model: true,
+        })
+    };
+    // The sun's direction (the module's `frame::sun_direction`) and the
+    // view that mirrors it: as steep, from the other side.
+    let sun = glam::Vec3::new(-0.5, 0.55, 0.35).normalize();
+    let lee = -glam::Vec2::new(sun.x, sun.z).normalize();
+    let pitch = sun.y.asin();
+    let yaw = lee.x.atan2(lee.y);
+    let depth = 6.0f32;
+    // The picture's centre: the surface 14 m to the lee of the box's
+    // centre, which leaves the bed under the box's shadow in the picture.
+    // The camera aims at the bed, `depth` lower along its ray.
+    let centre = glam::Vec2::splat(64.0) + lee * 14.0;
+    let view = (centre - lee * (depth / pitch.tan()), yaw, pitch);
+    let lit = refraction_probe_from(&gpu, depth, plain, hull(), false, view);
+    let shaded = refraction_probe_from(&gpu, depth, plain, hull(), true, view);
+    capture("hull_glints_lit", &lit.surface, 192, 144);
+    capture("hull_glints_shaded", &shaded.surface, 192, 144);
+    let level = |picture: &[u8], i: usize| picture[i..i + 3].iter().map(|&c| u32::from(c)).sum::<u32>();
+    // A glint: nearly white (the box's lit red is 400 at most). One put out
+    // lost 200 or more of its 640: the bed's shadow under a glint takes 80
+    // to 120.
+    let (mut glints, mut out, mut lowest) = (0, 0, 0);
+    for i in (0..lit.surface.len()).step_by(4) {
+        let (before, after) = (level(&lit.surface, i), level(&shaded.surface, i));
+        if before >= 640 {
+            glints += 1;
+            if after + 200 <= before {
+                out += 1;
+                lowest = lowest.max(i / 4 / 192);
+            }
+        }
+    }
+    // Measured: 50 of 695, in rows 59 to 72, under the box; the bed's
+    // shadow reaches down to row 103. (Read at the surface's own pixel, the
+    // mask puts out the glints over the bed's shadow instead.)
+    assert!(
+        glints > 300 && out > 25 && lowest < 80,
+        "{out} of {glints} glints put out, down to row {lowest}"
     );
     assert_eq!(gpu.instance.counters.errors(), 0);
     assert_eq!(gpu.instance.counters.warnings(), 0);

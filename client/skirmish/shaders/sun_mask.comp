@@ -9,7 +9,8 @@
 // shadowPenumbra: the tiles and the blocker search), which
 // sun_mask_blur.comp then filters over in screen space; the particles'
 // coloured shadow (not blurred) beside it. The terrain's and the units'
-// shading read both at their pixel (terrain.frag, units_shade.glsl).
+// shading read both at their pixel (terrain.frag, units_shade.glsl), the
+// water's surface at the pixel of the bed down the sun's ray (water.frag).
 //
 // The receiver: the depth's point, on the ground the bilinear ground under
 // it (terrain_shading.glsl's unitShadowReceiver), and the normal the depth

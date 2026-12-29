@@ -25,11 +25,11 @@ digraph frame_graph {
   p15 [label="21: shadow tiles\nCompute (conditional)", fillcolor="#d1e7dd"];
   p17 [label="22: depth prepass\nGraphics", fillcolor="#cfe2ff"];
   p32 [label="23: particles packets\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p18 [label="24: sun mask\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p19 [label="25: sun mask blur x\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p20 [label="26: sun mask blur y\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p22 [label="27: visibility scatter\nCompute (conditional)", fillcolor="#d1e7dd"];
-  p23 [label="28: visibility spans\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p22 [label="24: visibility scatter\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p23 [label="25: visibility spans\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p18 [label="26: sun mask\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p19 [label="27: sun mask blur x\nCompute (conditional)", fillcolor="#d1e7dd"];
+  p20 [label="28: sun mask blur y\nCompute (conditional)", fillcolor="#d1e7dd"];
   p24 [label="29: terrain\nCompute (conditional)", fillcolor="#d1e7dd"];
   p25 [label="30: units\nCompute (conditional)", fillcolor="#d1e7dd"];
   p26 [label="31: terrain rate fill\nCompute (conditional)", fillcolor="#d1e7dd"];
@@ -175,11 +175,13 @@ digraph frame_graph {
   p18 -> p24 [label="sun mask.tint"];
   p18 -> p25 [label="sun mask.tint"];
   p18 -> p27 [label="sun mask.tint"];
+  p18 -> p28 [label="sun mask.tint"];
   p19 -> p20 [label="sun mask"];
   p19 -> p20 [label="sun mask.lit"];
   p20 -> p24 [label="sun mask"];
   p20 -> p25 [label="sun mask"];
   p20 -> p27 [label="sun mask"];
+  p20 -> p28 [label="sun mask"];
   p21 -> p22 [label="visibility.spans"];
   p22 -> p23 [label="visibility.spans"];
   p22 -> p24 [label="visibility.pixels"];
@@ -266,18 +268,18 @@ digraph frame_graph {
   // resource particles.packets.color: sampled 9, storage image 4, storage buffer -
   // physical 14 Transient: particles.packets.glow
   // resource particles.packets.glow: sampled 10, storage image 5, storage buffer -
-  // physical 15 Transient: sun mask
-  // resource sun mask: sampled 11, storage image 6, storage buffer -
-  // physical 16 Transient: sun mask.tint
-  // resource sun mask.tint: sampled 13, storage image 8, storage buffer -
-  // physical 17 Transient: sun mask.lit
-  // resource sun mask.lit: sampled 12, storage image 7, storage buffer -
-  // physical 18 Transient: terrain.rate.flags
+  // physical 15 Transient: terrain.rate.flags
   // resource terrain.rate.flags: sampled -, storage image -, storage buffer 9
-  // physical 19 Transient: visibility.pixels
+  // physical 16 Transient: visibility.pixels
   // resource visibility.pixels: sampled -, storage image -, storage buffer 10
-  // physical 20 Transient: visibility.dispatch
+  // physical 17 Transient: visibility.dispatch
   // resource visibility.dispatch: sampled -, storage image -, storage buffer 12
+  // physical 18 Transient: sun mask
+  // resource sun mask: sampled 11, storage image 6, storage buffer -
+  // physical 19 Transient: sun mask.tint
+  // resource sun mask.tint: sampled 13, storage image 8, storage buffer -
+  // physical 20 Transient: sun mask.lit
+  // resource sun mask.lit: sampled 12, storage image 7, storage buffer -
   // physical 21 Transient: scene
   // resource scene: sampled 4, storage image 1, storage buffer -
   // physical 22 Transient: glow

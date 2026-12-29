@@ -48,6 +48,42 @@
 #include "water_volume.glsl"
 #endif
 
+// Sunlight reaching the surface at `P` (over `depth` metres of water) past
+// the units, `tint` past the particles, from the sun mask (sun_mask.comp,
+// its blur; images 10 and 11, which the surface has no other use for). The
+// mask holds the shadow of what the depth prepass drew, and the surface is
+// not in it: the sun's ray through `P` goes on to the bed, and what shades
+// the surface shades the bed there, so the mask is read at that point's
+// pixel (the reverse of the caustics' way up from the bed,
+// water_underwater.frag). Where a unit stands in front of that point the
+// mask has the unit's own shadow. Where the point is off the screen the
+// mask has nothing of it and the surface is lit, the shadow fading out
+// over the screen's last MASK_EDGE pixels (deep water on the screen's side
+// away from the sun: 1.1 m a metre of depth under the default sun).
+const float MASK_EDGE = 16.0;
+float unitSunMaskAt(vec3 P, float depth, out vec3 tint) {
+    tint = vec3(1.0);
+    if (!UNIT_SHADOWS || u.unitShadowScale[0].w < 0.5) return 1.0;
+    vec2 size = vec2(textureSize(AE_US2D(10, 0), 0));
+    vec3 L = normalize(u.sun.xyz);
+    float down = max(L.y, 0.08);
+    vec3 bed = P - L * (max(depth, 0.0) / down);
+    // Once more with the ground's height there: the bed slopes.
+    bed = P - L * (max(P.y - sampleHeight(bed.xz / u.map.w), 0.0) / down);
+    vec4 clip = u.viewProj * vec4(bed, 1.0);
+    if (clip.w <= 0.0) return 1.0;
+    vec2 at = (clip.xy / clip.w * 0.5 + 0.5) * size;
+    vec2 inside = min(at, size - at);
+    float known = clamp(min(inside.x, inside.y) / MASK_EDGE, 0.0, 1.0);
+    if (known <= 0.0) return 1.0;
+    ivec2 pixel = min(ivec2(at), ivec2(size) - 1);
+    if (u.unitShadowAxes[0].w > 0.5) {
+        tint = mix(tint, texelFetch(AE_S2D(11, 0), pixel, 0).rgb, known);
+    }
+    // The mask's lit fraction (sun_mask.glsl's texel, x).
+    return mix(1.0, uintBitsToFloat(texelFetch(AE_US2D(10, 0), pixel, 0).x), known);
+}
+
 layout(location = 0) in vec3 inWorld;
 layout(location = 0) out vec4 outColor;
 layout(location = 1) out vec4 outGlow;
@@ -183,7 +219,7 @@ void main() {
     // The glints: the sun's and the clustered lights', through the shared
     // GGX lobe (specular only: the water's diffuse is the foam).
     vec3 tint;
-    float units = unitSunAt(P, vec3(0.0, 1.0, 0.0), tint);
+    float units = unitSunMaskAt(P, depth, tint);
     vec3 sunE = aeUnitTint(AE_SUN_TINT, wide) * u.photometry.z * min(sunAt(P.xz, P.y), units) * tint;
     SurfaceBRDF s = SurfaceBRDF(vec3(0.0), vec3(0.06), max(roughness, 0.04), 0.0, 1.0);
     // `brdfSpecular` is before the receiver cosine; the lights below apply

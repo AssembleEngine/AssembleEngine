@@ -261,6 +261,7 @@ impl Water {
         terrain: &Terrain,
         targets: Targets,
         received: Received,
+        sun: Option<crate::sun_mask::SunMask>,
         lights: LightBuffers,
         reflection: Option<ImageId>,
         refraction: Option<Refraction>,
@@ -326,12 +327,23 @@ impl Water {
         }
         let pass = terrain.ground_reads(pass, gs);
         let pass = lights.reads(received.sampled_all(pass), fs);
+        // The units' shadow from the sun mask, at the pixel of the bed down
+        // the sun's ray (`water.frag`'s `unitSunMaskAt`; images 10 and 11,
+        // the terrain's decal surface and noise, which the surface does not
+        // read). Without shadows those stay, and the shader reads neither.
+        let pass = match sun {
+            Some(sun) => sun.reads(pass, fs),
+            None => pass,
+        };
         g.add_pass(pass.executes(move |m: &mut M, r| {
             let (w, t) = get(m);
             if !t.water_drawn() {
                 return;
             }
             let mut push = w.surface_push.unwrap_or_else(|| t.push_block());
+            if let Some(sun) = sun {
+                push.image(10, r.sampled(sun.mask)).image(11, r.sampled(sun.tint));
+            }
             if let Some(image) = w.reflection {
                 push.image(12, r.sampled(image));
             }
