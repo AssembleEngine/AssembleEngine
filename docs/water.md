@@ -159,7 +159,7 @@ barriers are inferred):
 
 | Prototype pass | Engine pass | Tier flag | Writes |
 | --- | --- | --- | --- |
-| Wave and effect particles | `water.emit` | `water_waves` | `water.particles` (library ring buffer) |
+| Wave and effect particles | - (uploaded into buffers that the GPU keeps) | `water_waves` | `water.points`, `water.rings`, `water.wakes` |
 | Particle displacement stamps | `water.splat`, `water.churn` | `water_waves` | `water.raw` (RGBA16F camera patch), `water.churn` (RG16F) |
 | Static displacement + blur | `water.blur` | `water_waves` | `water.waves` (height + normal) |
 | Adaptive mesh | `water.lod` | `water_waves` | `water.mesh.*` (indirect list) |
@@ -315,7 +315,7 @@ surface, refraction mask and floating hulls sample the same height field.
 The close-camera probe checks hull motion between a swell crest and
 trough and verifies that the crest leaves the visible hull clear.
 
-Moving visible ships emit bow spray. Moving submarines emit propeller
+Moving visible ships emit bow spray; units that walk the bed lay a wake and stir up silt. Moving submarines emit propeller
 bubbles when owned or visible to sonar. An impact can produce surface
 splash or submerged bubbles. Sorted and packet blends split the visible
 particle list at the displaced waterline. Surface bursts keep emissive
@@ -406,14 +406,13 @@ replaced by this engine's own, described below. The captures in this file are fr
 - **Wind chop** (`windChop` in `water_blur.comp`): two trains of a tileable fBm height, on 47 m
   and 29 m tiles, running 22° and 35° either side of the swell's heading at a quarter of the
   deep-water speed of their length, added as the filter loads its tile.
-- **Wave particles** (`waves.rs`, `water_splat.*`): spawn records evaluated in closed form
-  on the GPU. A hull drops a Kelvin pair at the stern drifting out at 0.354 of its speed,
-  a faster bow pair and a centre trail of propeller wash; the amplitude falls as
-  1 / (1 + (age/2.8 s)²). A blast drops a splash stamp (the prototype's crater
-  flip-book, evaluated: cavity, collapse, jet), three ring waves of 200, 140 and 100
-  particles that run out at their wavelength's speed for 15–39 s, and a churned boil whose
-  whitewater comes as the thrown water falls back. Records live in a host list of up to
-  65,536 (at most about 2,000 per hull at steady state, 537 per blast).
+- **Wave sources** (`wave_sources.rs`, `waves.rs`): records evaluated in closed form on the GPU, in buffers
+  that it keeps; a frame uploads only the new ones. Three kinds: a point (`water_splat.*`, at most 32,768:
+  a blast's splash stamp, the prototype's crater flip-book evaluated, and nine bumps of churned water whose
+  whitewater comes as the thrown water falls back), a ring (`water_ring.*`, 4,096: all the waves that a
+  blast sends out, in one strip) and a stretch of a wake (`water_wake.*`, 65,536 and 16,384 being laid). As
+  a kind's slots fill past half, new records get shorter lives, so that none is cut off. § Wakes, silt and
+  blasts below has what they look like.
 - **Filter** (`water_blur.comp`): a biweight bell, (1 − (k/10)²)² over its sum, along U then V
   on a 32×32 tile in shared memory; its derivative taps give the slopes from the same pass. A
   soft limit (linear to 0.72 m, easing towards 12.8 m) at 2 m a raw unit; the patch is clamped
@@ -431,10 +430,9 @@ replaced by this engine's own, described below. The captures in this file are fr
   field's travel time, so they run straight in whatever the swell's heading
   (the default graph's waves tier now bakes and samples `water.shore`); the simulated waves
   breaking in the shallows; an impact's whitewater, breaking into lace as it thins.
-- **Explosions on the water**: a shell or bomb landing in the water (X, `--explode`) throws a
-  column of spray (`water_column` in `assets/effects.json`) and a crown, with the blast's
-  crater, rings, boil and whitewater on the surface; no fireball and no scorch. A unit dying
-  on the water keeps its fireball and also rings the surface.
+- **Explosions on the water**: a shell or bomb that lands in the water (X, `--explode`) throws up spray (the
+  piece `water_burst` of `effects.json`), with the blast's crater, rings and churned water on the surface; no
+  fireball and no scorch. A unit that dies on the water keeps its fireball, inside the spray.
 - **Detail textures** (`water/detail.rs`): the static map (512²), the ripple loop (256² × 64)
   and the foam (512²), generated on the CPU once per process as the prototype does, mipped by
   `upload::image_mipped` (averaged: the shaders expect coarser normal mips to be flatter).
@@ -448,21 +446,7 @@ replaced by this engine's own, described below. The captures in this file are fr
 
 Where an RTS map differs from the prototype's island, the port departs from it:
 
-- Hulls cross metres per tick (Crossing's ships about 70-110 m/s against the prototype's
-  boats' 6), so wake records are laid along the path at most 1 m apart with the prototype's
-  amplitude per metre of path; emitting once per tick left gaps wider than the blur.
-- A wake is a length, not a time: the arms reach 20 hull radii behind the hull and the trail
-  50 (the prototype's boats' 10 s and 24 s), so a record lives that length over the speed,
-  never longer than the prototype's. With the prototype's lives a convoy at 100 m/s left a
-  lane kilometres long. Twelve coast ships (radius 3-5 m, 87 m/s on average) peak at 8,809
-  live records over a 20 s capture, against 42,699 with the prototype's lives. Hulls within
-  half a patch of the camera's patch emit too: before, a hull outside the patch emitted
-  nothing, so a pan that let a convoy leave and re-enter it left a hole in the trail.
-- The trail's records each drift a little sideways, start a different size, spread at their
-  own rate and live a different share of the trail; their churn is 0.015 per record (the
-  prototype's 0.05 stays saturated a dozen records deep, which read as a ruler-straight band
-  with a cut end), and it calms over half the record's life when that is under 9 s. Only
-  young churn lightens: a convoy's overlapping trails otherwise laid a flat pale sheet.
+- A wake is a length, not a time: it reaches 22 of its unit's radii behind it, whatever the speed.
 - The shore field is a signed distance smoothed over about 30 m near the waterline, which
   steps along the 8 m cells; a broad noise shifts the crests' timing along the coast, and each
   crest breaks in stretches of its own. The breakers thin out between about 40 and 95 m from
@@ -473,8 +457,11 @@ Where an RTS map differs from the prototype's island, the port departs from it:
   run-up ends 0.15 m above the rest level (the prototype's metre flooded tens of metres of
   sand in tongues). The crest bands are wider and the shore foam stronger than the
   prototype's, so they read from an RTS camera.
-- The blast's whitewater is lacier than the prototype's dense sheet, which reads as a blob
-  against the darker water.
+- The whitewater of blasts and wakes is lace at three scales (`water_ocean.glsl`), never a closed sheet however
+  many lie over one another: the prototype's reads as a bald patch in shallow water. Where it is thick it lies in
+  drifts of tens of metres, and from afar only the two large scales are left, as the small tiles show as a grid. The lights near it light it no more than
+  three quarters of full daylight do (`FOAM_LIT` in `water.frag`), or a fight's blasts burn it out to white plates.
+- Troughs of wakes and rings, and a blast's hollow, flatten out at 0.6 of the depth, so that shallow water never lays its bed bare.
 - The patch's texel grows with the camera distance (0.29 to 1.6 m): a particle keeps at least
   1.5 texels and its volume, so wakes widen rather than vanish from afar.
 - The caustics fade out between 12 and 5 pixels a thread: from RTS heights the threads land
@@ -528,6 +515,36 @@ re-pinned).
 
 The GPU costs of the new passes (the blur's larger kernel, up to 65,536 particles drawn
 twice, the surface's extra texture reads) are in "Benchmarks (M16.10, M16.21)" below.
+
+### Wakes, silt and blasts
+
+- **Who lays a wake.** Every unit under way in the water that the observer sees: hulls on the surface and units
+  that walk the bed. The height of a wader's waves follows its size, its speed and how much of it is in the water;
+  deeper than two of its radii, which is about its height, they soon fade to nothing. Slower than 0.6 m/s it lays none.
+- **The wake** is one ribbon a unit, in stretches of at most two radii, each a quad between two places that the unit
+  passed; turns end a stretch early. `water_kelvin.glsl` evaluates the wave pattern in the unit's own frame: the
+  Kelvin wedge (19.5° a side) with its crossing arms and the transverse waves, and foam on the crests near the
+  unit. The waves are 3.6 radii long at any speed (a real wake's grow with the speed squared), so that a unit's
+  wake always looks its size.
+- **Silt.** The same ribbon carries what a wader stirs up, in the churn image's fourth channel, for 11 s;
+  a blast's stays 18 s. The underwater pass draws it as brown water between the surface and
+  the bed (`water_underwater.frag`): it hides the bed and the caustics, and takes the sun and the units' shadows. Its
+  own noise breaks it into clouds.
+- **A blast's spray** (`water_burst`): a column, a skirt and a foot of round soft puffs, with drops and mist. No
+  puff has a picture or a way it is turned. What is seen in them is one pattern that belongs to the whole burst
+  (`flames_thrown`, `thrownIn` in `particles_common.glsl`): noise over the velocity at which each bit of water was
+  thrown. All of it left one place at once, so that a place in the air has one such velocity (`packThrown`), the
+  pattern runs on from puff to puff, and it flies, spreads and falls with the water. It is threads that run out
+  from the blast, get farther one way than another, and break into finer ones as they age. The light is of the
+  burst's shape, not the puffs'.
+- **Its puffs in the pool.** From afar a third of them stand for all (`standsFor`), and only those start; a splash out
+  of view does not start (`Seen::share`, `Seen::worth`).
+- **By weapon.** On open water the torpedo and the rockets have effects of their own (`heavy_splash`,
+  `amphibian_splash`): the burst with a flash in the weapon's colour, which lights the spray and the water. A hit on a
+  unit in the water keeps the weapon's fire and has the spray too, but not its smoke.
+- **Under the water** (`deep_blast`): a glow, gas and mud at the depth it went off, and at the surface the spray and
+  waves, by e^(−depth / 6 m). One over the water splashes by e^(−height / 4 m). Fire and smoke belong to land and
+  the surface; a flame whose foot is under the water is not drawn, and what burns there steams.
 
 ## Final coast captures (M16.21)
 
@@ -599,7 +616,7 @@ copy (left out of `gpu_total`).
 
 | Pass | overview | fleet | close | under |
 | --- | ---: | ---: | ---: | ---: |
-| water emit + splat + churn | 5.3 | 5.2 | 5.2 | 5.3 |
+| water splat + churn (and the `water emit` of then) | 5.3 | 5.2 | 5.2 | 5.3 |
 | water blur | 96.3 | 98.3 | 106.5 | 214.0 |
 | water lod (CBT) | 137.9 | 137.3 | 137.7 | 135.4 |
 | water surface (`water`) | 169.0 | 205.8 | 190.5 | 179.2 |

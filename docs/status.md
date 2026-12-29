@@ -142,8 +142,8 @@ What Skirmish's module draws today:
   role whose icons would overlap share one, and a click on it selects the group. `--set icons=0`
   turns them off; the other settings are `icons.*` (`client/skirmish/src/icons.rs`).
 - **Water**: tiers from off to `full`. `full` has planar reflection, refraction with a lit seabed and
-  submerged hulls, a displaced surface, Kelvin wakes behind ships, impact rings, spray, bubbles and an
-  underwater view. On a coastal map the benchmark scenes cost 0.91–1.27 ms per frame at 1280×720 on an
+  submerged hulls, a displaced surface, Kelvin wakes behind ships and wading units, the mud that waders
+  stir up, impact rings, spray, bubbles and an underwater view. On a coastal map the benchmark scenes cost 0.91–1.27 ms per frame at 1280×720 on an
   RTX 3060 Ti (the scenes have since moved to the Mesas' river). Details in [docs/water.md](water.md).
 - **Effects**: GPU particles for muzzle flashes, explosions, sparks and smoke, sorted and softly faded
   into the ground. Smoke casts coloured shadows. Explosions leave scorch decals that wrap over cliff

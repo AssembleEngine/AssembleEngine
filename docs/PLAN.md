@@ -17001,7 +17001,8 @@ edited in the window's panel or in a text editor; the window plays either as it 
   `flames` (how much of the puff is flames, a share), `flame_size` (in the puff's radii, or metres with
   `flames_stay`), `flame_rise` (how many of them they rise by a second), `flame_fine` (two finer octaves,
   each only where the pixels show it) and `flames_stay` (the pattern stays in the air as the puff flies
-  through). On a layer that does not glow they are the smoke's billows. They are in `cannon_blast`,
+  through). On a layer that does not glow they are the smoke's billows, or with `flames_thrown` the water of a
+  burst (§ Wakes, silt and blasts in the water). They are in `cannon_blast`,
   `wreck_fire` and `flare_up`, with `flame_fine` 0.7, picked by the user from captures; 1.0 costs the same.
   - Of a layer with flames the puffs are fewer where they are small on the screen, down to a third at a
     radius of 10 pixels, each as dense as those it stands for (`standsFor` in `particles_puff.glsl`).
@@ -17122,7 +17123,7 @@ edited in the window's panel or in a text editor; the window plays either as it 
     `bins/ae-client/src/effects.rs`): the unit on dry, even ground, its shots into water at least 1 m deep,
     at the ranges that the lake is wide enough for. On a map with no water the layers for water play on
     the ground.
-  - `--hits unit` (or `water`) starts it so, and `--set stage.end=line.impact` (or `line.muzzle`) opens an end.
+  - `--hits unit` (or `water`; `--depth D`: D metres under it) starts it so, and `--set stage.end=line.impact` (or `line.muzzle`) opens an end.
 - **Undo and saving** (`client/skirmish/src/edit.rs`): 200 steps, a lever's way being one. Saving
   writes the file's own text with only what changed written anew, so that its layout and the diff
   stay; a new entry too long for a line is broken over several. A step may be of any part of the file,
@@ -17305,6 +17306,61 @@ linked. Medians in ms, the same machine and views:
   that raised the cut, so the 529 beams are not the same work in both.
 - All fragments in exact order, 16 at a time, took 2.6 ms in the fight and 17 to 30 with many beams at one place.
 - **Not measured**: any other GPU.
+
+## Wakes, silt and blasts in the water (2026-12-29, branch `water-effects`)
+
+Four faults of the water in Skirmish: a battle ran out of wave slots, explosions stood on top of the water,
+units that wade left no wake, and nothing showed that they stir up the bed. What there is now is described in
+`docs/water.md` § Wakes, silt and blasts.
+
+- **Slots.** A blast took 537 records and a hull up to about 2,000, of 65,536 in all, uploaded whole every frame. A
+  battle of 400 a side in shallow water (tick 780) filled them and dropped 4,592. Now the ring waves of a blast
+  are one record and a wake is one a stretch, kept on the GPU. The most at once in
+  shallow water, of 32,768 points, 4,096 rings and 65,536 stretches:
+
+  | Units a side | Points | Rings | Stretches | Dropped |
+  |---|---|---|---|---|
+  | 400 | 3,239 | 546 | 14,747 | 0 |
+  | 2,000 | 9,391 | 1,246 | 48,510 | 0 |
+  | 5,000 | 17,323 | 1,904 | 60,289 | 0 |
+
+  From half full on new records live shorter, so the stretches level off. More than 5,000 a side did not fit on the
+  test map, and in `--battle2` (10,000 a side) nobody was in the water after 51 s.
+- **Who is in the water.** The sim's effect records say so of a unit that stands in water too (`At.afloat`,
+  `over_water`, `FX_SURFACE`), with the height or depth from the surface. The sim's state does not change: bot battles
+  on the generated water map (1,000 a side, 2,400 ticks) and in shallow water (400 a side, 1,500 ticks, 129 left)
+  have master's digests at every checkpoint.
+- **The blasts' spray** was made of pictures of spray turned along the way they flew, twice, and rejected by the user:
+  a picture turns over as it tops out, and `wear` cuts it to a hard edge. As with fire, what is seen must not belong
+  to a quad. Now it is one pattern of the whole burst (`flames_thrown`), in soft puffs that are not turned.
+  - A puff of water that is thrown up is above the water down to its centre (`particles_sim.comp`). Any that touched the
+    surface went to the pass under it, which draws nothing above, so the column stood in the air.
+  - A blast's hollow is no deeper than 0.6 of the water. It went through the bed in the shallows, as a hole with an edge.
+  - A dying unit's fire over water has flames in it and lasts at most 0.5 s, and its flash is torn: they were discs.
+  - Every puff under the water fades toward the surface (`particles_underwater.frag`), not only those that glow.
+- **The effect editor** has `--depth D` for what goes off under the water.
+- **Found on the way:** in `effects.json` a layer with a `rate` ignores its `count`. `laser_shot`'s `torn gas` has both.
+- **Measured** (RTX 3060 Ti, master and the branch by turns). Medians of three captures of one fight in shallow
+  water, 2,000 a side at 1920×1080, GPU ms:
+
+  | | Master | Branch |
+  |---|---|---|
+  | `water emit`, `water splat`, `water churn` | 0.44 | 0.22 |
+  | `water underwater` | 0.24 | 0.29 |
+  | `particles packets` | 1.35 | 1.42 |
+  | All passes | 12.01 (11.94 to 12.02) | 11.79 (11.55 to 11.93) |
+
+  In `water-overview`, `water-close`, `water-under` and `live-mech` (two runs each, before the
+  spray was made anew) `gpu_total` is within 0.6% of master's. `water underwater` takes 0.011 ms more in `water-close`, for the light that waves gather on the bed.
+- **Tests.** Six in `wave_sources.rs`, one in `stage.rs`, one in `seen.rs`; `thrown_water_is_the_same_in_both_renderers`
+  holds the packets against the sorted quads; the effect tests follow the new pieces.
+
+TODO:
+- The particle pool (65,536) is too small for a large fight. In the water fight below (2,000 a side, the camera
+  300 m off) 63,000 particles a second start, and one is overwritten after 1.05 s at the median, 0.87 s at the
+  soonest: a splash lives up to 1.9 s. The sort key has 16 bits for the slot. The puffs of fire that `standsFor` hides
+  from afar still start; not starting them, as the splashes' do not, would give some back.
+- A wake's waves are as long for a fast unit as for a slow one.
 
 ## TODO (open, not a priority now)
 

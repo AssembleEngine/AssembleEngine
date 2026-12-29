@@ -850,10 +850,9 @@ decides what goes on it, as it does for rows.
   wherever the observer looks.
 - **The water's motion** (master's, from the rows): every 5 ticks a moving floating hull (its
   class's `units.class.N` fourth word, bit 0) throws bow spray and a diving one bubbles, and on each
-  tick floating hulls near the wave patch lay their wakes (`wave_sources.rs`, master's `wake` and
-  `blast`). The module keeps the live wave sources (at most 65,536) and uploads them each frame.
-  Skirmish has no floating or diving unit, so in Skirmish only the explosions' blasts reach the
-  waves.
+  tick every unit under way in the water near the wave patch lays its wake (`wave_sources.rs`): hulls on
+  the surface and, in Skirmish, the units that wade. The GPU keeps the live sources and a frame
+  uploads the new ones ([water.md](water.md) § Wakes, silt and blasts).
 - Tests:
   - `ae_services --test fx`: channel sends in key order, the same at every worker count, and the
     digest the same with no channel.

@@ -13,7 +13,7 @@ need Vulkan barriers, layouts or descriptor sets, because you never write them.
 - [Passes](#passes): what they declare, what they record
 - [From declaration to frame](#from-declaration-to-frame): order, barriers, memory, skipping
 - [A complete renderer](#a-complete-renderer): three passes that draw a map, every file
-- [The graph of a real game](#the-graph-of-a-real-game): Skirmish's 62 passes, and how to look at yours
+- [The graph of a real game](#the-graph-of-a-real-game): Skirmish's 61 passes, and how to look at yours
 - [Drawing units](#drawing-units)
 - [When it goes wrong](#when-it-goes-wrong)
 
@@ -652,23 +652,23 @@ wait for `mist`, and adds the barriers.
 
 ## The graph of a real game
 
-This is Skirmish's frame in an SDR window, with units, shadows, particles, decals and the best water. It has 62
-passes, of which 59 are the game's. Other options, such as the fog of war, anti-aliasing or HDR, change it:
+This is Skirmish's frame in an SDR window, with units, shadows, particles, decals and the best water. It has 61
+passes, of which 58 are the game's. Other options, such as the fog of war, anti-aliasing or HDR, change it:
 
 [![Skirmish's frame graph from the bakes at the top to present at the bottom](readme/render-graph-skirmish.svg)](readme/render-graph-skirmish.svg)
 
 <!-- Made from the golden plan (tests/golden). To make it again, from the repository root:
 tred crates/ae_render/tests/golden/skirmish_water_full_volume_present.dot \
   | sed -e 's/rankdir=LR/rankdir=TB; ranksep=0.3; nodesep=0.15/' \
-        -e 's/^}$/  subgraph cluster_engine { label="added by the engine"; labeljust=l; style=dashed; color="#7d8896"; fontcolor="#7d8896"; fontname=Helvetica; p59; p60; p61; }\n}/' \
+        -e 's/^}$/  subgraph cluster_engine { label="added by the engine"; labeljust=l; style=dashed; color="#7d8896"; fontcolor="#7d8896"; fontname=Helvetica; p58; p59; p60; }\n}/' \
   | dot -Tsvg -Gbgcolor=transparent -Ecolor=#7d8896 -Efontcolor=#7d8896 -Nfontname=Helvetica -Efontname=Helvetica -Efontsize=11 \
   > docs/readme/render-graph-skirmish.svg
-(p59, p60 and p61 are encode, ui and present.) -->
+(p58, p59 and p60 are encode, ui and present.) -->
 
 - The number is the pass's place in the order the engine chose. Green is compute, blue draws, yellow copies.
 - "Conditional" passes are skipped when they record nothing. `ground slopes`, for one, runs at
   the start and after a terrain edit.
-- An arrow's label is a resource the two passes share. Only the arrows that decide the order are drawn, 74 of 290:
+- An arrow's label is a resource the two passes share. Only the arrows that decide the order are drawn, 72 of 289:
   if A comes before B and B before C, the one from A to C is left out.
 
 From top to bottom, with the source of each part in [`client/skirmish/src/`](../client/skirmish/src/):
@@ -677,7 +677,7 @@ From top to bottom, with the source of each part in [`client/skirmish/src/`](../
 |---|---|---|
 | Bakes, run again only when something changed | `hill shadows`, `ground slopes`, `ground pyramid`, `sky bake`, `shore bake` | `hills.rs`, `slopes.rs`, `pyramid.rs`, `sky.rs`, `waves.rs` |
 | What is in view, and in what detail | `terrain lod`, `units cull`, `units pose`, `lights` | `terrain.rs`, `units.rs`, `lights.rs` |
-| Simulated on the GPU | `water emit` to `water lod`, `particles sim` | `waves.rs`, `particles.rs` |
+| Simulated on the GPU | `water splat` to `water lod`, `particles sim` | `waves.rs`, `particles.rs` |
 | Shadows | `shadow pages`, `shadows`, `shadow tiles`, `particle shadows`, `sun mask` | `shadows.rs`, `sun_mask.rs` |
 | Which surface each pixel shows | `depth prepass`, `visibility scatter`, `visibility spans` | `visibility.rs` |
 | Shading | `terrain`, `units`, `terrain rate fill`, `terrain reshade` | `terrain.rs`, `units.rs`, `visibility.rs` |
