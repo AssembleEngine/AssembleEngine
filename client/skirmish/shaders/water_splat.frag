@@ -1,7 +1,6 @@
 #version 460
-// The raw displacement: a wave particle's bump, which the wave filter
-// (water_blur.comp) smooths with its neighbours into a crest, or a blast's
-// splash stamp.
+// The raw displacement: a blast's splash stamp, which the wave filter
+// (water_blur.comp) smooths.
 #include "water_splat.glsl"
 
 // The prototype's splash flip-book (makeSplashFlipbook), evaluated: a
@@ -22,13 +21,7 @@ float splash(vec2 uv, float tau) {
 }
 
 void main() {
-    float h;
-    if (stamp.x > 0.5) {
-        // Fade over the last T, so the stamp does not pop out.
-        h = splash(corner, stamp.y) * state.x * (1.0 - smoothstep(5.0, 6.0, stamp.y));
-    } else {
-        float r = length(corner);
-        h = state.x * exp(-r * r * 3.2) * (1.0 - smoothstep(0.70, 1.0, r));
-    }
+    // Fade over the last T, so the stamp does not pop out.
+    float h = splash(corner, stamp.y) * state.x * (1.0 - smoothstep(5.0, 6.0, stamp.y));
     color = vec4(h, 0.0, 0.0, 0.0);
 }

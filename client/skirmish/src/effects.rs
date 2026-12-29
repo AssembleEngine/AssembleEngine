@@ -89,6 +89,10 @@ pub struct EffectDef {
     /// How strong the finer flames in them are, a share.
     pub flame_fine: f32,
     pub flames_stay: bool,
+    /// They are the burst's, not the puff's: water, thrown out in threads that fly,
+    /// spread and fall as it does (`thrownIn`). Of puffs that all start at once
+    /// and do not glow.
+    pub flames_thrown: bool,
     pub light: Option<EffectLight>,
     /// By [`CURVE_KEYS`].
     pub curves: [Curve; 4],
@@ -316,7 +320,9 @@ impl EffectDef {
                 self.flames,
                 1.0 / self.flame_size,
                 self.flame_rise,
-                self.flame_fine + 2.0 * self.flames_stay as u32 as f32,
+                self.flame_fine
+                    + 2.0 * self.flames_stay as u32 as f32
+                    + 4.0 * (self.flames_thrown && !self.emissive) as u32 as f32,
             ],
         ]
     }
@@ -1210,7 +1216,7 @@ fn met_bits(on: &Option<Vec<String>>) -> Result<u8, String> {
 
 /// What a kind says of its particles (all of [`KindSpec`] but its name), and
 /// a layer may say of its own.
-pub const LOOK_KEYS: [&str; 33] = [
+pub const LOOK_KEYS: [&str; 34] = [
     "picture",
     "gamut",
     "color_start",
@@ -1244,6 +1250,7 @@ pub const LOOK_KEYS: [&str; 33] = [
     "flame_rise",
     "flame_fine",
     "flames_stay",
+    "flames_thrown",
 ];
 
 /// `flame_size` where a layer does not say.
@@ -1303,6 +1310,8 @@ struct KindSpec {
     flame_fine: f32,
     #[serde(default)]
     flames_stay: bool,
+    #[serde(default)]
+    flames_thrown: bool,
     light: Option<LightSpec>,
     color_curve: Option<serde_json::Value>,
     opacity_curve: Option<serde_json::Value>,
@@ -1392,6 +1401,9 @@ impl KindSpec {
         if self.flames > 0.0 && (picture != 0 || shape != Shape::Puff) {
             return Err("`flames` are of a soft puff, of no picture".into());
         }
+        if self.flames_thrown && self.flames_stay {
+            return Err("`flames_thrown` or `flames_stay`, not both".into());
+        }
         Ok(EffectDef {
             gamut,
             color_start: self.color_start,
@@ -1422,6 +1434,7 @@ impl KindSpec {
             flame_rise: self.flame_rise.clamp(0.0, 20.0),
             flame_fine: self.flame_fine.clamp(0.0, 1.0),
             flames_stay: self.flames_stay,
+            flames_thrown: self.flames_thrown,
             light: self.light.as_ref().map(|l| EffectLight {
                 color: l.color,
                 intensity: l.intensity,

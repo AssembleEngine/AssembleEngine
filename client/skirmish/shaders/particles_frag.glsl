@@ -12,7 +12,7 @@ layout(location = 0) in vec2 inCorner;
 layout(location = 1) in vec4 inColor;   // premultiplied (alpha: what it covers)
 layout(location = 2) in vec3 inDepth;   // centre's view depth, radius, its look (LOOK_*)
 layout(location = 4) flat in uint inShade;
-layout(location = 5) flat in uvec2 inFlames; // packFlames
+layout(location = 5) flat in uvec4 inFlames; // packFlames, packThrown
 layout(location = 6) flat in vec3 inCentre;  // from the eye
 
 // Whether its light is a bloom source (an emissive particle, whatever it

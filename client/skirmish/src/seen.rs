@@ -4,7 +4,7 @@
 //! them are not started; when there are still too many, the largest on the
 //! screen are.
 
-use crate::effects::EffectDef;
+use crate::effects::{EffectDef, Shape};
 use crate::frame::{frustum_planes, mat};
 use crate::lights::Light;
 use crate::particles::Burst;
@@ -18,6 +18,14 @@ use std::collections::btree_map::Entry;
 const SHORT: f32 = 0.6;
 /// The least that shows (pixels across).
 const LEAST: f32 = 1.5;
+/// Of water that a burst throws, the puffs that are drawn where one is small on the
+/// screen: the shader's FEWEST, FEW_AT and ALL_AT (`particles_puff.glsl`; pixels, of
+/// the radius at its largest).
+const FEWEST: f32 = 1.0 / 3.0;
+const FEW_AT: [f32; 2] = [10.0, 40.0];
+/// The same of its drops, of which there are at least so many (pixels across).
+const FEW_DROPS_AT: [f32; 2] = [1.5, 6.0];
+const MANY_DROPS: u32 = 16;
 /// The most lights bursts have at once: a part of the store
 /// ([`crate::lights::MAX_LIGHTS`]), which the units' lights come last in.
 pub const MOST_LIGHTS: usize = 2048;
@@ -65,7 +73,8 @@ impl Seen {
     /// How large `b` is on the screen; `None`: it need not start.
     fn worth(&self, b: &Burst, def: &EffectDef) -> Option<f32> {
         let life = def.max_life();
-        if life > SHORT {
+        // (Nor need a splash: the camera comes to the next.)
+        if life > SHORT && !def.flames_thrown {
             return Some(f32::INFINITY);
         }
         let size = def.size[0].max(def.size[1]) * b.scale;
@@ -73,6 +82,25 @@ impl Seen {
         let lit = def.light.map_or(0.0, |l| l.range * b.scale);
         let across = self.across(b.pos, b.ground, (size + far).max(lit), size.max(lit))?;
         (across >= LEAST).then_some(across)
+    }
+
+    /// The share of `b`'s particles that need to start: the rest would not be drawn
+    /// (`standsFor`), or not be missed.
+    pub fn share(&self, b: &Burst, def: &EffectDef) -> f32 {
+        let size = def.size[0].max(def.size[1]) * b.scale;
+        let across = || self.across(b.pos, b.ground, 0.0, size).unwrap_or(f32::INFINITY);
+        let part = |[few, all]: [f32; 2], pixels: f32| {
+            let t = ((pixels - few) / (all - few)).clamp(0.0, 1.0);
+            FEWEST + (1.0 - FEWEST) * t * t * (3.0 - 2.0 * t)
+        };
+        if def.flames_thrown {
+            // (Up to those that only begin to show.)
+            (1.1 * part(FEW_AT, 0.5 * across())).min(1.0)
+        } else if def.shape == Shape::Streak && b.count >= MANY_DROPS {
+            part(FEW_DROPS_AT, across())
+        } else {
+            1.0
+        }
     }
 
     /// The bursts of `waiting` that start in this frame, at most `most`. What
@@ -202,6 +230,28 @@ mod tests {
         };
         assert!(starts(ground(1.0)));
         assert!(!starts(ground(200.0)), "over the view wherever the ground is");
+    }
+
+    #[test]
+    fn a_splash_no_one_sees_does_not_start_and_a_far_one_starts_with_fewer() {
+        let (seen, mut kinds) = (seen(), kinds());
+        kinds[1].flames_thrown = true;
+        kinds[2].shape = Shape::Streak;
+        let burst = |x: f32, effect: u32| Burst {
+            count: 60,
+            ..at([x, 100.0, 0.0], effect)
+        };
+        assert!(seen.first(&mut vec![burst(-50.0, 1)], &kinds, 9).is_empty(), "behind");
+        // 100 and 5 pixels of radius; the shader draws a third of the far one's.
+        let share = |x: f32, effect: u32| seen.share(&burst(x, effect), &kinds[effect as usize]);
+        assert_eq!(share(5.0, 1), 1.0);
+        assert!((share(100.0, 1) - 1.1 / 3.0).abs() < 1e-3, "{}", share(100.0, 1));
+        // Its drops, 10 pixels and 1 across; of a few none is missing.
+        assert_eq!(share(100.0, 2), 1.0);
+        assert!((share(900.0, 2) - 1.0 / 3.0).abs() < 1e-3);
+        assert_eq!(seen.share(&at([900.0, 100.0, 0.0], 2), &kinds[2]), 1.0);
+        // Nothing else has fewer.
+        assert_eq!(share(900.0, 0), 1.0);
     }
 
     #[test]

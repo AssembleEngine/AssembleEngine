@@ -120,5 +120,8 @@ void main() {
     particles[slot].posAge = vec4(origin + off + moved, age);
 #endif
     particles[slot].velLife = vec4(vel, life);
-    particles[slot].info = uvec4(s.info.x & 0xffffu, rng, floatBitsToUint(scale), 0u);
+    // (Those that did not start are the first to go.)
+    float turn = (float(j) + 0.5) / float(max(s.info.y, 1u)) * float(s.info.x >> 24) / 255.0;
+    uint burst = (hash(s.info.w) & 0xffu) | (uint(min(turn, 1.0) * 255.0) << 8);
+    particles[slot].info = uvec4((s.info.x & 0xffffu) | (burst << 16), rng, floatBitsToUint(scale), 0u);
 }

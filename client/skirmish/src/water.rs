@@ -125,6 +125,8 @@ pub struct Water {
     /// This frame's: the waves' patch and image index, and the meshed
     /// surface's push block (`Waves::surface_push`).
     pub ride: Option<(Patch, u32)>,
+    /// Whether the churn image has anything in it (`Sources::stirred`).
+    pub stirred: bool,
     pub surface_push: Option<Push>,
     /// This frame's: the volume is drawn ([`Water::volume_shows`]).
     pub volume_drawn: bool,
@@ -209,7 +211,7 @@ impl Water {
             .uniform(terrain.frame, gs)
             .uniform(terrain.table, gs);
         let pass = match waves {
-            Some(wv) => pass.sampled(wv.waves, fs),
+            Some(wv) => pass.sampled(wv.waves, fs).sampled(wv.churn, fs),
             None => pass,
         };
         // The units' shadow from the sun mask (images 7 and 8), as the
@@ -236,6 +238,11 @@ impl Water {
             if let Some((patch, image)) = w.ride {
                 patch.push(&mut push);
                 push.image(15, image);
+            }
+            if let Some(wv) = waves {
+                // The silt (its fourth channel), and whether there may be any.
+                push.words[0] = r.sampled(wv.churn);
+                push.words[1] = u32::from(w.stirred);
             }
             r.bind(underwater);
             r.push(&push);
@@ -348,6 +355,7 @@ impl Water {
             targets,
             waves,
             ride: None,
+            stirred: false,
             surface_push: None,
             volume_drawn: false,
         }

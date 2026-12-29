@@ -50,6 +50,7 @@ struct PackedPuff {
     vec4 geom;  // centre in view axes x, y; view depth; 1 / radius
     vec4 color; // premultiplied (alpha: what it covers)
     uvec2 turn; // cos(angle), sin(angle) in halves of a word; its picture's shading (packShade); or of no picture and with flames, those's words (packFlames), the second first
+    // (One of its burst's, LOOK_THROWN: `color` is packThrownColor's two words, then packThrown's last two.)
     vec2 ext;   // texture lod, its look (LOOK_*)
 };
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer PackedPuffs { PackedPuff puffs[]; } ae_PackedPuffs[];
@@ -660,8 +661,15 @@ void walk(inout Pixel pix, uint base, vec2 rayLo, vec2 rayHi, vec2 partner, inou
                 float front = p.geom.z - sqrt(1.0 - r2) * radius;
                 float soft = clamp((pix.scene - front) / max(radius, 1e-3), 0.0, 1.0);
                 if (picture == 0u && p.turn.y != 0u) {
+                    vec4 color = p.color;
+                    uvec4 flames = uvec4(p.turn.yx, 0u, 0u);
+                    if (lookThrown(p.ext.y)) {
+                        uvec4 words = floatBitsToUint(p.color);
+                        color = unpackThrownColor(words.xy);
+                        flames.zw = words.zw;
+                    }
                     vec3 centre = u.camRight.xyz * p.geom.x + u.camUp.xyz * p.geom.y + u.camForward.xyz * p.geom.z;
-                    vec4 c = flamesIn(p.color, local, centre, radius, p.turn.yx, lookGlows(p.ext.y)) * soft;
+                    vec4 c = flamesIn(color, local, centre, radius, flames, lookGlows(p.ext.y)) * soft;
                     blendPuff(pix, c, lookGlows(p.ext.y));
                     continue;
                 }

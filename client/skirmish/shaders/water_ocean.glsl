@@ -389,9 +389,23 @@ Ocean oceanSurface(vec3 P, float t, float water, float waveWeight) {
     float shoreFoam = clamp(max(surfFoam, max(simBreak, simEdge) * waveWeight)
         * (0.3 + foamTexel * 0.6), 0.0, 0.92);
     float white = smoothstep(0.0, 1.0, churnSample.b);
-    // Lacier than the prototype's dense sheet (0.45 + 0.5 foam): against the
-    // darker water of an RTS sea a solid disc reads as a blob.
-    float impactFoam = white * mix(foamTexel * 0.4, 0.25 + foamTexel * 0.45, white);
+    // As it thins it breaks up into lace: what is left is where the foam's
+    // pattern is densest.
+    float impactFoam = 0.0;
+    if (white > 0.002) {
+        float fine = textureGrad(foamTex, P.xz / 3.7 + nudge, dpx / 3.7, dpy / 3.7).r;
+        float finer = textureGrad(foamTex, P.zx / 1.6 - nudge, dpx.yx / 1.6, dpy.yx / 1.6).r;
+        // Threads of bubbles with water between them, and a thin froth.
+        // (From afar the small tiles would show as a grid of dots: there the two large
+        // ones, turned from each other, have it alone.)
+        float afar = smoothstep(0.03, 0.12, max(length(dpx), length(dpy)));
+        float lace = 0.2 * foamTexel + mix(0.4 * fine + 0.4 * finer, 0.4 * foamTexel, afar);
+        // However many blasts and wakes lie over one another, it never closes, and
+        // where it is thick it is in drifts: from afar the threads are too fine to see.
+        float drifts = texture(foamTex, P.zx / 41.0 - nudge).r;
+        float bare = max(0.8 - 0.9 * white, 0.27 - 0.6 * (drifts - 0.4));
+        impactFoam = smoothstep(bare, bare + 0.35, lace) * smoothstep(0.0, 0.3, white) * 0.95 + 0.12 * white;
+    }
     o.foam = clamp(max(shoreFoam, impactFoam), 0.0, 0.95);
     return o;
 }

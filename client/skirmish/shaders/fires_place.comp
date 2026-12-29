@@ -97,6 +97,8 @@ void main() {
     float far = max(length(tip), 1e-3);
     vec3 up = tip / far;
     vec3 bend = middle - up * dot(middle, up);
+    // Water puts it out, for as long as the unit has it there.
+    float under = u.height.w > 0.5 && foot.y < u.height.z ? 1.0 : 0.0;
     ae_PlacedFires[ae.words.z].fires[k] =
-        PlacedFire(vec4(foot, far), vec4(up, 0.0), vec4(bend, unit.size), vec4(out_, 0.0), vec4(along, 0.0));
+        PlacedFire(vec4(foot, far), vec4(up, under), vec4(bend, unit.size), vec4(out_, 0.0), vec4(along, 0.0));
 }

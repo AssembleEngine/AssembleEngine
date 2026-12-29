@@ -597,16 +597,19 @@
       "name": "wreck_smoke",
       "life": 0.0,
       "layers": [
-        {"piece": "wreck_smoke", "sized_for": 3}
+        {"piece": "wreck_smoke", "sized_for": 3, "on": ["ground", "water"]}
       ]
     },
     {
       "name": "explosion",
       "life": 1.5,
       "layers": [
-        {"piece": "blast", "sized_for": 1},
-        {"piece": "blast_smoke", "sized_for": 1},
+        {"piece": "blast", "sized_for": 1, "on": ["ground", "water"]},
+        {"piece": "blast_smoke", "sized_for": 1, "on": ["ground", "water"]},
         {"piece": "blast_in_water", "sized_for": 1},
+        {"piece": "water_burst", "sized_for": 1, "on": ["water"]},
+        {"piece": "deep_blast", "sized_for": 0.5, "on": ["underwater"]},
+        {"piece": "water_burst", "sized_for": 0.5, "on": ["underwater"]},
         {"scar": 1.0, "on": ["ground"]}
       ]
     },
@@ -614,7 +617,7 @@
       "name": "water_hit",
       "life": 0.0,
       "layers": [
-        {"piece": "water_hit", "sized_for": 6}
+        {"piece": "water_burst", "sized_for": 6}
       ]
     },
     {
@@ -623,7 +626,8 @@
       "layers": [
         {
           "burns": true
-        }
+        },
+        {"piece": "steam", "on": ["water", "underwater"]}
       ]
     },
     {
@@ -723,14 +727,14 @@
       "name": "rock_crushed",
       "life": 0.0,
       "layers": [
-        {"piece": "rock_dust", "sized_for": 3}
+        {"piece": "rock_dust", "sized_for": 3, "on": ["ground"]}
       ]
     },
     {
       "name": "wood_crushed",
       "life": 0.0,
       "layers": [
-        {"piece": "wood_dust", "sized_for": 6}
+        {"piece": "wood_dust", "sized_for": 6, "on": ["ground"]}
       ]
     },
     {
@@ -776,7 +780,7 @@
       "life": 0.0,
       "held": true,
       "layers": [
-        {"piece": "thin_smoke", "sized_for": 1}
+        {"piece": "thin_smoke", "sized_for": 1, "on": ["ground", "water"]}
       ]
     },
     {
@@ -785,7 +789,7 @@
       "held": true,
       "layers": [
         {"fire": {"width": 0.3, "height": 1.0, "wound": 1.0, "glow": 1.0, "light": 30000.0, "range": 8.0}},
-        {"piece": "fire_smoke", "sized_for": 1}
+        {"piece": "fire_smoke", "sized_for": 1, "on": ["ground", "water"]}
       ]
     },
     {
@@ -793,7 +797,7 @@
       "life": 0.0,
       "held": true,
       "layers": [
-        {"piece": "wood_fire", "sized_for": 1}
+        {"piece": "wood_fire", "sized_for": 1, "on": ["ground", "water"]}
       ]
     },
     {
@@ -801,15 +805,17 @@
       "life": 3.4,
       "held": true,
       "layers": [
-        {"piece": "wreck_fire", "sized_for": 1},
-        {"piece": "flare_up", "sized_for": 1, "delay": 1.8}
+        {"piece": "wreck_fire", "sized_for": 1, "on": ["ground", "water"]},
+        {"piece": "flare_up", "sized_for": 1, "delay": 1.8, "on": ["ground", "water"]}
       ]
     },
     {
       "name": "wreck_burst",
       "life": 0.0,
       "layers": [
-        {"piece": "cook_off", "sized_for": 3},
+        {"piece": "cook_off", "sized_for": 3, "on": ["ground", "water"]},
+        {"piece": "deep_blast", "sized_for": 4, "on": ["underwater"]},
+        {"piece": "water_burst", "sized_for": 4, "on": ["underwater"]},
         {"scar": 0.75, "on": ["ground"]}
       ]
     },
@@ -817,8 +823,11 @@
       "name": "unit_blast",
       "life": 1.5,
       "layers": [
-        {"piece": "unit_blast", "sized_for": 0.6},
+        {"piece": "unit_blast", "sized_for": 0.6, "on": ["ground", "water"]},
         {"piece": "unit_blast_in_water", "sized_for": 0.6},
+        {"piece": "water_burst", "sized_for": 0.7, "on": ["water"]},
+        {"piece": "deep_blast", "sized_for": 0.7, "on": ["underwater"]},
+        {"piece": "water_burst", "sized_for": 0.8, "on": ["underwater"]},
         {"scar": 1.0, "on": ["ground"]}
       ]
     },
@@ -845,7 +854,10 @@
       "life": 0.0,
       "sounds": "impact",
       "layers": [
-        {"piece": "torpedo_blast", "sized_for": 6}
+        {"piece": "torpedo_blast", "sized_for": 6, "on": ["ground", "water"]},
+        {"piece": "water_burst", "sized_for": 7, "on": ["water"]},
+        {"piece": "deep_blast", "sized_for": 6, "on": ["underwater"]},
+        {"piece": "water_burst", "sized_for": 6, "on": ["underwater"]}
       ]
     },
     {
@@ -853,7 +865,10 @@
       "life": 0.0,
       "sounds": "rocket_hit",
       "layers": [
-        {"piece": "cannon_blast", "sized_for": 6}
+        {"piece": "cannon_blast", "sized_for": 6, "on": ["ground", "water"]},
+        {"piece": "water_burst", "sized_for": 7, "on": ["water"]},
+        {"piece": "deep_blast", "sized_for": 6, "on": ["underwater"]},
+        {"piece": "water_burst", "sized_for": 6, "on": ["underwater"]}
       ]
     },
     {
@@ -872,6 +887,24 @@
       "layers": [
         {"piece": "rail_flash"},
         {"piece": "torpedo_shot"}
+      ]
+    },
+    {
+      "name": "heavy_splash",
+      "life": 0.0,
+      "sounds": "water_hit",
+      "layers": [
+        {"piece": "torpedo_in_water", "sized_for": 6},
+        {"piece": "water_burst", "sized_for": 6}
+      ]
+    },
+    {
+      "name": "amphibian_splash",
+      "life": 0.0,
+      "sounds": "water_hit",
+      "layers": [
+        {"piece": "rocket_in_water", "sized_for": 6},
+        {"piece": "water_burst", "sized_for": 5}
       ]
     }
   ],
@@ -994,31 +1027,121 @@
           "on": ["underwater"], "size": [0.7, 1.4], "life": [0.55, 1.35], "speed": [0.2, 1], "up": 0.66,
           "spread": 0.7, "gravity": -1.7, "drag": 0.5, "emissive": false, "emission": [0, 0], "bright_vary": 0.2,
           "color_start": [0.64, 0.84, 0.93, 0.55], "color_end": [0.56, 0.72, 0.82, 0], "fade_in": 0.04
-        },
-        {
-          "name": "splash", "picture": "puff", "count": 12, "scaled": true, "seed": 768142951, "y": 0.7,
-          "on": ["water"], "size": [2.4, 4.1], "life": [0.36, 0.9], "speed": [3, 12], "up": 0.83, "spread": 1.2,
-          "gravity": 13, "drag": 2.1, "emissive": false, "emission": [0, 0], "bright_vary": 0.2,
-          "color_start": [0.92, 0.96, 1, 0.62], "color_end": [0.7, 0.83, 0.9, 0], "fade_in": 0.04
-        },
-        {"name": "wave", "blast": 3.5, "on": ["water"]}
+        }
       ]
     },
-    "water_hit": {
+    "water_burst": {
       "layers": [
         {
-          "name": "column", "picture": "puff", "count": 36, "y": 0.5, "size": [1.44, 4.05], "life": [1.4, 3.4],
-          "speed": [3.6, 14.4], "up": 0.97, "spread": 0.45, "gravity": 9.81, "drag": 0.35, "emissive": false,
-          "emission": [0, 0], "bright_vary": 0.2, "color_start": [0.93, 0.97, 1, 0.7],
-          "color_end": [0.75, 0.86, 0.92, 0], "fade_in": 0.03
+          "name": "column", "picture": "puff", "count": 70, "seed": 3, "y": 0.3, "aim": "up", "cone": [0, 12],
+          "size": [1.12, 3.14], "life": [0.9, 1.9], "speed": [1, 22.5], "gravity": 22, "drag": 0.4,
+          "emissive": false, "emission": [0, 0], "color_start": [0.2, 0.24, 0.26, 0.85],
+          "color_end": [0.2, 0.25, 0.28, 0], "size_curve": "quick",
+          "opacity_curve": [[0, 0], [0.4, 0.15], [0.7, 0.55], [1, 1]], "size_vary": 0.4, "bright_vary": 0.25,
+          "flames": 0.8, "flame_size": 0.0625, "flame_rise": 0, "flame_fine": 1.0, "wear": 0.8,
+          "flames_thrown": true
         },
         {
-          "name": "splash", "picture": "puff", "count": 24, "seed": 768142951, "y": 0.7, "size": [2.16, 3.69],
-          "life": [0.36, 0.9], "speed": [2.7, 10.8], "up": 0.83, "spread": 1.08, "gravity": 13, "drag": 2.1,
-          "emissive": false, "emission": [0, 0], "bright_vary": 0.2, "color_start": [0.92, 0.96, 1, 0.62],
-          "color_end": [0.7, 0.83, 0.9, 0], "fade_in": 0.04
+          "name": "skirt", "picture": "puff", "count": 36, "seed": 21, "y": 0.3, "aim": "up", "cone": [20, 62],
+          "size": [0.78, 2.69], "life": [0.7, 1.3], "speed": [3, 16], "gravity": 22, "drag": 0.4,
+          "emissive": false, "emission": [0, 0], "color_start": [0.2, 0.24, 0.26, 0.85],
+          "color_end": [0.2, 0.25, 0.28, 0], "size_curve": "quick",
+          "opacity_curve": [[0, 0], [0.45, 0.2], [1, 1]], "size_vary": 0.4, "bright_vary": 0.25, "flames": 0.8,
+          "flame_size": 0.0625, "flame_rise": 0, "flame_fine": 1.0, "wear": 0.8, "flames_thrown": true
         },
-        {"name": "wave", "blast": 3.48}
+        {
+          "name": "foot", "picture": "puff", "count": 24, "seed": 91, "y": 0.3, "aim": "up", "cone": [6, 60],
+          "size": [1.12, 2.69], "life": [0.6, 1.1], "speed": [2, 10], "gravity": 22, "drag": 0.4,
+          "emissive": false, "emission": [0, 0], "color_start": [0.2, 0.24, 0.26, 0.85],
+          "color_end": [0.2, 0.25, 0.28, 0], "size_curve": "quick",
+          "opacity_curve": [[0, 0], [0.45, 0.2], [1, 1]], "size_vary": 0.4, "bright_vary": 0.25, "flames": 0.8,
+          "flame_size": 0.0625, "flame_rise": 0, "flame_fine": 1.0, "wear": 0.8, "flames_thrown": true
+        },
+        {
+          "name": "drops", "picture": "streak", "count": 55, "seed": 33, "y": 0.4, "aim": "up",
+          "cone": [0, 40], "size": [0.7, 0.35], "life": [0.6, 1.7], "speed": [9, 27], "gravity": 22,
+          "drag": 0.3, "emissive": false, "emission": [0, 0], "color_start": [0.24, 0.28, 0.3, 0.8],
+          "color_end": [0.2, 0.25, 0.28, 0], "opacity_curve": [[0, 0], [0.7, 0.15], [1, 1]]
+        },
+        {
+          "name": "far drops", "picture": "streak", "count": 25, "seed": 37, "y": 0.4, "aim": "up",
+          "cone": [35, 68], "size": [0.7, 0.35], "life": [0.6, 1.7], "speed": [7, 17], "gravity": 22,
+          "drag": 0.3, "emissive": false, "emission": [0, 0], "color_start": [0.24, 0.28, 0.3, 0.8],
+          "color_end": [0.2, 0.25, 0.28, 0], "opacity_curve": [[0, 0], [0.7, 0.15], [1, 1]]
+        },
+        {
+          "name": "mist", "picture": "smoke", "count": 6, "seed": 45, "delay": 0.2, "y": 2.5,
+          "size": [3.5, 10], "life": [1.4, 3.4], "speed": [1, 7], "up": 0.6, "spread": 2.4, "gravity": 0.8,
+          "drag": 1.6, "emissive": false, "emission": [0, 0], "color_start": [0.4, 0.45, 0.48, 0.26],
+          "color_end": [0.42, 0.47, 0.5, 0], "fade_in": 0.25, "spin": [-12, 12], "size_vary": 0.3
+        },
+        {"name": "wave", "blast": 3.8}
+      ]
+    },
+    "torpedo_in_water": {
+      "layers": [
+        {
+          "name": "glow", "picture": "glow", "count": 1, "y": 0.6, "size": [6, 11], "life": [0.24, 0.24], "emission": [22000, 800],
+          "color_start": [0.2, 0.95, 0.6, 1], "color_end": [0.05, 0.85, 0.42, 0],
+          "light": {"color": [0.075, 1.27, 0.63], "intensity": 2600000, "range": 30, "size": 5, "height": 2, "life": 0.5, "flicker": 0}
+        },
+        {
+          "name": "flash", "picture": "burst", "count": 2, "y": 1, "size": [3, 8], "life": [0.12, 0.24], "speed": [0, 2],
+          "emission": [70000, 3000], "color_start": [0.7, 1, 0.88, 1], "color_end": [0.05, 0.85, 0.42, 0], "cover": 0.15, "wear": 0.45,
+          "size_curve": "quick", "size_vary": 0.3
+        },
+        {
+          "name": "splinters", "picture": "spark", "count": 12, "y": 0.5, "facing": "along", "size": [0.9, 0.3], "life": [0.25, 0.7],
+          "speed": [14, 36], "up": 0.75, "gravity": 22, "drag": 1.4, "emission": [90000, 7000], "color_start": [0.7, 1, 0.88, 1],
+          "color_end": [0.05, 0.85, 0.42, 0], "size_vary": 0.6, "bright_vary": 0.6
+        }
+      ]
+    },
+    "rocket_in_water": {
+      "layers": [
+        {
+          "name": "glow", "picture": "glow", "count": 1, "y": 0.6, "size": [6, 11], "life": [0.24, 0.24], "emission": [22000, 800],
+          "color_start": [1, 0.58, 0.24, 1], "color_end": [1, 0.3, 0.06, 0],
+          "light": {"color": [1.9, 0.95, 0.4], "intensity": 2600000, "range": 30, "size": 5, "height": 2, "life": 0.5, "flicker": 0}
+        },
+        {
+          "name": "flash", "picture": "burst", "count": 2, "y": 1, "size": [3, 8], "life": [0.12, 0.24], "speed": [0, 2],
+          "emission": [70000, 3000], "color_start": [1, 0.82, 0.55, 1], "color_end": [1, 0.3, 0.06, 0], "cover": 0.15, "wear": 0.45,
+          "size_curve": "quick", "size_vary": 0.3
+        },
+        {
+          "name": "splinters", "picture": "spark", "count": 12, "y": 0.5, "facing": "along", "size": [0.9, 0.3], "life": [0.25, 0.7],
+          "speed": [14, 36], "up": 0.75, "gravity": 22, "drag": 1.4, "emission": [90000, 7000], "color_start": [1, 0.82, 0.55, 1],
+          "color_end": [1, 0.3, 0.08, 0], "size_vary": 0.6, "bright_vary": 0.6
+        }
+      ]
+    },
+    "deep_blast": {
+      "layers": [
+        {
+          "name": "glow", "picture": "glow", "count": 1, "size": [7, 11], "life": [0.22, 0.22], "emission": [60000, 2000],
+          "color_start": [0.75, 0.95, 1, 1], "color_end": [0.2, 0.6, 0.65, 0],
+          "light": {"color": [0.7, 1, 0.95], "intensity": 1600000, "range": 26, "size": 5, "height": 1, "life": 0.3, "flicker": 0}
+        },
+        {
+          "name": "gas", "picture": "puff", "count": 12, "seed": 5, "size": [1.5, 4.2], "life": [0.5, 1.3], "speed": [1, 5],
+          "up": 0.6, "spread": 1.4, "gravity": -4, "drag": 1.8, "emissive": false, "emission": [0, 0], "bright_vary": 0.2,
+          "color_start": [0.72, 0.9, 0.95, 0.75], "color_end": [0.6, 0.8, 0.85, 0], "fade_in": 0.03
+        },
+        {
+          "name": "mud", "picture": "puff", "count": 10, "seed": 77, "delay": 0.05, "size": [2, 7.5], "life": [1.6, 3.6],
+          "speed": [1, 6], "up": 0.35, "spread": 2, "gravity": 0.2, "drag": 2.2, "emissive": false, "emission": [0, 0],
+          "bright_vary": 0.2, "color_start": [0.36, 0.28, 0.19, 0.6], "color_end": [0.42, 0.34, 0.24, 0], "fade_in": 0.15
+        }
+      ]
+    },
+    "steam": {
+      "layers": [
+        {
+          "name": "steam", "picture": "puff", "count": 3, "y": 0.3, "size": [1.2, 4.5], "life": [0.6, 1.6], "speed": [1, 4],
+          "up": 0.9, "spread": 0.8, "gravity": -1.6, "drag": 1.4, "emissive": false, "emission": [0, 0],
+          "bright_vary": 0.2, "color_start": [0.9, 0.94, 0.96, 0.4], "color_end": [0.85, 0.89, 0.92, 0], "fade_in": 0.06
+        }
       ]
     },
     "rock_dust": {
@@ -1251,9 +1374,15 @@
     "unit_blast": {
       "layers": [
         {
-          "name": "flash", "picture": "puff", "count": 2, "size": [3.36, 6.24], "life": [0.12, 0.2],
+          "name": "flash", "on": ["ground"], "picture": "puff", "count": 2, "size": [3.36, 6.24], "life": [0.12, 0.2],
           "speed": [0, 0.24], "spread": 0.24, "emission": [87268, 12543], "bright_vary": 0.2,
           "color_start": [1.352, 0.946, 0.496, 1], "color_end": [1.881, 0.784, 0.235, 0], "cover": 0.3,
+          "light": {"color": [1.402, 0.935, 0.467], "intensity": 32500000, "range": 16.8, "size": 3.84, "height": 1.44, "life": 0.15, "flicker": 0}
+        },
+        {
+          "name": "flash on water", "on": ["water"], "picture": "burst", "count": 2, "size": [3.4, 7.5], "life": [0.12, 0.2],
+          "speed": [0, 0.24], "spread": 0.24, "emission": [87268, 12543], "bright_vary": 0.2,
+          "color_start": [1.352, 0.946, 0.496, 1], "color_end": [1.881, 0.784, 0.235, 0], "cover": 0.3, "wear": 0.45, "size_curve": "quick",
           "light": {"color": [1.402, 0.935, 0.467], "intensity": 32500000, "range": 16.8, "size": 3.84, "height": 1.44, "life": 0.15, "flicker": 0}
         },
         {
@@ -1262,7 +1391,17 @@
           "gamut": "p3", "emission": [20205, 3244], "bright_vary": 0.2,
           "color_start": [2.125, 0.726, 0.145, 0.9], "color_end": [3.784, 0.189, 0.032, 0], "cover": 0.5,
           "fade_in": 0.08,
-          "light": {"color": [1.95, 0.72, 0.2], "intensity": 3170000, "range": 9.6, "size": 2.4, "height": 0.96, "life": 0.6, "flicker": 0.35}
+          "light": {"color": [1.95, 0.72, 0.2], "intensity": 3170000, "range": 9.6, "size": 2.4, "height": 0.96, "life": 0.6, "flicker": 0.35},
+          "on": ["ground"]
+        },
+        {
+          "name": "fire on water", "picture": "puff", "count": 24, "seed": 11, "size": [1.0, 2.4],
+          "life": [0.2, 0.5], "speed": [1.5, 6], "up": 0.55, "spread": 0.72, "gravity": -9, "drag": 2,
+          "gamut": "p3", "emission": [20205, 3244], "bright_vary": 0.2,
+          "color_start": [2.125, 0.726, 0.145, 0.9], "color_end": [3.784, 0.189, 0.032, 0], "cover": 0.5,
+          "fade_in": 0.08,
+          "light": {"color": [1.95, 0.72, 0.2], "intensity": 3170000, "range": 9.6, "size": 2.4, "height": 0.96, "life": 0.6, "flicker": 0.35},
+          "on": ["water"], "flames": 0.75, "flame_size": 0.3, "flame_rise": 1.6, "flame_fine": 0.7, "wear": 0.8
         },
         {
           "name": "sparks", "picture": "puff", "count": 40, "seed": 2135587861, "size": [0.216, 0.12],
@@ -1271,10 +1410,10 @@
           "color_end": [2.54, 0.635, 0.079, 0]
         },
         {
-          "name": "smoke", "picture": "puff", "count": 8, "seed": 625341585, "size": [1.68, 7.2],
-          "life": [2.5, 5.5], "speed": [0.72, 2.4], "up": 0.45, "spread": 1.44, "gravity": -2.5, "drag": 0.7,
-          "emissive": false, "emission": [0, 0], "bright_vary": 0.2, "color_start": [0.09, 0.085, 0.08, 0.8],
-          "color_end": [0.36, 0.36, 0.36, 0], "fade_in": 0.1
+          "name": "smoke", "on": ["ground"], "picture": "puff", "count": 8, "seed": 625341585,
+          "size": [1.68, 7.2], "life": [2.5, 5.5], "speed": [0.72, 2.4], "up": 0.45, "spread": 1.44,
+          "gravity": -2.5, "drag": 0.7, "emissive": false, "emission": [0, 0], "bright_vary": 0.2,
+          "color_start": [0.09, 0.085, 0.08, 0.8], "color_end": [0.36, 0.36, 0.36, 0], "fade_in": 0.1
         }
       ]
     },
@@ -1285,14 +1424,7 @@
           "size": [0.168, 0.336], "life": [0.55, 1.35], "speed": [0.048, 0.24], "up": 0.66, "spread": 0.168,
           "gravity": -1.7, "drag": 0.5, "emissive": false, "emission": [0, 0], "bright_vary": 0.2,
           "color_start": [0.64, 0.84, 0.93, 0.55], "color_end": [0.56, 0.72, 0.82, 0], "fade_in": 0.04
-        },
-        {
-          "name": "splash", "picture": "puff", "count": 12, "seed": 768142951, "y": 0.7, "on": ["water"],
-          "size": [0.576, 0.984], "life": [0.36, 0.9], "speed": [0.72, 2.88], "up": 0.83, "spread": 0.288,
-          "gravity": 13, "drag": 2.1, "emissive": false, "emission": [0, 0], "bright_vary": 0.2,
-          "color_start": [0.92, 0.96, 1, 0.62], "color_end": [0.7, 0.83, 0.9, 0], "fade_in": 0.04
-        },
-        {"name": "wave", "blast": 0.84, "on": ["water"]}
+        }
       ]
     },
     "laser_shot": {
@@ -1377,7 +1509,7 @@
           "color_end": [1, 0.32, 0.05, 0], "size_vary": 0.5, "bright_vary": 0.5
         },
         {
-          "name": "puff", "picture": "billow_dust", "count": 3, "arrives": true, "y": 0.4, "size": [0.7, 2.9],
+          "name": "puff", "picture": "billow_dust", "count": 3, "on": ["ground"], "arrives": true, "y": 0.4, "size": [0.7, 2.9],
           "life": [0.35, 0.8], "speed": [1, 3.5], "up": 0.8, "drag": 2.5, "emissive": false, "emission": [0, 0],
           "color_start": [0.3, 0.16, 0.11, 0.55], "color_end": [0.42, 0.25, 0.18, 0], "relief": 0.9, "wear": 0.5,
           "spin": [-40, 40], "size_vary": 0.35
@@ -1442,7 +1574,7 @@
           "wear": 0.4
         },
         {
-          "name": "dark smoke", "picture": "puff", "count": 36, "delay": 0.16, "y": 2, "size": [1.56, 6.24],
+          "name": "dark smoke", "on": ["ground"], "picture": "puff", "count": 36, "delay": 0.16, "y": 2, "size": [1.56, 6.24],
           "life": [1, 2.8], "speed": [0.6, 11], "up": 0.42, "spread": 2, "drag": 1.7, "gravity": -1.3,
           "emissive": false, "emission": [0, 0], "color_start": [0.035, 0.03, 0.028, 0.7],
           "color_end": [0.17, 0.14, 0.125, 0], "opacity_curve": [[0, 0], [0.5, 0.1], [1, 1]],
@@ -1450,7 +1582,7 @@
           "flame_size": 0.4, "flame_rise": 0.25, "flame_fine": 0.7, "wear": 0.25
         },
         {
-          "name": "low smoke", "picture": "puff", "count": 16, "delay": 0.18, "y": 0.9, "size": [1.3, 4.68],
+          "name": "low smoke", "on": ["ground"], "picture": "puff", "count": 16, "delay": 0.18, "y": 0.9, "size": [1.3, 4.68],
           "life": [0.8, 2], "speed": [1, 9], "up": 0.05, "spread": 2, "drag": 1.7, "gravity": -0.4,
           "emissive": false, "emission": [0, 0], "color_start": [0.035, 0.03, 0.028, 0.7],
           "color_end": [0.17, 0.14, 0.125, 0], "opacity_curve": [[0, 0], [0.5, 0.1], [1, 1]],
@@ -1464,7 +1596,7 @@
           "size_vary": 0.6, "bright_vary": 0.6
         },
         {
-          "name": "dust ring", "picture": "billow_dust", "count": 12, "y": 0.3, "aim": "up", "cone": [82, 90],
+          "name": "dust ring", "picture": "billow_dust", "count": 12, "on": ["ground"], "y": 0.3, "aim": "up", "cone": [82, 90],
           "size": [1.4, 4.6], "life": [0.5, 1.1], "speed": [9, 14], "drag": 3.4, "emissive": false,
           "emission": [0, 0], "color_start": [0.36, 0.17, 0.11, 0.6], "color_end": [0.45, 0.24, 0.16, 0],
           "relief": 0.9, "wear": 0.6, "spin": [-30, 30], "size_vary": 0.3
@@ -1505,7 +1637,7 @@
           "bright_vary": 0.6
         },
         {
-          "name": "dark smoke", "picture": "billow_dark", "count": 6, "delay": 0.16, "y": 1.88,
+          "name": "dark smoke", "on": ["ground"], "picture": "billow_dark", "count": 6, "delay": 0.16, "y": 1.88,
           "size": [1.75, 7.25], "life": [0.9, 1.9], "speed": [2, 6.5], "up": 0.5, "spread": 2.2, "drag": 1.7,
           "gravity": -1.6, "emissive": false, "emission": [0, 0], "color_start": [0.035, 0.03, 0.028, 1],
           "color_end": [0.17, 0.14, 0.125, 0], "opacity_curve": [[0, 0], [0.5, 0.1], [1, 1]],
@@ -1513,7 +1645,7 @@
           "spin": [-20, 20], "size_vary": 0.3
         },
         {
-          "name": "dust ring", "picture": "billow_dust", "count": 9, "y": 0.3, "aim": "up", "cone": [82, 90],
+          "name": "dust ring", "picture": "billow_dust", "count": 9, "on": ["ground"], "y": 0.3, "aim": "up", "cone": [82, 90],
           "size": [1.4, 4.6], "life": [0.5, 1.1], "speed": [9, 14], "drag": 3.4, "emissive": false,
           "emission": [0, 0], "color_start": [0.36, 0.17, 0.11, 0.6], "color_end": [0.45, 0.24, 0.16, 0],
           "relief": 0.9, "wear": 0.6, "spin": [-30, 30], "size_vary": 0.3
@@ -1558,7 +1690,7 @@
           "size_vary": 0.6, "bright_vary": 0.6
         },
         {
-          "name": "dark smoke", "picture": "billow_dark", "count": 6, "delay": 0.16, "arrives": true, "y": 1.27,
+          "name": "dark smoke", "picture": "billow_dark", "count": 6, "on": ["ground", "water"], "delay": 0.16, "arrives": true, "y": 1.27,
           "size": [1.19, 4.93], "life": [0.9, 1.9], "speed": [2, 6.5], "up": 0.5, "spread": 2.2, "drag": 1.7,
           "gravity": -1.6, "emissive": false, "emission": [0, 0], "color_start": [0.035, 0.03, 0.028, 1],
           "color_end": [0.17, 0.14, 0.125, 0], "opacity_curve": [[0, 0], [0.5, 0.1], [1, 1]],
@@ -1566,12 +1698,13 @@
           "spin": [-20, 20], "size_vary": 0.3
         },
         {
-          "name": "dust ring", "picture": "billow_dust", "count": 9, "arrives": true, "y": 0.3, "aim": "up",
+          "name": "dust ring", "picture": "billow_dust", "count": 9, "on": ["ground"], "arrives": true, "y": 0.3, "aim": "up",
           "cone": [82, 90], "size": [1.4, 4.6], "life": [0.5, 1.1], "speed": [9, 14], "drag": 3.4,
           "emissive": false, "emission": [0, 0], "color_start": [0.36, 0.17, 0.11, 0.6],
           "color_end": [0.45, 0.24, 0.16, 0], "relief": 0.9, "wear": 0.6, "spin": [-30, 30], "size_vary": 0.3
         },
-        {"name": "scorch", "arrives": true, "on": ["ground"], "scar": 1.2}
+        {"name": "scorch", "arrives": true, "on": ["ground"], "scar": 1.2},
+        {"name": "wave", "arrives": true, "blast": 1.6, "on": ["water", "underwater"]}
       ]
     },
     "torpedo_shot": {
@@ -1606,7 +1739,7 @@
           "size_vary": 0.6, "bright_vary": 0.6
         },
         {
-          "name": "dark smoke", "picture": "billow_dark", "count": 6, "delay": 0.16, "arrives": true, "y": 1.88,
+          "name": "dark smoke", "picture": "billow_dark", "count": 6, "on": ["ground", "water"], "delay": 0.16, "arrives": true, "y": 1.88,
           "size": [1.75, 7.25], "life": [0.9, 1.9], "speed": [2, 6.5], "up": 0.5, "spread": 2.2, "drag": 1.7,
           "gravity": -1.6, "emissive": false, "emission": [0, 0], "color_start": [0.035, 0.03, 0.028, 1],
           "color_end": [0.17, 0.14, 0.125, 0], "opacity_curve": [[0, 0], [0.5, 0.1], [1, 1]],
@@ -1614,7 +1747,7 @@
           "spin": [-20, 20], "size_vary": 0.3
         },
         {
-          "name": "dust ring", "picture": "billow_dust", "count": 9, "arrives": true, "y": 0.3, "aim": "up",
+          "name": "dust ring", "picture": "billow_dust", "count": 9, "on": ["ground"], "arrives": true, "y": 0.3, "aim": "up",
           "cone": [82, 90], "size": [1.4, 4.6], "life": [0.5, 1.1], "speed": [9, 14], "drag": 3.4,
           "emissive": false, "emission": [0, 0], "color_start": [0.36, 0.17, 0.11, 0.6],
           "color_end": [0.45, 0.24, 0.16, 0], "relief": 0.9, "wear": 0.6, "spin": [-30, 30], "size_vary": 0.3

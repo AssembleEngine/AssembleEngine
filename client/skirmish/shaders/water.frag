@@ -87,6 +87,9 @@ vec2 waveSlope(vec2 p, float t, float pix, out float lost) {
     return slope;
 }
 
+// The most the clustered lights light the foam, in the full light of sun and sky.
+const float FOAM_LIT = 0.75;
+
 void main() {
 #ifndef RICH
     // Uniform per draw: no surface seen from below.
@@ -243,14 +246,18 @@ void main() {
     // Foam is a rough heap of bubbles: it follows the water's slope only
     // loosely (a blast cavity's steep sides would otherwise turn it dark).
     vec3 foamN = normalize(mix(N, vec3(0.0, 1.0, 0.0), 0.6));
-    vec3 foamColor = foamTint * (sunE * max(dot(foamN, L), 0.0) * 0.45 / AE_PI + skyR * 0.7);
+    vec3 foamColor = foamTint * (sunE * max(dot(foamN, L), 0.0) * 0.65 / AE_PI + skyR * 0.7);
 #else
-    vec3 foamColor = foamTint * (sunE * max(L.y, 0.0) * 0.45 / AE_PI + skyR * 0.7);
+    vec3 foamColor = foamTint * (sunE * max(L.y, 0.0) * 0.65 / AE_PI + skyR * 0.7);
 #endif
     // The clustered lights on the foam (their glints on the water come
     // with the speculars).
     if (lightsOn()) {
-        foamColor += foamTint * lightsDiffuse(lightClusterFrag(gl_FragCoord), P, N) / AE_PI;
+        // (A blast's light is a metre over its own foam: many at once would burn the
+        // foam out to a white plate, so it takes no more than FOAM_LIT days of them.)
+        vec3 lit = lightsDiffuse(lightClusterFrag(gl_FragCoord), P, N);
+        float most = FOAM_LIT * (u.photometry.z + u.photometry.w) + 1e-3;
+        foamColor += foamTint * lit / (1.0 + max(lit.r, max(lit.g, lit.b)) / most) / AE_PI;
     }
 #ifdef WATER_MESH
     // Churned water is full of bubbles just under its facets: the facets

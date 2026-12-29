@@ -31,6 +31,7 @@ const float BELL_SLOPE[19] = float[](-0.0064935, -0.0109364, -0.0135566, -0.0145
 // Metres per raw unit (wave_sources.rs HEIGHT_SCALE), and the soft limit in
 // raw units: linear to the knee, easing into the limit.
 const float HEIGHT_SCALE = 2.0;
+const float STEEPEST = 1.1;
 const float KNEE = 0.36;
 const float LIMIT = 6.4;
 // The wind's chop: two trains of the static map's height, of different
@@ -120,6 +121,27 @@ void main() {
         float wet = smoothstep(-0.2, 0.6, seabed);
         vec2 slope = acc.yz * (gain * HEIGHT_SCALE / texel) * wet;
         height *= HEIGHT_SCALE * wet;
+        // In the shallows troughs flatten out over the bed, a blast's hollow too:
+        // they never lay it bare.
+        float room = 0.6 * max(seabed, 0.0);
+        if (height < 0.0) {
+            float left = exp(height / max(room, 1e-3));
+            slope *= left;
+            height = -room * (1.0 - left);
+        }
+        // The wakes and the rings, whose slopes are exact: they come as they
+        // are, finer than the bell would leave them, and together no steeper
+        // than water stands.
+        vec3 fine = texelFetch(AE_S2D(0, 1), clamp(dest, ivec2(0), size - 1), 0).gba;
+        float steep = length(fine.xy);
+        fine *= wet / (1.0 + steep * STEEPEST);
+        room = 0.6 * max(seabed + min(height, 0.0), 0.0);
+        if (fine.z < 0.0) {
+            float left = exp(fine.z / max(room, 1e-3));
+            fine = vec3(fine.xy * left, -room * (1.0 - left));
+        }
+        slope += fine.xy;
+        height += fine.z;
         vec2 grad;
         float shore = swellShoreFactor(s, seabed);
         height += swellHeight(s, world, param(6), grad) * shore;

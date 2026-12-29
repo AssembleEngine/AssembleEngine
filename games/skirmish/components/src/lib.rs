@@ -145,6 +145,10 @@ pub const FX_HELD: u32 = 32;
 /// unit moves.
 pub const FX_JOINT: u32 = 64;
 pub const FX_BONE_SHIFT: u32 = 16;
+/// [`FxRecord::flags`]: over water, `pos`'s height is over the water's
+/// surface (where a shot went off), not over the bed under it (of what stands
+/// on that: a unit, a wreck).
+pub const FX_SURFACE: u32 = 128;
 
 /// An effect as the sim and the client module pass it on the
 /// [`FX_CHANNEL`]: sent in the tick for an effect of no lifetime, or made

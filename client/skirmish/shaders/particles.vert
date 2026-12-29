@@ -9,7 +9,7 @@ layout(location = 1) out vec4 outColor;   // premultiplied
 // Centre's view depth, radius, and its look (LOOK_*); the same at every corner.
 layout(location = 2) out vec3 outDepth;
 layout(location = 4) flat out uint outShade;
-layout(location = 5) flat out uvec2 outFlames;
+layout(location = 5) flat out uvec4 outFlames;
 layout(location = 6) flat out vec3 outCentre;
 #ifdef WATER_SPLIT
 layout(location = 3) out vec3 outWorld;

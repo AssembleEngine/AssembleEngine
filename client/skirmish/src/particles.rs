@@ -174,16 +174,18 @@ fn parse_bursts(text: &str) -> Vec<Burst> {
 /// its gamut (0 BT.709, 1 P3, 2 BT.2020), colours at start and end (4
 /// each), size, life, speed (2 each), up, spread, gravity, drag, emissive
 /// (0, 1), emission (2), cover, fade-in, and optionally its light: colour
-/// (3), intensity, range, size, height, life, flicker.
+/// (3), intensity, range, size, height, life, flicker; or, of what a burst throws
+/// (`flames_thrown`), its `flames`, `flame_size` and `flame_fine`.
 fn parse_effects(text: &str) -> Vec<EffectDef> {
     use crate::colorspace::Gamut;
     use crate::effects::EffectLight;
     text.split(';')
         .filter_map(|e| {
             let v: Vec<f32> = e.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-            if v.len() != 24 && v.len() != 33 {
+            if ![24, 27, 33].contains(&v.len()) {
                 return None;
             }
+            let thrown = v.len() == 27;
             let four = |i: usize| [v[i], v[i + 1], v[i + 2], v[i + 3]];
             Some(EffectDef {
                 gamut: match v[0] as u32 {
@@ -214,11 +216,12 @@ fn parse_effects(text: &str) -> Vec<EffectDef> {
                 heat: 0.0,
                 wear: 0.0,
                 relief: 0.0,
-                flames: 0.0,
-                flame_size: 0.4,
+                flames: if thrown { v[24] } else { 0.0 },
+                flame_size: if thrown { v[25] } else { 0.4 },
                 flame_rise: 0.0,
-                flame_fine: 0.0,
+                flame_fine: if thrown { v[26] } else { 0.0 },
                 flames_stay: false,
+                flames_thrown: thrown,
                 curves: Default::default(),
                 light: (v.len() == 33).then(|| EffectLight {
                     color: [v[24], v[25], v[26]],
@@ -1274,7 +1277,8 @@ impl Particles {
             let Some(def) = self.effects.get(b.effect as usize) else {
                 continue;
             };
-            let count = b.count.min(self.capacity - total);
+            let share = seen.share(b, def);
+            let count = ((b.count as f32 * share).ceil() as u32).min(self.capacity - total);
             if count == 0 {
                 continue;
             }
@@ -1286,7 +1290,10 @@ impl Particles {
             records.push(SpawnRecord {
                 pos: [b.pos[0], b.pos[1], b.pos[2], b.scale],
                 info: [
-                    b.effect | (b.ground as u32) << 16 | (b.ground_at.is_some() as u32) << 17,
+                    b.effect
+                        | (b.ground as u32) << 16
+                        | (b.ground_at.is_some() as u32) << 17
+                        | ((share * 255.0).ceil() as u32) << 24,
                     count,
                     total,
                     b.seed,

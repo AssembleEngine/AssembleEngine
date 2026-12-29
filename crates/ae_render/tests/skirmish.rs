@@ -536,6 +536,8 @@ impl App {
                 if let Some(l) = e.light {
                     v.extend(l.color);
                     v.extend([l.intensity, l.range, l.size, l.height, l.life, l.flicker]);
+                } else if e.flames_thrown {
+                    v.extend([e.flames, e.flame_size, e.flame_fine]);
                 }
                 v.iter().map(f32::to_string).collect::<Vec<_>>().join(",")
             })
@@ -3202,6 +3204,7 @@ fn beams_glow_along_their_lines() {
                 flame_rise: 0.0,
                 flame_fine: 0.0,
                 flames_stay: false,
+                flames_thrown: false,
                 curves: Default::default(),
                 light: None,
             };
@@ -9572,6 +9575,7 @@ fn still_effect(color: [f32; 4], size: f32, emissive: bool) -> EffectDef {
         flame_rise: 0.0,
         flame_fine: 0.0,
         flames_stay: false,
+        flames_thrown: false,
         curves: Default::default(),
         light: None,
     }
@@ -9670,6 +9674,7 @@ fn particles_sort_blend_and_soften() {
         flame_rise: 0.0,
         flame_fine: 0.0,
         flames_stay: false,
+        flames_thrown: false,
         curves: Default::default(),
         light: None,
     };
@@ -9928,6 +9933,7 @@ fn particles_packets_both_resolutions() {
             flame_rise: 0.0,
             flame_fine: 0.0,
             flames_stay: false,
+            flames_thrown: false,
             curves: Default::default(),
             light: None,
         }
@@ -10076,6 +10082,97 @@ fn particles_packets_both_resolutions() {
             "the packets' fire glow is missing at {downscale}: {glow:.1}"
         );
     }
+    assert_clean(&gpu);
+}
+
+/// Water a burst threw (`flames_thrown`): both renderers draw the same threads
+/// (the packets carry them packed), which are not the plain puffs, and another
+/// burst has others.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn thrown_water_is_the_same_in_both_renderers() {
+    use ae_render::scene::game::ToneParams;
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::Heightmap;
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::TerrainSource;
+    use glam::Vec2;
+
+    let gpu = gpu();
+    let (n, cell, scale, ground) = (65usize, 4.0f32, 100.0f32, 10.0f32);
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: vec![ground / scale; n * n],
+    };
+    let info = TerrainInfo::new(&heightmap, cell, scale, 0.0, None);
+    let source = Arc::new(TerrainSource::corners(heightmap, info));
+    let extent = vk::Extent2D {
+        width: 480,
+        height: 360,
+    };
+    let mut camera = App::new(source.clone()).view().lock().unwrap().camera;
+    camera = Camera {
+        target: Vec2::new(128.0, 128.0),
+        ground,
+        distance: 30.0,
+        yaw: 0.0,
+        pitch: 0.6,
+        ..camera
+    };
+    let water = |flames: f32| EffectDef {
+        life: [5.0, 5.0],
+        speed: [6.0, 40.0],
+        up: 0.6,
+        gravity: 9.0,
+        drag: 0.4,
+        flames,
+        flame_size: 0.0625,
+        flame_fine: 1.0,
+        flames_thrown: true,
+        ..still_effect([0.5, 0.5, 0.5, 0.8], 10.0, false)
+    };
+    let render = |flames: f32, seed: u32, blend| {
+        let burst = Burst {
+            pos: [128.0, ground + 1.0, 128.0],
+            ground: false,
+            effect: 0,
+            count: 60,
+            scale: 1.0,
+            seed,
+        };
+        let drawn = (&[burst][..], vec![water(flames)], 1, blend);
+        render_particles_frames(
+            &gpu,
+            &source,
+            camera,
+            extent,
+            Some(drawn),
+            &[],
+            ToneParams::default(),
+            30,
+        )
+    };
+    let apart = |a: &[u8], b: &[u8]| {
+        let off: Vec<u32> = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b) as u32).collect();
+        (
+            off.iter().sum::<u32>() as f32 / off.len() as f32,
+            off.iter().filter(|d| **d > 24).count(),
+        )
+    };
+    let packets = render(0.8, 7, ParticleBlend::Packets);
+    let sorted = render(0.8, 7, ParticleBlend::Sorted);
+    let (same, plain, other) = (
+        apart(&packets, &sorted),
+        apart(&packets, &render(0.0, 7, ParticleBlend::Packets)),
+        apart(&packets, &render(0.8, 8, ParticleBlend::Packets)),
+    );
+    println!("thrown water: renderers {same:?}, plain puffs {plain:?}, another burst {other:?}");
+    assert!(plain.0 > 0.5 && other.0 > 0.5, "{plain:?} {other:?}");
+    assert!(
+        same.0 < 0.1 * plain.0 && same.1 < plain.1 / 20,
+        "{same:?} against {plain:?}"
+    );
     assert_clean(&gpu);
 }
 
@@ -10243,6 +10340,7 @@ fn check_particle_reconstruction(quad: bool) {
         flame_rise: 0.0,
         flame_fine: 0.0,
         flames_stay: false,
+        flames_thrown: false,
         curves: Default::default(),
         light: None,
     };

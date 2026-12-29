@@ -42,6 +42,10 @@ use glam::{Quat, Vec2, Vec3};
 /// The client's shells: on land, on the water.
 pub const EXPLOSION: &str = "explosion";
 pub const WATER_HIT: &str = "water_hit";
+/// How deep an explosion throws up a third of what one at the surface does, metres.
+const HEAVE_DEPTH: f32 = 6.0;
+/// How far over the water one splashes a third of what one at the surface does, metres.
+const SPLASH_HEIGHT: f32 = 4.0;
 /// A shell's blast radius on the water, metres a unit of its scale: a
 /// `water_hit`'s scale is its blast's radius in metres, as the sim's
 /// weapons send it (`blasts`), and a shell's is about 1.
@@ -182,6 +186,8 @@ pub struct Placed {
     pub ground: bool,
     /// A [`surface`] bit: the layers that show.
     pub surface: u8,
+    /// Metres above the water's surface, below 0 under it (`None`: on land).
+    pub over: Option<f32>,
     pub scale: f32,
     pub seed: u32,
     /// The entities a `follow` or `along` layer uses (0: none).
@@ -211,13 +217,23 @@ impl Placed {
     /// A record's place: under the water at its depth (world height), over
     /// it (`FX_WATER`), or on land.
     pub fn of(r: &FxRecord, water: Option<f32>) -> Self {
-        let (pos, ground, surface) = if r.depth > 0.0 {
-            let y = water.unwrap_or(0.0) - r.depth + r.pos[1];
-            ([r.pos[0], y, r.pos[2]], false, surface::UNDERWATER)
-        } else if r.flags & FX_WATER != 0 {
-            (r.pos, true, surface::WATER)
+        // Over water, how far above its surface it is (below 0: under it).
+        let level = water.unwrap_or(0.0);
+        let over = match (r.depth > 0.0, r.flags & FX_WATER != 0) {
+            (true, _) => Some(r.pos[1] - r.depth),
+            (false, true) if r.flags & FX_LINE != 0 => Some(r.local[1] - level),
+            (false, true) => Some(r.pos[1]),
+            (false, false) => None,
+        };
+        let surface = match over {
+            None => surface::GROUND,
+            Some(over) if over < -0.05 => surface::UNDERWATER,
+            Some(_) => surface::WATER,
+        };
+        let (pos, ground) = if r.depth > 0.0 {
+            ([r.pos[0], level - r.depth + r.pos[1], r.pos[2]], false)
         } else {
-            (r.pos, true, surface::GROUND)
+            (r.pos, true)
         };
         let attached = r.flags & FX_ATTACHED != 0;
         // On a unit, the height base: over the ground, or a diver's ground
@@ -231,6 +247,7 @@ impl Placed {
             pos: if attached { [pos[0], base, pos[2]] } else { pos },
             ground,
             surface,
+            over,
             scale: r.scale,
             seed: r.seed,
             from: r.from,
@@ -249,12 +266,18 @@ impl Placed {
         }
     }
 
-    /// On land (`water` false) or on the water at `(x, z)`, `y` above it.
+    /// On land (`water` false) or on the water at `(x, z)`, `y` above it (below
+    /// 0: under the water).
     pub fn at(x: f32, y: f32, z: f32, water: bool, scale: f32, seed: u32) -> Self {
         Self {
             pos: [x, y, z],
             ground: true,
-            surface: if water { surface::WATER } else { surface::GROUND },
+            surface: match water {
+                false => surface::GROUND,
+                true if y < -0.05 => surface::UNDERWATER,
+                true => surface::WATER,
+            },
+            over: water.then_some(y),
             scale,
             seed,
             from: 0,
@@ -943,12 +966,15 @@ fn burning(
     let (bone, offset) = at.joint?;
     contact_at(feed, at.from, alpha)?;
     let row = feed?.entities.binary_search(&at.from).ok()? as u32;
+    // (Its height is from the unit's ground point, as `fires_place.comp` has it.)
+    let mut near = place(at, feed, alpha).0;
+    near[1] -= at.pos[1];
     Some(Fire {
         look,
         row,
         bone,
         offset,
-        near: place(at, feed, alpha).0,
+        near,
         scale: l.of(at.scale) * l.scale,
         seed: at.seed ^ l.seed,
         slot: 0,
@@ -962,10 +988,19 @@ fn burning(
 /// whose particles would all be dead is skipped.
 #[allow(clippy::too_many_arguments)]
 fn fire(cat: &Catalogue, l: &Layer, at: &Placed, n: u32, age: f32, feed: Option<&Feed>, alpha: f32, out: &mut Started) {
+    // What an explosion under the water throws up at its surface (a layer with
+    // a height of its own): less, the deeper it is.
+    let heave = match (at.surface, l.y) {
+        (surface::UNDERWATER, Some(_)) => (at.over.unwrap_or(0.0) / HEAVE_DEPTH).exp(),
+        // The splash of one over the water, likewise.
+        (surface::WATER, Some(_)) if l.on & surface::GROUND == 0 => (-at.over.unwrap_or(0.0) / SPLASH_HEIGHT).exp(),
+        _ => 1.0,
+    };
     let own = Placed {
-        scale: l.of(at.scale),
+        scale: l.of(at.scale) * heave,
         ..*at
     };
+    let n = (n as f32 * heave).round() as u32;
     let at = &own;
     let seed = at.seed ^ l.seed;
     // An effect on a unit follows it with its offset; a `follow` layer
@@ -998,7 +1033,17 @@ fn fire(cat: &Catalogue, l: &Layer, at: &Placed, n: u32, age: f32, feed: Option<
             out.stains
                 .push(([x + off.x, z + off.y], crate::effects::Stain { radius, ..s }, h));
         }
-        LayerKind::Blast(radius) => out.blasts.push(([x, z], radius * at.scale, seed, age)),
+        LayerKind::Blast(radius) => {
+            // The less the farther from the surface it goes off.
+            let radius = radius * at.scale;
+            let left = match at.over.unwrap_or(0.0) {
+                over if over > 0.0 => 1.0 - over / (2.5 * radius),
+                under => (under / (2.0 * radius)).exp(),
+            };
+            if radius * left > 0.1 {
+                out.blasts.push(([x, z], radius * left, seed, age));
+            }
+        }
         LayerKind::Particles(kind) => {
             let Some(def) = cat.kinds.get(kind as usize) else {
                 return;
@@ -1804,6 +1849,11 @@ pub mod tests {
     #[test]
     fn an_explosion_scars_the_land_and_blasts_the_water() {
         let c = cat();
+        let column = |out: &Started| {
+            let of = kind_of("water_burst", "column");
+            let b = out.bursts.iter().find(|b| b.effect == of).unwrap();
+            (b.pos[1], b.scale)
+        };
         let mut fx = Fx::with(c);
         let mut out = Started::default();
         fx.from_records(&[record(1, "explosion", 0, 0.0)], 2, 0.0, 0, 0.0, Some(5.0));
@@ -1823,18 +1873,26 @@ pub mod tests {
         out.clear();
         fx.from_records(&[record(2, "explosion", FX_WATER, 0.0)], 3, 0.0, 0, 0.0, Some(5.0));
         fx.advance(0.0, None, 0.0, &mut out);
-        assert_eq!(kinds(&out).last(), Some(&kind_of("blast_in_water", "splash")));
-        assert_eq!(out.bursts.last().unwrap().pos[1], 0.7);
+        assert!(kinds(&out).contains(&kind_of("water_burst", "column")));
         assert_eq!(out.blasts.len(), 1);
         assert!(out.scars.is_empty());
-        // Under it: bubbles at the diver's depth, nothing on the surface.
+        // Under it: bubbles at the diver's depth, no fire, and the water over it thrown
+        // up from the surface, the less the deeper it was.
         out.clear();
         fx.from_records(&[record(3, "explosion", 0, 4.0)], 4, 0.0, 0, 0.0, Some(5.0));
         fx.advance(0.0, None, 0.0, &mut out);
-        assert_eq!(kinds(&out).last(), Some(&kind_of("blast_in_water", "bubbles")));
-        let b = out.bursts.last().unwrap();
+        let bubbles = kind_of("blast_in_water", "bubbles");
+        let b = out.bursts.iter().find(|b| b.effect == bubbles).unwrap();
         assert_eq!((b.pos[1], b.ground), (5.0 - 4.0 + 2.0, false));
-        assert!(out.blasts.is_empty() && out.scars.is_empty());
+        assert!(!kinds(&out).contains(&kind_of("blast", "fire")));
+        assert!(out.scars.is_empty());
+        let shallow = column(&out);
+        out.clear();
+        fx.from_records(&[record(5, "explosion", 0, 9.0)], 6, 0.0, 0, 0.0, Some(5.0));
+        fx.advance(0.0, None, 0.0, &mut out);
+        let deep = column(&out);
+        assert!(deep.1 < 0.7 * shallow.1, "{deep:?}, {shallow:?}");
+        assert_eq!(deep.0, shallow.0, "both from the surface");
     }
 
     /// Rockets that met the ground and wrecks that cook off scar it; a
@@ -1865,10 +1923,8 @@ pub mod tests {
         let mut out = Started::default();
         fx.shell(3.0, 4.0, 1.0, 9, true, 0.0);
         fx.advance(0.0, None, 0.0, &mut out);
-        assert_eq!(
-            kinds(&out),
-            [kind_of("water_hit", "column"), kind_of("water_hit", "splash")]
-        );
+        assert!(kinds(&out).contains(&kind_of("water_burst", "column")));
+        assert!(!kinds(&out).contains(&kind_of("blast", "fire")));
         assert_eq!(out.blasts.len(), 1);
         out.clear();
         fx.shell(3.0, 4.0, 1.0, 9, false, 0.0);
@@ -1882,7 +1938,7 @@ pub mod tests {
     #[test]
     fn a_weapons_splash_is_in_proportion_to_its_blast() {
         let c = cat();
-        let column = kind_of("water_hit", "column");
+        let column = kind_of("water_burst", "column");
         // The cannon's and the rockets' (`weapons.json`).
         for radius in [6.0f32, 4.0] {
             let mut fx = Fx::with(c);

@@ -46,7 +46,7 @@ const vec2 CORNERS[4] = vec2[](vec2(-1, -1), vec2(1, -1), vec2(-1, 1), vec2(1, 1
 
 void main() {
     Particle p = particles[keys[u.pool.x + gl_InstanceIndex]];
-    uint e = p.info.x * LOOK_VEC4S;
+    uint e = particleKind(p) * LOOK_VEC4S;
     float t = clamp(p.posAge.w / max(p.velLife.w, 1e-6), 0.0, 1.0);
     float radius = lookRadius(e, t) * uintBitsToFloat(p.info.z);
     // (Wet ones cast as large as they come.)

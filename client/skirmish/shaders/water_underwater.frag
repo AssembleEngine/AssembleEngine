@@ -11,6 +11,16 @@
 #include "water_patch.glsl"
 #endif
 
+#ifndef SILT_THICK
+#define SILT_THICK 4.0
+#endif
+#ifndef FOCUS
+#define FOCUS 1.5
+#endif
+#ifndef SILT_COLOR
+#define SILT_COLOR vec3(0.36, 0.23, 0.12)
+#endif
+
 layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 outColor;
 
@@ -34,6 +44,29 @@ float unitSunMaskAt(ivec2 pixel, out vec3 tint) {
     return uintBitsToFloat(texelFetch(usampler2D(ae_images_uint[AE_IMAGE(7)], ae_samplers[AE_SAMPLER(0)]), pixel,
                                       0).x);
 }
+
+#ifdef WATER_MESH
+// The silt that what walks the bed or goes off on it has stirred up
+// (`water.churn`'s fourth channel): how much of the bed at `world` it hides.
+// It is thick by the bed and clears a few metres up, and drifts apart in
+// clumps that turn over as they settle.
+const float SILT_TALL = 2.6;
+float siltAt(vec3 world) {
+    vec2 at = patchUV(world.xz);
+    float weight = patchWeight(at);
+    if (weight <= 0.0) return 0.0;
+    float t = u.water.w;
+    vec2 p = world.xz;
+    vec2 bend = vec2(valueNoise(p * 0.21 + vec2(0.0, 0.13 * t)), valueNoise(p * 0.21 + vec2(31.7, -0.11 * t))) - 0.5;
+    float silt = textureLod(sampler2D(ae_images[ae.words.x], ae_samplers[AE_SAMPLER(1)]), at + 2.2 * bend / patchSpan(), 0.0).a;
+    if (silt <= 0.002) return 0.0;
+    float clumps = 0.55 * valueNoise(p * 0.42 + 1.7 * bend + 0.05 * t) + 0.3 * valueNoise(p * 1.1 - 2.3 * bend - 0.08 * t)
+        + 0.15 * valueNoise(p * 2.7 + 3.0 * bend);
+    float up = max(world.y - sampleHeight(world.xz / u.map.w), 0.0);
+    float thick = silt * mix(0.35, 1.75, clumps) * exp(-pow(up / SILT_TALL, 2.0));
+    return (1.0 - exp(-SILT_THICK * thick)) * weight;
+}
+#endif
 
 vec4 transmissionAt(float depth) {
     float metres = clamp(depth, 0.0, 128.0);
@@ -88,7 +121,46 @@ void main() {
     if ((u.cfg.z & FLAG_VISION) != 0u) {
         water = applyVision(water, world, 1.0);
     }
-    vec3 color = scene.rgb * keep + water * (1.0 - keep) * u.photometry.x;
+    vec3 bed = scene.rgb;
+    float clear = 1.0;
+#ifdef WATER_MESH
+    // Under the water's own colour: the silt is by the bed.
+    float silt = ae.words.y != 0u ? siltAt(world) : 0.0;
+    if (silt > 0.0) {
+        // (The units' shadows lie on it as on the bed close under it.)
+        vec3 tint;
+        float mask = unitSunMaskAt(pixel, tint);
+        vec3 light = AE_SUN_TINT * tint * (u.photometry.z * max(normalize(u.sun.xyz).y, 0.0) * min(sunAt(world.xz, u.water.x), mask)) / AE_PI
+            + AE_SKY_TINT * (u.photometry.w / AE_PI);
+        vec3 mud = aeToWorking(SILT_COLOR, wide) * light;
+        // Of the bed's own colour, where it shows.
+        if (visKind(vis) == VIS_KIND_TERRAIN) {
+            vec3 lit = scene.rgb / max(u.photometry.x, 1e-6);
+            float same = dot(mud, vec3(0.333)) / max(dot(lit, vec3(0.333)), 1e-6);
+            mud = mix(mud, lit * same, 0.45);
+        }
+        mud = mix(mud, u.fog.rgb, fogAmount(distance(world, u.camPos.xyz)));
+        if ((u.cfg.z & FLAG_VISION) != 0u) mud = applyVision(mud, world, 1.0);
+        bed = mix(bed, mud * u.photometry.x, silt);
+        clear = 1.0 - silt;
+    }
+#endif
+    vec3 color = bed * keep + water * (1.0 - keep) * u.photometry.x;
+
+#ifdef WATER_MESH
+    // The waves' crests gather the sun's light on the bed and their troughs
+    // spread it (what shows a wake or a ring from above, over clear shallows).
+    float waveWeight = patchWeight(patchUV(world.xz)) * waveDetail(footprint);
+    if (waveWeight > 0.0) {
+        float across = 1.5 * patchSpan() / 1024.0;
+        vec2 above = world.xz + depth * u.sun.xz / max(u.sun.y, 0.3);
+        float bent = (waterWave(above + vec2(across, 0.0)).x - waterWave(above - vec2(across, 0.0)).x
+            + waterWave(above + vec2(0.0, across)).y - waterWave(above - vec2(0.0, across)).y) / (2.0 * across);
+        // (Light bends a quarter of the slope; past the focus it spreads.)
+        float gather = clamp(-bent * 0.25 * min(depth, 6.0), -0.6, 1.2);
+        color += bed * keep * gather * FOCUS * waveWeight * smoothstep(0.0, 0.4, depth);
+    }
+#endif
 
     if (u.shallowWater.w > 0.0) {
         // Project the pixel footprint onto the water. Ramp out over
@@ -118,7 +190,7 @@ void main() {
             float lod = log2(max(tilePixel * float(textureSize(AE_S2D(14, 2), 0).x), 1e-4));
             float web = 0.5 * (textureLod(AE_S2D(14, 2), q, lod).r
                              + textureLod(AE_S2D(14, 2), q2, lod + 0.45).r);
-            float caustic = web * settle * absorb * shadow * resolved;
+            float caustic = web * settle * absorb * shadow * resolved * clear;
             color += scene.rgb * shadowTint * caustic * 0.5;
         }
     }

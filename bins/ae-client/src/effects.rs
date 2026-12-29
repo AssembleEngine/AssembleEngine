@@ -3,7 +3,7 @@
 //! running.
 //!
 //! ```text
-//! ae-effects [EFFECT] [--at X,Z] [--distance D] [--range R] [--speed X] [--size X] [--crowd] [--hits unit|water] [--time T] [any option of ae-client]
+//! ae-effects [EFFECT] [--at X,Z] [--distance D] [--range R] [--speed X] [--size X] [--crowd] [--hits unit|water] [--depth D] [--time T] [any option of ae-client]
 //! ```
 //!
 //! The editor is the game's: its client module draws the effect and fills the
@@ -12,7 +12,8 @@
 //! ([`Stage`]): a place on the map (`--at`), one unit standing beside it, no
 //! sim, no sound, and the module's `stage.*` settings. A second unit is for shots
 //! to hit (`--hits unit`), and the shore closest to that place for what falls in
-//! water (`--hits water`): the module shows them when they are asked for.
+//! water (`--hits water`; `--depth D`: it goes off `D` metres under it): the module
+//! shows them when they are asked for.
 //!
 //! The module looks at the content's `data/effects.json` a few times a second
 //! and plays what it says as soon as it is saved. A file it cannot take shows
@@ -39,7 +40,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "ae-effects [EFFECT|piece:NAME|weapon:NAME] [--at X,Z] [--distance D] [--range R] [--speed X] [--size X] [--crowd] [--hits unit|water] [--time T] [any option of ae-client, such as --capture FILE.ppm, --capture-size WxH, --content DIR, --seconds S]";
+const USAGE: &str = "ae-effects [EFFECT|piece:NAME|weapon:NAME] [--at X,Z] [--distance D] [--range R] [--speed X] [--size X] [--crowd] [--hits unit|water] [--depth D] [--time T] [any option of ae-client, such as --capture FILE.ppm, --capture-size WxH, --content DIR, --seconds S]";
 
 /// How close the wheel brings the camera here, metres.
 pub(crate) const CLOSEST: f32 = 5.0;
@@ -400,6 +401,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Options> {
                 }
                 _ => bail!("--hits takes unit or water"),
             },
+            "--depth" => settings += &format!("stage.depth={}\n", number(0.0)?),
             "--time" => time = Some(number(0.0)?),
             // (After an option of the client's, a name is its value.)
             name if !name.starts_with("--") && effect.is_none() && client.len() == own => {

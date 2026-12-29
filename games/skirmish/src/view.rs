@@ -51,7 +51,8 @@
 //! of radar the client draws on the near side of it (`radar_dots.vert`).
 
 use crate::{
-    Beam, BeamLine, FX_CHANNEL, FX_HELD, FX_LINE, FX_MISSED, FX_WATER, Fx, FxHeld, FxRecord, fx_read, fx_write,
+    Beam, BeamLine, FX_CHANNEL, FX_HELD, FX_LINE, FX_MISSED, FX_SURFACE, FX_WATER, Fx, FxHeld, FxRecord, fx_read,
+    fx_write,
 };
 use crate::{Felled, Prop, ShotLook, Visibility, Wreck};
 use ae_sdk::anim::BoneId;
@@ -59,7 +60,7 @@ use ae_sdk::channel;
 use ae_sdk::expire::Expires;
 use ae_sdk::level::{HIDDEN, OWN, RADAR, SIGHT};
 use ae_sdk::math::sqrt;
-use ae_sdk::nav::{CELL_SIZE, Position, Team, start_water};
+use ae_sdk::nav::{CELL_SIZE, Ground, Position, Team, start_ground, start_water};
 use ae_sdk::shots::{Shot, ShotMotion};
 use ae_sdk::spatial::HIT_NONE;
 use ae_sdk::vision::{IN_LOS, IN_RADAR};
@@ -284,14 +285,27 @@ fn sight(vision: Option<&Visibility>, ally: u32, [x, y]: [f32; 2]) -> Sight {
     }
 }
 
-/// [`FX_WATER`] when the map's water covers `pos`'s cell as it starts.
-fn water_flag(pos: [f32; 3]) -> u32 {
+/// `r` as it is over water: [`FX_WATER`] when the map's covers its cell as it
+/// starts (a shot's line: its far end's), and then, for what stands on the bed
+/// (`from`'s ground, else the cell's), how deep that is: its height is from
+/// there.
+fn over_water(run: &Run, r: FxRecord) -> FxRecord {
     let cell = |v: f32| ae_sdk::math::floor(v / CELL_SIZE) as i32;
-    if start_water(cell(pos[0]), cell(pos[2])) > 0 {
-        FX_WATER
-    } else {
-        0
+    let at = if r.flags & FX_LINE != 0 { r.local } else { r.pos };
+    let (x, y) = (cell(at[0]), cell(at[2]));
+    let water = start_water(x, y);
+    if water <= 0 {
+        return r;
     }
+    let mut r = r;
+    r.flags |= FX_WATER;
+    if r.depth == 0.0 && r.flags & (FX_SURFACE | FX_LINE) == 0 {
+        let bed = run.get_of::<Ground>(Entity(r.from));
+        r.depth = bed.map_or(water as f32 / 10.0, |g| {
+            (start_ground(x, y) as f32 / 10.0 - g.y).max(0.0)
+        });
+    }
+    r
 }
 
 /// The sim's turn on the [`FX_CHANNEL`]: the effects of no lifetime sent
@@ -302,7 +316,7 @@ fn water_flag(pos: [f32; 3]) -> u32 {
 /// sees again, and the client starts those part way. A held effect
 /// ([`FX_HELD`]) leaves it as it ends or goes out of sight, which stops it on
 /// the client.
-#[system(stream, serial, get(Fx), single(Visibility))]
+#[system(stream, serial, get(Fx, Ground), single(Visibility))]
 pub fn view_fx(run: &Run) {
     let Some(mut turn) = channel::begin(FX_CHANNEL) else {
         return;
@@ -326,10 +340,7 @@ pub fn view_fx(run: &Run) {
     for r in &sent {
         // A shot's line is seen from its far end too, as a beam is.
         let far = r.flags & (FX_LINE | FX_MISSED) == FX_LINE && at(r.local) == Sight::Seen;
-        let full = || FxRecord {
-            flags: r.flags | water_flag(r.pos),
-            ..*r
-        };
+        let full = || over_water(run, *r);
         match at(r.pos) {
             Sight::Seen => records.push(full()),
             // Seeing only the contact should not identify the shooter.
@@ -352,7 +363,7 @@ pub fn view_fx(run: &Run) {
 /// is replaced in place by its full record, unacknowledged, when it comes
 /// into sight. A held one ([`FX_HELD`]) is only seen, never on radar. Runs after [`view_fx`] (which keeps the buffer's
 /// observer).
-#[system(stream, serial, read(Fx), get(Expires), single(Visibility))]
+#[system(stream, serial, read(Fx), get(Expires, Ground), single(Visibility))]
 pub fn view_fx_lasting(run: &Run) {
     let (effects, ids) = (run.read::<Fx>(), run.entities());
     let (vision, ally) = (run.single::<Visibility>(), run.observer());
@@ -388,9 +399,10 @@ pub fn view_fx_lasting(run: &Run) {
             to: e.to.0,
             effect: e.effect,
             seed: e.seed,
-            flags: e.flags | water_flag(e.pos),
+            flags: e.flags,
             local: e.local,
         };
+        let full = over_water(run, full);
         changed |= held.add(&mut records, full, sight == Sight::Seen, RADAR_FX_HELD);
     }
     if changed {

@@ -1037,7 +1037,11 @@ impl Knobs<'_> {
                 let stay = self.layer["flames_stay"] == true;
                 rows.extend(self.numbers(if stay { &FLAME_SIZE[1..] } else { &FLAME_SIZE[..1] }));
                 rows.extend(self.numbers(&FLAME_MOVES));
-                let they = [("fly with the puff", !stay), ("stay in the air", stay)];
+                let thrown = self.layer["flames_thrown"] == true;
+                let mut they = vec![("fly with the puff", !stay && !thrown), ("stay in the air", stay)];
+                if !glows {
+                    they.push(("are the burst's", thrown));
+                }
                 rows.push(self.choice("flames_stay", "They", &they));
             }
         } else if !["streak", "splash"].map(Some).contains(&now) {
@@ -1428,19 +1432,34 @@ impl Knobs<'_> {
                         "flame_size",
                         "flame_rise",
                         "flames_stay",
+                        "flames_thrown",
                         "heat",
                         "wear",
                         "relief",
                     ],
-                    _ => &["flames", "flame_size", "flame_rise", "flame_fine", "flames_stay"],
+                    _ => &[
+                        "flames",
+                        "flame_size",
+                        "flame_rise",
+                        "flame_fine",
+                        "flames_stay",
+                        "flames_thrown",
+                    ],
                 };
                 for key in gone {
                     l.remove(*key);
                 }
                 l.insert("picture".into(), name.into());
             }
-            "flames_stay" if name == "fly with the puff" => drop(l.remove(id)),
-            "flames_stay" => drop(l.insert(id.into(), true.into())),
+            "flames_stay" => {
+                l.remove("flames_stay");
+                l.remove("flames_thrown");
+                match name {
+                    "stay in the air" => drop(l.insert("flames_stay".into(), true.into())),
+                    "are the burst's" => drop(l.insert("flames_thrown".into(), true.into())),
+                    _ => {}
+                }
+            }
             "grows" if (name == "with what plays it") == l.contains_key("sized_for") => return None,
             // As large here as it is now.
             "grows" if name == "with what plays it" => {
@@ -1910,6 +1929,16 @@ mod tests {
                 .unwrap(),
             burns
         );
+        let mut water = burns.clone();
+        water["emissive"] = false.into();
+        let thrown = knobs(&water, Some(base))
+            .picked("flames_stay", "are the burst's")
+            .unwrap();
+        assert_eq!(thrown["flames_thrown"], true);
+        let back = knobs(&thrown, Some(base))
+            .picked("flames_stay", "stay in the air")
+            .unwrap();
+        assert!(back["flames_stay"] == true && back.get("flames_thrown").is_none());
         let other = knobs(&stay, Some(base)).picked("picture", "flame").unwrap();
         assert_eq!(other, json!({"picture": "flame", "count": 4, "wear": 0.3}));
         assert!(has(&other, "heat") && !has(&other, "flames"));

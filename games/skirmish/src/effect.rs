@@ -9,7 +9,9 @@
 //! so what drops the script's part (a race lost, its unit's death) ends it.
 
 use crate::data;
-use crate::{FX_ATTACHED, FX_BONE_SHIFT, FX_CHANNEL, FX_HELD, FX_JOINT, FX_LINE, FX_MISSED, Fx, FxRecord, FxSlots};
+use crate::{
+    FX_ATTACHED, FX_BONE_SHIFT, FX_CHANNEL, FX_HELD, FX_JOINT, FX_LINE, FX_MISSED, FX_SURFACE, Fx, FxRecord, FxSlots,
+};
 use ae_sdk::expire::Expires;
 use ae_sdk::nav::Position;
 use ae_sdk::script::{self, Unit};
@@ -26,6 +28,8 @@ pub struct At {
     pub dir: [f32; 3],
     /// Metres below the water's surface (0: at or above it).
     pub depth: f32,
+    /// Over water the height is over its surface ([`FX_SURFACE`]).
+    pub afloat: bool,
     /// Multiplies its layers' sizes (game code's: a unit's radius, an
     /// explosion's size).
     pub scale: f32,
@@ -47,6 +51,7 @@ impl At {
             pos,
             dir: [0.0; 3],
             depth: 0.0,
+            afloat: false,
             scale,
             seed,
             from: Entity(0),
@@ -77,7 +82,8 @@ impl At {
 
     fn flags(&self) -> u32 {
         let on = if self.local.is_some() { FX_ATTACHED } else { 0 };
-        on | self.bone.map_or(0, |b| FX_JOINT | (b as u32) << FX_BONE_SHIFT)
+        let afloat = if self.afloat { FX_SURFACE } else { 0 };
+        on | afloat | self.bone.map_or(0, |b| FX_JOINT | (b as u32) << FX_BONE_SHIFT)
     }
 }
 

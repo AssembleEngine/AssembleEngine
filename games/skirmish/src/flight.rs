@@ -411,7 +411,10 @@ pub fn shoot_down(run: &Run) {
             effect::spawn(
                 run.tick(),
                 e,
-                effect::At::new([at[0], up, at[2]], shot.radius.max(1.0), seed),
+                effect::At {
+                    afloat: true,
+                    ..effect::At::new([at[0], up, at[2]], shot.radius.max(1.0), seed)
+                },
             );
         }
     }

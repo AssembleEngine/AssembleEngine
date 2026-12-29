@@ -40,12 +40,17 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame
 #define u ae_Frame[AE_BUF(0)]
 
 // One particle: position and age; velocity and life (dead when age >=
-// life); effect, seed, scale bits.
+// life); effect (and above it, in 8 bits each, its burst's seed and its turn to go
+// where a burst is small on the screen, `standsFor`), seed, scale bits, light.
 struct Particle {
     vec4 posAge;
     vec4 velLife;
     uvec4 info;
 };
+
+uint particleKind(Particle p) {
+    return p.info.x & 0xffffu;
+}
 
 // How a particle is drawn: a soft puff, one that is a bloom source (either
 // plus twice its picture, 0: the puff's own), a streak (how narrow it is, 0 to 1, taken off) or a splash (its seed, 0 to 15, twice
@@ -56,6 +61,12 @@ const float LOOK_PUFF = 0.0, LOOK_EMISSIVE = 1.0, LOOK_STREAK = -2.0, LOOK_SPLAS
 // Of a look: whether it is a bloom source, and its picture, 0 for none.
 bool lookGlows(float look) {
     return look > 0.5 && (uint(look + 0.5) & 1u) != 0u;
+}
+
+// A soft puff whose flames are its burst's ([`packThrown`]) has a little more look.
+const float LOOK_THROWN = 0.25;
+bool lookThrown(float look) {
+    return look > 0.0 && fract(look) > 0.5 * LOOK_THROWN;
 }
 
 uint lookPicture(float look) {
@@ -142,19 +153,94 @@ uvec2 packFlames(float much, float waves, float worn, float finer, float risen, 
     return uvec2(a | (b << 8) | (c << 16), d | ((seed & 0x7fffu) << 16) | (air ? 0x80000000u : 0u));
 }
 
+// Of a puff that is part of what one burst threw (`flames_thrown`), two words in
+// place of packFlames's second, and one for its colour's: the way it was thrown
+// (m/s, of a burst of size 1), how far what was thrown a metre a second faster is
+// from it by now, the burst's seed, and how fast its fastest is.
+//
+// All that a burst throws at once is, `t` later, where it would be without weight,
+// `reach` times its speed from where it was thrown, and lower by the same for all.
+// So a pattern of the speeds is one pattern in space, whole across the puffs, that
+// flies, spreads and falls as what was thrown does.
+const float MOST_THROWN = 64.0;
+uvec4 packThrown(uint first, vec3 thrown, float reach, uint seed, float fastest) {
+    vec3 v = clamp(thrown / MOST_THROWN, -1.0, 1.0);
+    return uvec4(first, packSnorm2x16(v.xy), packHalf2x16(vec2(reach, 0.0)) | (seed << 16), packSnorm2x16(vec2(v.z, fastest / MOST_THROWN)));
+}
+
+// Its colour in two words, and back: with the last two they fit in the packets' colour.
+uvec2 packThrownColor(vec4 color) {
+    // (What is brighter than a half can hold is white by far.)
+    float most = max(color.r, max(color.g, color.b));
+    color.rgb *= min(1.0, 60000.0 / max(most, 1e-6));
+    return uvec2(packHalf2x16(color.rg), packHalf2x16(color.ba));
+}
+
+vec4 unpackThrownColor(uvec2 w) {
+    return vec4(unpackHalf2x16(w.x), unpackHalf2x16(w.y));
+}
+
 // The pixels that a metre at `far` from the eye is high (whatever the camera's
 // pitch: the second row's length is the projection's scale).
 float pixelsPerMetre(float far) {
     return 0.5 * length(vec3(u.viewProj[0][1], u.viewProj[1][1], u.viewProj[2][1])) / (max(far, 1e-3) * u.step.w);
 }
 
+// How fast (m/s) what is in the middle of a burst is, where the threads do not
+// yet part, and how many of them there are along one for each m/s.
+const float THREAD_CORE = 2.0, THREAD_ALONG = 0.09;
+
 #define PLASMA_NOISE AE_S2D(11, 3)
 #include "plasma_noise.glsl"
+
+// Water that a burst threw, in a soft puff ([`packThrown`]): threads that run out
+// from where it was thrown, torn the more the older. Its light is of the whole
+// burst's shape and its threads', so that no puff shows.
+vec4 thrownIn(vec4 color, vec2 q, vec3 centre, float radius, uvec4 flames) {
+    float much = float(flames.x & 0xffu) / 255.0;
+    float waves = exp2(float((flames.x >> 8) & 0xffu) * (6.0 / 255.0) - 2.0);
+    float worn = float((flames.x >> 16) & 0x3ffu) / 1023.0;
+    float finer = float(flames.x >> 26) / 63.0;
+    float reach = unpackHalf2x16(flames.z & 0xffffu).x;
+    float flames_age = reach;
+    uint seed = hash(flames.z >> 16);
+    float m = 1.0 - min(dot(q, q), 1.0);
+    vec3 off = u.camRight.xyz * q.x + u.camUp.xyz * q.y - u.camForward.xyz * (0.8 * sqrt(m));
+    vec2 last = unpackSnorm2x16(flames.w) * MOST_THROWN;
+    vec3 v = vec3(unpackSnorm2x16(flames.y) * MOST_THROWN, last.x) + off * radius / reach;
+    // So many threads a radian, and they are long.
+    float speed = length(v);
+    float across = 1.8 * waves / (speed + THREAD_CORE) + THREAD_ALONG;
+    vec3 p = v * across + 100.0;
+    float large = pixelsPerMetre(length(centre)) * reach / across;
+    vec2 a = noise3(p, seed ^ 0x1fu);
+    p += 0.5 * vec3(a.y - 0.5, 0.0, 0.5 - a.y);
+    vec2 b = noise3(p * 2.17 + 31.0, seed ^ 0x77u) - 0.5;
+    float third = finer * smoothstep(1.2, 3.0, large / 4.7), fourth = finer * smoothstep(1.2, 3.0, large / 10.3);
+    float fine = third > 0.0 ? third * (noise3(p * 4.7 + 57.0, seed ^ 0x2du).x - 0.5) : 0.0;
+    fine += fourth > 0.0 ? 0.7 * fourth * (noise3(p * 10.3 + 83.0, seed ^ 0x3bu).x - 0.5) : 0.0;
+    // The threads widen as they fly, and come apart into finer ones, then into spray.
+    float apart = smoothstep(0.3, 1.1, flames_age);
+    float fifth = apart * finer * smoothstep(1.2, 3.0, large / 22.0);
+    fine += fifth > 0.0 ? 0.6 * fifth * (noise3(p * 22.0 + 131.0, seed ^ 0x91u).x - 0.5) : 0.0;
+    float torn = clamp(0.5 + mix(0.75, 0.3, apart) * (a.x - 0.5) + mix(0.5, 0.3, apart) * b.x + mix(0.55, 1.5, apart) * fine, 0.0, 1.0);
+    // It gets farther one way than another: fingers, no dome.
+    float far = noise3(v * (0.3 * waves / (speed + THREAD_CORE)) + 11.0, seed ^ 0x55u).x;
+    float past = max(speed / last.y - mix(0.25, 1.05, far), 0.0);
+    float left = m - much * (1.25 * (1.0 - torn) - 0.28) - 1.1 * worn * (1.25 - torn) - 1.6 * past * (1.2 - torn);
+    float there = smoothstep(0.0, mix(0.5, 1.1, apart), left);
+    vec3 out_ = normalize(vec3(v.x, 0.35 * speed + 0.5, v.z));
+    float lit = 0.8 + 0.5 * dot(out_, u.sun.xyz) + 2.6 * (torn - 0.5);
+    return vec4(color.rgb * clamp(lit, 0.3, 1.8), color.a) * there;
+}
 
 // The puff's colour (premultiplied) at `q` of its disc (the camera's axes),
 // `centre` (from the eye, the world's axes) and `radius` its own. What is seen is
 // a ball's near side, in a pattern in space: turning the camera turns the ball.
-vec4 flamesIn(vec4 color, vec2 q, vec3 centre, float radius, uvec2 flames, bool glows) {
+vec4 flamesIn(vec4 color, vec2 q, vec3 centre, float radius, uvec4 flames, bool glows) {
+    if (flames.z != 0u) {
+        return thrownIn(color, q, centre, radius, flames);
+    }
     float much = float(flames.x & 0xffu) / 255.0;
     float waves = exp2(float((flames.x >> 8) & 0xffu) * (6.0 / 255.0) - 2.0);
     float worn = float((flames.x >> 16) & 0x3ffu) / 1023.0;
@@ -249,7 +335,7 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) PARTICLES_ACCESS buf
 
 struct Spawn {
     vec4 posScale;
-    uvec4 info; // effect (bit 16: on the ground; bit 17: the ground taken at age.yz), count, first index in this frame's spawns, seed
+    uvec4 info; // effect (bit 16: on the ground; bit 17: the ground taken at age.yz; from bit 24: the share of them that start, 255 all), count, first index in this frame's spawns, seed
     vec4 age;   // x: seconds old at spawn (an effect started late); yz: where its ground is taken (bit 17); w: the cone's outer edge (a cosine)
     vec4 way;   // what they fly toward (unit); w: the cone's inner edge (a cosine; above 1: no cone, the look's `up` draws them there)
 };
@@ -266,7 +352,8 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Spaw
 // picture is shaded: (heat, wear, relief), shares ([`pictureShade`]), and how many
 // versions of its picture there are, one after another (`lookVersion`), and the
 // flames in it: (how much, how many across a radius or a metre, how many it rises
-// by a second, how strong the finer ones are and 2 more if they stand in the air)
+// by a second, how strong the finer ones are and 2 more if they stand in the air, 4
+// if they are the burst's)
 // ([`flamesIn`]).
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Looks { vec4 looks[]; } ae_Looks[];
 #define looks ae_Looks[AE_BUF(7)].looks

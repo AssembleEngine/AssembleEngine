@@ -2,12 +2,12 @@
 //! patch of wave texture around the camera's focus, the conforming mesh
 //! that displaces the surface by it, and the shore's travel-time field.
 //!
-//! * `water emit` copies the frame's wave sources (`wave_sources.rs`: the
-//!   floating hulls' wakes from the feed, the blasts of explosions on the
-//!   water from the effects) into the particle buffer, `water splat` and
-//!   `water churn` draw them additively into the raw and churn images,
-//!   `water blur` writes the filtered waves (the raw waves and the
-//!   analytic swell).
+//! * `water splat` and `water churn` draw the wave sources (`wave_sources.rs`:
+//!   the wakes of the units under way in the water, from the feed, and the
+//!   blasts of explosions on it, from the effects) additively into the raw
+//!   and churn images (the churn's fourth channel is the silt they stir up,
+//!   which `water underwater` shows), `water blur` writes the filtered waves
+//!   (the raw waves and the analytic swell).
 //! * `water lod`: a CBT over the wave patch (depth 16) builds the mesh's
 //!   leaves and indirect draw.
 //! * `shore bake`: a jump flood from the waterline over the ground's
@@ -34,8 +34,9 @@ pub const SIZE: u32 = 1024;
 /// (`water_patch.glsl`'s `WAVE_BOUND`: the blur clamps there).
 pub const WAVE_BOUND: f32 = 4.0;
 pub const FORMAT: u32 = vk::FORMAT_R16G16B16A16_SFLOAT;
-const MAX_SOURCES: u64 = wave_sources::MAX_SOURCES as u64;
-const SOURCE_WORDS: u64 = wave_sources::SOURCE_WORDS as u64;
+/// Vertices of a ring's strip (`water_ring.vert`) and of a wake's stretch.
+const RING_VERTICES: u32 = 6 * 40;
+const WAKE_VERTICES: u32 = 6;
 const BLUR_TILE: u32 = 32;
 const PROTOTYPE_TEXEL: f32 = 600.0 / 2048.0;
 const MESH_DEPTH: u32 = 16;
@@ -123,11 +124,15 @@ pub struct WaveImages {
 pub struct Waves {
     pub images: WaveImages,
     raw: ImageId,
-    particles: BufferId,
-    sources: BufferId,
-    emit: PipelineId,
+    points: BufferId,
+    rings: BufferId,
+    /// The wakes' stretches, then those being laid.
+    segments: BufferId,
     splat: PipelineId,
+    ring: PipelineId,
+    wake: PipelineId,
     churn: PipelineId,
+    silt: PipelineId,
     blur: PipelineId,
     tree: BufferId,
     bits: BufferId,
@@ -151,10 +156,8 @@ pub struct Waves {
     /// A bake is pending, and this frame's.
     bake: bool,
     bake_now: bool,
-    count: u32,
-    /// The live wave sources, and their words this frame.
+    /// The live wave sources.
     pub live: Sources,
-    words: Vec<f32>,
     shore_size: (u32, u32),
     norm_level: f32,
     cell: f32,
@@ -183,13 +186,14 @@ impl Waves {
         let churn = image(g, "water.churn", vk::USAGE_COLOR_ATTACHMENT);
         let waves = image(g, "water.waves", vk::USAGE_STORAGE);
         let storage = vk::BUFFER_STORAGE;
-        let particles = g.buffer(
-            "water.particles",
-            MAX_SOURCES * SOURCE_WORDS * 4,
-            storage,
-            Class::Transient,
-        );
-        let sources = g.buffer("water.sources", MAX_SOURCES * SOURCE_WORDS * 4, storage, Class::Upload);
+        let kept = |g: &mut Graph<M>, name: &str, records: usize, words: usize| {
+            let bytes = 4 * (records * words) as u64;
+            g.buffer(name, bytes, storage | vk::BUFFER_TRANSFER_DST, Class::State)
+        };
+        use wave_sources::{MAX_HEADS, MAX_POINTS, MAX_RINGS, MAX_SEGMENTS, POINT_WORDS, RING_WORDS, SEGMENT_WORDS};
+        let points = kept(g, "water.points", MAX_POINTS, POINT_WORDS);
+        let rings = kept(g, "water.rings", MAX_RINGS, RING_WORDS);
+        let segments = kept(g, "water.wakes", MAX_SEGMENTS + MAX_HEADS, SEGMENT_WORDS);
         let leaves = g.buffer("water.mesh.leaves", MESH_LEAVES * 32, storage, Class::Transient);
         let indirect = g.buffer(
             "water.mesh.indirect",
@@ -247,10 +251,10 @@ impl Waves {
                 spec: Vec::new(),
             })
         };
-        let splat_pipeline = |g: &mut Graph<M>, name: &'static str, fragment: &'static [u8]| {
+        let splat_pipeline = |g: &mut Graph<M>, name: &'static str, vertex: &'static [u8], fragment: &'static [u8]| {
             g.pipeline(&Pipeline::Graphics {
                 name,
-                vertex: spirv!("water_splat.vert"),
+                vertex,
                 fragment,
                 topology: tvk::TOPOLOGY_TRIANGLE_LIST,
                 polygon: tvk::POLYGON_FILL,
@@ -261,9 +265,12 @@ impl Waves {
                 extra: Extra::default(),
             })
         };
-        let emit = compute(g, "water emit", spirv!("water_emit.comp"));
-        let splat = splat_pipeline(g, "water splat", spirv!("water_splat.frag"));
-        let churn_pipeline = splat_pipeline(g, "water churn", spirv!("water_churn.frag"));
+        let vertex = spirv!("water_splat.vert");
+        let splat = splat_pipeline(g, "water splat", vertex, spirv!("water_splat.frag"));
+        let ring = splat_pipeline(g, "water ring", spirv!("water_ring.vert"), spirv!("water_ring.frag"));
+        let wake = splat_pipeline(g, "water wake", spirv!("water_wake.vert"), spirv!("water_wake.frag"));
+        let churn_pipeline = splat_pipeline(g, "water churn", vertex, spirv!("water_churn.frag"));
+        let silt = splat_pipeline(g, "water silt", spirv!("water_wake.vert"), spirv!("water_silt.frag"));
         let blur = compute(g, "water blur", spirv!("water_blur.comp"));
         let prepare = compute(g, "water cbt prepare", spirv!("cbt_prepare_water.comp"));
         let update = compute(g, "water lod error", spirv!("water_lod_error.comp"));
@@ -287,40 +294,16 @@ impl Waves {
                     w.record_shore(r)
                 }),
         );
-        g.add_pass(
-            Pass::compute("water emit")
-                .read(sources, cs)
-                .discard(particles, Role::StorageBufferWrite(cs))
-                .executes(move |m: &mut M, r| {
-                    let (w, _) = get(m);
-                    let mut push = w.push;
-                    push.words = [r.storage_buffer(w.sources), r.storage_buffer(w.particles), w.count, 0];
-                    r.bind(w.emit);
-                    r.push(&push);
-                    if w.count > 0 {
-                        r.dispatch(w.count.div_ceil(64), 1, 1);
-                    }
-                }),
-        );
         for (name, target, churning) in [("water splat", raw, false), ("water churn", churn, true)] {
-            let pipeline = if churning { churn_pipeline } else { splat };
             g.add_pass(
                 Pass::raster(name)
-                    .read(particles, vs)
+                    .read(points, vs)
+                    .read(rings, vs)
+                    .read(segments, vs)
                     .color_clear(target, [0.0; 4])
-                    .sampled(still, ShaderStage::Fragment)
                     .executes(move |m: &mut M, r| {
                         let (w, _) = get(m);
-                        if w.count == 0 {
-                            return;
-                        }
-                        let mut push = w.push;
-                        push.words[1] = r.storage_buffer(w.particles);
-                        push.words[2] = w.time.to_bits();
-                        push.words[3] = u32::from(churning);
-                        r.bind(pipeline);
-                        r.push(&push);
-                        r.draw(6, w.count);
+                        w.record_sources(r, churning)
                     }),
             );
         }
@@ -373,11 +356,14 @@ impl Waves {
                 foam,
             },
             raw,
-            particles,
-            sources,
-            emit,
+            points,
+            rings,
+            segments,
             splat,
+            ring,
+            wake,
             churn: churn_pipeline,
+            silt,
             blur,
             tree,
             bits,
@@ -398,13 +384,11 @@ impl Waves {
             time: 0.0,
             bake: true,
             bake_now: false,
-            count: 0,
             shore_size: (sw, sh),
             norm_level,
             cell: c.ground.cell_size,
             init: Some(cbt),
             live: Sources::default(),
-            words: Vec::new(),
         }
     }
 
@@ -438,17 +422,25 @@ impl Waves {
         self.time = f.lod[1];
         let patch = self.patch;
         let reaches = |p: Vec2| patch.reaches(p, 0.5);
-        match feed {
-            Some(feed) => {
-                let dt = (1.0 / crate::TICKS_PER_SECOND) as f32;
-                self.live.update(feed, floats, reaches, self.time, dt);
-            }
-            None => self.live.update(&Feed::default(), floats, reaches, self.time, 0.0),
-        }
-        self.live.words(&mut self.words);
-        self.count = self.live.live.len() as u32;
-        if self.count > 0 {
-            up.write(self.sources, 0, slice_bytes(&self.words));
+        let still = Feed::default();
+        let level = c.ground.water_level.unwrap_or(0.0);
+        let dt = (1.0 / crate::TICKS_PER_SECOND) as f32;
+        (self.live).update(feed.unwrap_or(&still), floats, level, reaches, (self.time, f.alpha, dt));
+        let whole = f.flags & FRAME_STATE_FRESH != 0;
+        let live = &mut self.live;
+        let at = |slot: usize, words: usize| 4 * (slot * words) as u64;
+        live.points.upload(whole, |k, w| {
+            up.write(self.points, at(k, wave_sources::POINT_WORDS), slice_bytes(w))
+        });
+        live.rings.upload(whole, |k, w| {
+            up.write(self.rings, at(k, wave_sources::RING_WORDS), slice_bytes(w))
+        });
+        live.segments.upload(whole, |k, w| {
+            up.write(self.segments, at(k, wave_sources::SEGMENT_WORDS), slice_bytes(w))
+        });
+        if (whole || live.heads_new) && !live.heads.is_empty() {
+            let first = at(wave_sources::MAX_SEGMENTS, wave_sources::SEGMENT_WORDS);
+            up.write(self.segments, first, slice_bytes(&live.heads));
         }
         let g = &c.ground;
         let tp = terrain.push_block();
@@ -489,6 +481,49 @@ impl Waves {
         up.write_pod(self.shore_table, 0, &shore);
         up.write_pod(self.shore_params, 0, &[self.norm_level, self.cell, 1.0, 0.6]);
         let _ = sun_direction;
+    }
+
+    /// The wave sources into the raw waves, or (`churning`) into the churn.
+    /// Push words: x where in the buffer the first is, y the buffer, z the
+    /// water clock, w the slots that wrap round (0: none do).
+    fn record_sources(&self, r: &mut Recorder<'_>, churning: bool) {
+        let time = self.time.to_bits();
+        let mut draw =
+            |pipeline: PipelineId, buffer: BufferId, vertices: u32, [first, count]: [u32; 2], wrap: usize| {
+                if count == 0 {
+                    return;
+                }
+                let mut push = self.push;
+                push.words = [first, r.storage_buffer(buffer), time, wrap as u32];
+                push.words2[3] = u32::from(churning);
+                r.bind(pipeline);
+                r.push(&push);
+                r.draw(vertices, count);
+            };
+        let live = &self.live;
+        let heads = [wave_sources::MAX_SEGMENTS as u32, live.heads.len() as u32];
+        let (point, wake) = match churning {
+            true => (self.churn, self.silt),
+            false => (self.splat, self.wake),
+        };
+        draw(point, self.points, 6, live.points.drawn(), wave_sources::MAX_POINTS);
+        draw(
+            wake,
+            self.segments,
+            WAKE_VERTICES,
+            live.segments.drawn(),
+            wave_sources::MAX_SEGMENTS,
+        );
+        draw(wake, self.segments, WAKE_VERTICES, heads, 0);
+        if !churning {
+            draw(
+                self.ring,
+                self.rings,
+                RING_VERTICES,
+                live.rings.drawn(),
+                wave_sources::MAX_RINGS,
+            );
+        }
     }
 
     /// The units', casters', mirror's and volume's view of the waves: the

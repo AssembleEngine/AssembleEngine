@@ -2956,7 +2956,9 @@ fn blasts(run: &Run) {
                     let met = under.filter(|g| g.kind == HIT_GROUND);
                     (met.map_or(0.0, |g| x.point[1] - g.point[1]), 0.0)
                 }
-                (medium::UNDERWATER, Some(s)) => (0.0, s - x.point[1]),
+                // (A unit hit takes the medium it stands in: its chest may
+                // be out of the water.)
+                (medium::UNDERWATER, Some(s)) => ((x.point[1] - s).max(0.0), (s - x.point[1]).max(0.0)),
                 // On the surface a shot met, as it stands.
                 _ if matches!(x.hit, HIT_GROUND | HIT_WATER) => (0.0, 0.0),
                 _ => ((x.point[1] - base).max(0.0), 0.0),
@@ -2969,6 +2971,7 @@ fn blasts(run: &Run) {
                 effect,
                 effect::At {
                     depth,
+                    afloat: true,
                     dir: effect::came(run, x.owner, [x.point[0], x.point[2]]),
                     ..effect::At::new([x.point[0], height, x.point[2]], x.radius.max(1.0), seed)
                 },

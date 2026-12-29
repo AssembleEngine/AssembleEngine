@@ -309,6 +309,8 @@ pub struct Stage {
     place: Option<Place>,
     /// On the water: the layers that show there, at the shore if the map has one.
     pub water: bool,
+    /// How far under it, metres.
+    depth: f32,
     /// It hits a unit.
     pub armour: bool,
     pub crowd: bool,
@@ -501,6 +503,7 @@ impl Stage {
             shows_before: false,
             place: None,
             water: false,
+            depth: number("stage.depth").unwrap_or(0.0),
             armour: false,
             crowd: setting("stage.crowd").is_some_and(|v| v != "0"),
             size: number("stage.size").unwrap_or(1.0),
@@ -2060,7 +2063,10 @@ impl Stage {
         let (sin, cos) = (k as f32 * 2.399_963).sin_cos();
         let out = CROWD_APART * (k as f32).sqrt();
         let (dx, dz) = (out * cos, out * sin);
-        let on_ground = |x: f32, lift: f32, z: f32| Placed::at(x + dx, lift, z + dz, self.water, scale, seed);
+        let on_ground = |x: f32, lift: f32, z: f32| {
+            let under = if self.water { self.depth } else { 0.0 };
+            Placed::at(x + dx, lift - under, z + dz, self.water, scale, seed)
+        };
         let gun = self.unit.map(|u| Vec3::from(u.at) + Vec3::from(u.gun));
         // (A shot comes from the unit's gun, and one at the unit from the stage.)
         let shot = gun.map_or(Vec3::X, |gun| Vec3::new(x, y, z) - gun);
@@ -2477,6 +2483,21 @@ mod tests {
         // And back, by the button of the other as well.
         assert!(s.hits(met::UNIT) && !s.hits(met::GROUND));
         assert_eq!((s.shot, s.target()), (2, [186.0, 25.0, 210.0]));
+    }
+
+    #[test]
+    fn a_depth_puts_it_under_the_water_and_not_into_the_ground() {
+        let mut s = stage(&[
+            ("stage.effect", "heavy_hit"),
+            ("stage.shore", "500,12,600,486,14,600"),
+            ("stage.depth", "2.5"),
+        ]);
+        assert!(s.hits(met::WATER));
+        let under = s.placed(0, 1);
+        assert_eq!((under.pos[1], under.surface), (-2.5, surface::UNDERWATER));
+        assert!(s.hits(met::GROUND));
+        let dry = s.placed(0, 1);
+        assert_eq!((dry.pos[1], dry.surface), (0.0, surface::GROUND));
     }
 
     /// Turns of 1/60 s until one starts something: how many, and that one.

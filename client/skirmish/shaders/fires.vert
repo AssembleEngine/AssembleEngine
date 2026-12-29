@@ -38,6 +38,9 @@ void main() {
     float z = mix(-room, room, c.z);
     vec3 place = p.foot.xyz + (up * x + side * y + across * z) * wide;
     gl_Position = u.viewProj * vec4(place, 1.0);
+    if (b.look.w == FIRE_FLAMES && p.up.w > 0.5) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    }
     outPlace = place;
     outAt = vec4(p.foot.xyz, wide);
     outUp = vec4(up, tall);

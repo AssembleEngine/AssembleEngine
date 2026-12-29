@@ -204,6 +204,8 @@ pub struct Feed {
     pub allies: Vec<u32>,
     /// Per row: it is dying.
     pub dying: Vec<bool>,
+    /// Per row: the height it stands at (NaN: not sent).
+    pub ground: Vec<f32>,
     /// The own units with a radar (every row, not only those drawn).
     pub radars: Vec<Radar>,
     pub columns: [Vec<u32>; ATTRIBUTE_COUNT],
@@ -283,6 +285,7 @@ impl Feed {
         self.shown.clear();
         self.allies.clear();
         self.dying.clear();
+        self.ground.clear();
         // The columns sized once and written by row (not a push per
         // column and row).
         for c in &mut self.columns {
@@ -328,6 +331,7 @@ impl Feed {
             self.shown.push(shown);
             self.allies.push(r.ally);
             self.dying.push(r.dead);
+            self.ground.push(r.ground.unwrap_or(f32::NAN));
             let model = self.shape.models.get(class as usize).copied().flatten();
             if let (Some(m), Some(layers)) = (model, r.layers)
                 && m.bones > 0

@@ -37,7 +37,7 @@
         },
         "effect": {
           "ground": "heavy_hit",
-          "water": "water_hit"
+          "water": "heavy_splash"
         }
       }
     },
@@ -97,7 +97,7 @@
         "edge": 0.4,
         "effect": {
           "ground": "amphibian_hit",
-          "water": "water_hit"
+          "water": "amphibian_splash"
         }
       }
     },

@@ -23,7 +23,7 @@ void main() {
         return;
     }
     float dt = u.step.x;
-    uint e = p.info.x * LOOK_VEC4S;
+    uint e = particleKind(p) * LOOK_VEC4S;
     vec4 physics = looks[e + 4u];
     p.posAge.w += dt;
     vec3 vel = p.velLife.xyz;
@@ -45,8 +45,10 @@ void main() {
 #ifdef WATER_SPLIT
     float surface = waterSurfaceAt(p.posAge.xz);
     // Route emissive puffs by their centre. A surface flash can be much
-    // wider than its height above the water and needs its full silhouette.
-    float layerHeight = p.posAge.y - (physics.z > 0.5 ? 0.0 : radius);
+    // wider than its height above the water and needs its full silhouette. So does
+    // water that is thrown up, down to where it leaves the surface.
+    bool byCentre = physics.z > 0.5 || looks[e + LOOK_FLAMES].w > 3.5;
+    float layerHeight = p.posAge.y - (byCentre ? 0.0 : radius);
     bool below = layerHeight < surface && particleOverWater(p.posAge.xz, surface);
     if (u.flags.z != 0u && physics.z < 0.5 && !below) {
         keys[u.pool.x + atomicAdd(cmd.casterCount, 1u)] = i;
