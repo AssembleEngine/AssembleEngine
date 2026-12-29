@@ -652,23 +652,23 @@ wait for `mist`, and adds the barriers.
 
 ## The graph of a real game
 
-This is Skirmish's frame in an SDR window, with units, shadows, particles, decals and the best water. It has 61
-passes, of which 58 are the game's. Other options, such as the fog of war, anti-aliasing or HDR, change it:
+This is Skirmish's frame in an SDR window, with units, shadows, particles, decals and the best water. It has 62
+passes, of which 59 are the game's. Other options, such as the fog of war, anti-aliasing or HDR, change it:
 
 [![Skirmish's frame graph from the bakes at the top to present at the bottom](readme/render-graph-skirmish.svg)](readme/render-graph-skirmish.svg)
 
 <!-- Made from the golden plan (tests/golden). To make it again, from the repository root:
 tred crates/ae_render/tests/golden/skirmish_water_full_volume_present.dot \
   | sed -e 's/rankdir=LR/rankdir=TB; ranksep=0.3; nodesep=0.15/' \
-        -e 's/^}$/  subgraph cluster_engine { label="added by the engine"; labeljust=l; style=dashed; color="#7d8896"; fontcolor="#7d8896"; fontname=Helvetica; p58; p59; p60; }\n}/' \
+        -e 's/^}$/  subgraph cluster_engine { label="added by the engine"; labeljust=l; style=dashed; color="#7d8896"; fontcolor="#7d8896"; fontname=Helvetica; p59; p60; p61; }\n}/' \
   | dot -Tsvg -Gbgcolor=transparent -Ecolor=#7d8896 -Efontcolor=#7d8896 -Nfontname=Helvetica -Efontname=Helvetica -Efontsize=11 \
   > docs/readme/render-graph-skirmish.svg
-(p58, p59 and p60 are encode, ui and present.) -->
+(p59, p60 and p61 are encode, ui and present.) -->
 
 - The number is the pass's place in the order the engine chose. Green is compute, blue draws, yellow copies.
 - "Conditional" passes are skipped when they record nothing. `ground slopes`, for one, runs at
   the start and after a terrain edit.
-- An arrow's label is a resource the two passes share. Only the arrows that decide the order are drawn, 72 of 289:
+- An arrow's label is a resource the two passes share. Only the arrows that decide the order are drawn, 73 of 290:
   if A comes before B and B before C, the one from A to C is left out.
 
 From top to bottom, with the source of each part in [`client/skirmish/src/`](../client/skirmish/src/):

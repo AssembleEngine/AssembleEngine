@@ -410,7 +410,7 @@ replaced by this engine's own, described below. The captures in this file are fr
   that it keeps; a frame uploads only the new ones. Three kinds: a point (`water_splat.*`, at most 32,768:
   a blast's splash stamp, the prototype's crater flip-book evaluated, and nine bumps of churned water whose
   whitewater comes as the thrown water falls back), a ring (`water_ring.*`, 4,096: all the waves that a
-  blast sends out, in one strip) and a stretch of a wake (`water_wake.*`, 65,536 and 16,384 being laid). As
+  blast sends out, in one strip) and a stretch of a wake (`water_wake.*`, 131,072 and 16,384 being laid). As
   a kind's slots fill past half, new records get shorter lives, so that none is cut off. § Wakes, silt and
   blasts below has what they look like.
 - **Filter** (`water_blur.comp`): a biweight bell, (1 − (k/10)²)² over its sum, along U then V
@@ -529,7 +529,12 @@ twice, the surface's extra texture reads) are in "Benchmarks (M16.10, M16.21)" b
 - **Silt.** The same ribbon carries what a wader stirs up, in the churn image's fourth channel, for 11 s;
   a blast's stays 18 s. The underwater pass draws it as brown water between the surface and
   the bed (`water_underwater.frag`): it hides the bed and the caustics, and takes the sun and the units' shadows. Its
-  own noise breaks it into clouds.
+  own noise breaks it into clouds. A cloud spreads as it fades: a unit of 2 m radius has 3 m of it to either side after
+  a second, hiding three quarters of the bed, and 6 m, hiding next to nothing, at its end. Where clouds overlap the
+  thickest counts (`Blend::AdditiveMaxAlpha`), so a crowd's mud clears as one unit's does. The waves' patch has it only about the camera's target, so `water silt` draws
+  the churn again over a far patch (`water.far`, 2.4 km a side in texels of 2.3 m, ahead of the target the more the
+  camera is tilted), and the underwater pass goes over to that past the first. Units that only the far patch reaches
+  lay stretches four times as long. Wakes' waves and whitewater still end with the waves' patch.
 - **A blast's spray** (`water_burst`): a column, a skirt and a foot of round soft puffs, with drops and mist. No
   puff has a picture or a way it is turned. What is seen in them is one pattern that belongs to the whole burst
   (`flames_thrown`, `thrownIn` in `particles_common.glsl`): noise over the velocity at which each bit of water was

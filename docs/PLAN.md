@@ -17338,6 +17338,18 @@ units that wade left no wake, and nothing showed that they stir up the bed. What
   - A blast's hollow is no deeper than 0.6 of the water. It went through the bed in the shallows, as a hole with an edge.
   - A dying unit's fire over water has flames in it and lasts at most 0.5 s, and its flash is torn: they were discs.
   - Every puff under the water fades toward the surface (`particles_underwater.frag`), not only those that glow.
+- **Silt past the waves' patch.** The patch is 1.5 times the camera's distance a side, so with the camera tilted, or on
+  a 2.4:1 screen from above, whole armies stood outside it and stirred up nothing. Now a far patch of 2.4 km has the
+  silt there (`docs/water.md` § Wakes, silt and blasts).
+  - Its units' short stretches took all 65,536 slots at 2,000 a side. Now they are four times as long, a turn under
+    40 degrees does not end them, and there are 131,072 slots (5 MB more). 16 s into the march 5,000 a side have 51,256,
+    each with its whole life; before, 43,186 near the patch alone had shortened lives.
+  - Cost at 3840x1600, medians of two runs each, with the wider spread below: 0.05 ms with 400 a side (`water silt`
+    0.02, `water underwater` 0.03) and 0.15 with 2,000 (0.06 and 0.07, `water churn` 0.02).
+- **Silt that dissolves.** Trails that overlap were added up: six of them hid 0.94 of the bed for 6 s, then were gone by
+  11 s, so an army's mud was a closed sheet that ended all at once. Now the thickest counts. A cloud also spreads faster,
+  to 6 m on either side instead of 4, and hides 0.35 of the bed after 5 s instead of 0.44. The user picked it from
+  captures at 5, 11 and 17 s of the march. Breaking the clouds into clumps as they age was tried and gave hard edges.
 - **The effect editor** has `--depth D` for what goes off under the water.
 - **Found on the way:** in `effects.json` a layer with a `rate` ignores its `count`. `laser_shot`'s `torn gas` has both.
 - **Measured** (RTX 3060 Ti, master and the branch by turns). Medians of three captures of one fight in shallow
