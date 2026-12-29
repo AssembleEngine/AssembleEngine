@@ -414,6 +414,7 @@ pub fn shoot_down(run: &Run) {
                 e,
                 effect::At {
                     afloat: true,
+                    air: true,
                     ..effect::At::new([at[0], up, at[2]], shot.radius.max(1.0), seed)
                 },
             );

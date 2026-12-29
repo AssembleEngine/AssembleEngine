@@ -10,7 +10,8 @@
 
 use crate::data;
 use crate::{
-    FX_ATTACHED, FX_BONE_SHIFT, FX_CHANNEL, FX_HELD, FX_JOINT, FX_LINE, FX_MISSED, FX_SURFACE, Fx, FxRecord, FxSlots,
+    FX_AIR, FX_ATTACHED, FX_BONE_SHIFT, FX_CHANNEL, FX_HELD, FX_JOINT, FX_LINE, FX_MISSED, FX_SURFACE, Fx, FxRecord,
+    FxSlots,
 };
 use ae_sdk::expire::Expires;
 use ae_sdk::nav::Position;
@@ -30,6 +31,8 @@ pub struct At {
     pub depth: f32,
     /// Over water the height is over its surface ([`FX_SURFACE`]).
     pub afloat: bool,
+    /// It goes off in the air, at `pos`'s height ([`FX_AIR`]).
+    pub air: bool,
     /// Multiplies its layers' sizes (game code's: a unit's radius, an
     /// explosion's size).
     pub scale: f32,
@@ -52,6 +55,7 @@ impl At {
             dir: [0.0; 3],
             depth: 0.0,
             afloat: false,
+            air: false,
             scale,
             seed,
             from: Entity(0),
@@ -83,7 +87,8 @@ impl At {
     fn flags(&self) -> u32 {
         let on = if self.local.is_some() { FX_ATTACHED } else { 0 };
         let afloat = if self.afloat { FX_SURFACE } else { 0 };
-        on | afloat | self.bone.map_or(0, |b| FX_JOINT | (b as u32) << FX_BONE_SHIFT)
+        let air = if self.air { FX_AIR } else { 0 };
+        on | afloat | air | self.bone.map_or(0, |b| FX_JOINT | (b as u32) << FX_BONE_SHIFT)
     }
 }
 

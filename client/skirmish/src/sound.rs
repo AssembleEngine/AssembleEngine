@@ -149,6 +149,7 @@ fn surfaces(e: &Entry) -> u8 {
     let bit = |name: &str| match name {
         "ground" => surface::GROUND,
         "water" => surface::WATER,
+        "air" => surface::AIR,
         _ => surface::UNDERWATER,
     };
     on.iter().fold(0, |bits, s| bits | bit(s))

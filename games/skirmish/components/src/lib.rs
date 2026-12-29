@@ -149,6 +149,9 @@ pub const FX_BONE_SHIFT: u32 = 16;
 /// surface (where a shot went off), not over the bed under it (of what stands
 /// on that: a unit, a wreck).
 pub const FX_SURFACE: u32 = 128;
+/// [`FxRecord::flags`]: it goes off in the air (`medium::AIR`), at `pos`'s
+/// height: what it would do to the ground or the water under it does not show.
+pub const FX_AIR: u32 = 256;
 
 /// An effect as the sim and the client module pass it on the
 /// [`FX_CHANNEL`]: sent in the tick for an effect of no lifetime, or made
@@ -183,7 +186,7 @@ pub struct FxRecord {
     pub effect: u32,
     pub seed: u32,
     /// [`FX_WATER`], [`FX_ATTACHED`], [`FX_RADAR`], [`FX_LINE`],
-    /// [`FX_MISSED`].
+    /// [`FX_MISSED`], [`FX_SURFACE`], [`FX_AIR`].
     pub flags: u32,
     /// With [`FX_ATTACHED`]: where on the `from` unit, in its frame from
     /// its ground point. With [`FX_LINE`]: the far end (and

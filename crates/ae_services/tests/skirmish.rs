@@ -177,6 +177,16 @@ impl FxTap {
             .collect()
     }
 
+    /// Where each effect that went off in the air was since the last call
+    /// (`FX_AIR` in `flags`), its height over the ground.
+    fn take_air(&self) -> Vec<[f32; 3]> {
+        let word = |r: &[u8], at: usize| u32::from_le_bytes(r[at..at + 4].try_into().unwrap());
+        let sent = self.channel.take_sent();
+        let air = sent.iter().filter(|r| word(r, 88) & 256 != 0);
+        air.map(|r| [32, 36, 40].map(|at| f32::from_bits(word(r, at))))
+            .collect()
+    }
+
     /// [`Self::take`] with each record's `to` entity (byte 72), its `pos`
     /// (byte 32), when it is on its unit (`FX_ATTACHED` in `flags`, byte 88)
     /// its `local` (byte 92), and its `dir` (byte 48).
@@ -1543,6 +1553,9 @@ struct Fight {
     ticks: Vec<Vec<Frame>>,
     /// The shots in the air after each tick: the entity and the place.
     aloft: Vec<BTreeMap<u64, [f32; 3]>>,
+    /// What went off in the air in each tick (`FX_AIR`): where, its height
+    /// over the ground.
+    air: Vec<Vec<[f32; 3]>>,
     /// The beams that are on after each tick: from where to where.
     beams: Vec<BTreeMap<u64, [[f32; 3]; 2]>>,
     /// Which fighters there still are after each tick, dying ones too, and
@@ -1892,7 +1905,8 @@ fn fight_with(
             ..RuntimeConfig::default()
         },
     };
-    let mut rt = game.runtime_with_ground(cfg, None, Some(out.clone()))?;
+    let fx = FxTap::new(&game.vfs)?;
+    let mut rt = game.runtime_with_ground(cfg, Some(&fx), Some(out.clone()))?;
     let mut world = rt.world_for(EXTENT << 24 | UNITS << 40, workers)?;
     for _ in 0..5 {
         rt.tick(&mut world, workers)?;
@@ -1990,6 +2004,7 @@ fn fight_with(
         start: frames(&rt, &world, None)?,
         ticks: Vec::new(),
         aloft: Vec::new(),
+        air: Vec::new(),
         beams: Vec::new(),
         there: Vec::new(),
         wrecks: Vec::new(),
@@ -2054,6 +2069,7 @@ fn fight_with(
         seen.ticks.push(now);
         let aloft = rt.rows(&world, "ShotMotion")?.into_iter();
         seen.aloft.push(aloft.map(|(e, b)| (e, decode(&b))).collect());
+        seen.air.push(fx.take_air());
         let beams = rt.rows(&world, "BeamLine")?.into_iter();
         seen.beams.push(beams.map(|(e, b)| (e, decode(&b))).collect());
         let wrecks: BTreeMap<u64, Wreck> = (rt.rows(&world, "Wreck")?.into_iter())
@@ -4927,8 +4943,8 @@ fn rockets_are_shot_down() -> Result<()> {
 }
 
 /// With the content's own rockets and machine guns: no rocket is gone before
-/// the first bolt fired at it can have got there. (It prints how many get
-/// through one gun and two.)
+/// the first bolt fired at it can have got there, and it goes off where it
+/// was, in the air. (It prints how many get through one gun and two.)
 #[test]
 fn bolts_take_their_time_to_shoot_a_rocket_down() -> Result<()> {
     let data = |file: &str| -> Result<serde_json::Value> { Ok(serde_json::from_slice(&Game::new()?.vfs.read(file)?)?) };
@@ -4982,7 +4998,7 @@ fn bolts_take_their_time_to_shoot_a_rocket_down() -> Result<()> {
         // One that gets there ends at one of them.
         let got = |at: &[f32; 3]| (1..=guns).any(|g| apart([at[0], at[2]], f.start[g].at) < 9.0);
         let past = rockets.values().filter(|(_, at)| got(at)).count();
-        let mut soonest = f32::MAX;
+        let (mut soonest, mut lowest) = (f32::MAX, f32::MAX);
         for (e, (last, at)) in rockets.iter().filter(|(_, (_, at))| !got(at)) {
             let &(fired, off) = shot_at.get(e).context("a rocket is gone and nothing shot at it")?;
             // (It comes nearer meanwhile, by at most 80 m/s.)
@@ -4993,15 +5009,21 @@ fn bolts_take_their_time_to_shoot_a_rocket_down() -> Result<()> {
                 took + 1.0 >= least,
                 "{off} m off at tick {fired}, gone after {took} ticks at {at:?}: a bolt takes {least}"
             );
+            // (It flew on for a tick; the ground is level.)
+            let near = |p: &&[f32; 3]| apart([p[0], p[2]], [at[0], at[2]]) < 4.0;
+            let air = f.air[last + 1].iter().find(near);
+            let up = air.with_context(|| format!("nothing in the air where one was shot down, {at:?}"))?[1];
+            lowest = lowest.min(up);
         }
         // Any hit takes 1 off each it reaches.
         let hit: BTreeSet<usize> = (1..=guns).flat_map(|g| f.hurts(g)).map(|h| h.0).collect();
         println!(
-            "{guns} guns: {past} of {} rockets end at one, {} hits; the soonest gone {soonest} ticks after a bolt could be there",
+            "{guns} guns: {past} of {} rockets end at one, {} hits; the soonest gone {soonest} ticks after a bolt could be there, the lowest {lowest} m up",
             rockets.len(),
             hit.len()
         );
         ensure!(rockets.len() >= 20 && shot_at.len() >= 20, "{} rockets", rockets.len());
+        ensure!(lowest > 3.0, "one went off {lowest} m up");
     }
     Ok(())
 }

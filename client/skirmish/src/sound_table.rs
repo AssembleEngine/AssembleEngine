@@ -12,7 +12,7 @@ pub const TABLE: &str = "audio/sounds.json";
 /// The HUD's sounds the module plays.
 pub const HUD: [&str; 3] = ["click", "select", "order"];
 /// The surfaces an effect's `on` names.
-pub const SURFACES: [&str; 3] = ["ground", "water", "underwater"];
+pub const SURFACES: [&str; 4] = ["ground", "water", "underwater", "air"];
 
 fn one() -> f32 {
     1.0

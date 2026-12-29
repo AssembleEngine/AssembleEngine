@@ -2987,6 +2987,7 @@ fn blasts(run: &Run) {
                 effect::At {
                     depth,
                     afloat: true,
+                    air: x.medium == medium::AIR,
                     dir: effect::came(run, x.owner, [x.point[0], x.point[2]]),
                     ..effect::At::new([x.point[0], height, x.point[2]], x.radius.max(1.0), seed)
                 },

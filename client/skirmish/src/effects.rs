@@ -366,7 +366,9 @@ pub mod surface {
     pub const WATER: u8 = 2;
     /// Below the water's surface.
     pub const UNDERWATER: u8 = 4;
-    pub const ALL: u8 = GROUND | WATER | UNDERWATER;
+    /// In the air, high over either.
+    pub const AIR: u8 = 8;
+    pub const ALL: u8 = GROUND | WATER | UNDERWATER | AIR;
 }
 
 /// What a layer makes.
@@ -1545,6 +1547,7 @@ fn surfaces(on: &Option<Vec<String>>) -> Result<u8, String> {
                 "ground" => surface::GROUND,
                 "water" => surface::WATER,
                 "underwater" => surface::UNDERWATER,
+                "air" => surface::AIR,
                 other => return Err(format!("surface `{other}`")),
             })
     })

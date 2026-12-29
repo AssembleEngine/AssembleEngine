@@ -34,8 +34,8 @@ use crate::flares::{Shot, Site};
 use crate::particles::{Burst, Toward};
 use crate::rays;
 use ae_skirmish_components::{
-    FX_ATTACHED, FX_BONE_SHIFT, FX_CHANNEL, FX_HELD, FX_JOINT, FX_LINE, FX_MISSED, FX_RADAR, FX_WATER, FxRecord,
-    fx_read, fx_write,
+    FX_AIR, FX_ATTACHED, FX_BONE_SHIFT, FX_CHANNEL, FX_HELD, FX_JOINT, FX_LINE, FX_MISSED, FX_RADAR, FX_WATER,
+    FxRecord, fx_read, fx_write,
 };
 use glam::{Quat, Vec2, Vec3};
 
@@ -226,6 +226,7 @@ impl Placed {
             (false, false) => None,
         };
         let surface = match over {
+            _ if r.flags & FX_AIR != 0 => surface::AIR,
             None => surface::GROUND,
             Some(over) if over < -0.05 => surface::UNDERWATER,
             Some(_) => surface::WATER,
@@ -416,6 +417,7 @@ impl Heard {
         let base = match (self.at.ground, self.at.surface) {
             (false, _) => 0.0,
             (true, surface::WATER) => water.unwrap_or(ground),
+            (true, surface::AIR) if self.at.over.is_some() => water.unwrap_or(ground),
             (true, _) => ground,
         };
         [x, base + y, z]
@@ -1054,6 +1056,8 @@ fn fire(cat: &Catalogue, l: &Layer, at: &Placed, n: u32, age: f32, feed: Option<
             let (y, ground, ground_at) = match l.y {
                 // Above where the shot met it, which may be high on a unit.
                 Some(y) if l.arrives => (pos[1] + y, at.ground, ground_at),
+                // Above where it went off, not above the ground under that.
+                Some(y) if at.surface == surface::AIR => (pos[1] + y, at.ground, ground_at),
                 Some(y) => (y, true, None),
                 None => (pos[1], at.ground, ground_at),
             };
@@ -1211,6 +1215,36 @@ pub mod tests {
             LayerKind::Particles(k) => k,
             other => panic!("{other:?}"),
         }
+    }
+
+    /// A rocket shot down goes off where it was, over land or water, and
+    /// leaves the ground alone; one that comes down is on the ground.
+    #[test]
+    fn what_goes_off_in_the_air_stays_there() {
+        let fire = |flags: u32| {
+            let mut r = record(10, "amphibian_hit", flags, 0.0);
+            r.pos[1] = 15.0;
+            let (mut fx, mut out) = (Fx::with(cat()), Started::default());
+            fx.from_records(&[r], 11, 0.0, 0, 5.0, Some(-1.0));
+            for k in 0..20 {
+                fx.advance(5.0 + 0.05 * k as f32, None, 0.0, &mut out);
+            }
+            let heard = fx.heard[0].world(Some(-1.0), 4.0)[1];
+            (out, heard)
+        };
+        let dust = kind_of("cannon_blast", "dust ring");
+        for (flags, heard) in [(FX_AIR, 19.0), (FX_AIR | FX_WATER, 14.0)] {
+            let (out, at) = fire(flags);
+            assert!(out.bursts.len() >= 5);
+            assert!(out.bursts.iter().all(|b| b.ground && (15.0..18.0).contains(&b.pos[1])));
+            assert!(kinds(&out).contains(&kind_of("cannon_blast", "dark smoke")));
+            assert!(!kinds(&out).contains(&dust));
+            assert!(out.scars.is_empty() && out.blasts.is_empty());
+            assert_eq!(at, heard);
+        }
+        let (out, _) = fire(0);
+        assert!(out.bursts.iter().all(|b| b.pos[1] < 3.0) && kinds(&out).contains(&dust));
+        assert_eq!(out.scars.len(), 1);
     }
 
     #[test]

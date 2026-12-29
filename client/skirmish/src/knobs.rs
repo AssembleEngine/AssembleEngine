@@ -336,7 +336,7 @@ const PART_ABOVE: [&str; 17] = [
     "spark.drag",
 ];
 
-const SURFACES: [&str; 3] = ["ground", "water", "underwater"];
+const SURFACES: [&str; 4] = ["ground", "water", "underwater", "air"];
 /// What a laser's shot met.
 const MET: [&str; 3] = ["ground", "unit", "water"];
 
@@ -607,10 +607,10 @@ impl Knobs<'_> {
     }
 
     /// Where it may show.
-    fn surfaces(&self) -> [&'static str; 3] {
+    fn surfaces(&self) -> &'static [&'static str] {
         match self.of {
-            Of::Spray | Of::Vapor => MET,
-            _ => SURFACES,
+            Of::Spray | Of::Vapor => &MET,
+            _ => &SURFACES,
         }
     }
 
@@ -665,7 +665,8 @@ impl Knobs<'_> {
     }
 
     fn shows_on(&self, label: &str) -> Row {
-        self.choice("on", label, &self.surfaces().map(|s| (s, self.is_on(s))))
+        let all: Vec<_> = self.surfaces().iter().map(|&s| (s, self.is_on(s))).collect();
+        self.choice("on", label, &all)
     }
 
     /// Where a part shows, and why it is not seen now.
@@ -1402,13 +1403,13 @@ impl Knobs<'_> {
             }
             "on" => {
                 let was = l.get("on").and_then(|on| on.as_array()).cloned();
-                let was = was.unwrap_or_else(|| self.surfaces().map(Value::from).into());
-                let on = (self.surfaces().into_iter()).filter(|s| was.iter().any(|w| w == s) != (*s == name));
+                let was = was.unwrap_or_else(|| self.surfaces().iter().map(|&s| Value::from(s)).collect());
+                let on = (self.surfaces().iter().copied()).filter(|s| was.iter().any(|w| w == s) != (*s == name));
                 let on: Vec<&str> = on.collect();
                 match on.len() {
                     // On none it never shows.
                     0 => return None,
-                    3 => drop(l.remove("on")),
+                    n if n == self.surfaces().len() => drop(l.remove("on")),
                     _ => drop(l.insert("on".into(), json!(on))),
                 }
             }
