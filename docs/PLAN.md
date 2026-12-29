@@ -17467,6 +17467,32 @@ Not built yet:
 - Clips and roll of a shot's model.
 - The side's colour on it.
 
+## The water's unit shadow from the sun mask (2026-12-29, branch `water-sun-mask`)
+
+In a fight the `water` pass was the frame's largest (3.8 ms of 17.4 at 3072x1208 with 4x MSAA, the shelf map's battle
+of `--units 400`). With one part of the shader removed at a time, the lights' walk saved 1.64 ms and the units' shadow
+1.06: the surface made the shadow map's full soft lookup at every pixel, where the terrain and the units read the sun
+mask.
+
+- **Now the surface reads the sun mask too** (`water.frag`, `unitSunMaskAt`; `docs/water.md` § Surface). The mask has
+  the shadow of what the depth prepass drew, and the surface is not in that depth: at a water pixel it has the bed's
+  shadow. So the shader follows the sun's ray from the surface down to the bed and reads the mask at that point's
+  pixel. Reading the surface's own pixel puts the shadow in the wrong place on deep water
+  (`a_hulls_shadow_puts_out_the_glints_beside_it_on_deep_water` fails on it).
+- **What differs from the lookup.** Where the bed point is off the screen the surface is lit, fading over 16 pixels
+  (clamping to the edge could smear a shadow at the edge over deep water); a unit in front of the bed point gives its
+  own shadow; what is under water above the bed shades the surface. In the fight's picture at tick 660, 1.7% of the
+  pixels differ from master's, 1,657 of them by 16 levels of 255 or more, in thin strips on the wet sand between the
+  units.
+- **Cost**, measured on 2026-12-29 (RTX 3060 Ti, offscreen, the fight above at ticks 630 to 690, each run's median
+  of 120 frames, four runs of each in turn): `water` 2.64 ms (2.58 to 2.71) against 3.64 (3.61 to 3.66), and no
+  other pass moves by more than 0.05 ms. With no units 1.37 and 1.38 ms against 1.55 and 1.66 (two runs of each),
+  though neither shader reads a shadow there.
+- **Not checked**: the shadow's shimmer on the water in motion, and the fade at the screen's edge in a picture.
+
+TODO:
+- The lights' walk is the larger part of the water's cost in a fight (1.64 ms when removed).
+
 ## TODO (open, not a priority now)
 
 - **Unit commands** (§ Unit commands):

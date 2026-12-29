@@ -426,6 +426,21 @@ replaced by this engine's own, described below. The captures in this file are fr
   its facets face the sun while it is young (its bubbles rise out within seconds). The composition is the prototype's: the sky's luminance through a
   dark teal (`ENV_COLOR`) weighted by a ramp with the view angle (0.2 overhead, 2 along the
   water) and by the shadow, plus the planar reflection at 0.3 of that ramp (at most 0.3), added over the refraction.
+- **The units' shadow on the surface** (the sheen, the sun's glints, the foam's sunlight):
+  from the sun mask (`sun_mask.rs`), which holds the shadow of what the depth prepass drew.
+  The surface is not in that depth, so `water.frag` (`unitSunMaskAt`) follows the sun's ray
+  from the surface point down to the bed (the water's depth there, once more with the ground's
+  height at the point found) and reads the mask at that point's pixel: what shades the surface
+  shades the bed there. Three places differ from the shadow map's own lookup, which the surface
+  made before: where the ray reaches the bed off the screen the surface is lit (the shadow fades
+  out over the screen's last 16 pixels; that is deep water on the screen's side away from the sun,
+  1.1 m a metre of depth under the default sun), a unit standing in front of that bed point gives
+  its own shadow, and what is under water between the surface and the bed shades the surface too.
+  Measured on 2026-12-29 (RTX 3060 Ti, offscreen at 3072x1208 with 4x MSAA, the shelf map's
+  battle of `--units 400` at ticks 630 to 690, each run's median of 120 frames, four runs of each
+  in turn): the `water` pass takes 2.64 ms (2.58 to 2.71) against 3.64 ms (3.61 to 3.66) with the
+  shadow map's lookup, and no other pass moves by more than 0.05 ms. With no units, where neither
+  shader reads a shadow, it takes 1.37 and 1.38 ms against 1.55 and 1.66 ms (two runs of each).
 - **Foam**: crests at the swell's periods breaking on the shore, each a contour of the shore
   field's travel time, so they run straight in whatever the swell's heading
   (the default graph's waves tier now bakes and samples `water.shore`); the simulated waves
