@@ -74,7 +74,10 @@ cargo run --release -p ae-client -- --units 0 --camera 7036,1196,22,0.1,-1,28.5 
 cargo run --release -p ae-client -- --units 0                            # terrain only
 cargo run --release -p ae-client -- --menu                               # begin with Skirmish's start menu; the other options are the settings it begins with (docs/game-ui.md § The menu)
 cargo run --release -p ae-client -- --menu --menu-module skirmish_menu   # another menu module: a name under client/, or a .wasm file
-AE_INPUT='3:0.5,0.42;20:escape' cargo run --release -p ae-client -- --menu --units 200 --seconds 30   # a run nobody sits at: a left press there (the window's fractions) at 3 s, Escape at 20 s
+AE_INPUT='5:0.5,0.29;6:0.278,0.844;20:escape' cargo run --release -p ae-client -- --menu --maximized --units 200 --seconds 30   # a run nobody sits at: left presses there (the window's fractions) at 5 and 6 s, Escape at 20 s; these are the buttons of a 1536x864 window, another size has them elsewhere
+cargo run --release -p ae-client -- --map target/coast                   # a match on another map: a package's path, or the name of one the start menu lists
+cargo run --release -p ae-client -- --load "Mesas 1"                      # go on with a match saved from the menu (a name, or an .aesnap file)
+cargo run --release -p ae-client -- --menu --saves DIR                   # keep the saves in DIR (else assemble-engine/saves/<game>/ in the user's data directory)
 cargo run --release -p ae-client -- --client-module skirmish             # the client module (HUD and scene), rebuilt and swapped in while running when its sources change
 cargo run --release -p ae-client -- --tileset NAME                       # the map drawn with another set of the content's tilesets/ (none: plain colours; M: the same, B: blend weights)
 cargo run --release -p ae-client -- --units 0 --camera 4096,4096,450,0.6,0.45   # the river and its causeway: waves, glints, foam (O: water)
@@ -128,7 +131,7 @@ AE_VK_VALIDATION=1 cargo run --release -p ae-client -- --seconds 8 --exercise   
 
 Every option that says how to play is also a setting of the game's menu, by the option's name without
 its dashes (`--no-shadows` is `shadows`, `--fifo` and `--mailbox` are `vsync`, `--no-audio` is `sound`).
-The ones that have the client do something else (captures, benchmarks, `--menu` itself) are not.
+The ones that have the client do something else (captures, benchmarks, `--menu`, `--load`, `--saves`) are not.
 
 `AE_HANG_SECONDS` is how long one call into the game's sim module may take before the process says which
 system hangs and aborts, in every program that runs the sim (10 by default; 0: no limit).

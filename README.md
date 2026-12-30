@@ -141,7 +141,7 @@ continues exactly as the original does.
 
 | Use | How |
 |---|---|
-| Save and load | `ae-headless --save FILE`, `--load FILE`; in the client `AE_AUTOSAVE=FILE`, `AE_LOAD_SNAPSHOT=FILE` |
+| Save and load | In the client: the menu (Esc), `--load NAME`, or `AE_AUTOSAVE=FILE` and `AE_LOAD_SNAPSHOT=FILE`; `ae-headless --save FILE`, `--load FILE` |
 | Resume a network game | `ae-relay --resume FILE`, and `--trust-images` on every client: each gets the save from the relay, then the game goes on |
 | Join a running game | `--trust-images` on every client, as below |
 
@@ -186,7 +186,7 @@ snapshot reached live play at tick 241, 0.3 s after connecting
 ```
 
 A snapshot loads only into the same engine build, game module, content and map, and a mismatch is named.
-There is no save button in the HUD yet. The format, the checks and the limits are in
+The format, the checks and the limits are in
 [docs/SNAPSHOT_PROBE.md](docs/SNAPSHOT_PROBE.md).
 
 ## Examples

@@ -88,6 +88,35 @@ map or content is loaded. `Start` begins a match with the settings as they are, 
 screen while the match loads. `Leave` in a match comes back to it. A match that cannot start comes back
 too, with `Failed { action: Start, target: why }`.
 
+**The maps.** `Maps { maps }` lists what a match can be played on: each map's name, a line about it, its
+size, its number of starts, its picture and whether it is the one the settings name. They are the game's
+own maps and the map packages it was given or that lie beside it. `Configure` the setting `map` with a
+name, then `Start`. A map's picture is `ui/preview.png` in its package (square; it is no part of the
+content's hash), and a document shows it by the path the event gives, `maps/<name>.png`. Skirmish's
+**New game** page offers the maps, four kinds of game (play, watch, and two battles that begin with the
+armies close), the side and the units a side; all of them are settings.
+
+**Saved matches.** `SaveMatch { save }` writes the running match under a name and is answered with
+`Saved { save }`; `LoadMatch { save }` begins it again, from the start menu or from another match;
+`DeleteSave { save }` removes it. `Saves { saves }` lists them as they change: the name, how long the
+match had run, how old the save is, its settings, and in `refused` why this client cannot load it. What
+cannot be done is answered with `Failed` and the reason.
+
+- A name has letters, digits, spaces and `-_.,`, at most 60 characters. A save under a name that exists
+  replaces it; asking first is the game's.
+- A save is the world's image (`NAME.aesnap`) and what the match was made of (`NAME.json`: the
+  settings that make the world, the camera, the tick). They lie in `--saves DIR`, else in
+  `assemble-engine/saves/<game>/` of the user's data directory.
+- A match can be saved while it is paused. The sim's thread takes the image, another compresses
+  and writes it.
+- A load is a match of its own with the save's settings. The image is checked against them while the
+  running match goes on; one that does not fit is refused, and the settings and the match stay.
+- **A save loads only into the build that wrote it**: the same engine build, game module, content and
+  map ([SNAPSHOT_PROBE.md](SNAPSHOT_PROBE.md)).
+- What only the client has is not in it: burn marks on the ground, smoke and shots' effects of the
+  moment, the selection.
+- A network game is neither saved nor loaded from the menu: its save is `ae-relay --resume`'s.
+
 **Another match from within a match.** `Start` in a match begins the next one with the settings as they
 are. They are read before the running match ends: settings no match can begin with (a package that is
 gone, say) are answered with `Failed { action: Start, .. }` and the match goes on. A match that fails
@@ -118,7 +147,8 @@ answer is `Configured` or `Failed` with the reason. The HUD may use it too. At o
 the setting. The table is in [`settings.rs`](../bins/ae-client/src/settings.rs), and a test holds it
 against the option parser.
 
-Not built yet: settings kept from one run to the next, sounds in the menu, and a menu in the effect editor.
+Not built yet: a network game from the menu (Skirmish's **Multiplayer** page says how to join one from the
+command line), a choice between games (a menu belongs to one), settings kept from one run to the next, sounds in the menu, and a menu in the effect editor.
 
 ## Limits
 

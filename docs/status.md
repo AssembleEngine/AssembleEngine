@@ -15,7 +15,7 @@ short version; [PLAN.md](PLAN.md) has the design, the measurements and what is p
 | M5 Lockstep and replays | Runs over QUIC, encrypted, with an invite per player, in the window too; a player who is cut off or restarts comes back |
 | M6 Content and the Skirmish game | Runs: bases, factories, weapons, bots |
 | M7 Water, shadows, particles, decals | Runs |
-| M8 Game UI (RmlUi) | Runs: Skirmish's HUD and intelligence panel, its start menu, pause menu and settings |
+| M8 Game UI (RmlUi) | Runs: Skirmish's HUD and intelligence panel, its start menu (maps, kind of game, saved matches), pause menu and settings; multiplayer from the menu is a page of text |
 | M11 glTF models and skinning, M12 lights and the HDR scene target | Done |
 | M13 HDR output | Done |
 | M14 Unit scripts | Done |
@@ -23,12 +23,13 @@ short version; [PLAN.md](PLAN.md) has the design, the measurements and what is p
 | M16 Water port from the RedAlert-graphics prototype | Done |
 | M17 Formatting, lints, commit hook | Done |
 | Sound (own mixer over SDL3, HRTF) | Built: WAV and Ogg Vorbis, resampled to 48 kHz at load; positioned sounds heard from the module's listener, the nearest 64 through `hrtf` and SADIE II's D1 set (headphones) or panned (speakers), the rest through a first-order ambisonic field (8 virtual speakers through `hrtf`, or two cardioids), with a crossfade between the two, distance gain and air absorption; 256 voices, a `Play` past them stealing the lowest priority times audibility, a voice limit lowered under load; pitch and gain fades; per-instance buses with gain fades and pause; a look-ahead limiter at −1 dBFS, then the user's volumes (three levers in Skirmish's HUD); Skirmish's sound table (`audio/sounds.json`): every effect where it happens, each with a level, a `near` and a `far` on one distance law (`docs/sound-for-designers.md`), and the HUD's click, selection and order sounds; music streamed from playlists beside the voices, which no sound takes the place of, with crossfades: Skirmish has calm, battle, victory and defeat pools in an electronic and a metal preset and picks by the fighting and the match's end (`audio/music.json`); effects culled by cell, threshold and a budget a second per effect, stopped on an observer switch, paused with the game, muffled under the water; an effect on radar and out of sight heard and not drawn (`FX_RADAR` records); the 12 loudest moving units hum, a looping voice each that follows the unit and ends when it stops or leaves the feed; a battle makes a din heard across the map (the 4 loudest 500 m zones, a low loop each, as loud as the zone is busy); the sounds are synthesised placeholders; in a 10,000-a-side battle the mixer takes 1.0 ms of each 10.7 ms frame, 2.6 ms at the longest (Ryzen 9 5900X) |
-| M9 AI hosting, saves, late join | [Snapshots](SNAPSHOT_PROBE.md) run: saves, resumed network games, and joining or coming back from another player's snapshot in a trusted lobby. There is no save control in the HUD. AI hosting is pending. |
+| M9 AI hosting, saves, late join | [Snapshots](SNAPSHOT_PROBE.md) run: saves, resumed network games, and joining or coming back from another player's snapshot in a trusted lobby. Offline matches are saved and loaded from the game's menu. AI hosting is pending. |
 | M10 Tooling | The effect editor (`ae-effects`) runs. The map and world editor is not started |
 
 ## Simulation
 
-Headless games support `--save FILE` and `--load FILE`.
+Headless games support `--save FILE` and `--load FILE`; the client saves from the game's menu and takes
+`--load NAME`.
 For multiplayer, the command log is the default. In a trusted lobby the clients can pass
 `--trust-images`: one that joins late, or again after a crash, then loads a player's image of the
 world in place of running the commands from tick 0. A client whose world differs from the

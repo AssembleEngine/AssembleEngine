@@ -2438,11 +2438,11 @@ until 2026-12-16):
   with eight workers and huge pages it would save 3 to 4 ms more, for 124 to 142 MB held all
   match; a donor with one worker and 4 KiB pages would gain most from it. Conditions and the
   page-fault split: [snapshot guide](SNAPSHOT_PROBE.md), "What the capture costs".
-- Not built: free pages that fault; save and load controls in the HUD (saves are
-  `--save`, `AE_AUTOSAVE` and `AE_LOAD_SNAPSHOT`); recording a resumed game (a replay file has
+- Not built: free pages that fault; saving and loading a network game from the menu (offline
+  it does: § The start menu, a match's menu and the settings); recording a resumed game (a replay file has
   no first world), and a join by a player's image in one; a hash of the client-only files (`ui/`,
-  `client/`, `audio/`, `decals/`, `particles/`) in the log, so that players who differ there can be told; a save the game asks for itself (the
-  autosave is the client's timer, `AE_SNAPSHOT_EVERY`); a recording on the client (the relay
+  `client/`, `audio/`, `decals/`, `particles/`) in the log, so that players who differ there can be told; an autosave the game asks for (it
+  is the client's timer, `AE_SNAPSHOT_EVERY`); a recording on the client (the relay
   sends a joiner every bundle from tick 0 ahead of the image, and the joiner drops those before
   the image's tick).
 - A save is checked against the world it is loaded into (2026-12-20, AESNAP 4): engine build,
@@ -17749,6 +17749,18 @@ A game may have a menu module: a UI with no scene, beside the client module. How
 - **The window outlives a match** (`Screen`): one window, one Vulkan instance, one swapchain at a time. The start
   menu's render thread presents until the match's takes over.
 
+- **A save is the world's image and the settings that make its world.** A load is a fresh match with
+  those settings, so it takes the same way as `Start`; the image is checked before the running match ends, and a refused
+  one puts the settings back. The settings of the client (volumes, display) stay the player's.
+- **A save is taken at the top of the sim's loop**, before the paused branch, so a match is saved while its menu
+  stands still. The capture is on the sim's thread; compressing and writing are not.
+- **A map is a setting** (`--map NAME|PATH`), found among the packages given and those beside the game. Its picture is in
+  its own package under `ui/`, which the content hash leaves out, so a new picture refuses no save and no player.
+
+Tried in a window (2026-12-30, validation on, no messages): a match saved from its pause menu and loaded; a fight
+saved at tick 4,643 (12.5 MB) and loaded from the command line, with its wrecks, craters, camera and clock as they
+were, and without the burn marks, which are the client's; a packed game with its map beside it.
+
 Found on the way: a clip mask was drawn through the scissor of the row that set it. RmlUi sets a mask once for all
 the boxes it holds for, so what followed a scrolled list in a rounded panel was not drawn. Masks are no longer
 cut (`a_clip_mask_is_not_cut_by_the_scissor`).
@@ -17759,6 +17771,9 @@ Not measured: what an open menu costs a frame, and what a scene that stands stil
 
 - **The menu** (§ The start menu, a match's menu and the settings):
   - Settings are not kept from one run to the next.
+  - Multiplayer is a page of text: no hosting, joining or lobby from the menu.
+  - A start menu belongs to one game; nothing chooses between games. Only one map ships with Skirmish.
+  - Burn marks on the ground are not in a save.
   - The menu has no sounds: its module gets no audio imports.
   - With vsync off a scene that stands still is presented as often as the GPU can.
   - The window is not pumped while a match loads (as at the client's start), so the start menu takes no input then.
