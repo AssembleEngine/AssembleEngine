@@ -11,6 +11,27 @@ use ae_render::window::{Click, Input, WindowEvents, mods, ui_keys};
 /// (window units, summed over both axes) is a click, not a drag.
 const CLICK_SLOP: f32 = 6.0;
 
+/// Take the presses of F11 and Alt+Enter out of `inputs`: they are the
+/// window's, whatever has the keyboard. Returns whether they ask for the
+/// other of fullscreen and a window (a key held down asks once).
+pub fn take_fullscreen(inputs: &mut Vec<Input>) -> bool {
+    let mut other = false;
+    inputs.retain(|input| match *input {
+        Input::Key {
+            key,
+            down: true,
+            repeat,
+            mods,
+            ..
+        } if key == ui_keys::F11 || key == ui_keys::RETURN && mods & mods::ALT != 0 => {
+            other ^= !repeat;
+            false
+        }
+        _ => true,
+    });
+    other
+}
+
 /// The UI side of routing. Positions are window fractions.
 pub trait Panels {
     /// Move the pointer, or take it off the window with `None`.
@@ -406,6 +427,31 @@ mod tests {
         };
         router.route(&mut events, ui);
         events
+    }
+
+    #[test]
+    fn f11_and_alt_enter_are_the_window_s() {
+        let press = |key, down, repeat, mods| Input::Key {
+            key,
+            toggle: 0,
+            down,
+            repeat,
+            mods,
+        };
+        let f11 = press(ui_keys::F11, true, false, 0);
+        let alt_enter = press(ui_keys::RETURN, true, false, mods::ALT | mods::NUM_LOCK);
+        let held = press(ui_keys::F11, true, true, 0);
+        let enter = press(ui_keys::RETURN, true, false, 0);
+        for (inputs, other, left) in [
+            (vec![f11.clone()], true, vec![]),
+            (vec![alt_enter.clone(), enter.clone()], true, vec![enter.clone()]),
+            (vec![held], false, vec![]),
+            (vec![f11, alt_enter], false, vec![]),
+            (vec![enter.clone()], false, vec![enter]),
+        ] {
+            let mut rest = inputs.clone();
+            assert_eq!((take_fullscreen(&mut rest), rest), (other, left), "{inputs:?}");
+        }
     }
 
     const PANEL: (f32, f32) = (0.3, 0.3);

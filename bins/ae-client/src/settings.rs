@@ -437,6 +437,15 @@ const TABLE: &[Def] = &[
     )
     .now(),
     def(
+        "Display/Window",
+        "fullscreen",
+        "Fullscreen",
+        on("--fullscreen"),
+        |g| switch(g.o.fullscreen),
+        "The game covers the whole screen; Alt+Tab still goes to other windows",
+    )
+    .now(),
+    def(
         "Display/High dynamic range",
         "hdr",
         "HDR",
@@ -1327,10 +1336,15 @@ impl Settings {
         inner.sound = sound;
     }
 
-    /// A setting was changed past them, by a key: so it is now.
+    /// A setting was changed past them, by a key: so it is now, and an open
+    /// menu lists them again.
     pub fn note(&self, name: &str, value: &str) {
-        if let Some(def) = find(name) {
-            let _ = self.lock().line.set(def, value);
+        let Some(def) = find(name) else { return };
+        let mut inner = self.lock();
+        let now = |line: &Line| line.value(def).unwrap_or_else(|| def.default());
+        let before = now(&inner.line);
+        if inner.line.set(def, value).is_ok() && now(&inner.line) != before {
+            inner.generation += 1;
         }
     }
 
@@ -1635,6 +1649,20 @@ mod tests {
         let args: Vec<String> = s.lock().line.args().collect();
         assert_eq!(args.join(" "), "--seconds 3 --units 40 --fifo --set c=3");
         assert_eq!(s.given().unwrap().o.seconds, Some(3.0), "a tool's option stays");
+    }
+
+    /// A setting a key changed is another list for an open menu; one that is
+    /// so already is not.
+    #[test]
+    fn a_key_s_change_is_heard_once() {
+        let s = settings("");
+        let heard = s.generation();
+        s.note("fullscreen", "false");
+        assert_eq!(s.generation(), heard);
+        s.note("fullscreen", "true");
+        s.note("fullscreen", "true");
+        assert_eq!((s.generation(), value(&s, "fullscreen")), (heard + 1, "true".into()));
+        assert!(s.given().unwrap().o.fullscreen);
     }
 
     /// A save's settings replace those of the match's world, and no other; put

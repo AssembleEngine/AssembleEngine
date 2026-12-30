@@ -112,6 +112,7 @@ pub mod ui_keys {
     pub const W: u8 = 34;
     pub const RETURN: u8 = 72;
     pub const ESCAPE: u8 = 81;
+    pub const F11: u8 = 117;
 }
 
 /// A click: the button (`LEFT`, `RIGHT`, ...) and where, as fractions of
@@ -402,6 +403,24 @@ impl SdlWindow {
             sdl::SDL_MaximizeWindow(self.window);
             sdl::SDL_SyncWindow(self.window);
         }
+    }
+
+    /// Cover the whole screen, or be a window again (maximized, if it was).
+    /// It stays a window without borders at the desktop's resolution: the
+    /// display's mode is left alone, so other windows can come in front of it
+    /// (Alt+Tab) and SDL does not minimize it when it loses the focus.
+    pub fn set_fullscreen(&mut self, on: bool) {
+        unsafe {
+            if !sdl::SDL_SetWindowFullscreen(self.window, on) {
+                eprintln!("window: fullscreen {on}: {}", sdl_error());
+            }
+            sdl::SDL_SyncWindow(self.window);
+        }
+    }
+
+    /// Whether the window covers the whole screen now, whoever asked for it.
+    pub fn fullscreen(&self) -> bool {
+        unsafe { sdl::SDL_GetWindowFlags(self.window) }.0 & sdl::SDL_WINDOW_FULLSCREEN.0 != 0
     }
 
     /// Movement keys held now.

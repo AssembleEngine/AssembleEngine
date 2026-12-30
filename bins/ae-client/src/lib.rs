@@ -1,7 +1,7 @@
 //! Windowed client.
 //!
 //! ```text
-//! ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--mailbox] [--maximized]
+//! ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--mailbox] [--maximized] [--fullscreen]
 //!           [--frames-in-flight N] [--prepare-early never|tick|always] [--units N] [--workers N] [--ticks N]
 //!           [--menu] [--client-module NAME|FILE.wasm] [--menu-module NAME|FILE.wasm] [--capture FILE.ppm]
 //! ```
@@ -101,8 +101,8 @@
 //! Ctrl (plain letters, the left and right buttons are the game's): Ctrl+T wireframe, Ctrl+L
 //! colour by LOD depth, Ctrl+G fog, Ctrl+C freeze the LOD, Ctrl+P print the camera (as `--camera`,
 //! at the distance the zoom settles at), Ctrl+V v-sync (on by default; `--mailbox` starts it off;
-//! `--maximized` opens the window maximized), Ctrl+N toggle render module flag bit 0, Ctrl+M
-//! tileset, Ctrl+B blend weights, Ctrl+O water surface, Ctrl+H shadows, Ctrl+Z bloom, Ctrl+X
+//! `--maximized` opens the window maximized, `--fullscreen` over the whole screen),
+//! F11 or Alt+Enter fullscreen, Ctrl+N toggle render module flag bit 0, Ctrl+M tileset, Ctrl+B blend weights, Ctrl+O water surface, Ctrl+H shadows, Ctrl+Z bloom, Ctrl+X
 //! explosion, Ctrl+U HDR/SDR, Ctrl+Y the next observer. Skirmish's client module has I
 //! (intelligence) and its commands (`docs/COMMANDS.md`). How its beams and the ends of its
 //! lasers are drawn: `--set beams.KEY=VALUE` and `--set bursts.KEY=VALUE`. The fog of war's look:
@@ -308,6 +308,8 @@ struct Options {
     present: PresentPolicy,
     /// `--maximized`: open the window maximized.
     maximized: bool,
+    /// `--fullscreen`: the window covers the whole screen, without borders.
+    fullscreen: bool,
     frames_in_flight: usize,
     /// `--prepare-early`: which frames do their slot-free work before the
     /// wait for a frame slot.
@@ -510,6 +512,7 @@ impl Default for Options {
             game_ui: None,
             present: PresentPolicy::Fifo,
             maximized: false,
+            fullscreen: false,
             frames_in_flight: 2,
             early: ae_render::thread::Early::default(),
             capture: None,
@@ -603,7 +606,7 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 1.0;
 
-const USAGE: &str = "ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--music DIR|off] [--mailbox] [--maximized] [--frames-in-flight N] [--prepare-early never|tick|always] [--units N] [--workers N] [--ticks N] [--menu] [--client-module NAME|FILE.wasm] [--menu-module NAME|FILE.wasm] [--quake TICK] [--tileset NAME|none] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure|--no-auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE [--trust-images]] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--map NAME|PATH] [--load NAME|FILE] [--saves DIR] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--music DIR|off] [--mailbox] [--maximized] [--fullscreen] [--frames-in-flight N] [--prepare-early never|tick|always] [--units N] [--workers N] [--ticks N] [--menu] [--client-module NAME|FILE.wasm] [--menu-module NAME|FILE.wasm] [--quake TICK] [--tileset NAME|none] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure|--no-auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE [--trust-images]] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--map NAME|PATH] [--load NAME|FILE] [--saves DIR] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full] [--bench-shadow-pages] [--bench-vision]";
 
 /// What a command line says, before anything it names is loaded.
@@ -1060,6 +1063,7 @@ fn read_args(mut args: impl Iterator<Item = String>) -> Result<Given> {
             "--fifo" => o.present = PresentPolicy::Fifo,
             "--mailbox" => o.present = PresentPolicy::Mailbox,
             "--maximized" => o.maximized = true,
+            "--fullscreen" => o.fullscreen = true,
             "--frames-in-flight" => {
                 o.frames_in_flight = value("--frames-in-flight", &mut args)?
                     .parse()
@@ -2893,6 +2897,7 @@ struct Screen {
     desktop: f32,
     vsync: bool,
     maximized: bool,
+    fullscreen: bool,
     /// A validation message was reported.
     invalid: bool,
     /// `AE_INPUT`'s presses still to come.
@@ -2901,17 +2906,22 @@ struct Screen {
 
 /// `AE_INPUT`: presses for a run nobody sits at (a Wayland session has no
 /// synthetic keyboard), such as `3:0.5,0.42;8:escape`: seconds after the first
-/// frame's thread started, and Escape or a left click at that point of the
-/// window (fractions of it).
+/// frame's thread started, and Escape, F11 or a left click at that point of
+/// the window (fractions of it).
 fn scripted_input(script: &str) -> Result<Vec<(f32, [ae_render::window::Input; 2])>> {
     use ae_render::window::{Click, Input, ui_keys};
     let mut presses = Vec::new();
     for press in script.split(';').filter(|p| !p.is_empty()) {
-        let what = || format!("AE_INPUT: {press:?} is not SECONDS:escape or SECONDS:X,Y");
+        let what = || format!("AE_INPUT: {press:?} is not SECONDS:escape, SECONDS:f11 or SECONDS:X,Y");
         let (at, input) = press.split_once(':').with_context(what)?;
-        let inputs = if input == "escape" {
+        let key = match input {
+            "escape" => Some(ui_keys::ESCAPE),
+            "f11" => Some(ui_keys::F11),
+            _ => None,
+        };
+        let inputs = if let Some(key) = key {
             [true, false].map(|down| Input::Key {
-                key: ui_keys::ESCAPE,
+                key,
                 toggle: 0,
                 down,
                 repeat: false,
@@ -2940,6 +2950,10 @@ impl Screen {
         let mut window = SdlWindow::new("AssembleEngine", width, height)?;
         if o.maximized {
             window.maximize();
+        }
+        // (After it: the window it goes back to is the maximized one.)
+        if o.fullscreen {
+            window.set_fullscreen(true);
         }
         ae_render::startup::log("window", since);
         let vulkan = ae_render::startup::phase("Vulkan instance", || {
@@ -2984,6 +2998,7 @@ impl Screen {
             desktop: 1.0,
             vsync: o.present == PresentPolicy::Fifo,
             maximized: o.maximized,
+            fullscreen: o.fullscreen,
             invalid: false,
             script: scripted_input(&std::env::var("AE_INPUT").unwrap_or_default())?,
         })
@@ -3024,6 +3039,9 @@ impl Screen {
             let (at, inputs) = self.script.remove(due);
             println!("AE_INPUT: the press of {at} s");
             events.inputs.extend(inputs);
+        }
+        if input::take_fullscreen(&mut events.inputs) {
+            self.toggle_fullscreen();
         }
         // The window's own: resize, minimise, the HDR state.
         thread.handle_events(&events);
@@ -3100,6 +3118,16 @@ impl Screen {
         }
     }
 
+    /// F11 or Alt+Enter: the other of what the window is now, also when the
+    /// desktop made it that.
+    fn toggle_fullscreen(&mut self) {
+        self.fullscreen = !self.window.fullscreen();
+        self.window.set_fullscreen(self.fullscreen);
+        if let Some(settings) = &self.settings {
+            settings.note("fullscreen", if self.fullscreen { "true" } else { "false" });
+        }
+    }
+
     fn set_vsync(&mut self, thread: &GpuRenderThread, on: bool) {
         self.vsync = on;
         thread.set_present(present(on));
@@ -3130,6 +3158,10 @@ impl Screen {
                 true => self.window.maximize(),
                 false => self.window.restore(),
             }
+        }
+        if o.fullscreen != self.fullscreen {
+            self.fullscreen = o.fullscreen;
+            self.window.set_fullscreen(o.fullscreen);
         }
     }
 
