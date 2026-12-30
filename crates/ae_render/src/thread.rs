@@ -1,8 +1,9 @@
 //! The GPU render thread (§3.6, §4.1): the only owner of the device,
-//! swapchain, frame graph executor and queue. The main thread keeps SDL (the
-//! window and the event pump), holds the instance, creates the surface, and
-//! forwards resize/minimize/close as messages; it never touches the
-//! swapchain.
+//! swapchain, frame graph executor and queue while it runs. The main thread
+//! keeps SDL (the window and the event pump), holds the instance, creates the
+//! surface, and forwards resize/minimize/close as messages; it never touches
+//! the swapchain. A window's render threads follow one another (the start
+//! menu's, each match's) and hand the device on through [`WindowGpu`].
 //!
 //! A `RenderApp` supplies what to draw: per frame it declares the graph
 //! (unchanged declarations do not rebake), fills its per-slot data after the
@@ -252,45 +253,102 @@ struct Control {
     leaked: AtomicBool,
 }
 
+/// A window's Vulkan: the instance, and the one device that the window's
+/// render threads use in turn.
+///
+/// The device is kept because destroying one can be very slow: with NVIDIA
+/// 620.85.02 (Wayland and X11), `vkDestroyDevice` of the second device that
+/// presented to a fullscreen window spun for 12 to 16 s, and leaving, loading
+/// and quitting a match each waited for it. The first device's took under
+/// 0.3 s.
+///
+/// A render thread takes the device out and puts it back only when it ended
+/// well. After an error, a lost device, a hang or a panic the next thread
+/// makes a new one (a second device, so that slow end can come back then).
+pub struct WindowGpu {
+    pub instance: Arc<GpuInstance>,
+    device: Mutex<Option<Arc<GpuDevice>>>,
+}
+
+impl WindowGpu {
+    pub fn new(instance: GpuInstance) -> Self {
+        Self {
+            instance: Arc::new(instance),
+            device: Mutex::new(None),
+        }
+    }
+
+    fn kept(&self) -> std::sync::MutexGuard<'_, Option<Arc<GpuDevice>>> {
+        self.device.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The kept device if it presents to `surface`, else a new one.
+    fn take(&self, surface: Option<vk::SurfaceKHR>) -> Result<Arc<GpuDevice>> {
+        let kept = self.kept().take();
+        match kept.filter(|gpu| surface.is_none_or(|surface| gpu.presents_to(surface))) {
+            Some(gpu) => Ok(gpu),
+            None => Ok(Arc::new(GpuDevice::new(self.instance.clone(), surface)?)),
+        }
+    }
+
+    /// Keep `gpu`, whose objects are all destroyed, for the next render
+    /// thread. A lost device is not kept.
+    fn put_back(&self, gpu: Arc<GpuDevice>) {
+        if !gpu.is_idle() {
+            return;
+        }
+        // Memory left behind would add up from match to match.
+        let (count, bytes) = gpu.allocated();
+        if count > 0 {
+            eprintln!(
+                "[render] {count} GPU allocations ({:.1} MB) outlived their render thread",
+                bytes as f64 / 1e6
+            );
+        }
+        *self.kept() = Some(gpu);
+    }
+
+    /// Destroy the kept device. The validation layer reports what was not
+    /// destroyed before it, so read the instance's counters after this.
+    pub fn close(&self) {
+        if let Some(gpu) = self.kept().take() {
+            crate::startup::phase("end: Vulkan device gone", || drop(gpu));
+        }
+    }
+}
+
 pub struct GpuRenderThread {
     control: Arc<Control>,
     stats: Arc<Mutex<GpuRenderStats>>,
     join: Option<std::thread::JoinHandle<()>>,
-    instance: Arc<GpuInstance>,
+    gpu: Arc<WindowGpu>,
     surface: vk::SurfaceKHR,
 }
 
 impl GpuRenderThread {
     /// Create the surface here (main thread), then start the render thread
-    /// with `app`. `instance` is the run's, made with the window's
-    /// [`SurfaceSource::instance_extensions`].
+    /// with `app`. `gpu` is the window's, its instance made with the window's
+    /// [`SurfaceSource::instance_extensions`]; the window's last render
+    /// thread has stopped.
     pub fn start<A: RenderApp>(
-        instance: Arc<GpuInstance>,
+        gpu: Arc<WindowGpu>,
         window: &SdlWindow,
         app: A,
         config: GpuRenderConfig,
     ) -> Result<Self> {
-        let surface = window.create_surface(&instance.entry, &instance.instance)?;
+        let surface = window.create_surface(&gpu.instance.entry, &gpu.instance.instance)?;
         let control = Arc::new(Control::default());
         control.profile.store(config.profile, Ordering::Release);
         let stats = Arc::new(Mutex::new(GpuRenderStats::default()));
         let size = window.pixel_size();
-        let thread_instance = instance.clone();
+        let thread_gpu = gpu.clone();
         let thread_control = control.clone();
         let thread_stats = stats.clone();
         let join = std::thread::Builder::new()
             .name("gpu-render".into())
             .spawn(move || {
                 ae_threads::place(ae_threads::Role::Render);
-                let result = render_main(
-                    thread_instance,
-                    surface,
-                    size,
-                    app,
-                    config,
-                    &thread_control,
-                    &thread_stats,
-                );
+                let result = render_main(&thread_gpu, surface, size, app, config, &thread_control, &thread_stats);
                 if let Err(err) = result {
                     eprintln!("[render] GPU render thread failed: {err:#}");
                     if let Ok(mut stats) = thread_stats.lock() {
@@ -303,7 +361,7 @@ impl GpuRenderThread {
             control,
             stats,
             join: Some(join),
-            instance,
+            gpu,
             surface,
         })
     }
@@ -358,9 +416,10 @@ impl GpuRenderThread {
 
     pub fn stats(&self) -> GpuRenderStats {
         let mut stats = self.stats.lock().map(|stats| stats.clone()).unwrap_or_default();
-        stats.validation = self.instance.validation;
-        stats.validation_errors = self.instance.counters.errors();
-        stats.validation_warnings = self.instance.counters.warnings();
+        let instance = &self.gpu.instance;
+        stats.validation = instance.validation;
+        stats.validation_errors = instance.counters.errors();
+        stats.validation_warnings = instance.counters.warnings();
         stats
     }
 
@@ -371,7 +430,7 @@ impl GpuRenderThread {
             let _ = join.join();
         }
         if self.surface != vk::SurfaceKHR::null() && !self.control.leaked.load(Ordering::Acquire) {
-            self.instance.destroy_surface(self.surface);
+            self.gpu.instance.destroy_surface(self.surface);
             self.surface = vk::SurfaceKHR::null();
         }
         self.stats()
@@ -385,7 +444,7 @@ impl Drop for GpuRenderThread {
 }
 
 fn render_main<A: RenderApp>(
-    instance: Arc<GpuInstance>,
+    window_gpu: &WindowGpu,
     surface: vk::SurfaceKHR,
     initial_size: (u32, u32),
     mut app: A,
@@ -394,7 +453,7 @@ fn render_main<A: RenderApp>(
     shared: &Mutex<GpuRenderStats>,
 ) -> Result<()> {
     let since = Instant::now();
-    let gpu = Arc::new(GpuDevice::new(instance, Some(surface))?);
+    let gpu = window_gpu.take(Some(surface))?;
     crate::startup::log("Vulkan device", since);
     let since = Instant::now();
     let mut hdr = config.hdr;
@@ -724,7 +783,9 @@ fn render_main<A: RenderApp>(
     {
         eprintln!("[render] device lost; checkpoints: {report}");
     }
+    let since = Instant::now();
     gpu.wait_idle();
+    crate::startup::log("end: GPU idle", since);
     stats.executor = executor.stats();
     if trace {
         dump_plan(&executor, &stats.executor.pass_gpu_ms, false);
@@ -745,13 +806,21 @@ fn render_main<A: RenderApp>(
         std::mem::forget(gpu);
         return result;
     }
+    let since = Instant::now();
     drop(executor);
-    app.destroy(&gpu);
+    crate::startup::log("end: executor gone", since);
+    crate::startup::phase("end: scene's GPU objects gone", || app.destroy(&gpu));
+    let since = Instant::now();
     for semaphore in acquired {
         unsafe { gpu.device.destroy_semaphore(semaphore, None) };
     }
     swapchain.destroy(&gpu);
-    drop(gpu);
+    crate::startup::log("end: swapchain gone", since);
+    crate::startup::phase("end: app gone", || drop(app));
+    match &result {
+        Ok(()) => window_gpu.put_back(gpu),
+        Err(_) => crate::startup::phase("end: Vulkan device gone", || drop(gpu)),
+    }
     result
 }
 
@@ -962,5 +1031,36 @@ mod tests {
             [Some(Early::Never), Some(Early::NewTick), Some(Early::Always), None]
         );
         assert_eq!(Early::default(), Early::NewTick);
+    }
+
+    /// Render threads that follow one another get one device, until one of
+    /// them does not put it back or it hung.
+    #[test]
+    #[ignore = "needs a Vulkan GPU"]
+    fn gpu_a_windows_render_threads_share_one_device() {
+        let window = WindowGpu::new(GpuInstance::new(&[], Some(true)).unwrap());
+        assert!(window.instance.validation);
+        let first = window.take(None).unwrap();
+        let made = Arc::downgrade(&first);
+        window.put_back(first);
+        let again = window.take(None).unwrap();
+        assert!(std::ptr::eq(made.as_ptr(), &*again), "the kept device is used again");
+
+        // One that ended badly drops it.
+        drop(again);
+        assert!(made.upgrade().is_none());
+        let second = window.take(None).unwrap();
+        let made = Arc::downgrade(&second);
+        second.mark_hung();
+        window.put_back(second);
+        assert!(made.upgrade().is_none(), "a hung device is not kept");
+
+        let third = window.take(None).unwrap();
+        let made = Arc::downgrade(&third);
+        window.put_back(third);
+        window.close();
+        assert!(made.upgrade().is_none());
+        let counters = &window.instance.counters;
+        assert_eq!((counters.errors(), counters.warnings()), (0, 0));
     }
 }

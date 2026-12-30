@@ -256,7 +256,7 @@ use ae_render::terrain::camera::Camera;
 use ae_render::terrain::info::Wireframe;
 use ae_render::terrain::tileset::{self, Tileset};
 use ae_render::terrain::view::{TerrainSource, TerrainView, VisionFeed};
-use ae_render::thread::{GpuRenderConfig, GpuRenderStats, GpuRenderThread, HdrControl};
+use ae_render::thread::{GpuRenderConfig, GpuRenderStats, GpuRenderThread, HdrControl, WindowGpu};
 use ae_render::units::{RenderLink, Still, UnitClass, UnitsSetup};
 use ae_render::window::{HeldKeys, SdlWindow, SurfaceSource as _, keys};
 use ae_services::nav::Map;
@@ -2801,7 +2801,7 @@ fn run(mut o: Options, settings: Option<Settings>) -> Result<ExitCode> {
     while end == End::Start {
         end = begin(&mut screen, &mut None)?;
     }
-    Ok(screen.code())
+    Ok(screen.finish())
 }
 
 /// The map's ground, for the scene and for the sim.
@@ -2817,6 +2817,7 @@ fn run_from_menu(settings: Settings) -> Result<ExitCode> {
     let workarounds = ae_render::driver_shenanigans::take_choices(&mut given.o.set)?;
     // Safety: this is the only thread yet, and there is no Vulkan instance.
     unsafe { ae_render::driver_shenanigans::apply(&workarounds) };
+    ae_render::startup::begin();
     // (A game with no menu says so before a window opens.)
     drop(start_menu_of(&given.o)?);
     ae_render::device::keep_pipelines_on_disk();
@@ -2832,7 +2833,7 @@ fn run_from_menu(settings: Settings) -> Result<ExitCode> {
                 if let Some(start) = start.take() {
                     screen.stop(start.thread)?;
                 }
-                return Ok(screen.code());
+                return Ok(screen.finish());
             }
             End::Leave => start_menu(&mut screen, &mut start, failed.take())?,
             End::Start => begin(&mut screen, &mut start).unwrap_or_else(|error| {
@@ -2872,11 +2873,11 @@ enum End {
     Start,
 }
 
-/// What outlives a match: the window, the Vulkan instance, and the picture's
-/// output as the keys and the settings have it.
+/// What outlives a match: the window, its Vulkan instance and device, and the
+/// picture's output as the keys and the settings have it.
 struct Screen {
-    /// The run's one Vulkan instance: dropped before the window.
-    vulkan: Arc<GpuInstance>,
+    /// The run's one Vulkan instance and device: dropped before the window.
+    vulkan: Arc<WindowGpu>,
     window: SdlWindow,
     settings: Option<Settings>,
     /// The client began with the start menu.
@@ -2898,8 +2899,6 @@ struct Screen {
     vsync: bool,
     maximized: bool,
     fullscreen: bool,
-    /// A validation message was reported.
-    invalid: bool,
     /// `AE_INPUT`'s presses still to come.
     script: Vec<(f32, [ae_render::window::Input; 2])>,
 }
@@ -2957,7 +2956,8 @@ impl Screen {
         }
         ae_render::startup::log("window", since);
         let vulkan = ae_render::startup::phase("Vulkan instance", || {
-            anyhow::Ok(Arc::new(GpuInstance::new(&window.instance_extensions()?, None)?))
+            let instance = GpuInstance::new(&window.instance_extensions()?, None)?;
+            anyhow::Ok(Arc::new(WindowGpu::new(instance)))
         })?;
         // SDL owns the window's HDR state and delivers it once the window is
         // mapped; read it before the swapchain is created (M13 stage 5).
@@ -2999,7 +2999,6 @@ impl Screen {
             vsync: o.present == PresentPolicy::Fifo,
             maximized: o.maximized,
             fullscreen: o.fullscreen,
-            invalid: false,
             script: scripted_input(&std::env::var("AE_INPUT").unwrap_or_default())?,
         })
     }
@@ -3185,17 +3184,20 @@ impl Screen {
     }
 
     /// Stop a render thread: its counts, or the error that stopped it.
-    fn stop(&mut self, mut thread: GpuRenderThread) -> Result<GpuRenderStats> {
+    fn stop(&self, mut thread: GpuRenderThread) -> Result<GpuRenderStats> {
         let stats = thread.stop();
-        self.invalid |= stats.validation_errors + stats.validation_warnings > 0;
         match &stats.error {
             Some(error) => bail!("render thread: {error}"),
             None => Ok(stats),
         }
     }
 
-    fn code(&self) -> ExitCode {
-        match self.invalid {
+    /// The run's end, every render thread stopped: the device goes first,
+    /// for what the validation layer says of it counts too.
+    fn finish(self) -> ExitCode {
+        self.vulkan.close();
+        let counters = &self.vulkan.instance.counters;
+        match counters.errors() + counters.warnings() > 0 {
             true => ExitCode::from(1),
             false => ExitCode::SUCCESS,
         }
@@ -3302,7 +3304,7 @@ fn begin(screen: &mut Screen, start: &mut Option<StartScreen>) -> Result<End> {
     let settings = screen.settings.as_ref().context("a match needs its settings")?;
     let mut o = match screen.next.take() {
         Some(o) => o,
-        None => settings.options()?,
+        None => ae_render::startup::phase("map and content", || settings.options())?,
     };
     // (The driver's were chosen when the client started.)
     ae_render::driver_shenanigans::take_choices(&mut o.set)?;
@@ -3476,7 +3478,7 @@ fn play_match(
         ae_render::startup::log("render thread starts", Instant::now());
         // One swapchain to a window: the start menu's goes first.
         if let Some(start) = before.take() {
-            screen.stop(start.thread)?;
+            ae_render::startup::phase("start menu stopped", || screen.stop(start.thread))?;
         }
         screen.fresh();
         let config = screen.config(&o);
@@ -3689,13 +3691,14 @@ fn play_match(
         }
         std::thread::sleep(Duration::from_millis(2));
     };
-    let stopped = screen.stop(thread);
+    ae_render::startup::log(&format!("the match ends: {end:?}"), Instant::now());
+    let stopped = ae_render::startup::phase("end: render thread stopped", || screen.stop(thread));
     // No more batches: close the sound before the window.
     if let Some(settings) = &screen.settings {
         settings.follow(None);
     }
-    drop(sound);
-    drop(ground_thread);
+    ae_render::startup::phase("end: audio closed", || drop(sound));
+    ae_render::startup::phase("end: ground thread stopped", || drop(ground_thread));
     if channel_window.is_some() {
         print_channel_stats(&channels, false);
     }
@@ -3713,7 +3716,7 @@ fn play_match(
     }
     println!("client module: {module_errors} errors");
     if let Some(t) = sim_thread {
-        let s = t.stop().context("sim thread")?;
+        let s = ae_render::startup::phase("end: sim stopped", || t.stop()).context("sim thread")?;
         if s.ready {
             println!(
                 "sim: {} units, tick {}, last second: {:.2} ms/tick, capture + stream {:.3} ms/tick; {} ticks ran late",

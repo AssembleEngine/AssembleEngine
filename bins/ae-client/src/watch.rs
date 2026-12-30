@@ -88,7 +88,9 @@ impl Drop for ModuleWatch {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+            ae_render::startup::phase("end: module watcher", || {
+                let _ = handle.join();
+            });
         }
     }
 }

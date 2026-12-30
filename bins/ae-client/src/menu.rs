@@ -91,7 +91,9 @@ impl Menu {
         let source = from.clone();
         let loading = std::thread::Builder::new().name("menu load".into()).spawn(move || {
             let bytes = match source {
-                From::Build(name) => ae_render::module::build(&name)?,
+                From::Build(name) => {
+                    ae_render::startup::phase("menu module built (cargo)", || ae_render::module::build(&name))?
+                }
                 From::Bytes(bytes) => bytes.to_vec(),
             };
             let wasm = SceneWasm::load_ui(&ae_render::module::engine(), &bytes)?;
@@ -256,6 +258,7 @@ impl Menu {
             && let Some(open) = self.open.clone()
         {
             self.told = Some(self.generation);
+            ae_render::startup::log(&format!("menu {:?} shown", open.name), std::time::Instant::now());
             if self.reading.is_none() {
                 let maps = self.maps.clone();
                 self.hud.tell(Event::Maps { maps });

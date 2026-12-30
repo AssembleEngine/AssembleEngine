@@ -684,6 +684,27 @@ impl GpuDevice {
         }
     }
 
+    /// Wait for the device to go idle: whether it did (a lost or hung one
+    /// does not).
+    pub(crate) fn is_idle(&self) -> bool {
+        !self.is_hung() && unsafe { self.device.device_wait_idle() }.is_ok()
+    }
+
+    /// Whether the device's queue can present to `surface`.
+    pub(crate) fn presents_to(&self, surface: vk::SurfaceKHR) -> bool {
+        let loader = &self.instance.surface_loader;
+        unsafe { loader.get_physical_device_surface_support(self.physical, self.queue_family, surface) }
+            .unwrap_or(false)
+    }
+
+    /// The live allocations and their bytes.
+    pub(crate) fn allocated(&self) -> (usize, u64) {
+        self.allocator().as_ref().map_or((0, 0), |allocator| {
+            let report = allocator.generate_report();
+            (report.allocations.len(), report.total_allocated_bytes)
+        })
+    }
+
     pub fn mark_hung(&self) {
         self.hung.store(true, Ordering::Release);
     }

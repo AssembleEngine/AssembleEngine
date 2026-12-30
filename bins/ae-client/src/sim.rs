@@ -1158,7 +1158,7 @@ fn run(
 ) -> Result<()> {
     let header = online.as_ref().map(|n| o.header(&n.packages)).transpose()?;
     let online = online.zip(header);
-    let origin = o.origin()?;
+    let origin = ae_render::startup::phase("content hashed", || o.origin())?;
     // The map's ground before any match changed it.
     let start = o.terrain.as_ref().map(|t| Arc::clone(&t.ground));
     let mut again = false;
@@ -1222,7 +1222,8 @@ fn run(
                     (load, _) => load,
                 };
                 if let Some(image) = load {
-                    let tick = sim.load(&image).context("the save could not be loaded")?;
+                    let tick = ae_render::startup::phase("save restored", || sim.load(&image))
+                        .context("the save could not be loaded")?;
                     eprintln!("sim: goes on from a save, at tick {tick}");
                     show.restored(&mut sim, &ui);
                     sim.stream(show.link, Duration::from_secs_f32(TICK_SECONDS))?;
