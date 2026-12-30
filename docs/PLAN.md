@@ -17689,6 +17689,44 @@ Not built:
 - The same walk for the terrain, whose lights cost less (about 0.46 ms at 10 m, by subtraction) and which would need
   a pass of its own over the checkerboard's quads.
 
+## The ground layers' own shadows (2026-12-30, branch `terrain-relief`)
+
+Built: a layer of a tileset has a `height` in metres, and with the decals' RCSM (F6) its relief shades itself from the
+sun (`docs/tilesets.md` § The layers' own shadows has how, and the heights of `mars`).
+
+The way there, by the user's decisions:
+
+- The first trial moved the texture with the view as well (parallax), with heights integrated from the normal maps.
+  The dunes looked right, the rock broken (3.7 m high where the scan has 1.0), and the cost was noticeable.
+- Shadows only, then, from the scans' own height maps, which the tilesets had in the albedo's alpha all along; and the
+  height as a setting of each layer.
+
+Measured offscreen at 3072x1208 with 4x MSAA, RTX 3060 Ti, idle machine, no units, the medians of 150 frames,
+three runs a variant in mirrored order. The passes are `terrain`, `terrain reshade`, `terrain rate fill` and
+`terrain reflect`; without: `terrain.relief=0`. The first trial had one run a view:
+
+| (ms) | without | shadows add | the first trial added |
+|---|---|---|---|
+| rock cliff, 60 m | 2.07 | 0.46 | 1.28 |
+| talus, 40 m | 1.79 | 0.39 | 1.95 |
+| sand at 0.12 m, 40 m | 1.43 | 0.18 | 1.08 |
+| stony ground at 0.05 m, 40 m | 1.55 | 0.18 | 1.19 |
+| ripples, 60 m | 1.26 | 0.15 | 0.80 |
+| road cliff (slabs), 50 m | 1.68 | 0.10 | 0.62 |
+| meadow at height 0, 40 m | 1.49 | 0 | 1.04 |
+| the rock cliff from 160 m | 1.83 | 0.16 | 1.28 |
+| the ripples from 160 m | 1.34 | 0.12 | 0.87 |
+| battle of `--units 400`, 80 m | 1.20 | 0.11 | - |
+
+- The whole frame of the battle takes 15.2 to 15.4 ms, which varies more than the shadows add.
+- Sand and stony ground went to height 0 after these runs, and the switch from a word of the handle table to a
+  constant of the pipelines (the same picture, byte for byte, in five views). The final form is not timed.
+
+Not built:
+
+- The shadows baked: the sun does not move, so a map of the horizon in a few directions could replace the march. At
+  these times it is not worth its memory.
+
 ## TODO (open, not a priority now)
 
 - **Unit commands** (§ Unit commands):

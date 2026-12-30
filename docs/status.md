@@ -128,7 +128,8 @@ shows a new tick costs less of the render thread.
 What Skirmish's module draws today:
 
 - **Terrain**: a GPU-refined adaptive mesh (CBT/LEB) dressed by reusable material tilesets
-  ([docs/tilesets.md](tilesets.md)). The hills cast exact shadows on everything at any distance.
+  ([docs/tilesets.md](tilesets.md)). The hills cast exact shadows on everything at any distance. With
+  RCSM decals (F6) rock, ripples and slabs also shade themselves.
   The sun is a disc 5° across by default (an art size; `--sun-angle`), so the hills' and the units'
   shadows are sharp at their casters and widen into a penumbra away from them.
   A drifting layer of clouds (`--clouds X`: the share of the sky it covers, 0.45 by default, 0 for

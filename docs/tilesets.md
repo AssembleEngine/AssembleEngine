@@ -17,6 +17,7 @@ This document is the M3 validation write-up the proposal asks for:
 Code:
 - `crates/ae_render/src/terrain/tileset.rs`: data, the baked sets' files, uniform table;
 - `client/skirmish/shaders/terrain.frag`: the functions `project`, `groundTap`, `cliffTap`, `tileset`;
+- `client/skirmish/shaders/terrain_relief.glsl`: the layers' own shadows;
 - `crates/ae_render/src/scene/ground.rs`: GPU upload;
 - `bins/ae-tool/src/tileset.rs`: the bake of a scanned set;
 - `tools/tilesets/mars/`: the scripts that rebuild the game's scanned set;
@@ -67,7 +68,7 @@ The game's set, `mars`, on a map of mesas (a test terrain, not in the repository
 | Normal array | `BC7_UNORM` 2D array with the same shape. B carries squared XY length. Tangent-space normal x and y (z is reconstructed); x runs along the texture's u axis, y along v. |
 | Size | Square, a power of two (`mars`: 1024). |
 | Materials | By name, each a **ground** layer for flat ground and a **cliff** layer for steep slopes. A set may have any number; a map uses up to 12 (`MATERIAL_SLOTS`). |
-| Per-layer settings | `tile_size`: world metres per repeat. `normal_strength`. `roughness`: the layer's GGX specular response (0 mirror, 1 matte). `specular` (0..1, default 1): the strength of that response; `mars` has 0.25 on its two sands (see "What a tileset may declare"). `projection`: `ByOrientation` (planar on ground, duoplanar on cliffs) or `Triplanar`. `directional`: the texture has a direction (strata, ripples), so anti-tiling shifts its copies instead of rotating them. `anti_tiling`: the layer's share of the set's degree. `detail` (0..1, default 0): how much of the texture's second octave is added close up. `strata` (default none): on cliffs, level bands of lighter and darker rock, as their share of the albedo and a band's height in metres. |
+| Per-layer settings | `tile_size`: world metres per repeat. `normal_strength`. `height` (default 0): the metres between 0 and 1 of the height map in the albedo's alpha; above 0 the layer's relief shades itself from the sun (see "The layers' own shadows"). `roughness`: the layer's GGX specular response (0 mirror, 1 matte). `specular` (0..1, default 1): the strength of that response; `mars` has 0.25 on its two sands (see "What a tileset may declare"). `projection`: `ByOrientation` (planar on ground, duoplanar on cliffs) or `Triplanar`. `directional`: the texture has a direction (strata, ripples), so anti-tiling shifts its copies instead of rotating them. `anti_tiling`: the layer's share of the set's degree. `detail` (0..1, default 0): how much of the texture's second octave is added close up. `strata` (default none): on cliffs, level bands of lighter and darker rock, as their share of the albedo and a band's height in metres. |
 | Per-tileset settings | `anti_tiling`: the degree of anti-tiling, 0..1 (0 samples each layer once, 1 uses 8 versions; see "Anti-tiling" below). `cliff_slope`: the slope range over which ground turns to cliff, as 1 − n.y (`mars`: 0.16..0.36). `blend_depth`: the sharpness of the height blend (`mars`: 0.5). `detail_tilt`: how much detail normals move the cliff mask (`mars`: 0.35). `warp`: boundary meander (`mars`: 2 cells with 40 m features). `macro_variation`: anti-tiling brightness (`mars`: ±20 % with 160 m features). `relief_tint` (0..1, default 0): ridges and rims lighter, hollows and the feet of slopes darker. |
 
 **Memory.** `mars`, 10 layers of 1024² in BC7, is 26.7 MB with its mips; the client prints the size at
@@ -192,6 +193,29 @@ average it out. Against the same view rendered at four times the resolution and 
 **Finishing.** The blended albedo is modulated by `macro_variation` (a broad brightness noise
 against visible tiling), and the blended normal replaces the geometric one for lighting. Water
 tint, fog and the LOD/wireframe overlays then apply as before.
+
+### The layers' own shadows
+
+A layer with a `height` shades itself from the sun: cracks, ledges and ripples get the shadow their relief
+throws (`terrain_relief.glsl`). It is on while the decals' relief is RCSM (**F6** or `--decal-relief rcsm`;
+normal mapping is the default), and `--set terrain.relief=0` leaves it out. In the other modes the shader has no
+trace of it.
+
+- **The march.** From the pixel 5 to 12 steps toward the sun through the height map, closer together near the
+  pixel, each on the mip its length asks for. It ends at the layer's top. The height is the albedo's alpha, so
+  there is no further texture.
+- **What it changes.** Sunlight only. The layers, their blend, the sky's light, the lights and the decals stay as they
+  are. There is one exception: while it is on, ground that is nearly flat never turns to cliff, or the steep sides of ripples
+  would show dots of rock in their shadow.
+- **Where it runs.** In sunlight, on the layer that shows most, if that is more than half of the pixel. It fades out where
+  the longest shadow is under three pixels, where the sun grazes the surface, and under water. The water's mirror
+  draws the ground without it.
+- **The height in metres** is that of the scan. `mars` has 1.0 on its rock, 1.03 on the slabs, 0.53 on talus, 0.15 on
+  the road's pebbles, and 0.65 on the ripples, whose scan gives 0.47: at that height the sun, 42 degrees up,
+  hardly leaves a shadow. The metres come from fitting the slopes of the height map to those of the normal map,
+  since the scans do not state them. Sand and stony ground are at 0: their relief (0.12 and 0.05 m) throws no
+  shadow one sees, and the march took 0.18 ms. The grasses are at 0 because their height only orders the blend.
+- **Known.** A few dark dots stay on rock faces that lie nearly along the sun's rays.
 
 ### What a tileset may declare
 
