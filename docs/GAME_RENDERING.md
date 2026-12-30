@@ -133,7 +133,8 @@ Two classes have a rule to remember:
 
 The sizes that go with them come as text, one `key=value` a line, which `declare` reads with
 `env.setting("ground.cells")`. The player's options arrive the same way, and so does anything you pass to the
-client as `--set KEY=VALUE`.
+client as `--set KEY=VALUE`. Those a player should find in the menu are declared with
+`ae_render_sdk::settings!` ([game-ui.md](game-ui.md) § The menu) and read with `env.get`.
 
 A texture of your own is an *asset*: `g.asset(..)` takes a directory of KTX2 files in the game's content, which
 become the layers of one texture array, and `g.texels(..)` a texture computed in Rust. Both are read-only and

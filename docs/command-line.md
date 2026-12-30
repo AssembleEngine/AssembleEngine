@@ -131,7 +131,9 @@ AE_VK_VALIDATION=1 cargo run --release -p ae-client -- --seconds 8 --exercise   
 
 Every option that says how to play is also a setting of the game's menu, by the option's name without
 its dashes (`--no-shadows` is `shadows`, `--fifo` and `--mailbox` are `vsync`, `--no-audio` is `sound`).
-The ones that have the client do something else (captures, benchmarks, `--menu`, `--load`, `--saves`) are not.
+The settings the game itself declares (`client/skirmish/src/options.rs`) are given with `--set KEY=VALUE`, and
+one with a value it does not have is refused as the match begins.
+The options that have the client do something else (captures, benchmarks, `--menu`, `--load`, `--saves`) are not.
 
 `AE_HANG_SECONDS` is how long one call into the game's sim module may take before the process says which
 system hangs and aborts, in every program that runs the sim (10 by default; 0: no limit).

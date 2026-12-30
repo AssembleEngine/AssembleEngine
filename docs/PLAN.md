@@ -17743,6 +17743,12 @@ A game may have a menu module: a UI with no scene, beside the client module. How
 - **A scene that stands still** (`ClientStep::still`) is drawn once more into a kept image, and a graph of a copy, the
   UI and the present follows. The module's frame does not run. The sim cannot wait for it: the render world's
   writer never waits for its reader, and the `fx` channel's records expire by tick.
+- **A game's settings are declared in its client module** (`ae_render_sdk::settings!`), as the sim's schema is in its own:
+  a section of the WASM, so the start menu can list them with no scene. The declaration is also what the scene
+  reads the value by. Skirmish declares 33 for the player; what the client or the engine writes among the render settings itself is
+  the client's setting or the map's, and the keys of captures and tests are not declared.
+- **A menu is made from the list alone.** A setting says its name for the player, tab, section, subsection, range, step,
+  unit and the labels of its choices, so a page needs no names of its own.
 - **The settings are the command line.** `settings.rs` has a table of what each option is called, what it takes and
   how it reads back; the parser stays the only thing that decides what a value means. A change replaces the option in the
   line, and each match reads the line anew.
@@ -17771,6 +17777,9 @@ Not measured: what an open menu costs a frame, and what a scene that stands stil
 
 - **The menu** (§ The start menu, a match's menu and the settings):
   - Settings are not kept from one run to the next.
+  - The game's own settings take effect with the next match, not at once.
+  - The sim's module declares no settings: what a match is made of (`--units`, `--battle`, `--param`) is the
+    client's table, though `--battle` and `--battle2` are Skirmish's setups.
   - Multiplayer is a page of text: no hosting, joining or lobby from the menu.
   - A start menu belongs to one game; nothing chooses between games. Only one map ships with Skirmish.
   - Burn marks on the ground are not in a save.

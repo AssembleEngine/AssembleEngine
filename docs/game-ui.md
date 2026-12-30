@@ -138,14 +138,48 @@ One client cannot stop a network game, so its sim goes on whatever is asked; `Me
 say what does stand still. Skirmish stops both under its menu, lets the scene go on under its settings,
 and stops nothing in a network game.
 
-**The settings** are the client's command line. `Settings` lists every option that says how to play:
-its name, its group, a line of help, its kind (a switch, a number with its range, a choice, text or a list), its
-value, its default, and whether it takes effect at once or with the next match. `Configure { setting,
-value }` gives one another value, checked as the option would be, and an empty value its default. The
-answer is `Configured` or `Failed` with the reason. The HUD may use it too. At once: the volumes,
-`vsync`, `hdr`, `paper-white`, `peak`, `maximized` and `sim-speed`. The keys that change one of these change
-the setting. The table is in [`settings.rs`](../bins/ae-client/src/settings.rs), and a test holds it
-against the option parser.
+**The settings** are declared once, and a menu needs to know none of them. `Settings` lists them all, the
+client's and the game's alike, each with:
+
+| | |
+|---|---|
+| `name` | What `Configure` calls it: `volume-music`, `icons.size` |
+| `label`, `help` | What the player reads: a name and a line |
+| `tab`, `section`, `subsection` | Where it stands, each a name to show; the last two may be empty. The list has those of one place together |
+| `kind` | A switch; a number with its least and most, step, unit and how it goes along a lever; a choice with each value's label; text; a list |
+| `value`, `default` | As text, as on the command line |
+| `applies` | At once, or with the next match |
+
+`Configure { setting, value }` gives one another value, checked as the command line would be, and an empty
+value its default. The answer is `Configured` or `Failed` with the reason. The HUD may use it too. Skirmish's settings
+page is made from this list alone: its tabs, headings, levers and choices.
+
+- **The client's** are the options of its command line that say how to play. Their table is in
+  [`settings.rs`](../bins/ae-client/src/settings.rs); tests hold it against the option parser and see that each
+  has a label and a place. At once: the volumes, `vsync`, `hdr`, `paper-white`, `peak`, `maximized` and `sim-speed`. The
+  keys that change one of these change the setting.
+- **The game's** are declared by its client module with `ae_render_sdk::settings!`, and read by the same
+  declaration, so a default or a range is written in one place. Skirmish's are in
+  [`options.rs`](../client/skirmish/src/options.rs):
+
+  ```rust
+  ae_render_sdk::settings! {
+      "Interface/Unit icons" {                    // tab/section, or tab/section/subsection
+          /// How wide an icon is, on a screen 1080 high
+          pub ICON_SIZE = number("icons.size", "Size", 16.0 in 4.0..=64.0 step 1.0, "px");
+      }
+  }
+  // where the scene is declared:
+  let size = env.get(&options::ICON_SIZE);
+  ```
+
+  There are `switch`, `number`, `whole` and `choice`. The declarations are a section of the module's WASM
+  (`ae.settings`), which the client reads without running it: the start menu has them before there is a match, a moment
+  after it opens where the module has to be built. `--set icons.size=22` gives one on the command line. A match does not
+  begin with a value a setting does not have. They take effect with the next match.
+
+A key the scene reads with `env.setting` and does not declare is a developer's: it is in no menu, and goes
+through `--set`, or the **Render settings** line of the advanced tab.
 
 Not built yet: a network game from the menu (Skirmish's **Multiplayer** page says how to join one from the
 command line), a choice between games (a menu belongs to one), settings kept from one run to the next, sounds in the menu, and a menu in the effect editor.
