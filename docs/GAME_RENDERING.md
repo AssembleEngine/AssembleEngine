@@ -631,11 +631,13 @@ void main() {
 ### Run it
 
 ```sh
-cargo run --release -p ae-client -- --client-module ground --units 0
+cargo game ground
+cargo run --release --bin ae-client -- --client-module ground --units 0
 ```
 
-The client compiles the module and draws the map with it. Leave it open and edit a shader or `lib.rs`: the module
-is rebuilt and swapped in. If it does not compile, the running one stays.
+`cargo game ground` compiles the module, and the client draws the map with it. Leave the client open, run
+`cargo game ground --watch` in another terminal and edit a shader or `lib.rs`: the module is built again and the
+client swaps it in. If it does not compile, the running one stays.
 
 A game's own module needs no option: the client takes `client/<name of the game>`.
 
@@ -697,8 +699,8 @@ a text format of [Graphviz](https://graphviz.org). A test compares it with the c
 arrows under the mouse:
 
 ```sh
-cargo run -p ae-tool -- render-graph --out frame.dot          # Skirmish's graph; needs no GPU
-cargo run -p ae-tool -- render-graph ground --out frame.dot   # the one of client/ground
+cargo run --bin ae-tool -- render-graph --out frame.dot       # Skirmish's graph; needs no GPU
+cargo run --bin ae-tool -- render-graph ground --out frame.dot # the one of client/ground
 
 xdot frame.dot                # every arrow
 

@@ -78,7 +78,7 @@ Three rules explain most of the code:
 | audio callback (client, SDL's) | the mixer (`ae_audio::mix`) | lock or wait |
 | `wasm-epoch` (client) | advancing the client modules' wasmtime epoch every 100 ms, by which a hung call is stopped | run module code |
 | `sim-watch` | once a second, the guest call each sim worker is in; one that does not return for 10 s is named on stderr and the process aborts (`ae_sim::watch`) | stop a call, change a result |
-| watch (dev) | rebuild render module/shader on file change | swap a broken one in |
+| module watch (client) | reading a client module's `.wasm` file again when it changes (`ae-tool build --watch` writes it) | build it, swap a broken one in |
 | `ae-record-N` (rayon, only with `--record-threads` above 1) | recording render passes in parallel | submit |
 
 ```
@@ -101,8 +101,11 @@ gets a core of its own, and the render threads and nav's jobs share the rest, if
 three cores or more; with fewer left nothing is placed. `AE_PLACE` (`class`, `cores`, `off`)
 overrides this. Two processes get the same cores, so sims run side by side need `AE_PLACE=off`.
 
-**Startup.** The client's main thread builds the client module and the sim guest (each a
-`cargo build`, a no-op when nothing changed) before it starts the sim thread. The sim thread
+**Startup.** No program that runs a game builds it. The sim, client and menu modules are under
+`target/`, where the programs' build scripts (`ae_modules::build_with_program`, so `cargo build` and
+`cargo run`) or `ae-tool build` (`cargo game`) wrote them, and a package has its own. The client looks for all three
+before it opens a window, and its main thread reads them (`ae_sim::build::built_game`,
+`ae_render::module::built`; how old each is goes to stderr) before it starts the sim thread. The sim thread
 builds its world, then waits until the render thread has presented its first frame, so the battle
 does not run ahead unseen; a rematch does not wait. Every phase prints a `[startup]` line on
 stderr with its end and its length (`ae_render::startup`; not with `--capture`). Most of a cold

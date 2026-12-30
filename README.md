@@ -35,15 +35,16 @@ git clone --recursive https://github.com/AssembleEngine/AssembleEngine.git
 cd AssembleEngine
 
 # You against a bot, 500 units a side
-cargo run --release -p ae-client -- --units 500
+cargo run --release --bin ae-client -- --units 500
 
 # Watch two bots fight, 1,000 a side
-cargo run --release -p ae-client -- --battle --units 1000
+cargo run --release --bin ae-client -- --battle --units 1000
 ```
 
-The client builds the game's two WASM modules itself. The first start also compiles the graphics
-pipelines, which took about 10 s on an RTX 3060 Ti; later starts read them from a cache. Without
-`--units` a match has 10,000 units a side.
+Cargo builds the game (its simulation, HUD and renderer, and menu, as WASM modules) along with the
+client, and again after an edit of it. The first start compiles the graphics pipelines, which took about
+10 s on an RTX 3060 Ti; later starts read them from a cache. Without `--units` a match has 10,000 units
+a side.
 
 | Input | What it does |
 |---|---|
@@ -64,7 +65,7 @@ pipelines, which took about 10 s on an RTX 3060 Ti; later starts read them from 
 Pack the game and the map, so that every player has the same files, and start the relay:
 
 ```sh
-cargo build --release -p ae-tool -p ae-relay -p ae-client
+cargo build --release --bin ae-tool --bin ae-relay --bin ae-client
 export PATH="$PWD/target/release:$PATH"
 
 ae-tool pack games/skirmish/content skirmish.aegame --module skirmish --client-module skirmish --menu-module skirmish_menu
@@ -279,7 +280,8 @@ To try it, copy `games/sandbox` to `games/wander`. In its `Cargo.toml`, name the
 `src/lib.rs` and run it without a window, on one worker and on four:
 
 ```sh
-cargo run --release -p ae-headless -- --game wander --units 10000 --ticks 300 --workers 1,4 --digest
+cargo game wander
+cargo run --release --bin ae-headless -- --game wander --units 10000 --ticks 300 --workers 1,4 --digest
 ```
 
 It prints each component's checksum and ends with `digests equal at every worker count`.
@@ -315,12 +317,14 @@ format of its own. Skirmish does that for its [weapons, effects and props](games
 
 ### Change the game while it runs
 
-Start `cargo run --release -p ae-client -- --battle --units 500` and edit a file:
+Start `cargo run --release --bin ae-client -- --battle --units 500`, and `cargo game --watch` in a second
+terminal, which builds the modules again at every edit. Then edit a file:
 
 - a HUD document or style in [`games/skirmish/content/ui/`](games/skirmish/content/ui/): the open
   documents reload in place;
-- a shader or Rust source in [`client/skirmish/`](client/skirmish/): the module is rebuilt and swapped
-  in while the battle goes on. If it does not compile, the running one stays.
+- a shader or Rust source in [`client/skirmish/`](client/skirmish/): the client swaps the
+  new module in while the battle goes on. If it does not compile, the running one stays;
+- the rules in [`games/skirmish/`](games/skirmish/): the next match has them.
 
 [docs/game-ui.md](docs/game-ui.md) explains the HUD, and
 [docs/GAME_RENDERING.md](docs/GAME_RENDERING.md) how a game draws its scene.
@@ -328,7 +332,7 @@ Start `cargo run --release -p ae-client -- --battle --units 500` and edit a file
 ### Record, replay and save
 
 ```sh
-cargo build --release -p ae-headless
+cargo build --release --bin ae-headless
 G="--game skirmish --content games/skirmish/content --nav land --map-cells 256 --units 0 --param-hi 51208"
 
 # Two bots, 200 units a side: record 600 ticks, then play them back and compare every checkpoint
@@ -408,7 +412,7 @@ again on 2026-12-28, on each machine alone and idle, with four and eight workers
 ### Run them yourself
 
 ```sh
-cargo build --release -p ae-tool -p ae-client
+cargo build --release --bin ae-tool --bin ae-client && ./target/release/ae-tool build
 ./target/release/ae-tool bench all --label mine          # simulation, navigation, frame graph
 ./target/release/ae-client --bench all --label mine      # GPU scenes, about 1.5 minutes
 ./target/release/ae-tool bench-diff bench/results/baseline bench/results/mine
@@ -438,7 +442,7 @@ machine. [docs/PLAN.md](docs/PLAN.md) (§ README benchmarks) has the conditions 
 ## Contributing
 
 ```sh
-cargo build --release -p ae-tool && ./target/release/ae-tool hooks install   # once per clone
+cargo build --release --bin ae-tool && ./target/release/ae-tool hooks install # once per clone
 tools/fmt.sh                                                                 # format
 cargo test -p ae_sim --test sandbox                                          # one test file
 cargo test --workspace                                                       # everything, slow

@@ -32,7 +32,7 @@ content hash.
 Try the Skirmish HUD from the repository root.
 
 ```sh
-cargo run --release -p ae-client -- --game skirmish
+cargo run --release --bin ae-client -- --game skirmish
 ```
 
 The left panel shows match time and friendly and visible contact counts. In **Intelligence**,
@@ -52,18 +52,19 @@ selection's queues are drawn over the scene (every own unit's while Shift is hel
 a drawn line will give and a ring where an order was given. The middle drag turns the camera. Launch with `--observer 1` to see the other team's view.
 
 Skirmish's documents are [`games/skirmish/content/ui/`](../games/skirmish/content/ui/) and its UI
-half is [`client/skirmish/src/ui.rs`](../client/skirmish/src/ui.rs). The client builds the module
-when it launches the game from source. Capture the HUD offscreen with the same command.
+half is [`client/skirmish/src/ui.rs`](../client/skirmish/src/ui.rs). `cargo run` builds the
+module along with the client. Capture the HUD offscreen with the same command.
 
 ```sh
-cargo run --release -p ae-client -- \
+cargo run --release --bin ae-client -- \
   --ticks 120 --capture-frames 4 --capture /tmp/skirmish-ui.ppm
 ```
 
 While the client is open, edit a document, style sheet, image or font under `ui/`. The windowed
 client notices the change within half a second and reloads the open documents in place: each keeps
-its stacking and its shown or hidden state, and the data models keep their values. An edit of the
-module's sources rebuilds it and swaps the new instance in: the UI starts again from its
+its stacking and its shown or hidden state, and the data models keep their values. With
+`cargo game --watch` running, an edit of the module's sources builds it again and the client swaps the
+new instance in: the UI starts again from its
 declaration, which resets the models. A module that fails to compile or load keeps the running
 one; one whose UI declaration RmlUi refuses runs its scene with the UI stopped.
 
@@ -77,9 +78,9 @@ A game may have a menu: a second WASM module that is a UI and no scene, over the
 `ui/`. It is `client/<game>_menu` in the source tree, `"menu_module": "client/menu.wasm"` in a
 package's `manifest.json` (`ae-tool pack --menu-module NAME`), or what `--menu-module` names. It is
 built with `ae-ui-sdk` and its `heap` feature, exports `init()` and `update()` like the HUD, and is
-rebuilt and swapped in when its sources change. It has its own memory and its own RmlUi context (data
+swapped in when its file changes (`cargo game --watch` builds it at every edit). It has its own memory and its own RmlUi context (data
 models, focus, events); the two share the fonts, the glyph atlas and the render pass, the menu
-drawn over the HUD. A menu that traps stops until its module is rebuilt: in a match the client closes it
+drawn over the HUD. A menu that traps stops until its module is built again: in a match the client closes it
 and gives the input back to the HUD, and at the start the screen stays empty. The client binds nothing
 to Escape itself: while a match or its menu loads, after a trap, and in a game without a menu the key
 does nothing, and the window's close button (or the desktop's shortcut for it) ends the client.

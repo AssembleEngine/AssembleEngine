@@ -52,7 +52,7 @@ tools/fmt.sh                                             # format the workspace 
 tools/fmt.sh --check                                     # the same, read-only (the hook runs this)
 cargo clippy --workspace --all-targets -- -D warnings    # the lint gate
 tools/clippy-guests.sh                                   # the same for the guests, client modules and spikes (not workspace members), with the sim's float rules
-cargo run -p ae-tool -- check-math                       # no platform libm in the sim's compiled code
+cargo run --bin ae-tool -- check-math                    # no platform libm in the sim's compiled code
 ae-tool hooks install                                    # once per clone: git config core.hooksPath .githooks
 cargo test -p ae_sim --test sandbox                      # one integration test file
 cargo test -p ae_sim --test sandbox -- some_test_name    # one test
@@ -61,8 +61,9 @@ cargo test -p ae_render --test skirmish -- --ignored --test-threads=1   # scene 
 tools/gpu-tests.sh                                       # the same scene tests in 3 processes: half the time
 AE_UPDATE_GOLDEN=1 cargo test -p ae_render --test golden # regenerate the module's .dot goldens
 cargo test --profile host-test --manifest-path client/skirmish/Cargo.toml --target-dir target/client-modules-host   # the module's host tests (decal list vs a full rebuild, light store, the pose's CPU reference)
-cargo run --release -p ae-client                         # window: Skirmish
-cargo build --release -p ae-headless && ./target/release/ae-headless --game skirmish --content games/skirmish/content --nav land --map-cells 256 --units 0 --param-hi 1280008 --ticks 600 --workers 1,4 --digest   # 5,000 units a side
+cargo game                                               # Skirmish's modules alone (ae-tool build; --watch: at every edit, for a running client); cargo build and cargo run build them too
+cargo run --release --bin ae-client                      # window: Skirmish
+cargo build --release --bin ae-headless && ./target/release/ae-headless --game skirmish --content games/skirmish/content --nav land --map-cells 256 --units 0 --param-hi 1280008 --ticks 600 --workers 1,4 --digest # 5,000 units a side
 ```
 
 - **Test runs are slow; run them sparingly.** While working, run only the affected tests, filtered
@@ -79,10 +80,16 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
 - **One game.** `games/skirmish` is the game (the retired ones were removed; git history has
   them). `games/sandbox`, `alloc` and `coro` are the sim's test guests.
 - **Guests are not workspace members.** `games/*`, `client/skirmish`, `crates/ae_render/tests/scene_module`,
-  the spike guests and `crates/ae_sim/tests/guest` each have their own manifest. Tools and tests
-  build sim guests through `ae_sim::build::game(name)` / `build_guest` (output in
-  `target/game-guests`, `RUSTFLAGS` cleared for that build) and client modules (a game's HUD and
-  scene, one WASM) through `ae_render::module::build` (output in `target/client-modules`). `--game X` means `games/X`
+  the spike guests and `crates/ae_sim/tests/guest` each have their own manifest. `cargo build` and `cargo run` build
+  Skirmish along with the programs that run it: the build scripts of `ae-client` (all three modules)
+  and `ae-headless` (the sim) do (`ae_modules::build_with_program`), but not under clippy, nor with
+  `AE_BUILD_GAME=0`. **The programs themselves never build a game** (no cargo in them): they read
+  what is in `target/` (`ae_sim::build::built_game`, `ae_render::module::built`), so a program started
+  by its path after an edit of the game runs the old one, and another game needs `cargo game NAME`
+  (`ae-tool build`). Tools and tests build
+  sim guests through `ae_sim::build::game(name)` / `build_guest` (output in `target/game-guests`,
+  `RUSTFLAGS` cleared for that build) and client modules (a game's HUD and scene, one WASM) through
+  `ae_render::module::build` (output in `target/client-modules`). `--game X` means `games/X`
   (crate `ae_game_X`), or a path ending in `.wasm`.
 - **Benchmarks:**
   - **Every performance measurement or benchmark MUST have the user's explicit consent first.** The
@@ -136,7 +143,7 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
     bans std's). A NaN is a bug: the sim's WASM traps on every NaN a float operation makes, and
     `ae_math` aborts natively on a NaN result. These rules
     are the sim's only: client modules (HUD and scene) may use any optimisation (SIMD, LTO; see
-    `ae_render::module::MODULE_RUSTFLAGS`).
+    `ae_modules::CLIENT_RUSTFLAGS`).
   - The sim's ECS is `ae_ecs` (pure Rust): entity ids follow only from the commands applied, the
     same in dev and release. **No result may depend on an address**: columns and the guest heap
     share one page pool, so addresses depend on what took pages before (`pool_skew_pages` tests

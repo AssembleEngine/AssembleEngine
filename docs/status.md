@@ -115,8 +115,8 @@ order from what each pass declares. Every pass reads its images, samplers and bu
 global bindless descriptor set. GPU tests render offscreen and must produce no validation messages.
 
 **The game draws its own scene.** The game's client module (`client/skirmish`, one WASM) declares the
-frame graph, its pipelines and shaders, and a callback per pass that records commands. When its
-sources change, it is rebuilt and swapped in while the client runs. The engine keeps what every game
+frame graph, its pipelines and shaders, and a callback per pass that records commands. Cargo
+builds it along with the client, and a running client swaps a new build in (`cargo game --watch`). The engine keeps what every game
 needs: the Vulkan device, the loaders (models, textures, fonts), the CPU side of the map, the UI, the
 final encode and present. The boundary is described in [docs/GAME_RENDERING.md](GAME_RENDERING.md).
 

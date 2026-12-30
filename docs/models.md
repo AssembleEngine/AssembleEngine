@@ -321,14 +321,13 @@ it passes over anew every frame, and what that costs is not measured. Where the 
 ## The client
 
 ```text
-ae-client --model [CLASS=]FILE.aemodel|.glb|.gltf
-ae-client --game scripted --model assets/models/khronos/Fox/Fox.glb
+ae-tool model convert assets/models/khronos/Fox/Fox.glb target/fox.aemodel
+ae-client --model [CLASS=]target/fox.aemodel
 ```
 
 `--model` draws class CLASS with the model; without CLASS every class (but the observer's blips).
-A glTF is converted once by `ae-tool model convert` into `target/models/<name>.aemodel` (again when
-the glTF is newer); the client does not link the converter. The model is also one of the sim's
-(`ae_services::model::ModelPlugin`), named by the file's lower-case stem (`Fox.glb`: `fox`),
+A glTF is converted with `ae-tool model convert` first: the client does not link the converter. The model is also one of the sim's
+(`ae_services::model::ModelPlugin`), named by the file's lower-case stem (`Fox.aemodel`: `fox`),
 next to the content's `models/*.aemodel`; the renderer gets the same models (`RenderLink`), which
 the scene module reads through the model API. Units whose `Layers` names their class's model are
 posed as above; the rest stand at the rest pose. What units play is the game's. `--clip` (M11's

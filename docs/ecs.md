@@ -406,7 +406,8 @@ to the module:
 Check it by running the module at several worker counts; the checksums must match:
 
 ```sh
-cargo run --release -p ae-headless -- --game mygame --units 10000 --ticks 600 --workers 1,4 --digest
+cargo game mygame
+cargo run --release --bin ae-headless -- --game mygame --units 10000 --ticks 600 --workers 1,4 --digest
 ```
 
 `--game mygame` is `games/mygame`. The [README](../README.md#a-game-module) says how to start one from

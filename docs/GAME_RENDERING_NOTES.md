@@ -201,7 +201,7 @@ The failed branch's view tables are not carried over (the user was not satisfied
 - `LibraryPass` and `LibraryResource` do not exist. No scene noun (terrain, water, particle,
   decal, shadow, light) names a pass or a pipeline in `crates/ae_render/src`; they appear only as
   engine inputs.
-- `cargo run --release -p ae-client` and `--battle` draw Skirmish through `client/skirmish`
+- `cargo run --release --bin ae-client` and `--battle` draw Skirmish through `client/skirmish`
   alone, with zero validation messages.
 - Captures of what has data (terrain, sky, water, units, shadows, post) match the ones taken on
   master before the move; every difference is listed with its cause. Passes without data
@@ -783,7 +783,7 @@ Guards that cover less than before:
   (`Executor::pass_statistics`), and each drawing pass records its last frame's
   `stats/<pass>/vertices`, `vertex_invocations`, `primitives`, `clipped_primitives` and
   `fragment_invocations` (2026-12-05).
-- Render modules build with WASM SIMD (`module::MODULE_RUSTFLAGS`, `-Ctarget-feature=+simd128`)
+- Render modules build with WASM SIMD (`ae_modules::CLIENT_RUSTFLAGS`, `-Ctarget-feature=+simd128`)
   and Skirmish's links with LTO (`5a504ae`); the UI, now the same module's other half, takes them
   too: a client module's floats need not be exact, only the
   sim's must. On the bench the CPU frame moved within noise (the per-frame work was not

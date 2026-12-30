@@ -25,7 +25,7 @@ The rim cells (rows A and H, columns 1 and 8) stay neutral: the decal fades out 
 From the repository's root, one 40 m checker in front of the camera:
 
 ```sh
-cargo run --release -p ae-client -- --map land --units 0 \
+cargo run --release --bin ae-client -- --map land --units 0 \
   --scars tools/decal-checker/atlas-full \
   --set decals.place=1000,1000,20,20,0,2,1,0,0,0,1,1000,0,0,0.1875 \
   --camera 1000,1000,60,0.5,0.9 \
@@ -50,7 +50,7 @@ One image per technique, without a window:
 
 ```sh
 for mode in off normal rcsm; do
-  cargo run --release -p ae-client -- --map land --units 0 --no-audio \
+  cargo run --release --bin ae-client -- --map land --units 0 --no-audio \
     --scars tools/decal-checker/atlas-full \
     --set decals.place=1000,1000,20,20,0,2,1,0,0,0,1,1000,0,0,0.1875 \
     --camera 1000,1000,60,0.5,0.9 \

@@ -78,7 +78,7 @@ inside or outside the map's edge). They were dropped before the merge.
 `cut`: from outside, low, at a corner hill the edge cuts (`150,150,700,3.93,0.12`).
 The sheet has a row per look (0 at the top) and a column per camera.
 
-To fly one: `cargo run --release -p ae-client -- --units 0 --set edges=N`.
+To fly one: `cargo run --release --bin ae-client -- --units 0 --set edges=N`.
 `tools/map_edges/capture.sh` captures all six looks at the five cameras with the release client
 into `target/map-edges/` and puts them on one sheet there (`all_looks.jpg`, copied here by hand);
 `tools/map_edges/capture.sh N NAME` captures one look.

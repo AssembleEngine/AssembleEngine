@@ -7,7 +7,8 @@ Use saves only from a trusted producer. A save loads only into the world it is o
 Build the binaries and validate the linked game before using its snapshots.
 
 ```sh
-cargo build -p ae-headless -p ae-relay -p ae-tool
+cargo build --bin ae-headless --bin ae-relay --bin ae-tool
+target/debug/ae-tool build skirmish sandbox
 target/debug/ae-tool check-snapshot skirmish
 target/debug/ae-headless --game sandbox --units 32 --workers 1 --ticks 4 --save game.aesnap
 target/debug/ae-headless --game sandbox --units 32 --workers 1 --load game.aesnap --ticks 8

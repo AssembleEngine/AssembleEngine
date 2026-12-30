@@ -16,12 +16,15 @@ an early prerelease, and its interfaces change between versions.
 Run these in this directory. The programs find the sources from the directory you are in.
 
 ```sh
+ae-tool build
 ae-client --battle --units 200
 ```
 
-This builds Skirmish from `games/skirmish` and `client/skirmish` and starts a battle between two
-bots. While it runs, an edit under `client/skirmish` is rebuilt and swapped in. For an edit under
-`games/skirmish`, start the client again.
+`ae-tool build` builds Skirmish from `games/skirmish`, `client/skirmish` and `client/skirmish_menu`;
+the client only runs what is built, here a battle between two bots. After an edit, build again, or
+leave `ae-tool build --watch` running in a second terminal: it builds at every edit, and a running
+client swaps in what changed under `client/`. For an edit under `games/skirmish`, start the client
+again.
 
 To make the one file that players need:
 

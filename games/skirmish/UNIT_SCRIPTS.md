@@ -104,7 +104,7 @@ parallel!(recoils, fights(u, n), damage::damaged(u, n), look_around(u, n)).await
 Run the game with the camera at your base:
 
 ```sh
-cargo run --release -p ae-client -- --units 40 --camera 1500,1500,75,0.8,0.3
+cargo run --release --bin ae-client -- --units 40 --camera 1500,1500,75,0.8,0.3
 ```
 
 After three seconds all the mechs turn their heads left, then right. You have written a script.
@@ -456,7 +456,7 @@ Then use it. In [`units.json`](content/defs/units.json) the def `unit` has a `De
 Watch it in a battle:
 
 ```sh
-cargo run --release -p ae-client -- --battle --units 300
+cargo run --release --bin ae-client -- --battle --units 300
 ```
 
 The mechs now leave no wrecks. The deaths that do are `machine` and `beast` in the same file: they play the falling
@@ -712,7 +712,7 @@ for side in [-20.0, 0.0, 20.0] {
 ### See it run
 
 ```sh
-cargo run --release -p ae-client -- --battle --units 300 --camera 3631,2084,60,1.2,0.35
+cargo run --release --bin ae-client -- --battle --units 300 --camera 3631,2084,60,1.2,0.35
 ```
 
 For half a minute the three look around. Then the enemy's army comes into range, all three heads go round, the first
@@ -778,7 +778,7 @@ Scripts are part of the simulation, which has to come out the same on every mach
 and on four, and must end with `digests equal at every worker count`:
 
 ```sh
-cargo run --release -p ae-headless -- --game skirmish --content games/skirmish/content --nav land \
+cargo run --release --bin ae-headless -- --game skirmish --content games/skirmish/content --nav land \
   --map-cells 128 --units 0 --param-hi 51204 --ticks 900 --workers 1,4 --script bot --digest
 ```
 

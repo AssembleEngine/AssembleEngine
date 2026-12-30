@@ -287,7 +287,7 @@ ghost history for the new observer; what its side has explored is the sim's (`Vi
 and stays.
 
 ```sh
-cargo run -p ae-client -- --package target/coast --units 200 \
+cargo run --bin ae-client -- --package target/coast --units 200 \
   --water-quality full --camera 4820,2520,550,0.4,0.54
 cargo test -p ae_render --test skirmish -- --ignored --test-threads=1 refraction
 ```
@@ -377,7 +377,7 @@ from below, raise the orbit point above the water and tilt down. The optional si
 `--camera` value sets the same height from the command line:
 
 ```sh
-cargo run --locked -p ae-client -- --package target/coast --units 120 \
+cargo run --locked --bin ae-client -- --package target/coast --units 120 \
   --camera 4816,2800,22,0.1,-1,57.5
 ```
 
@@ -848,8 +848,8 @@ is view-side.
 Engine (from the repository root; the client writes PPM):
 
 ```sh
-cargo run -p ae-tool -- map-export coast 1024 target/coast-1024
-cargo run -q -p ae-client -- --package target/coast-1024 --units 600 --ticks 30 \
+cargo run --bin ae-tool -- map-export coast 1024 target/coast-1024
+cargo run -q --bin ae-client -- --package target/coast-1024 --units 600 --ticks 30 \
   --water-quality full --capture /tmp/overview.ppm --capture-frames 8 --camera 4300,4000,5200,0.35,0.70
 ```
 
@@ -859,7 +859,7 @@ settling frames (two frames per tick, the water clock pinned to the ticks). The 
 three ships start near (4892, 2413):
 
 ```sh
-cargo run --release -p ae-client -- --package target/coast --units 120 --ticks 150 \
+cargo run --release --bin ae-client -- --package target/coast --units 120 --ticks 150 \
   --capture-frames 30 --capture-seconds 1.5 --camera 4892,2413,200,0.35,0.95 --capture /tmp/ships.ppm
 ```
 

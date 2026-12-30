@@ -17817,6 +17817,35 @@ after the first frame (0.8 s). `[startup]` lines time the ends and the loads too
 
 Escape no longer quits the client: it did whenever no menu could take it, so also while a match loaded.
 
+## Cargo builds the game, the programs do not (2026-12-31)
+
+`ae-client` and `ae-headless` ran `cargo build` on the game's modules at every start, the client also when it opened a
+menu and when a source changed. In a new worktree, where `target/` is empty, the first start of the client so took
+about 45 s without a word. Now the modules are built where everything else is:
+
+- `cargo build` and `cargo run` build Skirmish's modules along with the programs that run it: the build scripts of
+  `ae-client` (sim, client module, menu) and `ae-headless` (sim) call `ae_modules::build_with_program`, and cargo runs
+  them again when a source of a module changes. A game that does not compile fails the build with its errors.
+- Clippy (so the commit hook) and rust-analyzer's build scripts leave the game alone, and so does `AE_BUILD_GAME=0`
+  (the release's programs). A build script cannot tell `cargo check` from `cargo build`, so a check does build it.
+- `ae-tool build` (`cargo game`) builds the modules and no program, also another game's. `--watch` builds again at every
+  edit of a source that cargo lists for the module (its `.d` file). The client watches the `.wasm` file alone.
+- The programs only read modules. A missing one is an error before a window opens, with the command that builds it. How
+  old each module is goes to stderr, since an edit is not in it until the next build.
+- `--model` takes engine models only: the client ran `ae-tool` through cargo to convert a glTF.
+- `ae_modules` holds the paths, the flags and the cargo commands for all of them. Tests and `ae-tool` still build what
+  they need (`ae_sim::build::game`, `ae_render::module::build`).
+
+Tried in a new worktree: `cargo build --release` took 170 s with the game in it (148 s and then 57 s for the game when they
+were two commands), a second one compiled nothing, and the client's first start showed its first frame after 3.6 s. An
+edit of the menu's source cost 14 s until the client was up: the module, then the client itself, which cargo compiles
+again whenever its build script ran.
+
+`cargo run -p ae-client` after a build of the whole workspace compiled for over a minute all the same: with `-p`, cargo
+picks the dependencies' features for that package alone, so wasmtime and most others are compiled a second time.
+`--bin ae-client` keeps the workspace's features and compiles nothing, so the documented commands name programs with
+`--bin`. `cargo test` and `cargo clippy` keep `-p`.
+
 ## TODO (open, not a priority now)
 
 - **The menu** (§ The start menu, a match's menu and the settings):

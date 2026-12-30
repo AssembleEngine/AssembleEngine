@@ -30,7 +30,7 @@ roughness, glow):
 Needs Pillow and numpy.
 
     tools/decal-checker/generate.py
-    cargo run --release -p ae-client -- --scars tools/decal-checker/atlas-full --decal-relief rcsm
+    cargo run --release --bin ae-client -- --scars tools/decal-checker/atlas-full --decal-relief rcsm
 """
 from pathlib import Path
 

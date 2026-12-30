@@ -12,8 +12,18 @@ What a build needs, the checks a change has to pass, and how a release is made.
 - `glslc` (shaderc) to build `ae_render`; SDL3 and a Vulkan 1.3 driver to run `ae-client` and the GPU
   tests, which also need `VK_LAYER_KHRONOS_validation`. The SPIR-V gate pins the compiler it was
   recorded with (2026.4 here); another supported glslc builds, but its binary hashes are compared
-  advisorily unless `AE_STRICT_SPIRV=1`. `ae-client` builds the skirmish game on first
-  use, like `ae-headless` (the wasm target above); `--units 0` runs it without the sim.
+  advisorily unless `AE_STRICT_SPIRV=1`. `cargo build` and
+  `cargo run` build Skirmish's modules into `target/` along with `ae-client` and `ae-headless`
+  (their build scripts do, `ae_modules::build_with_program`, with the wasm target above), and again
+  when a source of the game changed. The programs only read them, and a missing one is an error that
+  says how to build it. Cargo hides what a build script prints: a build that waits for the game shows
+  `ae-client(build)` in its progress line. Clippy and rust-analyzer's build scripts leave the game
+  alone; so does `AE_BUILD_GAME=0`, which suits an editor that runs `cargo check` on every save
+  (`"rust-analyzer.cargo.extraEnv": {"AE_BUILD_GAME": "0"}`). `cargo game` (`ae-tool build`) builds the
+  modules and no program. `ae-client --units 0` runs without the sim.
+  After a `cargo build` of the whole workspace, name a program with `--bin ae-client` and not
+  `-p ae-client`: with `-p` cargo picks the dependencies' features for that package alone and compiles
+  most of them a second time, once.
   It prints each startup phase as a `[startup]` line on stderr. It keeps its Vulkan pipelines in
   `~/.cache/assemble-engine/pipelines/` (`$XDG_CACHE_HOME` if set; at most 64 MB, the least
   recently used files go first): the first start compiles them (about 10 s for Skirmish on an

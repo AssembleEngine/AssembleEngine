@@ -74,8 +74,8 @@ little quieter with them. A small skirmish barely makes a din. Up close, a battl
 ## Seeing the effect of a change
 
 ```sh
-cargo run -p ae-tool -- sounds                      # each sound's level at a range of camera distances
-cargo run -p ae-tool -- sounds --at 1472,1673,3600  # at the distances you choose
+cargo run --bin ae-tool -- sounds                   # each sound's level at a range of camera distances
+cargo run --bin ae-tool -- sounds --at 1472,1673,3600 # at the distances you choose
 ```
 
 With the starting values it prints (levels in dB, `-` is silent):
@@ -147,7 +147,7 @@ tracks by looking in the directories. This lists what it finds, and names a
 mistake in `audio/music.json` (the game then plays no music), a track that never plays and one without a name:
 
 ```sh
-cargo run -p ae-tool -- music
+cargo run --bin ae-tool -- music
 ```
 
 **To add a track,** put an Ogg Vorbis file, 48 kHz stereo, in an artist's `calm/`, `battle/`, `victory/` or `defeat/`.
@@ -163,7 +163,7 @@ artist alone. `default` in `audio/music.json` is the set a new player hears. `--
 path the dropdown shows, or by its path in the content (`audio/...`) if it is elsewhere:
 
 ```sh
-cargo run --release -p ae-client -- --music metal/alexander_nakarada
+cargo run --release --bin ae-client -- --music metal/alexander_nakarada
 ```
 
 **To listen to the tracks** in the game, choose a set in the dropdown. Next track goes on in the mood that plays,
