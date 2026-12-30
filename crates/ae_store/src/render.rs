@@ -50,7 +50,7 @@ use ae_ecs::{ArchetypeId, EntityColumns, PageSource, QueryDesc, QueryId, ReadGua
 use anyhow::{Context, Result, ensure};
 use std::alloc::Layout;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -134,9 +134,13 @@ pub struct RenderWorld {
     /// For [`Ahead::next`]: a frame was published, A is free, or it is over.
     work: Condvar,
     stamps: [Mutex<Option<Stamp>>; 4],
+    /// [`Writer::hold_age`]'s, microseconds; [`WALL`]: the wall clock's.
+    age: AtomicU64,
     writer_taken: AtomicBool,
     reader_taken: AtomicBool,
 }
+
+const WALL: u64 = u64::MAX;
 
 impl RenderWorld {
     /// An empty render world over `pages` with `components` registered.
@@ -179,6 +183,7 @@ impl RenderWorld {
             }),
             work: Condvar::new(),
             stamps: Default::default(),
+            age: AtomicU64::new(WALL),
             writer_taken: AtomicBool::new(false),
             reader_taken: AtomicBool::new(false),
         })
@@ -227,6 +232,14 @@ pub struct Writer {
 }
 
 impl Writer {
+    /// From now on the reader's frame is `age` old, whatever the wall clock
+    /// says (a capture's, so that every run shows the same moments between two
+    /// ticks); `None`: the time since it was published again.
+    pub fn hold_age(&mut self, age: Option<Duration>) {
+        let age = age.map_or(WALL, |a| a.as_micros() as u64);
+        self.world.age.store(age, Ordering::Relaxed);
+    }
+
     /// Start a frame: W, cleared.
     pub fn begin(&mut self) -> Frame<'_> {
         let index = self.world.roles.lock().unwrap().write;
@@ -720,6 +733,15 @@ impl Reader {
             roles.read
         };
         *self.world.stamps[index].lock().unwrap()
+    }
+
+    /// How long ago the frame of `stamp` was published, or what
+    /// [`Writer::hold_age`] says.
+    pub fn age(&self, stamp: &Stamp) -> Duration {
+        match self.world.age.load(Ordering::Relaxed) {
+            WALL => stamp.published.elapsed(),
+            held => Duration::from_micros(held),
+        }
     }
 
     /// Whether a frame newer than R was published: the next

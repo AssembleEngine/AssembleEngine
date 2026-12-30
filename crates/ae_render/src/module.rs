@@ -572,7 +572,7 @@ fn link_world(linker: &mut Linker<ModuleHost>) -> Result<()> {
             let Some(stamp) = reader.refresh() else {
                 return Ok(0);
             };
-            let age = stamp.published.elapsed().as_micros() as u64;
+            let age = reader.age(&stamp).as_micros() as u64;
             let period = stamp.period.as_micros() as u64;
             let mut header = [0u8; 8 * FRAME_HEADER_WORDS];
             for (k, word) in [stamp.tick, age, period, stamp.observer as u64].into_iter().enumerate() {

@@ -328,3 +328,20 @@ fn a_worker_ahead_of_the_reader_never_sees_a_torn_frame() {
     });
     assert!(over.load(Ordering::Acquire));
 }
+
+#[test]
+fn a_held_age_is_the_same_whenever_it_is_read() {
+    use std::time::Duration;
+
+    let world = world(16 << 20);
+    let (mut writer, mut reader) = (world.writer().unwrap(), world.reader().unwrap());
+    let half = Duration::from_micros(16_666);
+    writer.hold_age(Some(half));
+    writer.begin().publish_as(1, 2 * half, 0);
+    let stamp = reader.refresh().unwrap();
+    std::thread::sleep(Duration::from_millis(2));
+    assert_eq!(reader.age(&stamp), half);
+    writer.hold_age(None);
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(reader.age(&stamp) > half, "the wall clock again");
+}

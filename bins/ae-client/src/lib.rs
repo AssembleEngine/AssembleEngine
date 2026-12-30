@@ -2427,6 +2427,10 @@ fn capture(source: Arc<TerrainSource>, nav: Arc<Terrain>, o: &Options, path: &st
                 for half in 0..2 {
                     let time = (tick as f32 + half as f32 * 0.5) * TICK;
                     view.lock().unwrap().time = Some(time);
+                    // How far into the tick the units and shots are drawn.
+                    if let Some((_, link)) = &live {
+                        link.write(|w| w.hold_age(Some(Duration::from_secs_f32(half as f32 * 0.5 * TICK))));
+                    }
                     if let Some((far, _, turn)) = &o.capture_zoom {
                         // Even in doublings, slowing at the ends.
                         let out = 0.5 - 0.5 * (std::f32::consts::TAU * time / seconds).cos();
