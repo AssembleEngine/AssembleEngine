@@ -195,11 +195,15 @@ impl WorkingSpace {
 
     /// A colour authored in `gamut` in this working space (M13 stage 4: the
     /// gamut tag's conversion at upload).
+    // (Named as in `ae_render`'s copy of this type.)
+    #[allow(clippy::wrong_self_convention)]
     pub fn from_gamut(self, gamut: Gamut, c: [f32; 3]) -> [f32; 3] {
         convert(gamut, self.gamut(), c)
     }
 
     /// A colour authored in BT.709 in this working space.
+    // (Named as in `ae_render`'s copy of this type.)
+    #[allow(clippy::wrong_self_convention)]
     pub fn from_709(self, c: [f32; 3]) -> [f32; 3] {
         self.from_gamut(Gamut::Bt709, c)
     }

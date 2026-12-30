@@ -1121,6 +1121,7 @@ impl Units {
         c.ground.water_level.is_some() && f.flags & ae_render_sdk::abi::module::debug::WATER != 0
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
         c: &Config,

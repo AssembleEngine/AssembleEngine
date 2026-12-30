@@ -233,7 +233,9 @@ pub fn fx_read(bytes: &[u8]) -> (FxHeader, Vec<FxRecord>) {
     // SAFETY: plain data, read unaligned from bytes of the right size.
     let header = unsafe { core::ptr::read_unaligned(bytes.as_ptr().cast::<FxHeader>()) };
     let records = bytes[H..]
-        .chunks_exact(R)
+        .as_chunks::<R>()
+        .0
+        .iter()
         .map(|r| unsafe { core::ptr::read_unaligned(r.as_ptr().cast::<FxRecord>()) })
         .collect();
     (header, records)

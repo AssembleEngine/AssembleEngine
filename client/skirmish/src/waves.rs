@@ -428,6 +428,7 @@ impl Waves {
     /// The frame's constants and wave sources: the wakes of `feed`'s
     /// floating rows (`floats`, by class) on a new tick, the blasts
     /// already in [`Self::live`], all uploaded.
+    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
         c: &Config,

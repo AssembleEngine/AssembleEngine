@@ -76,10 +76,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends glslc libfontconfig1-dev pkg-config
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Clippy (sim guests' float rules)
-        # The guests are not workspace members; this lints each for
-        # wasm32-wasip1-threads with only `disallowed_methods` denied (the
-        # sim's float rules: every float function through `ae_math`).
+      - name: Clippy (guests and client modules)
+        # They are not workspace members; this lints each for
+        # wasm32-wasip1-threads and fails on any warning (`disallowed_methods`
+        # is the sim's float rules: every float function through `ae_math`).
         run: tools/clippy-guests.sh
 
   test:

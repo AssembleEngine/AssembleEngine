@@ -205,7 +205,7 @@ impl Shells {
                     let Some((line, length, plasma)) = bolt else { continue };
                     let age = ((tick as u32).saturating_sub(s.born) as f32 + alpha) / ticks_per_second;
                     // (No more of it than has left the gun.)
-                    let flown = Vec3::from(vel[1]).length() * age;
+                    let flown = vel[1].length() * age;
                     let from = tip - way(vel, alpha) * length.min(flown).max(0.01);
                     let seed = s.id().wrapping_mul(0x9E37_79B9);
                     let ribbon = Ribbon::new(from.into(), tip.into(), 1.0, line.width, line.color);
@@ -262,14 +262,15 @@ impl Shells {
                 };
                 out.push(b);
                 // Smoke swells to fill the space between samples as the flame recedes.
-                if let Some(Exhaust { smoke, .. }) = exhaust {
-                    if k % 2 == 0 && out.len() < MOST {
-                        out.push(Burst {
-                            effect: smoke,
-                            seed: !b.seed,
-                            ..b
-                        });
-                    }
+                if let Some(Exhaust { smoke, .. }) = exhaust
+                    && k % 2 == 0
+                    && out.len() < MOST
+                {
+                    out.push(Burst {
+                        effect: smoke,
+                        seed: !b.seed,
+                        ..b
+                    });
                 }
             }
         }

@@ -102,9 +102,12 @@ async fn pulse(u: Unit, seed: u64, n: u64) {
 /// A unit's script.
 async fn unit(u: Unit) {
     let (me, param) = (u.entity(), u.param());
+    // (Endless on purpose: a test asks for a script that never waits.)
+    #[allow(clippy::while_immutable_condition)]
     while param & NO_AWAIT != 0 {
         u.update(|c: &mut Counter| c.sum += 1);
     }
+    #[allow(clippy::while_immutable_condition)]
     while param & READY_AWAIT != 0 {
         u.until(|| true).await;
     }

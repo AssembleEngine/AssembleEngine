@@ -152,12 +152,15 @@ struct Site {
     shots: Vec<(f32, [f32; 3])>,
 }
 
+/// Where a unit is shown (x, z), and its turn.
+type Shown = ([f32; 2], [f32; 4]);
+
 /// Where the stage's units are: the one that fires (x, z), and the one that is hit
 /// with its turn, where it is shown.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Laid {
     unit: Option<(u64, [f32; 2])>,
-    target: Option<(u64, Option<([f32; 2], [f32; 4])>)>,
+    target: Option<(u64, Option<Shown>)>,
 }
 
 /// How the game plays an effect: where, at which scale, how high.

@@ -238,7 +238,7 @@ mod tests {
 
     /// The units of `tick`: they come, go and take new commands by a hash.
     fn layers(tick: u64) -> Vec<(u64, Layers)> {
-        let hash = |e: u64, t: u64| (e * 0x9e37_79b9 ^ t.wrapping_mul(0x85eb_ca6b)).wrapping_mul(0xc2b2_ae35) >> 7;
+        let hash = |e: u64, t: u64| ((e * 0x9e37_79b9) ^ t.wrapping_mul(0x85eb_ca6b)).wrapping_mul(0xc2b2_ae35) >> 7;
         let on = |e: u64| !hash(e, tick / 5).is_multiple_of(3);
         (1..40)
             .filter(|&e| on(e))

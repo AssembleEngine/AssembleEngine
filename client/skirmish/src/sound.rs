@@ -761,7 +761,8 @@ impl Player {
         // Each zone's loudness where the listener is (a playing one's
         // counted louder, as a hum's, and kept down to half the start's),
         // its gain up close and its place.
-        let mut ranked: Vec<(f32, (i64, i64), f32, [f32; 3])> = self
+        type Ranked = (f32, (i64, i64), f32, [f32; 3]);
+        let mut ranked: Vec<Ranked> = self
             .zones
             .iter()
             .filter_map(|(&c, z)| {

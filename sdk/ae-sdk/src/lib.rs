@@ -166,6 +166,7 @@ std::thread_local! {
 /// The current system call on this worker: keys what may be kept for one
 /// call only, as reads give the layer's start throughout a call
 /// ([`anim::Bones::of`]).
+#[cfg(feature = "anim")]
 pub(crate) fn call() -> u64 {
     CALL.with(core::cell::Cell::get)
 }

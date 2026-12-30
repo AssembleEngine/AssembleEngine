@@ -1741,7 +1741,7 @@ mod tests {
             );
             // A third of the icons crowded.
             for c in list.iter_mut().filter(|c| c.role != Role::Building) {
-                c.crowded = next() % 3 == 0;
+                c.crowded = next().is_multiple_of(3);
             }
             let mut grids = sides(&list, &base, icon);
             for e in grids.grids.iter_mut().flat_map(|g| &mut g.entries) {

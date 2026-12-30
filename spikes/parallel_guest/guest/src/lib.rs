@@ -17,6 +17,10 @@ pub extern "C" fn noop() {}
 
 /// pos += vel * dt, then a little per-row float work so a row costs roughly
 /// what a small gameplay system costs.
+///
+/// # Safety
+/// `pos` and `vel` must each point to `count` rows, `pos`'s not accessed by
+/// anything else during the call.
 #[no_mangle]
 pub unsafe extern "C" fn integrate(pos: *mut Vec2, vel: *const Vec2, count: u32, dt: f32) {
     let pos = std::slice::from_raw_parts_mut(pos, count as usize);

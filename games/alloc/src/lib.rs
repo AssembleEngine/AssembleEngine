@@ -144,7 +144,7 @@ fn blocks(run: &Run) {
             drop(block);
         }
         let k = mix(ids[i].0 ^ run.tick() << 40 ^ 0xB10C);
-        let len = if k % 128 == 0 {
+        let len = if k.is_multiple_of(128) {
             BIG_MIN + (k >> 8) as usize % (192 << 10)
         } else {
             16 + (k >> 8) as usize % 4000

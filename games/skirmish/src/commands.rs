@@ -743,10 +743,7 @@ pub fn orders(run: &Run) {
                 command::AREA => {
                     let (r, a) = (entry::radius(word), &arms[i]);
                     let inside = |p: &Seen| far2((p.x, p.y), (hx, hy)) <= r * r;
-                    let held = told(q)
-                        .and_then(|t| foe(t))
-                        .filter(|(p, _)| inside(p))
-                        .map(|(p, _)| p.entity);
+                    let held = told(q).and_then(&foe).filter(|(p, _)| inside(p)).map(|(p, _)| p.entity);
                     let pick = || {
                         let targets = data::weapon(a.weapon[0]).targets;
                         let skip = |p: &Seen| a.gave_up_on(0, p.entity, tick) || targets & p.domain == 0;

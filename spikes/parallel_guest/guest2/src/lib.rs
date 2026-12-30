@@ -31,11 +31,19 @@ static ALLOCATOR: HostAllocator = HostAllocator;
 
 // The C allocator too: defining these keeps wasi-libc's dlmalloc out of the
 // link, so nothing in this module can ever run a second heap.
+/// C's `malloc`, from the host's heap.
+///
+/// # Safety
+/// As C's: the block is uninitialised.
 #[no_mangle]
 pub unsafe extern "C" fn malloc(size: usize) -> *mut u8 {
     host_alloc(size as u32, 16) as *mut u8
 }
 
+/// C's `free`.
+///
+/// # Safety
+/// `ptr` must be null or a live block of this allocator.
 #[no_mangle]
 pub unsafe extern "C" fn free(ptr: *mut u8) {
     if !ptr.is_null() {
@@ -43,6 +51,10 @@ pub unsafe extern "C" fn free(ptr: *mut u8) {
     }
 }
 
+/// C's `calloc`.
+///
+/// # Safety
+/// As C's `calloc`.
 #[no_mangle]
 pub unsafe extern "C" fn calloc(count: usize, size: usize) -> *mut u8 {
     let bytes = count.saturating_mul(size);
@@ -53,6 +65,10 @@ pub unsafe extern "C" fn calloc(count: usize, size: usize) -> *mut u8 {
     ptr
 }
 
+/// C's `realloc`; the block always moves.
+///
+/// # Safety
+/// `ptr` must be null or a live block of this allocator.
 #[no_mangle]
 pub unsafe extern "C" fn realloc(ptr: *mut u8, size: usize) -> *mut u8 {
     let new = malloc(size);
@@ -64,11 +80,19 @@ pub unsafe extern "C" fn realloc(ptr: *mut u8, size: usize) -> *mut u8 {
     new
 }
 
+/// C's `aligned_alloc`.
+///
+/// # Safety
+/// `align` must be a power of two.
 #[no_mangle]
 pub unsafe extern "C" fn aligned_alloc(align: usize, size: usize) -> *mut u8 {
     host_alloc(size as u32, align as u32) as *mut u8
 }
 
+/// C's `posix_memalign`.
+///
+/// # Safety
+/// `out` must be valid for a write; `align` must be a power of two.
 #[no_mangle]
 pub unsafe extern "C" fn posix_memalign(out: *mut *mut u8, align: usize, size: usize) -> i32 {
     let ptr = aligned_alloc(align, size);
@@ -104,6 +128,9 @@ pub struct Vec2 {
 
 /// Scale positions by a per-row table weight, going through a heap scratch
 /// buffer so every call exercises the host allocator.
+///
+/// # Safety
+/// `pos` must point to `count` rows that nothing else accesses during the call.
 #[no_mangle]
 pub unsafe extern "C" fn damp(pos: *mut Vec2, count: u32, first_row: u32) {
     let pos = std::slice::from_raw_parts_mut(pos, count as usize);

@@ -545,6 +545,8 @@ impl Fx {
     /// A lasting effect started before lays no second scar or blast. A
     /// radar record ([`FX_RADAR`]) is heard and starts nothing; a lasting
     /// effect heard so is not heard again when its full record comes.
+    // (It starts effects from records; it constructs nothing.)
+    #[allow(clippy::wrong_self_convention)]
     pub fn from_records(
         &mut self,
         records: &[FxRecord],
@@ -862,6 +864,8 @@ impl Fx {
         const MIN_TRAVEL_SQ: f32 = 0.01;
         let c = &feed.columns;
         let f = |attr: usize, row: usize| f32::from_bits(c[attr][row]);
+        // (`c` is indexed by column, then by row: `r` is a row.)
+        #[allow(clippy::needless_range_loop)]
         for r in 0..feed.len() {
             if c[ATTR_VIEW][r] > VIEW_SEEN {
                 continue;
@@ -2032,8 +2036,10 @@ pub mod tests {
     #[test]
     fn floating_hulls_spray_and_divers_bubble() {
         use crate::feed::{ATTRIBUTE_COUNT, Shown};
-        let mut feed = Feed::default();
-        feed.tick = 10;
+        let mut feed = Feed {
+            tick: 10,
+            ..Default::default()
+        };
         // Three moving rows (a hull of class 1, a diver, a walker) and a
         // still hull.
         let rows: [([f32; 2], [f32; 2], u32, f32); 4] = [

@@ -1212,6 +1212,8 @@ fn acquire(run: &Run) {
         let mut asked = [false; ae_sdk::weapons::SLOTS];
         // The ground it is told to shoot at, and what may.
         let ground = commands::told_ground(&queues[i]).map(|(x, y)| (x, y, commands::ground_domain(x, y)));
+        // (`s` is the slot in every array of `a`, not only in `asked`.)
+        #[allow(clippy::needless_range_loop)]
         for s in 0..(a.count as usize).min(ae_sdk::weapons::SLOTS) {
             let w = data::weapon(a.weapon[s]);
             let r = data::reach_of(w, a.range[s]);
@@ -2823,8 +2825,10 @@ fn find_spots(run: &Run, seekers: &[Seeker]) -> Vec<Option<(u32, [f32; 2])>> {
         lines.add(&line, who.flight, who.high);
     }
     lines.cast();
+    /// A fallback or not, the distance, the place's bit and the place.
+    type Best = (bool, f32, u32, [f32; 2]);
     // Per seeker, the least by (a fallback, distance), the first of equals.
-    let mut best: Vec<Option<(bool, f32, u32, [f32; 2])>> = vec![None; seekers.len()];
+    let mut best: Vec<Option<Best>> = vec![None; seekers.len()];
     for (k, &(n, p, bit)) in places.iter().enumerate() {
         let fallback = bit == FALLBACK;
         if !fallback && lines.blocked(run, k, seekers[n].avoid, seekers[n].spot).is_some() {

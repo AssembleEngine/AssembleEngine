@@ -897,6 +897,7 @@ impl Beams {
 
     /// What it draws of them (after [`Self::advance`]), with the shots' lines
     /// (`flashes`) and the fires, and their lights into `lit`.
+    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
         c: &Config,

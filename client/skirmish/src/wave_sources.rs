@@ -342,6 +342,8 @@ impl Sources {
         // Both ascend by entity.
         let mut old = 0;
         let share = self.segments.share();
+        // (`c` is indexed by column, then by row.)
+        #[allow(clippy::needless_range_loop)]
         for row in 0..feed.len() {
             let ground = feed.ground[row];
             if c[ATTR_VIEW][row] > VIEW_SEEN || feed.dying[row] || f(ATTR_WATER, row) > 0.0 {

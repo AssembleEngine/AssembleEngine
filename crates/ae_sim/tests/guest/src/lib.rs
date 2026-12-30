@@ -54,6 +54,10 @@ impl Emit for GuestEmit {
 
 /// One work range of the lifecycle system. Query terms: Position (write),
 /// Velocity (read). `entities` is a copy of the range's entity ids.
+///
+/// # Safety
+/// The three pointers must be the range's columns, `count` rows each, which
+/// nothing else accesses during the call.
 #[no_mangle]
 pub unsafe extern "C" fn lifecycle(
     positions: *mut [f32; 2],
