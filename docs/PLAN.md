@@ -17773,6 +17773,19 @@ cut (`a_clip_mask_is_not_cut_by_the_scissor`).
 
 Not measured: what an open menu costs a frame, and what a scene that stands still saves.
 
+### What is behind the start menu (2026-12-31, branch `menu-art`)
+
+The engine's logo, reworked: a field of its pieces with the logo at the lower left. It is Skirmish's, in the menu's
+module (`client/skirmish_menu/src/art.rs`) and `ui/menu.rml`; the engine and the client know nothing of it.
+
+- **Boxes, not a picture.** The logo is made of rectangles, so the module lays them out for the window: sharp at any
+  size, and no large texture (a 3840x2160 RGBA8 picture is 33 MB). Only the logo's name is an image.
+- **Whole pixels.** Places and sizes go to the document in `px`. With sizes in `dp` beside places in `px`, a line's two
+  edges rounded apart at a scale of 0.78 and left a hairline.
+- **The panels are on the field's grid**: the open one takes the place of whole pieces, and the field is centred on it.
+- Seen offscreen at seven sizes from 900x1000 to 3840x2160. Not measured: what a resize costs, which lays out some
+  500 boxes again at 1920x1080.
+
 ## The size of the UI (2026-12-30, branch `ui-scale`)
 
 The HUD and the menus were laid out in pixels, so they shrank on a larger screen. How it works now is in

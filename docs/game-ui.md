@@ -90,6 +90,15 @@ map or content is loaded. `Start` begins a match with the settings as they are, 
 screen while the match loads. `Leave` in a match comes back to it. A match that cannot start comes back
 too, with `Failed { action: Start, target: why }`.
 
+What is behind the start menu is the game's: the client clears the screen and draws the menu module's
+document, nothing else. Skirmish's ([`art.rs`](../client/skirmish_menu/src/art.rs)) is a field of the
+engine's logo's pieces with the logo in the lower left. The module lays it out as boxes on whole pixels
+for the window it is told of, so edges are sharp at any size, and only the logo's name is an image
+(`ui/images/assemble-engine.png`, 464x92). The open panel takes the place of whole pieces, 3 columns for
+the first page and 7 for the others, and the field is centred on it; a larger window shows more of the
+field. The logo is left out where the panel leaves it no room. Another game's menu has its own document,
+and with it another background.
+
 **The maps.** `Maps { maps }` lists what a match can be played on: each map's name, a line about it, its
 size, its number of starts, its picture and whether it is the one the settings name. They are the game's
 own maps and the map packages it was given or that lie beside it. `Configure` the setting `map` with a
