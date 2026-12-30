@@ -424,10 +424,8 @@ impl SceneModule for Scene {
         // view-projection there (`terrain.frag`'s RESOLVE), on a dry map as
         // well.
         let frame_tail = size_of::<reflect::MirrorFrame>() + size_of::<params::UnderwaterFrame>();
-        // The ground layers' own shadows go with the decals' RCSM (F6);
-        // `terrain.relief=0` leaves them out.
-        let relief =
-            decals::ReliefSettings::new(env).mode == decals::RELIEF_RCSM && env.setting_or("terrain.relief", 1u32) != 0;
+        // The ground layers' own shadows; `terrain.relief=0` leaves them out.
+        let relief = env.setting_or("terrain.relief", 1u32) != 0;
         let mut terrain = terrain::Terrain::declare(
             g,
             &c,

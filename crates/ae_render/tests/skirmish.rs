@@ -6210,10 +6210,10 @@ fn anti_tiling_breaks_the_repeat_and_keeps_the_contrast() {
     assert_clean(&gpu);
 }
 
-/// A layer with a `height` shades itself under the decals' RCSM: ridges of a
-/// known height, straight along z, darken the ground on the side away from the
-/// sun, as far as its slope says, and nothing else. A layer at height 0, the
-/// decals' other relief modes and `terrain.relief=0` draw the same bytes.
+/// A layer with a `height` shades itself: ridges of a known height, straight
+/// along z, darken the ground on the side away from the sun, as far as its
+/// slope says, and nothing else, whatever the decals' relief mode. A layer at
+/// height 0 and `terrain.relief=0` draw the same bytes.
 #[test]
 #[ignore = "needs a Vulkan 1.3 GPU"]
 fn a_layers_height_shades_it_from_the_sun() {
@@ -6243,13 +6243,13 @@ fn a_layers_height_shades_it_from_the_sun() {
             settings,
         )
     };
-    let (off, project) = shot(HEIGHT, "decals.relief=1\n");
-    let (on, _) = shot(HEIGHT, "decals.relief=2\n");
-    let (flat, _) = shot(0.0, "decals.relief=2\n");
-    let (left_out, _) = shot(HEIGHT, "decals.relief=2\nterrain.relief=0\n");
+    let (on, project) = shot(HEIGHT, "");
+    let (off, _) = shot(HEIGHT, "terrain.relief=0\n");
+    let (flat, _) = shot(0.0, "");
+    let (rcsm, _) = shot(HEIGHT, "decals.relief=2\n");
     capture("layer-shadows", &on, 320, 240);
     assert!(off == flat, "a layer at height 0 has no shadow");
-    assert!(off == left_out, "terrain.relief=0 leaves the shadows out");
+    assert!(on == rcsm, "the decals' relief mode changes nothing");
     // The world x at each column of the picture (yaw 0, from above).
     let (x0, x1) = (project(240.0, 256.0, 50.0).0, project(272.0, 256.0, 50.0).0);
     let world = |x: usize| 240.0 + (x as f32 + 0.5 - x0) / (x1 - x0) * 32.0;

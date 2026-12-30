@@ -1,8 +1,8 @@
-// The ground layers' own shadows, with the decals' RCSM (`terrain.relief=0`
-// leaves them out): from the pixel a few steps toward the sun through the
-// height the layer's texture carries (the albedo's alpha: the scan's
-// displacement map), as many metres high as the tileset's `height` for the
-// layer says (0: no shadow, and no march).
+// The ground layers' own shadows (`terrain.relief=0` leaves them out): from
+// the pixel a few steps toward the sun through the height the layer's texture
+// carries (the albedo's alpha: the scan's displacement map), as many metres
+// high as the tileset's `height` for the layer says (0: no shadow, and no
+// march).
 // It only takes sunlight away: the layers, the cliff mask and the decals stay
 // where they are. `terrain.frag` includes it after the tilesets' taps.
 //
