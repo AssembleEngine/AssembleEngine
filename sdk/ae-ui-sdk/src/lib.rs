@@ -263,18 +263,26 @@ pub struct Save {
     pub refused: Option<String>,
 }
 
-/// One setting of the client: every option of its command line that says how
-/// to play, and none that has it do something else (a capture, a benchmark).
-/// Values are text, as on the command line.
+/// One setting: the client's, which is every option of its command line that
+/// says how to play and none that has it do something else (a capture, a
+/// benchmark), or the game's own, which its client module declares
+/// (`ae_render_sdk::settings!`). Values are text, as on the command line.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Setting {
     /// Such as `units` or `volume-music`: the option without its dashes; a
     /// switch that is on unless said otherwise has the name of what it turns
-    /// off (`shadows` for `--no-shadows`).
+    /// off (`shadows` for `--no-shadows`). The game's own have the key of
+    /// `--set KEY=VALUE`, such as `icons.size`.
     pub name: String,
-    /// What it is about: `game`, `sound`, `display`, `graphics`...
-    pub group: String,
+    /// What a player reads: `Unit icons`, `Vertical sync`.
+    pub label: String,
+    /// Where it stands in a menu, each a name to show: the tab (`Sound`,
+    /// `Graphics`), the section in it and the subsection. The list has those
+    /// of one place together. Either of the last two may be empty.
+    pub tab: String,
+    pub section: String,
+    pub subsection: String,
     /// A line on what it does.
     pub help: String,
     pub kind: SettingKind,
@@ -294,12 +302,35 @@ pub enum SettingKind {
         whole: bool,
         min: Option<f64>,
         max: Option<f64>,
+        /// How far apart a lever's values are; any other is taken too.
+        step: Option<f64>,
+        /// What it counts, to show after it: `px`, `nits`; may be empty.
+        unit: String,
+        curve: Curve,
     },
     /// One of these.
-    Choice(Vec<String>),
+    Choice(Vec<Choice>),
     Text,
     /// Any number of values, a line each.
     List,
+}
+
+/// A value of a [`SettingKind::Choice`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Choice {
+    pub value: String,
+    pub label: String,
+}
+
+/// How a number goes along its lever.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Curve {
+    Even,
+    /// A volume: the square of the lever's part, so that the middle sounds
+    /// half as loud. Shown as the lever's percent.
+    Loudness,
 }
 
 /// When a new value of a [`Setting`] takes effect.

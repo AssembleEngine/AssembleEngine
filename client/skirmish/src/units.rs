@@ -178,7 +178,7 @@ impl Shape {
             lod_budget: env.setting_or("units.lod_budget", 0.0f32).max(0.0),
             mirror_tiles: env.setting_or("units.mirror_tiles", 1u8) != 0,
             mirror_cull: env.setting_or("units.mirror_cull", 1u8) != 0,
-            shot_shadows: env.setting_or("shots.shadows", 0u8) != 0,
+            shot_shadows: env.get(&crate::options::SHOT_SHADOWS),
             classes,
             models,
         }
@@ -463,7 +463,7 @@ impl Units {
             }),
         };
         // `wrecks.break=0`: each lies broken from the start.
-        let breaks = env.setting_or("wrecks.break", 1u8) != 0;
+        let breaks = env.get(&crate::options::WRECKS_BREAK);
         props.breaks = (props.wrecks.values())
             .filter(|_| breaks)
             .copied()

@@ -105,6 +105,21 @@
     padding: 5px 0;
     border-bottom: 1px #20313d;
 }
+h2.heading {
+    display: block;
+    margin: 16px 0 2px;
+    font-size: 14px;
+    font-weight: bold;
+    color: #73cfca;
+}
+h3.heading {
+    display: block;
+    margin: 10px 0 0;
+    font-size: 13px;
+    color: #8aa0ab;
+}
+.setting .typed { display: flex; align-items: center; }
+.setting .unit { margin-left: 8px; font-size: 13px; color: #8aa0ab; }
 .setting .about { flex: 1; }
 .setting .name { margin: 0; color: #edf5f6; }
 .setting .name.changed { color: #9be3a6; }
@@ -131,7 +146,7 @@
 }
 .setting input.text, #save-name {
     display: block;
-    width: 280px;
+    width: 230px;
     height: 20px;
     padding: 3px 8px;
     font-size: 13px;

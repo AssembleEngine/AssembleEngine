@@ -41,6 +41,7 @@ mod lighting;
 mod lights;
 mod music;
 mod music_table;
+mod options;
 mod orders;
 mod outcome;
 mod params;
@@ -425,7 +426,7 @@ impl SceneModule for Scene {
         // well.
         let frame_tail = size_of::<reflect::MirrorFrame>() + size_of::<params::UnderwaterFrame>();
         // The ground layers' own shadows; `terrain.relief=0` leaves them out.
-        let relief = env.setting_or("terrain.relief", 1u32) != 0;
+        let relief = env.get(&options::GROUND_RELIEF);
         let mut terrain = terrain::Terrain::declare(
             g,
             &c,
@@ -549,8 +550,9 @@ impl SceneModule for Scene {
         // shading is a compute dispatch over its run (`visibility.rs`).
         // The terrain's checkerboard (`terrain.rate`, 0 shades every pixel)
         // and its re-shade threshold.
-        let checker =
-            (env.setting_or("terrain.rate", 1u32) != 0).then(|| env.setting_or("terrain.rate.contrast", 0.4f32));
+        let checker = env
+            .get(&options::GROUND_RATE)
+            .then(|| env.get(&options::GROUND_CONTRAST));
         let shading =
             visibility::Shading::declare(g, targets.visibility, ms, targets.scene, targets.glow, (w, h), checker);
         terrain.reshade = shading.reshade_queue();

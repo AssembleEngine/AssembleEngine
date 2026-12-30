@@ -27,6 +27,7 @@
 
 pub mod commands;
 pub mod module;
+pub mod settings;
 pub mod table;
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"AERG");

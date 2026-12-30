@@ -14,7 +14,9 @@ use crate::{Given, Options, PARTICLE_BLENDS, complete, read_args};
 use ae_render::decals::{DecalDebug, DecalParallaxOverlapMode, DecalReliefMode};
 use ae_render::swapchain::{HdrRequest, PresentPolicy};
 use ae_render_abi::module::audio::{BUS_MUSIC, BUS_UI, BUS_WORLD, MASTER};
-use ae_ui_sdk::{Applies, Setting, SettingKind};
+use ae_render_abi::settings::{self as abi, Declared};
+use ae_sim::schema::custom_sections;
+use ae_ui_sdk::{Applies, Choice, Curve, Setting, SettingKind};
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -29,16 +31,29 @@ enum Kind {
         on: Option<&'static str>,
         off: Option<&'static str>,
     },
-    /// Whole or not, the least and the most.
-    Number(bool, Option<f64>, Option<f64>),
-    Choice(fn() -> Vec<&'static str>),
+    Number(Range),
+    /// The values with their labels.
+    Choice(fn() -> Vec<(&'static str, &'static str)>),
     Text,
     List,
 }
 
+/// A number's values.
+#[derive(Clone, Copy)]
+struct Range {
+    whole: bool,
+    min: Option<f64>,
+    max: Option<f64>,
+    step: Option<f64>,
+    unit: &'static str,
+    curve: Curve,
+}
+
 struct Def {
     name: &'static str,
-    group: &'static str,
+    /// Where it stands: `Tab/Section/Subsection`, the last left out mostly.
+    place: &'static str,
+    label: &'static str,
     help: &'static str,
     kind: Kind,
     applies: Applies,
@@ -47,15 +62,17 @@ struct Def {
 }
 
 const fn def(
-    group: &'static str,
+    place: &'static str,
     name: &'static str,
+    label: &'static str,
     kind: Kind,
     get: fn(&Given) -> String,
     help: &'static str,
 ) -> Def {
     Def {
         name,
-        group,
+        place,
+        label,
         help,
         kind,
         applies: Applies::NextMatch,
@@ -102,19 +119,58 @@ const fn off(flag: &'static str) -> Kind {
     }
 }
 
+const fn number(whole: bool, min: Option<f64>, max: Option<f64>) -> Kind {
+    Kind::Number(Range {
+        whole,
+        min,
+        max,
+        step: None,
+        unit: "",
+        curve: Curve::Even,
+    })
+}
+
 const fn whole(min: f64, max: Option<f64>) -> Kind {
-    Kind::Number(true, Some(min), max)
+    number(true, Some(min), max)
 }
 
 const fn from(min: f64) -> Kind {
-    Kind::Number(false, Some(min), None)
+    number(false, Some(min), None)
 }
 
 const fn within(min: f64, max: f64) -> Kind {
-    Kind::Number(false, Some(min), Some(max))
+    number(false, Some(min), Some(max))
 }
 
-const ANY: Kind = Kind::Number(false, None, None);
+const ANY: Kind = number(false, None, None);
+
+/// A volume: a lever at its middle sounds half as loud.
+const LOUDNESS: Kind = match within(0.0, 1.0) {
+    Kind::Number(range) => Kind::Number(Range {
+        curve: Curve::Loudness,
+        ..range
+    }),
+    kind => kind,
+};
+
+impl Kind {
+    const fn unit(self, unit: &'static str) -> Self {
+        match self {
+            Self::Number(range) => Self::Number(Range { unit, ..range }),
+            kind => kind,
+        }
+    }
+
+    const fn step(self, step: f64) -> Self {
+        match self {
+            Self::Number(range) => Self::Number(Range {
+                step: Some(step),
+                ..range
+            }),
+            kind => kind,
+        }
+    }
+}
 
 fn or_none(v: Option<impl ToString>) -> String {
     v.map_or_else(String::new, |v| v.to_string())
@@ -124,81 +180,63 @@ fn switch(v: bool) -> String {
     v.to_string()
 }
 
+/// The tab for what a developer looks for.
+const ADVANCED: &str = "Advanced";
+
 const TABLE: &[Def] = &[
     // The game.
     def(
-        "game",
-        "game",
-        Kind::Text,
-        |g| g.o.game.clone(),
-        "The game, by its name under games/",
-    ),
-    def(
-        "game",
-        "package",
-        Kind::List,
-        |g| g.o.packages.join("\n"),
-        "Packages to play from: names or files",
-    ),
-    def(
-        "game",
-        "packages",
-        Kind::List,
-        |g| g.o.package_dirs.join("\n"),
-        "Directories packages are looked for in",
-    ),
-    def(
-        "game",
+        "Game/Match",
         "map",
+        "Map",
         Kind::Text,
         |g| or_none(g.o.map.as_ref()),
         "The map, by its package's name or a path (the packages' own if empty)",
     ),
     def(
-        "game",
-        "content",
-        Kind::Text,
-        |g| or_none(g.o.content.as_ref()),
-        "The game's content, a directory",
-    ),
-    def(
-        "game",
+        "Game/Match",
         "units",
+        "Units a side",
         whole(0.0, None),
         |g| g.o.units.to_string(),
         "Units a side to begin with",
     ),
     def(
-        "game",
+        "Game/Match",
         "battle",
+        "Battle",
         on("--battle"),
         |g| switch(g.battle),
         "Bots play both sides, their bases close",
     ),
     def(
-        "game",
+        "Game/Match",
         "battle2",
+        "River battle",
         on("--battle2"),
         |g| switch(g.battle2),
         "Bots play both sides, across the river",
     ),
     def(
-        "game",
+        "Game/Match",
         "observer",
+        "Side",
         Kind::Text,
         |g| or_none(g.o.observer),
         "The side whose view is shown, or all",
     ),
     def(
-        "game",
+        "Game/Match",
         "teams",
+        "Sides",
         whole(0.0, None),
         |g| g.o.teams.to_string(),
         "Sides a test guest's units are split into",
     ),
     def(
-        "game",
+        "Game/Match",
         "sim-speed",
+        "Speed",
         Kind::Text,
         |g| {
             if g.o.sim_speed >= 1e9 {
@@ -211,127 +249,176 @@ const TABLE: &[Def] = &[
     )
     .now(),
     def(
-        "game",
+        "Game/Rules",
         "param",
+        "Parameter",
         whole(0.0, None),
         |g| or_none(g.o.param),
         "The game's own parameter",
     ),
     def(
-        "game",
+        "Game/Rules",
         "param2",
+        "Second parameter",
         whole(0.0, None),
         |g| g.o.param2.to_string(),
         "The game's second parameter",
     ),
     def(
-        "game",
+        "Game/Rules",
         "crater-scale",
+        "Crater depth",
         within(0.01, 655.35),
         |g| or_none(g.crater_scale),
         "How deep killed units' craters are",
     ),
     def(
-        "game",
+        "Game/Simulation",
         "workers",
+        "Threads",
         whole(1.0, None),
         |g| g.o.workers.to_string(),
         "Threads the simulation runs on",
     ),
     def(
-        "game",
+        "Game/Match",
         "camera",
+        "Camera",
         Kind::Text,
         |_| String::new(),
         "Where the camera begins: X,Z,DIST,YAW,PITCH[,FOCUS_Y]",
     ),
+    def(
+        "Game/Packages",
+        "game",
+        "Game",
+        Kind::Text,
+        |g| g.o.game.clone(),
+        "The game, by its name under games/",
+    ),
+    def(
+        "Game/Packages",
+        "package",
+        "Packages",
+        Kind::List,
+        |g| g.o.packages.join("\n"),
+        "Packages to play from: names or files",
+    ),
+    def(
+        "Game/Packages",
+        "packages",
+        "Package directories",
+        Kind::List,
+        |g| g.o.package_dirs.join("\n"),
+        "Directories packages are looked for in",
+    ),
+    def(
+        "Game/Packages",
+        "content",
+        "Content",
+        Kind::Text,
+        |g| or_none(g.o.content.as_ref()),
+        "The game's content, a directory",
+    ),
     // A network game.
     def(
-        "network",
+        "Network/Join a game",
         "connect",
+        "Relay",
         Kind::Text,
         |g| or_none(g.connect),
         "The relay of a network game, ADDRESS:PORT",
     ),
     def(
-        "network",
+        "Network/Join a game",
         "invite",
+        "Invite",
         Kind::Text,
         |g| or_none(g.invite.as_ref()),
         "The invite the relay printed for this player",
     ),
     def(
-        "network",
+        "Network/Join a game",
         "trust-images",
+        "Trust saved worlds",
         on("--trust-images"),
         |g| switch(g.trust_images),
         "Join late from another player's saved world",
     ),
     // Sound.
     def(
+        "Sound/Output",
         "sound",
-        "sound",
+        "Sound",
         off("--no-audio"),
         |g| switch(!g.o.no_audio),
         "Whether anything is heard",
     ),
     def(
-        "sound",
+        "Sound/Volume",
         "volume",
-        within(0.0, 1.0),
+        "Everything",
+        LOUDNESS,
         |g| g.o.volumes.master.to_string(),
         "How loud everything is",
     )
     .now(),
     def(
-        "sound",
+        "Sound/Volume",
         "volume-world",
-        within(0.0, 1.0),
+        "Battle",
+        LOUDNESS,
         |g| g.o.volumes.world.to_string(),
         "How loud the battle is",
     )
     .now(),
     def(
-        "sound",
+        "Sound/Volume",
         "volume-ui",
-        within(0.0, 1.0),
+        "Interface",
+        LOUDNESS,
         |g| g.o.volumes.ui.to_string(),
         "How loud the interface is",
     )
     .now(),
     def(
-        "sound",
+        "Sound/Volume",
         "volume-music",
-        within(0.0, 1.0),
+        "Music",
+        LOUDNESS,
         |g| g.o.volumes.music.to_string(),
         "How loud the music is",
     )
     .now(),
     def(
-        "sound",
+        "Sound/Output",
         "audio",
-        Kind::Choice(|| vec!["headphones", "speakers"]),
+        "Mixed for",
+        Kind::Choice(|| vec![("headphones", "Headphones"), ("speakers", "Speakers")]),
         |g| if g.o.speakers { "speakers" } else { "headphones" }.into(),
         "What the sound is mixed for",
     ),
     def(
-        "sound",
+        "Sound/Music",
         "music",
+        "Music set",
         Kind::Text,
         |g| or_none(g.o.music.as_ref()),
         "The music's set, STYLE/ARTIST, or off",
     ),
     def(
-        "sound",
+        "Sound/Output",
         "listener",
-        within(0.0, 1.0),
+        "Listener",
+        within(0.0, 1.0).step(0.05),
         |g| g.o.listener.to_string(),
         "Where one listens: 0 at the eye, 1 at the ground looked at",
     ),
     // The window and the picture's output.
     def(
-        "display",
+        "Display/Window",
         "vsync",
+        "Vertical sync",
         Kind::Switch {
             on: Some("--fifo"),
             off: Some("--mailbox"),
@@ -341,48 +428,68 @@ const TABLE: &[Def] = &[
     )
     .now(),
     def(
-        "display",
+        "Display/Window",
         "maximized",
+        "Fill the desktop",
         on("--maximized"),
         |g| switch(g.o.maximized),
         "The window fills the desktop",
     )
     .now(),
     def(
-        "display",
+        "Display/High dynamic range",
         "hdr",
-        Kind::Choice(|| vec!["auto", "off", "hdr10", "scrgb"]),
+        "HDR",
+        Kind::Choice(|| {
+            vec![
+                ("auto", "Automatic"),
+                ("off", "Off"),
+                ("hdr10", "HDR10"),
+                ("scrgb", "scRGB"),
+            ]
+        }),
         |g| hdr_name(g.o.hdr).into(),
         "High dynamic range, where the screen has it",
     )
     .now(),
     def(
-        "display",
+        "Display/High dynamic range",
         "paper-white",
-        from(1.0),
+        "White",
+        from(1.0).unit("nits"),
         |g| or_none(g.o.paper_white),
-        "How bright white is in HDR, nits",
+        "How bright white is in HDR",
     )
     .now(),
     def(
-        "display",
+        "Display/High dynamic range",
         "peak",
-        from(1.0),
+        "Peak",
+        from(1.0).unit("nits"),
         |g| or_none(g.o.peak),
-        "The brightest the screen shows, nits",
+        "The brightest the screen shows",
     )
     .now(),
     def(
-        "display",
+        "Display/High dynamic range",
         "display-gamut",
-        Kind::Choice(|| vec!["", "bt709", "p3", "bt2020"]),
+        "Screen colours",
+        Kind::Choice(|| {
+            vec![
+                ("", "Automatic"),
+                ("bt709", "BT.709"),
+                ("p3", "P3"),
+                ("bt2020", "BT.2020"),
+            ]
+        }),
         |_| String::new(),
         "The colours an HDR picture may use",
     ),
     def(
-        "display",
+        "Display/High dynamic range",
         "working-space",
-        Kind::Choice(|| vec!["bt709", "bt2020"]),
+        "Scene colours",
+        Kind::Choice(|| vec![("bt709", "BT.709"), ("bt2020", "BT.2020")]),
         |g| {
             if g.o.working_space == Default::default() {
                 "bt709"
@@ -394,107 +501,130 @@ const TABLE: &[Def] = &[
         "The colours the scene is lit in",
     ),
     def(
-        "display",
+        "Display/Sharpness",
         "render-scale",
-        within(0.5, 2.0),
+        "Scene size",
+        within(0.5, 2.0).unit("x").step(0.05),
         |g| g.o.render_scale.to_string(),
         "The scene's size, of the window's",
     ),
     def(
-        "display",
+        "Display/Sharpness",
         "sharpen",
-        within(0.0, 1.0),
+        "Sharpening",
+        within(0.0, 1.0).step(0.05),
         |g| or_none(g.o.sharpen),
         "Sharpening",
     ),
     def(
-        "display",
+        "Display/Sharpness",
         "msaa",
-        Kind::Choice(|| vec!["1", "2", "4", "8"]),
+        "Smooth edges",
+        Kind::Choice(|| vec![("1", "Off"), ("2", "2x"), ("4", "4x"), ("8", "8x")]),
         |g| g.o.msaa.to_string(),
         "Samples a pixel at edges",
     ),
     def(
-        "display",
+        "Display/Frames",
         "frames-in-flight",
+        "Frames ahead",
         whole(1.0, None),
         |g| g.o.frames_in_flight.to_string(),
         "Frames the GPU is given ahead",
     ),
     def(
-        "display",
+        "Display/Frames",
         "prepare-early",
-        Kind::Choice(|| vec!["tick", "never", "always"]),
+        "Prepare early",
+        Kind::Choice(|| vec![("tick", "New ticks"), ("never", "Never"), ("always", "Always")]),
         |g| early_name(g.o.early).into(),
         "Frames prepared before the GPU is free",
     ),
     def(
-        "display",
+        "Display/Frames",
         "record-threads",
+        "Recording threads",
         whole(1.0, None),
         |g| g.o.record_threads.to_string(),
         "Threads that record a frame",
     ),
     // The scene.
     def(
-        "graphics",
+        "Graphics/Ground",
         "tileset",
+        "Textures",
         Kind::Text,
         |g| or_none(g.o.tileset.as_ref()),
         "The ground's textures, or none (the map's own if empty)",
     ),
     def(
-        "graphics",
+        "Graphics/Shadows",
         "shadows",
+        "Shadows",
         off("--no-shadows"),
         |g| switch(g.o.shadows),
         "The sun's shadows",
     ),
     def(
-        "graphics",
+        "Graphics/Shadows",
         "sun-angle",
-        within(0.0, 30.0),
+        "Softness",
+        within(0.0, 30.0).unit("degrees").step(0.25),
         |g| g.o.sun_angle.to_string(),
         "How wide the sun is, degrees: how soft its shadows are",
     ),
     def(
-        "graphics",
+        "Graphics/Shadows",
         "shadow-blend",
-        within(0.01, 1.0),
+        "Blend of levels",
+        within(0.01, 1.0).step(0.01),
         |_| String::new(),
         "How far shadow levels fade into each other",
     ),
     def(
-        "graphics",
+        "Graphics/Water",
         "water",
+        "Water",
         off("--no-water"),
         |g| switch(g.o.water),
         "The water's surface",
     ),
     def(
-        "graphics",
+        "Graphics/Water",
         "water-quality",
-        Kind::Choice(|| vec!["full", "refract", "reflect", "m7", "off"]),
+        "Quality",
+        Kind::Choice(|| {
+            vec![
+                ("full", "Full"),
+                ("refract", "Refraction"),
+                ("reflect", "Reflections"),
+                ("m7", "Plain"),
+                ("off", "Off"),
+            ]
+        }),
         |g| water_name(g.o.water_quality).into(),
         "How the water is drawn",
     ),
     def(
-        "graphics",
+        "Graphics/Water",
         "water-reflection",
-        Kind::Choice(|| vec!["half", "full"]),
+        "Reflections",
+        Kind::Choice(|| vec![("half", "Half size"), ("full", "Full size")]),
         |g| if g.o.reflection_scale == 1 { "full" } else { "half" }.into(),
         "The reflections' resolution",
     ),
     def(
-        "graphics",
+        "Graphics/Fire and smoke",
         "particles",
+        "Fire and smoke",
         off("--no-particles"),
         |g| switch(g.o.particles),
         "Fire and smoke",
     ),
     def(
-        "graphics",
+        "Graphics/Fire and smoke",
         "particles-full",
+        "Full resolution",
         Kind::Switch {
             on: Some("--particles-full"),
             off: Some("--particles-half"),
@@ -503,57 +633,69 @@ const TABLE: &[Def] = &[
         "Particles at full resolution",
     ),
     def(
-        "graphics",
+        "Graphics/Fire and smoke",
         "particle-checkerboard",
+        "Every other pixel",
         off("--no-particle-checkerboard"),
         |g| switch(g.o.particle_checkerboard),
         "Every other pixel of smooth smoke",
     ),
     def(
-        "graphics",
+        "Graphics/Fire and smoke",
         "particle-blend",
-        Kind::Choice(|| PARTICLE_BLENDS.to_vec()),
+        "Blending",
+        Kind::Choice(|| {
+            PARTICLE_BLENDS
+                .map(|b| (b, if b == "sorted" { "Sorted" } else { "Packets" }))
+                .to_vec()
+        }),
         |g| g.o.particle_blend.into(),
         "How particles are blended",
     ),
     def(
-        "graphics",
+        "Graphics/Ground/Scars",
         "decals",
+        "Scars",
         off("--no-decals"),
         |g| switch(g.o.decals),
         "Scars on the ground",
     ),
     def(
-        "graphics",
+        "Graphics/Ground/Scars",
         "decal-relief",
-        Kind::Choice(|| vec!["rcsm", "normal", "off"]),
+        "Relief",
+        Kind::Choice(|| vec![("rcsm", "Deep"), ("normal", "Shaded"), ("off", "Off")]),
         |g| relief_name(g.o.decal_relief.mode).into(),
         "How the scars' depth is drawn",
     ),
     def(
-        "graphics",
+        "Graphics/Ground/Scars",
         "decal-relief-strength",
+        "Relief depth",
         ANY,
         |g| g.o.decal_relief.strength.to_string(),
         "How deep the scars look",
     ),
     def(
-        "graphics",
+        "Graphics/Sky",
         "clouds",
-        within(0.0, 1.0),
+        "Clouds",
+        within(0.0, 1.0).step(0.05),
         |g| g.o.clouds.to_string(),
         "How much of the sky is clouds",
     ),
     def(
-        "graphics",
+        "Graphics/Light",
         "bloom",
+        "Glow",
         from(0.0),
         |g| g.o.tone.bloom.to_string(),
         "The glow round bright light",
     ),
     def(
-        "graphics",
+        "Graphics/Light",
         "auto-exposure",
+        "Automatic exposure",
         Kind::Switch {
             on: Some("--auto-exposure"),
             off: Some("--no-auto-exposure"),
@@ -561,110 +703,132 @@ const TABLE: &[Def] = &[
         |g| switch(g.auto_given.unwrap_or(true)),
         "The eye gets used to the light",
     ),
-    def("graphics", "ev100", ANY, |g| g.o.tone.ev100.to_string(), "The exposure"),
     def(
-        "graphics",
+        "Graphics/Light",
+        "ev100",
+        "Exposure",
+        ANY.unit("EV"),
+        |g| g.o.tone.ev100.to_string(),
+        "The exposure",
+    ),
+    def(
+        "Graphics/Light",
         "sun-lux",
-        from(0.0),
+        "Sun",
+        from(0.0).unit("lux"),
         |g| g.o.tone.sun_illuminance.to_string(),
         "The sun's light",
     ),
     def(
-        "graphics",
+        "Graphics/Light",
         "sky-lux",
-        from(0.0),
+        "Sky",
+        from(0.0).unit("lux"),
         |g| g.o.tone.sky_illuminance.to_string(),
         "The sky's light",
     ),
     def(
-        "graphics",
+        "Graphics/Units/Detail",
         "unit-lod-pixels",
-        from(0.0),
+        "Coarser models",
+        from(0.0).unit("px"),
         |g| g.o.unit_lod_pixels.to_string(),
         "How far a coarser model may stray, pixels",
     ),
     def(
-        "graphics",
+        "Graphics/Units/Detail",
         "unit-lod-budget",
+        "Most triangles",
         from(0.0),
         |g| g.o.unit_lod_budget.to_string(),
         "Most triangles a pixel of a unit (0: any)",
     ),
     def(
-        "graphics",
+        "Graphics/Units/Detail",
         "unit-min-pixels",
-        from(0.0),
+        "Smallest unit",
+        from(0.0).unit("px"),
         |g| g.o.unit_min_pixels.to_string(),
         "The smallest a unit is drawn, pixels",
     ),
     // What a developer looks for.
     def(
-        "advanced",
+        "Advanced/Modules",
         "set",
+        "Render settings",
         Kind::List,
         |g| g.o.set.trim_end().into(),
-        "The game's own render settings, KEY=VALUE",
+        "A developer's settings of the game's renderer, KEY=VALUE",
     ),
     def(
-        "advanced",
+        "Advanced/Modules",
         "model",
+        "Models",
         Kind::List,
         |_| String::new(),
         "Models to draw classes with, [CLASS=]FILE",
     ),
     def(
-        "advanced",
+        "Advanced/Modules",
         "scars",
+        "Scars' pictures",
         Kind::Text,
         |g| or_none(g.o.scars.as_ref()),
         "The scars' pictures, a directory, or generated",
     ),
     def(
-        "advanced",
+        "Advanced/Modules",
         "client-module",
+        "Client module",
         Kind::Text,
         |g| or_none(g.o.client_module.as_ref()),
         "The game's client module: a name under client/, or a .wasm file",
     ),
     def(
-        "advanced",
+        "Advanced/Modules",
         "menu-module",
+        "Menu module",
         Kind::Text,
         |g| or_none(g.o.menu_module.as_ref()),
         "The game's menu module: a name under client/, or a .wasm file",
     ),
     def(
-        "advanced",
+        "Advanced/Diagnostics",
         "gpu-profile",
+        "Time the passes",
         on("--gpu-profile"),
         |g| switch(g.o.gpu_profile),
         "Time every pass from the start",
     ),
     def(
-        "advanced",
+        "Advanced/Diagnostics",
         "audio-debug",
+        "Print sounds",
         on("--audio-debug"),
         |g| switch(g.o.audio_debug),
         "Print which sounds are played",
     ),
     def(
-        "advanced",
+        "Advanced/Diagnostics",
         "quake",
+        "Earthquake",
         whole(0.0, Some(255.0)),
         |g| g.o.quake.to_string(),
         "The tick of a test's earthquake (0: none)",
     ),
     def(
-        "advanced",
+        "Advanced/Diagnostics",
         "weights",
+        "Ground weights",
         on("--weights"),
         |g| switch(g.o.weights),
         "Show the ground's blend weights",
     ),
     def(
-        "advanced",
+        "Advanced/Diagnostics",
         "decal-debug",
-        Kind::Choice(|| DecalDebug::VIEWS.iter().map(|v| v.0).collect()),
+        "Scar view",
+        Kind::Choice(|| DecalDebug::VIEWS.iter().map(|v| (v.0, v.0)).collect()),
         |g| {
             (DecalDebug::VIEWS.iter().find(|v| v.1 == g.o.decal_debug))
                 .map_or("off", |v| v.0)
@@ -673,64 +837,73 @@ const TABLE: &[Def] = &[
         "Show how the scars are made",
     ),
     def(
-        "advanced",
+        "Advanced/Relief of scars",
         "rcsm-overlap",
-        Kind::Choice(|| vec!["safe", "dominant", "independent"]),
+        "Overlaps",
+        Kind::Choice(|| vec![("safe", "Safe"), ("dominant", "Strongest"), ("independent", "Each")]),
         |g| overlap_name(g.o.decal_relief.overlap_mode).into(),
         "Relief where scars overlap",
     ),
     def(
-        "advanced",
+        "Advanced/Relief of scars",
         "rcsm-steps",
+        "Cone steps",
         whole(0.0, None),
         |g| g.o.decal_relief.max_cone_steps.to_string(),
         "Relief: most cone steps",
     ),
     def(
-        "advanced",
+        "Advanced/Relief of scars",
         "rcsm-refine",
+        "Refining steps",
         whole(0.0, None),
         |g| g.o.decal_relief.max_refine_steps.to_string(),
         "Relief: most refining steps",
     ),
     def(
-        "advanced",
+        "Advanced/Relief of scars",
         "rcsm-min-pixels",
-        from(0.0),
+        "Begins",
+        from(0.0).unit("px"),
         |g| g.o.decal_relief.min_parallax_pixels.to_string(),
         "Relief: the least it moves a scar, pixels",
     ),
     def(
-        "advanced",
+        "Advanced/Relief of scars",
         "rcsm-full-pixels",
-        from(0.0),
+        "Full from",
+        from(0.0).unit("px"),
         |g| g.o.decal_relief.full_parallax_pixels.to_string(),
         "Relief: from where it is full, pixels",
     ),
     def(
-        "advanced",
+        "Advanced/Relief of scars",
         "rcsm-min-view-dot",
-        within(0.0, 1.0),
+        "Flattest look",
+        within(0.0, 1.0).step(0.01),
         |g| g.o.decal_relief.min_view_normal_dot.to_string(),
         "Relief: the flattest look it is drawn at",
     ),
     def(
-        "advanced",
+        "Advanced/Relief of scars",
         "rcsm-adaptive",
+        "Less far away",
         off("--rcsm-force"),
         |g| switch(g.o.decal_relief.adaptive_quality),
         "Relief: less of it far away",
     ),
     def(
-        "advanced",
+        "Advanced/Diagnostics",
         "bolts-show",
+        "Laser bolts",
         whole(0.0, None),
         |g| g.o.bolts_show.to_string(),
         "Laser bolts to look at",
     ),
     def(
-        "advanced",
+        "Advanced/Diagnostics",
         "lights",
+        "Test lights",
         whole(0.0, None),
         |g| g.o.lights.to_string(),
         "Test lights around the camera",
@@ -839,6 +1012,83 @@ const VOLUMES: [(&str, u32); 4] = [
     ("volume-music", BUS_MUSIC),
 ];
 
+/// Refuse what is no number from `min` to `max`.
+fn in_range(name: &str, value: &str, min: Option<f64>, max: Option<f64>) -> Result<()> {
+    let n: f64 = value
+        .trim()
+        .parse()
+        .ok()
+        .filter(|n: &f64| n.is_finite())
+        .with_context(|| format!("{name} is a number, not {value:?}"))?;
+    // (A range is of f32s mostly: its ends as those.)
+    let low = min.is_some_and(|min| n < min && (n as f32) < min as f32);
+    let high = max.is_some_and(|max| n > max && (n as f32) > max as f32);
+    ensure!(
+        !low && !high,
+        "{name} is {}{}, not {value}",
+        min.map_or_else(String::new, |min| format!("from {min}")),
+        max.map_or_else(|| " up".to_string(), |max| format!(" to {max}"))
+    );
+    Ok(())
+}
+
+/// The option that gives the settings the game's client module declares:
+/// `--set KEY=VALUE`.
+const SET: &str = "--set";
+
+/// The settings `module`, a client module's WASM, declares
+/// (`ae_render_sdk::settings!`).
+pub fn declared(module: &[u8]) -> Result<Vec<Declared>> {
+    let section = custom_sections(module, abi::SECTION)?;
+    let all = abi::parse(&section)
+        .map_err(anyhow::Error::msg)
+        .context("the client module's settings")?;
+    for (i, d) in all.iter().enumerate() {
+        let taken = find(&d.key).is_some() || all[..i].iter().any(|other| other.key == d.key);
+        ensure!(!taken, "the client module's setting {} is declared twice", d.key);
+    }
+    Ok(all)
+}
+
+/// Refuse a value for a setting that the game says is none of its values.
+fn check_declared(d: &Declared, value: &str) -> Result<()> {
+    match &d.kind {
+        abi::Kind::Switch => ensure!(
+            abi::switch(value).is_some(),
+            "{} is 1 or 0 (true or false), not {value:?}",
+            d.key
+        ),
+        abi::Kind::Number { whole, min, max, .. } => {
+            in_range(&d.key, value, Some(*min), Some(*max))?;
+            ensure!(!whole || d.takes(value), "{} is a whole number, not {value}", d.key);
+        }
+        abi::Kind::Choice(of) => {
+            let values: Vec<&str> = of.iter().map(|(v, _)| v.as_str()).collect();
+            ensure!(d.takes(value), "{} is {}, not {value:?}", d.key, values.join(", "));
+        }
+    }
+    Ok(())
+}
+
+/// Refuse the render settings `set` (`KEY=VALUE` lines) when one gives a
+/// setting `module` declares a value it does not have. A key that is not
+/// declared is a developer's, and passes.
+pub fn check_set(module: &[u8], set: &str) -> Result<()> {
+    let all = declared(module)?;
+    for (key, value) in set.lines().filter_map(|line| line.split_once('=')) {
+        if let Some(d) = all.iter().find(|d| d.key == key.trim()) {
+            check_declared(d, value.trim())?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether an option of a command line gives the setting `key` of the game's.
+fn gives((flag, value): &(String, Option<String>), key: &str) -> bool {
+    let given = value.as_ref().and_then(|v| v.split_once('='));
+    flag == SET && given.is_some_and(|(k, _)| k.trim() == key)
+}
+
 /// A command line: each option with its value, in order.
 #[derive(Clone, Default)]
 pub struct Line(Vec<(String, Option<String>)>);
@@ -896,23 +1146,8 @@ impl Line {
             Kind::List => (value.lines().filter(|l| !l.is_empty()))
                 .map(|l| (flag(), Some(l.to_string())))
                 .collect(),
-            Kind::Number(_, min, max) => {
-                let n: f64 = value
-                    .trim()
-                    .parse()
-                    .ok()
-                    .filter(|n: &f64| n.is_finite())
-                    .with_context(|| format!("{} is a number, not {value:?}", def.name))?;
-                // (A range is of f32s mostly: its ends as those.)
-                let low = min.is_some_and(|min| n < min && (n as f32) < min as f32);
-                let high = max.is_some_and(|max| n > max && (n as f32) > max as f32);
-                ensure!(
-                    !low && !high,
-                    "{} is {}{}, not {value}",
-                    def.name,
-                    min.map_or_else(String::new, |min| format!("from {min}")),
-                    max.map_or_else(|| " up".to_string(), |max| format!(" to {max}"))
-                );
+            Kind::Number(range) => {
+                in_range(def.name, value, range.min, range.max)?;
                 vec![(flag(), Some(value.trim().to_string()))]
             }
             Kind::Choice(_) | Kind::Text => vec![(flag(), Some(value.to_string()))],
@@ -926,6 +1161,47 @@ impl Line {
 }
 
 impl Line {
+    /// What it says of a setting the game declares: the first `--set` counts,
+    /// as in the module.
+    fn declared_value(&self, d: &Declared) -> Option<String> {
+        let (_, given) = self
+            .0
+            .iter()
+            .find(|arg| gives(arg, &d.key))?
+            .1
+            .as_ref()?
+            .split_once('=')?;
+        let given = given.trim();
+        Some(match (&d.kind, abi::switch(given)) {
+            (abi::Kind::Switch, Some(on)) => on.to_string(),
+            _ => given.to_string(),
+        })
+    }
+
+    /// Say `value` of a setting the game declares (empty: nothing), and leave
+    /// the other `--set`s.
+    fn set_declared(&mut self, d: &Declared, value: &str) -> Result<()> {
+        let value = value.trim();
+        if !value.is_empty() {
+            check_declared(d, value)?;
+        }
+        self.0.retain(|arg| !gives(arg, &d.key));
+        if !value.is_empty() {
+            let value = match (&d.kind, abi::switch(value)) {
+                (abi::Kind::Switch, Some(on)) => u8::from(on).to_string(),
+                _ => value.to_string(),
+            };
+            self.0.push((SET.into(), Some(format!("{}={value}", d.key))));
+        }
+        Ok(())
+    }
+
+    /// Without the settings the game declares.
+    fn undeclared(&self, all: &[Declared]) -> Self {
+        let own = |arg: &&(String, Option<String>)| !all.iter().any(|d| gives(arg, &d.key));
+        Self(self.0.iter().filter(own).cloned().collect())
+    }
+
     /// What it says of the [`WORLD`]'s settings.
     fn world(&self) -> BTreeMap<String, String> {
         let said = |name: &&str| Some((name.to_string(), self.value(find(name)?)?));
@@ -942,6 +1218,10 @@ impl Line {
 
 struct Inner {
     line: Line,
+    /// What the game's client module declares, once it is read.
+    game: Vec<Declared>,
+    /// Counts what `game` was.
+    generation: u64,
     /// The match's sound, whose volumes the game's HUD changes too.
     sound: Option<Arc<Output>>,
 }
@@ -960,6 +1240,46 @@ impl Inner {
     }
 }
 
+/// `Tab/Section/Subsection`, what is left out empty.
+fn place(place: &str) -> [String; 3] {
+    let mut parts = place.splitn(3, '/').map(String::from);
+    std::array::from_fn(|_| parts.next().unwrap_or_default())
+}
+
+fn choice(value: &str, label: &str) -> Choice {
+    Choice {
+        value: value.into(),
+        label: label.into(),
+    }
+}
+
+/// Those of one tab, section and subsection together, each where its first
+/// one stands; what has no section, or no subsection, comes first.
+fn together(settings: Vec<Setting>) -> Vec<Setting> {
+    let mut order: Vec<[String; 3]> = Vec::new();
+    for s in &settings {
+        for place in [
+            [s.tab.clone(), String::new(), String::new()],
+            [s.tab.clone(), s.section.clone(), String::new()],
+            [s.tab.clone(), s.section.clone(), s.subsection.clone()],
+        ] {
+            if !order.contains(&place) {
+                order.push(place);
+            }
+        }
+    }
+    let at = |tab: &str, section: &str, subsection: &str| order.iter().position(|p| *p == [tab, section, subsection]);
+    let mut settings = settings;
+    settings.sort_by_key(|s| {
+        [
+            at(&s.tab, "", ""),
+            at(&s.tab, &s.section, ""),
+            at(&s.tab, &s.section, &s.subsection),
+        ]
+    });
+    settings
+}
+
 /// The settings as they are now, shared by the window and the client step.
 #[derive(Clone)]
 pub struct Settings(Arc<Mutex<Inner>>);
@@ -973,12 +1293,30 @@ impl Settings {
     pub fn new(args: impl IntoIterator<Item = String>) -> Self {
         Self(Arc::new(Mutex::new(Inner {
             line: Line::new(args),
+            game: Vec::new(),
+            generation: 0,
             sound: None,
         })))
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The game's settings are those `module` declares, from now on.
+    pub fn declare(&self, module: &[u8]) -> Result<()> {
+        let game = declared(module)?;
+        let mut inner = self.lock();
+        if inner.game != game {
+            inner.game = game;
+            inner.generation += 1;
+        }
+        Ok(())
+    }
+
+    /// Counts how often the list got other settings.
+    pub fn generation(&self) -> u64 {
+        self.lock().generation
     }
 
     /// The volumes are `sound`'s from now on (`None`: the match is over, and
@@ -1044,41 +1382,113 @@ impl Settings {
         self.lock().line = line;
     }
 
-    /// Every setting, as it is.
+    /// Every setting, as it is: the client's and the game's, those of one tab,
+    /// section and subsection together.
     pub fn list(&self) -> Vec<Setting> {
         let mut inner = self.lock();
         inner.hear();
         let given = Given::default();
-        TABLE
-            .iter()
-            .map(|def| {
-                let default = (def.get)(&given);
-                Setting {
-                    name: def.name.into(),
-                    group: def.group.into(),
-                    help: def.help.into(),
-                    kind: match def.kind {
-                        Kind::Switch { .. } => SettingKind::Switch,
-                        Kind::Number(whole, min, max) => SettingKind::Number { whole, min, max },
-                        Kind::Choice(of) => SettingKind::Choice(of().into_iter().map(String::from).collect()),
-                        Kind::Text => SettingKind::Text,
-                        Kind::List => SettingKind::List,
+        let own = inner.line.undeclared(&inner.game);
+        let client = TABLE.iter().map(|def| {
+            let default = (def.get)(&given);
+            let [tab, section, subsection] = place(def.place);
+            Setting {
+                name: def.name.into(),
+                label: def.label.into(),
+                tab,
+                section,
+                subsection,
+                help: def.help.into(),
+                kind: match def.kind {
+                    Kind::Switch { .. } => SettingKind::Switch,
+                    Kind::Number(r) => SettingKind::Number {
+                        whole: r.whole,
+                        min: r.min,
+                        max: r.max,
+                        step: r.step,
+                        unit: r.unit.into(),
+                        curve: r.curve,
                     },
-                    value: inner.line.value(def).unwrap_or_else(|| default.clone()),
-                    default,
-                    applies: def.applies,
-                }
-            })
-            .collect()
+                    Kind::Choice(of) => SettingKind::Choice(of().into_iter().map(|(v, l)| choice(v, l)).collect()),
+                    Kind::Text => SettingKind::Text,
+                    Kind::List => SettingKind::List,
+                },
+                value: own.value(def).unwrap_or_else(|| default.clone()),
+                default,
+                applies: def.applies,
+            }
+        });
+        let game = inner.game.iter().map(|d| {
+            let [tab, section, subsection] = place(&d.place);
+            Setting {
+                name: d.key.clone(),
+                label: d.label.clone(),
+                tab,
+                section,
+                subsection,
+                help: d.help.clone(),
+                kind: match &d.kind {
+                    abi::Kind::Switch => SettingKind::Switch,
+                    abi::Kind::Number {
+                        whole,
+                        min,
+                        max,
+                        step,
+                        unit,
+                    } => SettingKind::Number {
+                        whole: *whole,
+                        min: Some(*min),
+                        max: Some(*max),
+                        step: Some(*step).filter(|s| *s > 0.0),
+                        unit: unit.clone(),
+                        curve: Curve::Even,
+                    },
+                    abi::Kind::Choice(of) => SettingKind::Choice(of.iter().map(|(v, l)| choice(v, l)).collect()),
+                },
+                value: inner.line.declared_value(d).unwrap_or_else(|| d.default.clone()),
+                default: d.default.clone(),
+                // (The module reads them as it declares its scene.)
+                applies: Applies::NextMatch,
+            }
+        });
+        // (The advanced tab stays the last.)
+        let (advanced, client): (Vec<Setting>, Vec<Setting>) = client.partition(|s| s.tab == ADVANCED);
+        together(client.into_iter().chain(game).chain(advanced).collect())
     }
 
     /// Give setting `name` another value (empty: its default). Returns the
     /// value it has now, and whether that takes effect at once (a volume
     /// already did).
     pub fn set(&self, name: &str, value: &str) -> Result<(String, bool)> {
-        let def = find(name).with_context(|| format!("there is no setting {name:?}"))?;
         let mut inner = self.lock();
         inner.hear();
+        let inner = &mut *inner;
+        if let Some(d) = inner.game.iter().find(|d| d.key == name) {
+            inner.line.set_declared(d, value)?;
+            return Ok((inner.line.declared_value(d).unwrap_or_else(|| d.default.clone()), false));
+        }
+        let def = find(name).with_context(|| format!("there is no setting {name:?}"))?;
+        if def.is(SET).is_some() {
+            // The settings with a place of their own stay as they are, unless
+            // one is said here: then it is given as from its place.
+            let mut line = inner.line.clone();
+            let mut own = Vec::new();
+            for said in value.lines() {
+                let given = said.split_once('=').map(|(key, value)| (key.trim(), value));
+                match given.and_then(|(key, value)| Some((inner.game.iter().find(|d| d.key == key)?, value))) {
+                    Some((d, value)) => line.set_declared(d, value)?,
+                    None => own.push(said),
+                }
+            }
+            let (set, _): (Vec<_>, Vec<_>) =
+                (line.0.iter().cloned()).partition(|arg| inner.game.iter().any(|d| gives(arg, &d.key)));
+            let mut line = line.undeclared(&inner.game);
+            line.set(def, &own.join("\n"))?;
+            line.0.splice(0..0, set);
+            inner.line = line;
+            let value = inner.line.undeclared(&inner.game).value(def);
+            return Ok((value.unwrap_or_default(), false));
+        }
         inner.line.set(def, value)?;
         let value = inner.line.value(def).unwrap_or_else(|| def.default());
         if let Some((_, bus)) = VOLUMES.iter().find(|v| v.0 == name)
@@ -1169,13 +1579,13 @@ mod tests {
             let mut values = Vec::new();
             match def.kind {
                 Kind::Switch { .. } => values.extend(["true".to_string(), "false".into()]),
-                Kind::Number(_, min, max) => {
-                    let low = min.unwrap_or(1.0);
-                    let high = max.unwrap_or(low + 3.0);
+                Kind::Number(range) => {
+                    let low = range.min.unwrap_or(1.0);
+                    let high = range.max.unwrap_or(low + 3.0);
                     values.extend([low.to_string(), high.to_string()]);
                 }
                 Kind::Choice(of) => {
-                    let of = of();
+                    let of: Vec<&str> = of().into_iter().map(|(value, _)| value).collect();
                     assert!(of.contains(&default.as_str()), "{}: {default:?}", def.name);
                     values.extend(of.into_iter().filter(|v| !v.is_empty()).map(String::from));
                 }
@@ -1263,6 +1673,92 @@ mod tests {
         }
         let args: Vec<String> = s.lock().line.args().collect();
         assert_eq!(args.join(" "), "--units 500");
+    }
+
+    /// Whoever adds a setting names it for the player and says where it
+    /// stands.
+    #[test]
+    fn every_setting_has_a_name_and_a_place() {
+        let mut seen = std::collections::BTreeSet::new();
+        for s in settings("").list() {
+            assert!(
+                [&s.label, &s.tab, &s.section, &s.help].iter().all(|t| !t.is_empty()),
+                "{s:?}"
+            );
+            assert!(
+                seen.insert((s.tab, s.section, s.subsection, s.label)),
+                "{} twice",
+                s.name
+            );
+            if let SettingKind::Choice(of) = &s.kind {
+                assert!(of.iter().all(|c| !c.label.is_empty()), "{}", s.name);
+            }
+        }
+    }
+
+    /// A module's bytes with nothing but the settings `text`.
+    fn module(text: &str) -> Vec<u8> {
+        let name = abi::SECTION;
+        let mut wasm = b"\0asm\x01\0\0\0\0".to_vec();
+        let size = 1 + name.len() + text.len();
+        wasm.extend([(size & 0x7f) as u8 | 0x80, (size >> 7) as u8, name.len() as u8]);
+        wasm.extend(name.bytes().chain(text.bytes()));
+        wasm
+    }
+
+    /// The game's settings stand with the client's, each a `--set` of its own;
+    /// changing one leaves the others, and a value it does not have is refused.
+    #[test]
+    fn the_game_s_settings_are_listed_and_set_as_the_client_s() {
+        let s = settings("--set icons=0 --set own=5 --units 40");
+        let list = |s: &Settings, name: &str| s.list().into_iter().find(|s| s.name == name);
+        assert!(list(&s, "icons").is_none());
+        assert_eq!(value(&s, "set"), "icons=0\nown=5");
+        let wasm = module(concat!(
+            "icons\tIcons\tInterface/Icons\tHelp\tswitch\ttrue\n",
+            "foam\tFoam\tGraphics/Water\tHelp\tnumber\t0.90\t0.0\t2.0\t0.05\tm\n",
+            "edge\tEdge\tGraphics/Ground\tHelp\tchoice\ta\ta\tMirror\tb\tSea\n",
+        ));
+        s.declare(&wasm).unwrap();
+        s.declare(&wasm).unwrap();
+        assert_eq!(s.generation(), 1);
+        let icons = list(&s, "icons").unwrap();
+        assert_eq!((&icons.value[..], &icons.default[..]), ("false", "true"));
+        assert_eq!(value(&s, "set"), "own=5", "it has a place of its own");
+        assert_eq!(value(&s, "foam"), "0.9");
+        // Those of a section are together, the client's first.
+        let water: Vec<usize> = (s.list().iter().enumerate())
+            .filter(|(_, s)| s.section == "Water")
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(water.len(), 4);
+        assert_eq!(water[3] - water[0], 3);
+        assert_eq!(s.list()[water[3]].name, "foam");
+
+        assert_eq!(s.set("edge", "b").unwrap(), ("b".into(), false));
+        assert_eq!(s.set("icons", "true").unwrap().0, "true");
+        assert_eq!(s.set("set", "more=1\nother=2").unwrap().0, "more=1\nother=2");
+        assert_eq!(s.given().unwrap().o.set, "edge=b\nicons=1\nmore=1\nother=2\n");
+        assert_eq!(s.set("set", "icons=0\nmore=1\nother=2").unwrap().0, "more=1\nother=2");
+        assert_eq!(value(&s, "icons"), "false", "said among a developer's");
+        assert_eq!(s.set("icons", "1").unwrap().0, "true");
+        for (name, value, says) in [
+            ("set", "more=2\nfoam=3", "from 0 to 2"),
+            ("foam", "3", "from 0 to 2"),
+            ("edge", "c", "a, b"),
+            ("icons", "2", "1 or 0"),
+        ] {
+            let error = format!("{:#}", s.set(name, value).unwrap_err());
+            assert!(error.contains(says), "{error}");
+        }
+        assert_eq!(s.set("edge", "").unwrap().0, "a", "its default");
+        assert_eq!(s.given().unwrap().o.set, "more=1\nother=2\nicons=1\n");
+        assert!(check_set(&wasm, "foam=3\n").is_err());
+        check_set(&wasm, "foam=2\nother=x\n").unwrap();
+
+        let taken = module("units\tU\tT\tHelp\tswitch\ttrue\n");
+        assert!(s.declare(&taken).is_err(), "the client's own name");
+        assert!(s.declare(&module("nothing\n")).is_err());
     }
 
     /// The HUD's levers move the mixer's volumes past the command line: the

@@ -9,6 +9,7 @@
 //! `clouds.height` (metres from the map's highest possible ground to the
 //! base) and `clouds.wind` (metres a second).
 
+use crate::options;
 use crate::settings::Config;
 use crate::terrain::Samplers;
 use ae_render_sdk::abi::commands::Barrier;
@@ -35,12 +36,11 @@ pub struct Settings {
 
 impl Settings {
     pub fn new(env: &Env) -> Self {
-        let share = |key: &str, default: f32| env.setting_or(key, default).clamp(0.0, 1.0);
         Self {
-            cover: share("clouds.cover", 0.0),
-            shadow: share("clouds.shadow", 0.35),
-            height: env.setting_or("clouds.height", 800.0f32).max(0.0),
-            wind: env.setting_or("clouds.wind", 14.0f32),
+            cover: env.setting_or("clouds.cover", 0.0f32).clamp(0.0, 1.0),
+            shadow: env.get(&options::CLOUD_SHADOW),
+            height: env.get(&options::CLOUD_HEIGHT),
+            wind: env.get(&options::CLOUD_WIND),
         }
     }
 }

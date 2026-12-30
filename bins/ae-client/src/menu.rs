@@ -33,6 +33,10 @@ pub enum From {
     Bytes(Arc<Vec<u8>>),
 }
 
+/// The game's client module, whose WASM declares the game's settings: built
+/// or read when called.
+pub type ClientModule = Box<dyn FnOnce() -> Result<Vec<u8>> + Send>;
+
 type Loading = JoinHandle<Result<(Vec<u8>, SceneWasm)>>;
 
 /// The menu opened: what the game asked, and what the client made of it.
@@ -61,6 +65,8 @@ pub struct Menu {
     open: Option<Open>,
     /// The load that heard of `open` as it is.
     told: Option<u64>,
+    /// What the settings were ([`Settings::generation`]) when it heard them.
+    heard: u64,
     /// The maps being read, off the render thread, and those read.
     reading: Option<JoinHandle<Vec<Listed>>>,
     maps: Vec<Map>,
@@ -103,6 +109,7 @@ impl Menu {
             _watch: None,
             open: None,
             told: None,
+            heard: 0,
             reading: reading.ok(),
             maps: Vec::new(),
             saves,
@@ -130,6 +137,13 @@ impl Menu {
     #[cfg(test)]
     pub fn maps_read(&mut self) -> bool {
         self.reading.as_ref().is_none_or(|r| r.is_finished())
+    }
+
+    fn tell_settings(&mut self) {
+        self.heard = self.settings.generation();
+        self.hud.tell(Event::Settings {
+            settings: self.settings.list(),
+        });
     }
 
     pub fn tell_saves(&mut self) {
@@ -239,7 +253,7 @@ impl Menu {
         self.hud.update(&mut module, extent, None, None);
         if self.hud.running()
             && self.told != Some(self.generation)
-            && let Some(open) = &self.open
+            && let Some(open) = self.open.clone()
         {
             self.told = Some(self.generation);
             if self.reading.is_none() {
@@ -248,16 +262,16 @@ impl Menu {
             }
             let saves = crate::saves::list(self.saves.as_deref());
             self.hud.tell(Event::Saves { saves });
-            self.hud.tell(Event::Settings {
-                settings: self.settings.list(),
-            });
+            self.tell_settings();
             self.hud.tell(Event::Menu {
-                name: open.name.clone(),
+                name: open.name,
                 pause: open.pause,
                 in_match: open.in_match,
                 online: open.online,
                 has_start: open.has_start,
             });
+        } else if self.told.is_some() && self.heard != self.settings.generation() {
+            self.tell_settings();
         }
         self.router.keeps_escape = self.hud.running();
         self.update(events);
@@ -320,6 +334,8 @@ pub struct StartMenu {
     /// Why a match could not start, for the menu.
     failures: Receiver<Refusal>,
     menu: Menu,
+    /// Where the game's settings are read from, until they are.
+    module: Option<ClientModule>,
     typing: bool,
     cursor: Option<Arc<CursorSheet>>,
 }
@@ -330,7 +346,7 @@ impl StartMenu {
         inputs: Receiver<Input>,
         requests: Sender<Request>,
         failures: Receiver<Refusal>,
-        (source, from, game): (Source, From, String),
+        (source, from, game, module): (Source, From, String, ClientModule),
         settings: Settings,
     ) -> Result<Self> {
         let mut menu = Menu::new(Hud::new(&source, true)?, from, settings, &game);
@@ -346,9 +362,27 @@ impl StartMenu {
             requests,
             failures,
             menu,
+            module: Some(module),
             typing: false,
             cursor: None,
         })
+    }
+
+    /// Read which settings the game has, once the menu itself has loaded: both
+    /// may be builds, and the menu's comes first.
+    fn read_settings(&mut self) {
+        if !self.menu.settled() {
+            return;
+        }
+        let Some(module) = self.module.take() else { return };
+        let settings = self.menu.settings.clone();
+        let read = move || {
+            if let Err(error) = module().and_then(|wasm| settings.declare(&wasm)) {
+                eprintln!("the game's own settings are not in the menu: {error:#}");
+            }
+        };
+        // (It ends by itself; a match reads them again.)
+        drop(std::thread::Builder::new().name("game settings".into()).spawn(read));
     }
 
     fn request(&self, request: Request) {
@@ -396,6 +430,7 @@ impl ClientStep for StartMenu {
             events.inputs.extend(input.events.inputs);
         }
         self.menu.step(extent, &mut events);
+        self.read_settings();
         // (After the step: the menu has heard it is open.)
         if self.menu.told.is_some() {
             for (action, target) in self.failures.try_iter() {
@@ -476,7 +511,8 @@ mod tests {
             let (input, inputs) = channel();
             let (asked, requests) = channel();
             let (failures, failed) = channel();
-            let menu = (source.clone(), From::Build(from.into()), "skirmish".into());
+            let module: ClientModule = Box::new(|| ae_render::module::build("skirmish"));
+            let menu = (source.clone(), From::Build(from.into()), "skirmish".into(), module);
             let step = StartMenu::new(inputs, asked, failed, menu, settings.clone())?;
             anyhow::Ok((step, input, requests, failures))
         };
@@ -549,6 +585,27 @@ mod tests {
         press(&mut step, "delete-Mesas 1");
         assert!(!image.exists() && !image.with_extension("json").exists());
         press(&mut step, "saves-back");
+
+        // The game's own settings are read from its client module, and stand
+        // with the client's.
+        let since = Instant::now();
+        while settings.generation() == 0 {
+            assert!(since.elapsed().as_secs() < 100, "the game's settings are read");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        press(&mut step, "menu-settings");
+        press(&mut step, "group-Interface");
+        press(&mut step, "switch-icons.counts");
+        press(&mut step, "switch-icons.group");
+        assert_eq!(given().o.set, "icons.counts=1\nicons.group=0\n");
+        press(&mut step, "switch-icons.group");
+        press(&mut step, "lever-icons.size");
+        press(&mut step, "group-Graphics");
+        press(&mut step, "switch-shadows");
+        let set = "icons.counts=1\nicons.group=1\nicons.size=34\n";
+        assert_eq!(given().o.set, set, "the middle of 4 to 64");
+        assert!(!given().o.shadows);
+        press(&mut step, "settings-back");
         press(&mut step, "menu-multiplayer");
         press(&mut step, "multiplayer-back");
         assert_eq!(press(&mut step, "menu-quit"), [Request::Quit]);
@@ -562,6 +619,47 @@ mod tests {
         }
         step.step(&mut ModuleUi::new(None, 0), [1600, 900]);
         assert_eq!(requests.try_iter().next(), Some(Request::Quit));
+        Ok(())
+    }
+
+    /// Skirmish's client module declares its settings: each has a name and a
+    /// place, none is one the client or the engine writes among the render
+    /// settings itself (the module would never see it changed), and the documented `--set`s of
+    /// them are taken.
+    #[test]
+    #[ignore = "needs the wasm32-wasip1-threads target"]
+    fn skirmish_s_settings_are_declared() -> Result<()> {
+        let wasm = ae_render::module::build("skirmish")?;
+        let all = crate::settings::declared(&wasm)?;
+        assert!(all.len() > 30, "{} settings", all.len());
+        let mut writes = include_str!("lib.rs").to_string();
+        for file in std::fs::read_dir(ae_sim::build::repo_root().join("crates/ae_render/src/scene"))? {
+            writes += &std::fs::read_to_string(file?.path())?;
+        }
+        assert!(writes.contains("water.foam="), "the sources that write them");
+        let code = |line: &&str| !line.trim_start().starts_with("//");
+        let writes: Vec<&str> = writes.lines().filter(code).collect();
+        for d in &all {
+            for before in ["\"", "\\n", " "] {
+                let written = format!("{before}{}=", d.key);
+                assert!(
+                    !writes.iter().any(|line| line.contains(&written)),
+                    "{} is written already",
+                    d.key
+                );
+            }
+            assert!(d.place.contains('/'), "{} has a section", d.key);
+        }
+        crate::settings::check_set(&wasm, "icons.size=22\nterrain.relief=0\nfog.look=today\nicons.demo=1\n")?;
+        for (bad, says) in [
+            ("icons.size=100", "from 4 to 64"),
+            ("icons.crowd=1.5", "whole"),
+            ("edges=9", "0, 1, 2"),
+            ("terrain.relief=some", "1 or 0"),
+        ] {
+            let error = format!("{:#}", crate::settings::check_set(&wasm, bad).unwrap_err());
+            assert!(error.contains(says), "{bad}: {error}");
+        }
         Ok(())
     }
 
@@ -640,6 +738,9 @@ mod tests {
             std::fs::write(image.with_extension("json"), serde_json::to_vec(&about)?)?;
         }
         let settings = Settings::new(["--saves".to_string(), saves.to_string_lossy().into()]);
+        let wasm = ae_render::module::build("skirmish")?;
+        settings.declare(&wasm)?;
+        let module: ClientModule = Box::new(|| Ok(wasm));
         let mut spec = crate::output_spec(&settings.given()?.o);
         spec.encoding = ae_render::encode::OutputEncoding::Sdr;
         let (press, ids) = channel();
@@ -648,7 +749,13 @@ mod tests {
         let (_failures, failed) = channel();
         let mut app = SceneApp::ui_only(Tail::new(Output::Readback, spec)).with_client(Box::new(move || {
             let from = From::Build("skirmish_menu".into());
-            let mut menu = StartMenu::new(inputs, asked, failed, (source, from, "skirmish".into()), settings)?;
+            let mut menu = StartMenu::new(
+                inputs,
+                asked,
+                failed,
+                (source, from, "skirmish".into(), module),
+                settings,
+            )?;
             while !menu.menu.settled() || menu.menu.reading.as_ref().is_some_and(|r| !r.is_finished()) {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
@@ -684,18 +791,19 @@ mod tests {
         }
         press.send("menu-settings")?;
         for group in [
-            "group-game",
-            "group-network",
-            "group-sound",
-            "group-display",
-            "group-graphics",
-            "group-advanced",
+            "group-Game",
+            "group-Network",
+            "group-Sound",
+            "group-Display",
+            "group-Graphics",
+            "group-Interface",
+            "group-Advanced",
         ] {
-            if group != "group-game" {
+            if group != "group-Game" {
                 press.send(group)?;
             }
             pages.push(shot(&mut app, group)?);
-            if group == "group-sound" {
+            if group == "group-Sound" {
                 press.send("lever-volume-ui")?;
                 shot(&mut app, "lever")?;
             }

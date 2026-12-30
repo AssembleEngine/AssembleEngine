@@ -154,6 +154,13 @@ impl Env {
         })
     }
 
+    /// The value of a declared setting ([`crate::settings!`]).
+    pub fn get<D: crate::settings::Declared>(&self, declared: &D) -> D::Value {
+        declared.read(self.setting(declared.key()))
+    }
+
+    /// One that is not declared: what the engine gives, or a developer's
+    /// `--set`.
     pub fn setting_or<T: core::str::FromStr>(&self, key: &str, default: T) -> T {
         self.setting(key).and_then(|v| v.parse().ok()).unwrap_or(default)
     }

@@ -564,7 +564,7 @@ impl Lights {
             patches,
             table,
             fit,
-            fitted: env.setting_or("lights.fit", 1u8) != 0,
+            fitted: env.get(&crate::options::LIGHT_FIT),
             bounds,
             tiles,
             cull,

@@ -96,6 +96,8 @@
         </div>
         <div id="settings-list">
             <div data-for="row : rows">
+                <h2 class="heading" data-if="row.heading != ''">{{row.heading}}</h2>
+                <h3 class="heading" data-if="row.subheading != ''">{{row.subheading}}</h3>
                 <div class="setting">
                     <div class="about">
                         <p class="name" data-class-changed="row.changed">{{row.label}}</p>
@@ -107,7 +109,7 @@
                         <div class="options" data-if="row.kind == 'choice'">
                             <div class="option" data-for="option : row.options"><button data-class-selected="option.on" data-event-click="choose(row.name, option.name)">{{option.label}}</button></div>
                         </div>
-                        <input type="text" data-if="row.kind == 'text' || row.kind == 'list'" data-attr-id="'text-' + row.name" data-attr-value="row.value" data-event-change="typed(row.name, ev.value, ev.linebreak)" data-event-blur="enter(row.name)"/>
+                        <div class="typed" data-if="row.kind == 'text' || row.kind == 'list'"><input type="text" data-attr-id="'text-' + row.name" data-attr-value="row.value" data-event-change="typed(row.name, ev.value, ev.linebreak)" data-event-blur="enter(row.name)"/><span class="unit">{{row.unit}}</span></div>
                     </div>
                     <div class="reset"><button data-if="row.changed" data-event-click="reset(row.name)">Default</button></div>
                 </div>

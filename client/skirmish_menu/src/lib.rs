@@ -9,8 +9,9 @@
 //! with everything still, and the settings let the scene go on under them,
 //! so that what changes at once is seen.
 //!
-//! The settings page knows no setting by name but the volumes, whose levers
-//! are the HUD's: it shows what the client lists, by kind.
+//! The settings page knows no setting by name: its tabs, headings, names,
+//! levers and choices are what the client lists, its own settings and those
+//! of `client/skirmish/src/options.rs` alike.
 
 #![cfg(target_arch = "wasm32")]
 
@@ -18,16 +19,17 @@ mod game;
 mod saves;
 
 use ae_ui_sdk::{
-    Action, Applies, Command, Declaration, Event, Model, Pause, START_MENU, Setting, SettingKind, Type, Value, json,
-    key,
+    Action, Applies, Command, Curve, Declaration, Event, Model, Pause, START_MENU, Setting, SettingKind, Type, Value,
+    json, key,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 const MODEL: &str = "menu";
 const DOCUMENT: &str = "ui/menu.rml";
-/// A number with a range wider than this is typed, not slid.
-const WIDEST_LEVER: f64 = 100.0;
+/// A number of more steps than this (of one, if it says none) is typed, not
+/// slid.
+const MOST_STEPS: f64 = 200.0;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Page {
@@ -88,7 +90,10 @@ fn init() -> Declaration {
     let tab = Type::record([("name", Type::String), ("label", Type::String), ("on", Type::Bool)]);
     let row = Type::record([
         ("name", Type::String),
+        ("heading", Type::String),
+        ("subheading", Type::String),
         ("label", Type::String),
+        ("unit", Type::String),
         ("help", Type::String),
         ("kind", Type::String),
         ("value", Type::String),
@@ -125,42 +130,63 @@ fn init() -> Declaration {
     }
 }
 
-/// A setting whose lever is a volume's: the square of the lever's part, as the
-/// HUD's (`client/skirmish/src/ui.rs`, `lever_volume`).
-fn is_volume(name: &str) -> bool {
-    name.starts_with("volume")
+/// A setting's lever.
+struct Lever {
+    min: f64,
+    max: f64,
+    step: Option<f64>,
+    whole: bool,
+    curve: Curve,
 }
 
-/// The range a setting's lever covers (`None`: it has no lever).
-fn lever_range(s: &Setting) -> Option<(f64, f64)> {
-    match s.kind {
-        SettingKind::Number {
-            min: Some(min),
-            max: Some(max),
+impl Lever {
+    /// `None`: a number of no range, or of too wide a one, is typed.
+    fn of(s: &Setting) -> Option<Self> {
+        let SettingKind::Number {
+            whole,
+            min,
+            max,
+            step,
+            curve,
             ..
-        } if max - min <= WIDEST_LEVER => Some((min, max)),
-        _ => None,
+        } = s.kind
+        else {
+            return None;
+        };
+        let (min, max) = (min?, max?);
+        ((max - min) / step.unwrap_or(1.0) <= MOST_STEPS).then_some(Self {
+            min,
+            max,
+            step,
+            whole,
+            curve,
+        })
     }
-}
 
-/// Where a setting's lever stands, 0 to 100.
-fn lever_of(s: &Setting) -> i64 {
-    let (Some((min, max)), Ok(value)) = (lever_range(s), s.value.parse::<f64>()) else {
-        return 0;
-    };
-    let part = ((value - min) / (max - min)).clamp(0.0, 1.0);
-    let part = if is_volume(&s.name) { part.sqrt() } else { part };
-    (part * 100.0).round() as i64
-}
+    /// Where it stands at `value`, 0 to 100.
+    fn at(&self, value: &str) -> i64 {
+        let Ok(value) = value.parse::<f64>() else { return 0 };
+        let part = ((value - self.min) / (self.max - self.min)).clamp(0.0, 1.0);
+        let part = match self.curve {
+            Curve::Even => part,
+            Curve::Loudness => part.sqrt(),
+        };
+        (part * 100.0).round() as i64
+    }
 
-/// The value of a setting's lever at `at`.
-fn lever_value(s: &Setting, at: i64) -> Option<String> {
-    let (min, max) = lever_range(s)?;
-    let part = at.clamp(0, 100) as f64 / 100.0;
-    let part = if is_volume(&s.name) { part * part } else { part };
-    let value = min + part * (max - min);
-    let whole = matches!(s.kind, SettingKind::Number { whole: true, .. });
-    Some(if whole { format!("{value:.0}") } else { short(value) })
+    /// The value at `at`.
+    fn value(&self, at: i64) -> String {
+        let part = at.clamp(0, 100) as f64 / 100.0;
+        let part = match self.curve {
+            Curve::Even => part,
+            Curve::Loudness => part * part,
+        };
+        let mut up = part * (self.max - self.min);
+        if let Some(step) = self.step.or(self.whole.then_some(1.0)) {
+            up = (up / step).round() * step;
+        }
+        short((self.min + up).min(self.max))
+    }
 }
 
 /// A number without the digits an f32 brings that nobody gave.
@@ -168,54 +194,51 @@ fn short(value: f64) -> String {
     ((value * 10_000.0).round() / 10_000.0).to_string()
 }
 
-/// `volume-music` as "Volume music".
-fn label(name: &str) -> String {
-    let words: Vec<String> = name
-        .split('-')
-        .map(|word| match word {
-            "ui" | "hdr" | "msaa" | "lod" | "rcsm" | "ev100" => word.to_uppercase(),
-            _ => word.into(),
-        })
-        .collect();
-    let words = words.join(" ");
-    let mut letters = words.chars();
-    letters
-        .next()
-        .map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
-}
-
-fn row(s: &Setting, in_match: bool) -> Value {
+/// A setting's row; `before` is the one above it, whose headings it shares.
+fn row(s: &Setting, before: Option<&Setting>, in_match: bool) -> Value {
+    let same = before.is_some_and(|b| b.section == s.section);
+    let heading = if same { "" } else { &s.section };
+    let under = before.is_some_and(|b| same && b.subsection == s.subsection);
+    let subheading = if under { "" } else { &s.subsection };
     let options: Vec<Value> = match &s.kind {
         SettingKind::Choice(of) => of
             .iter()
-            .map(|v| {
-                let text = if v.is_empty() { "auto" } else { v };
-                json!({"name": v, "label": text, "on": *v == s.value})
-            })
+            .map(|c| json!({"name": c.value, "label": c.label, "on": c.value == s.value}))
             .collect(),
         _ => Vec::new(),
+    };
+    let lever = Lever::of(s);
+    let unit = match &s.kind {
+        SettingKind::Number { unit, .. } => unit.as_str(),
+        _ => "",
     };
     let kind = match s.kind {
         SettingKind::Switch => "switch",
         SettingKind::Choice(_) => "choice",
-        SettingKind::Number { .. } if lever_range(s).is_some() => "lever",
+        SettingKind::Number { .. } if lever.is_some() => "lever",
         SettingKind::Number { .. } | SettingKind::Text => "text",
         SettingKind::List => "list",
     };
     let value = match kind {
         "list" => s.value.replace('\n', "; "),
-        "lever" if is_volume(&s.name) => format!("{}%", lever_of(s)),
-        "lever" => s.value.parse().map_or_else(|_| "auto".into(), short),
+        "lever" => match (&lever, s.value.parse()) {
+            (Some(l), _) if l.curve == Curve::Loudness => format!("{}%", l.at(&s.value)),
+            (_, Ok(value)) => format!("{} {unit}", short(value)).trim_end().into(),
+            _ => "auto".into(),
+        },
         _ => s.value.clone(),
     };
     json!({
         "name": s.name,
-        "label": label(&s.name),
+        "heading": heading,
+        "subheading": subheading,
+        "label": s.label,
+        "unit": if kind == "text" { unit } else { "" },
         "help": s.help,
         "kind": kind,
         "value": value,
         "on": s.value == "true",
-        "lever": lever_of(s),
+        "lever": lever.map_or(0, |l| l.at(&s.value)),
         "options": options,
         "changed": s.value != s.default,
         "at_once": in_match && s.applies == Applies::Now,
@@ -322,10 +345,10 @@ impl State {
             // between two of its steps.)
             "lever" => {
                 let at = args.get(1).and_then(Value::as_f64).unwrap_or_default().round() as i64;
-                if let Some(s) = self.setting(&text(0)).filter(|s| lever_of(s) != at)
-                    && let Some(value) = lever_value(s, at)
+                if let Some(s) = self.setting(&text(0))
+                    && let Some(lever) = Lever::of(s).filter(|l| l.at(&s.value) != at)
                 {
-                    self.configure(&text(0), value, commands);
+                    self.configure(&text(0), lever.value(at), commands);
                 }
             }
             "typed" => {
@@ -347,8 +370,8 @@ impl State {
     fn show(&mut self, commands: &mut Vec<Command>) {
         let mut groups: Vec<&str> = Vec::new();
         for s in &self.settings {
-            if !groups.contains(&s.group.as_str()) {
-                groups.push(&s.group);
+            if !groups.contains(&s.tab.as_str()) {
+                groups.push(&s.tab);
             }
         }
         if !groups.contains(&self.group.as_str()) {
@@ -356,10 +379,11 @@ impl State {
         }
         let tabs: Vec<Value> = groups
             .iter()
-            .map(|g| json!({"name": g, "label": label(g), "on": *g == self.group}))
+            .map(|g| json!({"name": g, "label": g, "on": *g == self.group}))
             .collect();
-        let rows: Vec<Value> = (self.settings.iter().filter(|s| s.group == self.group))
-            .map(|s| row(s, !self.start))
+        let of: Vec<&Setting> = self.settings.iter().filter(|s| s.tab == self.group).collect();
+        let rows: Vec<Value> = (of.iter().enumerate())
+            .map(|(i, s)| row(s, i.checked_sub(1).map(|b| of[b]), !self.start))
             .collect();
         let (title, text) = match (self.start, self.online) {
             (true, _) => ("Skirmish", ""),
@@ -400,7 +424,11 @@ fn update(events: Vec<Event>) -> Vec<Command> {
             match event {
                 Event::Settings { settings } => {
                     state.settings = settings;
-                    state.game.read(&state.settings);
+                    // (The game's own may come late: what is being chosen for
+                    // a new game stays.)
+                    if state.page != Page::Game {
+                        state.game.read(&state.settings);
+                    }
                 }
                 Event::Maps { maps } => {
                     state.game.take_maps(maps);

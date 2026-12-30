@@ -68,6 +68,7 @@ pub mod channel;
 pub mod content;
 pub mod model;
 pub mod scene;
+pub mod settings;
 pub mod world;
 
 #[cfg(not(target_arch = "wasm32"))]

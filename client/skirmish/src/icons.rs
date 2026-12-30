@@ -32,6 +32,7 @@
 use crate::clusters::{self, Axes, Clusters, Move, Role, Unit, Zoom};
 use crate::feed::{ATTR_CLASS, ATTR_PREV_X, ATTR_PREV_Y, ATTR_RADIUS, ATTR_X, ATTR_Y, Feed, Shown};
 use crate::frame::mat;
+use crate::options;
 use crate::program::{TABLE_WORDS, bytes_of};
 use crate::settings::Config;
 use crate::terrain::Targets;
@@ -91,26 +92,25 @@ pub struct Settings {
 
 impl Settings {
     pub fn new(env: &Env) -> Self {
-        let on = |key: &str, default: u8| env.setting_or(key, default) != 0;
         Self {
-            on: on("icons", 1),
-            size: env.setting_or("icons.size", 16.0f32).clamp(4.0, 64.0),
-            spacing: match on("icons.group", 1) {
-                true => env.setting_or("icons.spacing", 1.0f32).clamp(1.0, 8.0),
+            on: env.get(&options::ICONS),
+            size: env.get(&options::ICON_SIZE),
+            spacing: match env.get(&options::ICON_GROUPS) {
+                true => env.get(&options::ICON_SPACING),
                 false => 0.0,
             },
-            crowd: env.setting_or("icons.crowd", 8u32).min(255),
-            few: env.setting_or("icons.few", 1000u32),
-            counts: on("icons.counts", 0),
-            hard: on("icons.hard", 0),
-            steps: on("icons.steps", 0),
-            delay: env.setting_or("icons.delay", Zoom::REST).clamp(0.0, 5.0),
+            crowd: env.get(&options::ICON_CROWD),
+            few: env.get(&options::ICON_FEW),
+            counts: env.get(&options::ICON_COUNTS),
+            hard: env.get(&options::ICON_HARD),
+            steps: env.get(&options::ICON_STEPS),
+            delay: env.get(&options::ICON_DELAY),
             fade: {
-                let end = env.setting_or("icons.fade_end", 0.3f32).clamp(0.05, 4.0);
-                [env.setting_or("icons.fade_start", 0.5f32).clamp(end, 8.0), end]
+                let end = env.get(&options::ICON_FADE_END);
+                [env.get(&options::ICON_FADE_START).max(end), end]
             },
-            white: on("icons.white", 0),
-            demo: on("icons.demo", 0),
+            white: env.get(&options::ICON_WHITE),
+            demo: env.setting_or("icons.demo", 0u8) != 0,
         }
     }
 }

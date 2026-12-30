@@ -150,9 +150,9 @@ impl Props {
             Some((rows, names, of))
         };
         let props = read(PROPS);
-        let decor = match env.setting_or("decor", 1u32) {
-            0 => None,
-            _ => read(DECOR),
+        let decor = match env.get(&crate::options::DECOR) {
+            false => None,
+            true => read(DECOR),
         };
         if let Some((rows, names, first)) = props {
             all.tall = bits(&names, first, |n| n.contains("tree"));
@@ -166,7 +166,7 @@ impl Props {
             all.rows.extend(rows);
         }
         // `wrecks.fit=0`: each wreck lies whole, as its row stands.
-        all.fit = env.setting_or("wrecks.fit", 1u8) != 0 && !all.wrecks.is_empty();
+        all.fit = env.get(&crate::options::WRECKS_FIT) && !all.wrecks.is_empty();
         all
     }
 

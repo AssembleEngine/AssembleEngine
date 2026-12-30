@@ -1837,7 +1837,7 @@ fn menu_from(o: &Options, game: &str, package: Option<menu::From>, is_package: b
 
 /// The game's documents, its menu and its name, for the start menu: found
 /// without loading the game's content or its map.
-fn start_menu_of(o: &Options) -> Result<(hud::Source, menu::From, String)> {
+fn start_menu_of(o: &Options) -> Result<(hud::Source, menu::From, String, menu::ClientModule)> {
     let packages = match o.packages.is_empty() {
         true => Vec::new(),
         false => ae_vfs::resolve_specs(&o.package_dirs, &o.packages)?,
@@ -1854,9 +1854,24 @@ fn start_menu_of(o: &Options) -> Result<(hud::Source, menu::From, String)> {
     let ui = (game.as_ref().and_then(hud::Source::from_game))
         .or_else(|| hud::Source::from_source_game(name).filter(|_| !packed));
     let menu = ui.zip(menu_from(o, name, package, packed));
-    menu.map(|(ui, from)| (ui, from, name.clone())).with_context(|| {
-        format!("--menu: the game {name} has no menu (client/{name}_menu, or its package's `menu_module`)")
-    })
+    let mut of = Options {
+        game: name.clone(),
+        client_module: o.client_module.clone(),
+        ..Options::default()
+    };
+    if let Some((game, entry)) = game
+        .as_ref()
+        .and_then(|g| Some((g, g.manifest.client_module.as_ref()?)))
+    {
+        let mut vfs = ae_vfs::Vfs::new();
+        vfs.mount_packages(std::slice::from_ref(game));
+        of.package_client = Some(Arc::new(vfs.read(entry)?.into()));
+    }
+    let module: menu::ClientModule = Box::new(move || Ok(client_module(&of)?.1));
+    menu.map(|(ui, from)| (ui, from, name.clone(), module))
+        .with_context(|| {
+            format!("--menu: the game {name} has no menu (client/{name}_menu, or its package's `menu_module`)")
+        })
 }
 
 /// What the window's title calls the client module.
@@ -2493,6 +2508,7 @@ fn capture(source: Arc<TerrainSource>, nav: Arc<Terrain>, o: &Options, path: &st
         gamut: ae_render::colorspace::Gamut::Bt709,
     };
     let (_, module) = client_module(o)?;
+    settings::check_set(&module, &o.set)?;
     let view = inputs.view.clone();
     let mut app = SceneApp::new(
         module,
@@ -2798,7 +2814,7 @@ fn run_from_menu(settings: Settings) -> Result<ExitCode> {
     // Safety: this is the only thread yet, and there is no Vulkan instance.
     unsafe { ae_render::driver_shenanigans::apply(&workarounds) };
     // (A game with no menu says so before a window opens.)
-    start_menu_of(&given.o)?;
+    drop(start_menu_of(&given.o)?);
     ae_render::device::keep_pipelines_on_disk();
     ae_render::module::keep_compiled_on_disk();
     let mut screen = Screen::open(&given.o, Some(settings))?;
@@ -3323,6 +3339,10 @@ fn play_match(
         // after their sources change) before the sim's thread starts, so
         // the sim does not tick while the client module still builds.
         let (name, wasm) = ae_render::startup::phase("client module built (cargo)", || client_module(&o))?;
+        settings::check_set(&wasm, &o.set)?;
+        if let Some(settings) = &screen.settings {
+            settings.declare(&wasm)?;
+        }
         let mut inputs = ae_render::startup::phase("scene inputs", || scene_inputs(source.clone(), &o, false))?;
         if let Some(mut s) = sim_options(&o)? {
             // (The image goes when the sim has taken it.)

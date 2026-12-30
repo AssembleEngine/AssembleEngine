@@ -1031,7 +1031,7 @@ mod tests {
         // The game lets the scene go on under its settings.
         press(&mut rig, "menu-settings");
         assert!(rig.speed.paused() && rig.play.still().is_none());
-        press(&mut rig, "group-sound");
+        press(&mut rig, "group-Sound");
         press(&mut rig, "lever-volume-ui");
         let given = rig.play.world.settings.as_ref().unwrap().given()?;
         assert_eq!(given.o.volumes.ui, 0.25, "the middle of its lever, squared");

@@ -3,6 +3,7 @@
 //! options (`key=value` lines).
 
 use crate::colorspace::WorkingSpace;
+use crate::options;
 use ae_render_sdk::abi::module as m;
 use ae_render_sdk::scene::Env;
 
@@ -183,11 +184,7 @@ impl Config {
             hdr: env.encoding.uses_display(),
             ground,
             terrain_cull: env.setting_or("terrain.cull", 1u8) != 0,
-            edges: {
-                let e = env.setting_or("edges", 3u32);
-                assert!(e <= 5, "edges={e}: 0 none, 1 mirror, 2 sea, 3 slab, 4 dark, 5 clouds");
-                e
-            },
+            edges: env.get(&options::EDGES).parse().expect("a number"),
             prepass_draws: env.setting_or("prepass.draws", 1u8) != 0,
             units: env.has(m::DECLARE_UNITS),
             water: env.has(m::DECLARE_WATER) && ground.water_level.is_some(),
@@ -197,7 +194,7 @@ impl Config {
             particles: env.has(m::DECLARE_PARTICLES),
             bolts_show: env.setting_or("bolts.show", 0),
             shots_show: env.setting_or("shots.show", 0),
-            shots_models: env.setting_or("shots.models", 1u8) != 0,
+            shots_models: env.get(&options::SHOT_MODELS),
             converge: env.setting_or("beams.converge", 0u8) != 0,
             beams_show: env.setting_or("beams.show", 0),
             decals: env.setting_or("decals", 0u32) > 0,
@@ -212,16 +209,15 @@ impl Config {
             sky_lux: env.setting_or("tone.sky", crate::lighting::SKY_ILLUMINANCE),
             // Decal diagnostics encode positions and normals as raw colour.
             grade: if env.setting_or("decals.debug", 0u32) == 0 {
-                env.setting_or("tone.grade", 1.0_f32).clamp(0.0, 1.0)
+                env.get(&options::GRADE)
             } else {
                 0.0
             },
             bloom: env.setting_or("tone.bloom", crate::post::BLOOM_STRENGTH),
-            exposure_key: crate::lighting::KEY_LUMINANCE
-                * env.setting_or("tone.compensation", 0.0_f32).clamp(-2.0, 2.0).exp2(),
+            exposure_key: crate::lighting::KEY_LUMINANCE * env.get(&options::COMPENSATION).exp2(),
             auto_exposure: env.setting_or("tone.auto", 0u8) != 0,
             clouds: crate::clouds::Settings::new(env),
-            sky_reflection: env.setting_or("sky.reflection", 1u8) != 0,
+            sky_reflection: env.get(&options::SKY_REFLECTION),
             tiers: crate::water::Tiers {
                 reflect: env.has(m::DECLARE_WATER_REFLECT),
                 refract: env.has(m::DECLARE_WATER_REFRACT),
@@ -229,14 +225,12 @@ impl Config {
                 volume: env.has(m::DECLARE_WATER_VOLUME),
             },
             reflection_scale: env.setting_or("water.reflection_scale", 2),
-            water_lights_quad: env.has(m::DECLARE_FRAGMENT_QUADS) && env.setting_or("water.lights.quad", 1u8) != 0,
+            water_lights_quad: env.has(m::DECLARE_FRAGMENT_QUADS) && env.get(&options::WATER_LIGHTS_QUAD),
             water_params: crate::params::WaterParams::new(env),
             msaa: msaa(env),
-            fog_look: env.setting("fog.look").map_or(Default::default(), |v| {
-                crate::vision::Look::parse(v).unwrap_or_else(|| panic!("fog.look={v}: today, a, b, c or d"))
-            }),
-            fog_fill: env.setting_or("fog.fill", 0u8) != 0,
-            fog_speed: env.setting_or("fog.speed", 5.0f32).clamp(0.0, 50.0),
+            fog_look: crate::vision::Look::parse(env.get(&options::FOG_LOOK)).expect("a look"),
+            fog_fill: env.get(&options::FOG_FILL),
+            fog_speed: env.get(&options::FOG_SPEED),
             vision: env.setting("vision").and_then(|v| {
                 let w: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                 (w.len() == 4).then(|| [w[0], w[1], w[2], w[3]])
