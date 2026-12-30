@@ -17490,11 +17490,45 @@ mask.
   though neither shader reads a shadow there.
 - **Not checked**: the shadow's shimmer on the water in motion, and the fade at the screen's edge in a picture.
 
+What the battle still adds to the `water` pass is the lights' walk: 1.53 ms of the pass's 2.82 (next section). With
+the lights off the pass takes 1.29 ms, and with no units it took 1.37 in the batch above, where the batches differ by
+about 0.1 ms on this pass: the churn and the impact foam add less than that. The 1.64 ms above was measured with the
+units' shadow lookup still in the shader, and the two savings overlapped.
+
+## What the lights cost in a fight (2026-12-30)
+
+Measured on master d1b06476 in the same fight (the shelf map's battle of `--units 400`, 3072x1208 with 4x MSAA, RTX
+3060 Ti, offscreen, ticks 630 to 690, each run's median of 120 frames; two runs of each variant and four of the
+unchanged build, in mirrored order). A scratch patch, not in the tree, compiled the lights' walk out of one pass's
+shader at a time, and a run-time switch dropped the beams' lights or all the lights.
+
+| pass (ms) | unchanged | lights off | the lights cost | of that, the beams' lights |
+|---|---|---|---|---|
+| `water` | 2.82 | 1.29 | 1.53 | 1.35 |
+| `terrain` | 1.21 | 0.43 | 0.77 | 0.69 |
+| `units` | 0.74 | 0.25 | 0.49 | 0.31 |
+| `lights` (the lists) | 0.50 | 0 | 0.50 | 0.31 |
+| all passes | 17.26 | 13.84 | 3.42 | 2.79 |
+
+- **The cost is the walk running, not its code.** With the walk compiled out of every pass the three passes take 1.25,
+  0.43 and 0.25 ms: what the lights off at run time give, within 0.04 ms. The beam's line integral
+  (`beams.line_light`, off by default) costs nothing measurable as code that does not run: 0.07 ms of all passes,
+  where the unchanged build's runs are 0.24 apart.
+- **The passes' parts add up**: 1.56 + 0.78 + 0.49 ms with the walk out of one pass at a time, and 0.50 of the lists,
+  make 3.33 of the 3.42. The particles' lookup of lights is 0.04 ms.
+- **The figures compare within this batch only.** Its unchanged build read 17.26 ms of all passes (17.10 to 17.34)
+  where an earlier run of the same code that night read 16.44 over the same ticks, in passes the patch does not touch
+  too (`water` 3% more, `beams` 6%). The cause is not known.
+- **The lists** (`--set lights.stats=1`, read off pictures at ticks 630, 660 and 690): 387, 414 and 459 lights on
+  the frame's list, 100,122, 96,602 and 100,026 entries in the 46,080 clusters' lists (2.2 a cluster), 54, 48 and 54
+  lights in the fullest cluster, and no list cut. A pixel walks its own cluster's list: at most 54 lights here.
+- **Not measured**: how long the lists are at the pixels that pay (the counters are sums over all clusters), and how
+  many of a list's lights change the pixel by anything that shows.
+
 TODO:
-- The lights' walk on the water. The battle adds about 1.3 ms to the `water` pass now (2.7 ms in the fight above
-  against 1.37 with no units, 2026-12-30), which the walk shares with the churn and the impact foam: its own part is
-  not measured. The 1.64 ms above was measured with the units' shadow lookup still in the shader, and the two savings
-  overlapped.
+- Make the walk cheaper where it costs most, the water first. The 3.4 ms is the most there is to gain, with no lights
+  at all: with them off 3.3 of the picture's 3.7 million pixels change, 2.2 million of them by 8 levels of 255 or
+  more.
 
 ## TODO (open, not a priority now)
 
