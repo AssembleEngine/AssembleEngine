@@ -14,7 +14,7 @@ The connections are QUIC: encrypted, and each player joins with an invite the re
 names the relay's certificate and holds the player's secret:
 
 ```sh
-ae-tool pack games/skirmish/content skirmish.aegame --module skirmish --client-module skirmish
+ae-tool pack games/skirmish/content skirmish.aegame --module skirmish --client-module skirmish --menu-module skirmish_menu
 ae-tool pack games/skirmish/maps/mesas mesas.aemap
 ae-relay --players 2 --bind 0.0.0.0:7600        # prints an invite for each player; runs until they leave
 ae-client --package skirmish.aegame --package mesas.aemap --units 500 --connect RELAY:7600 --invite INVITE     # each player

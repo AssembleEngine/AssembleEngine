@@ -32,7 +32,7 @@ content hash.
 Try the Skirmish HUD from the repository root.
 
 ```sh
-cargo run --release -p ae-client -- --game skirmish
+cargo run --release -p ae-client
 ```
 
 The left panel shows match time and friendly and visible contact counts. In **Intelligence**,
@@ -68,8 +68,8 @@ declaration, which resets the models. A module that fails to compile or load kee
 one; one whose UI declaration RmlUi refuses runs its scene with the UI stopped.
 
 For a distributable game, pack the documents with the built module:
-`ae-tool pack games/skirmish/content OUT --module skirmish --client-module skirmish` adds it as
-`client/module.wasm` and declares `client_module`.
+`ae-tool pack games/skirmish/content OUT --module skirmish --client-module skirmish --menu-module
+skirmish_menu` adds them as `client/module.wasm` and `client/menu.wasm` and declares both.
 
 The client module is trusted game code. Wasmtime caps its linear memory at 1 GiB and stops a call
 that runs 2 seconds (an epoch deadline, which unlike fuel costs the frame path almost nothing), so a
@@ -89,6 +89,66 @@ the existing Parley, Fontique and Glyphux MSDF text after scene post-processing 
 encoding. It draws through the global bindless set, and a stencil clip mask clips rounded and
 transformed `overflow: hidden` boxes. Fonts in `ui/fonts/` (`.ttf`, `.otf`, `.ttc`) are
 registered when the UI starts, so documents can name their families.
+
+## The menu
+
+A game may have a menu: a start menu before any match, and menus over a match. It is optional, and it
+is a second WASM module, the **menu module**: a UI and no scene, with documents and data models of its
+own from the package's `ui/`. The engine opens it, gives it the input and the client's settings, and
+does what it asks. What it shows is the game's.
+
+- **Where it comes from.** The game package's `"menu_module": "client/menu.wasm"` (`ae-tool pack ...
+  --menu-module NAME`), else the checkout's `client/<game>_menu`; `--menu-module NAME|FILE.wasm`
+  names another. It needs only `ae-ui-sdk`, with the feature `heap`. An edit of its sources is
+  rebuilt and swapped in, as the client module's is.
+- **When it is open.** `ae-client --menu` begins with it: the module gets `Menu { name: "start" }`.
+  During a match a module opens it with the command `OpenMenu { name, pause }`, where the name is
+  the game's own.
+- **What stands still.** `pause.sim` stops the sim and every animation clock (never a network
+  game's; the module is told what does stand still). `pause.scene` keeps the scene's last picture
+  under the UI and stops drawing it. The player's own pause (the Pause key) is separate and
+  outlives the menu.
+- **Input.** An open menu gets all of it. The HUD stays visible below, and the window's own keys
+  (HDR, v-sync, profiling) still work.
+- **Commands.** `CloseMenu`; `Configure { setting, value }`; `Start` begins a match with the settings
+  as they are (it ends the running one first); `Leave` goes back to the start menu, or closes the
+  client if it did not begin with one; `Quit` closes it. A HUD may send all of them too.
+- **When a match cannot start** (a wrong map, a missing file), the start menu is told why with
+  `Failed { action: Start, target: reason }`. The map is read while the start menu goes on.
+- **Escape.** With a menu, Escape goes to the module that has the input, which decides. A game with no
+  menu keeps Escape as quit, and so does one whose UI has stopped.
+
+### Settings
+
+The client has one table of settings (`bins/ae-client/src/settings.rs`): every option of the command
+line, with its group, kind, default and a line of help. The command line, `--help` and the menu read
+the same table. Before each `Menu` event the menu module gets `Settings`, a list of all that say how
+to play. (`--bench`, `--capture` and the like do something else than play; they are the command
+line's alone.) A setting's kind is a switch, a number with its limits, a choice, a text or a list, so
+a settings page can be made without knowing any setting by name.
+
+`Configure` takes the text the command line would (an empty one means the default) and is answered by
+`Configured` or by `Failed` with what was wrong. Settings marked `Applies::Now` change the running
+match: volumes, v-sync, HDR, the sim's speed, blend weights, and shadows and water if the match
+began with them. The others wait for the next `Start`. A match begun from a menu is the one the same
+options on the command line would begin.
+
+### Skirmish's menu
+
+[`client/skirmish_menu`](../client/skirmish_menu/src/lib.rs) with
+[`ui/menu.rml`](../games/skirmish/content/ui/menu.rml): the start menu (new game, settings, quit), and
+the pause menu that Escape opens over a match (resume, settings, restart, leave, quit). Alone it stops
+the sim and the scene; in a network game neither.
+
+```sh
+cargo run --release -p ae-client -- --menu
+```
+
+Not built yet: settings kept between runs, sounds from a menu module, a picture or a scene behind the
+start menu, and network games set up from it other than by typing the address and the invite in the
+settings.
+
+## Measuring text
 
 To measure the MSDF renderer or check Vulkan readback, pass a regular outline font.
 

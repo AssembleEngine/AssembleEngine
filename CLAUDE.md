@@ -61,7 +61,8 @@ cargo test -p ae_render --test skirmish -- --ignored --test-threads=1   # scene 
 tools/gpu-tests.sh                                       # the same scene tests in 3 processes: half the time
 AE_UPDATE_GOLDEN=1 cargo test -p ae_render --test golden # regenerate the module's .dot goldens
 cargo test --profile host-test --manifest-path client/skirmish/Cargo.toml --target-dir target/client-modules-host   # the module's host tests (decal list vs a full rebuild, light store, the pose's CPU reference)
-cargo run --release -p ae-client                         # window: Skirmish
+cargo test --manifest-path client/skirmish_menu/Cargo.toml --target-dir target/client-modules-host   # the menu module's host tests
+cargo run --release -p ae-client                         # window: Skirmish (--menu: from its start menu)
 cargo build --release -p ae-headless && ./target/release/ae-headless --game skirmish --content games/skirmish/content --nav land --map-cells 256 --units 0 --param-hi 1280008 --ticks 600 --workers 1,4 --digest   # 5,000 units a side
 ```
 
@@ -78,7 +79,7 @@ cargo build --release -p ae-headless && ./target/release/ae-headless --game skir
   model format (`ae_model`) or a model, run `cargo test -p ae_gltf --test content -- --ignored`.
 - **One game.** `games/skirmish` is the game (the retired ones were removed; git history has
   them). `games/sandbox`, `alloc` and `coro` are the sim's test guests.
-- **Guests are not workspace members.** `games/*`, `client/skirmish`, `crates/ae_render/tests/scene_module`,
+- **Guests are not workspace members.** `games/*`, `client/skirmish`, `client/skirmish_menu` (the menu), `crates/ae_render/tests/scene_module`,
   the spike guests and `crates/ae_sim/tests/guest` each have their own manifest. Tools and tests
   build sim guests through `ae_sim::build::game(name)` / `build_guest` (output in
   `target/game-guests`, `RUSTFLAGS` cleared for that build) and client modules (a game's HUD and

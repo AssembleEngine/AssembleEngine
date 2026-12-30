@@ -17467,6 +17467,43 @@ Not built yet:
 - Clips and roll of a shot's model.
 - The side's colour on it.
 
+## The menu and the settings (2026-12-30)
+
+Asked for: an optional start menu that the engine enables and the game drives (RmlUi, a WASM of its
+own), one interface for everything the command line sets, and a menu during a match that can pause
+the sim, the rendering or both. How to use it: `docs/game-ui.md` § The menu.
+
+- **A module of its own, one renderer.** The menu module is loaded by `SceneWasm::load_ui`: the UI
+  exports of a client module, and no scene. Its documents live in a second RmlUi context on the same
+  runtime (`ae_ui::Context::beside`), so both share the fonts and one glyph atlas, and `Frame::under`
+  stacks the two frames into one for the tail. A frame carries the atlas's start-over count: when
+  one side's drawing starts the atlas over, the other is drawn again before they are stacked.
+- **UI ABI version 13**: the commands `open_menu`, `close_menu`, `configure`, `start`, `quit`; the
+  events `menu`, `menu_closed`, `settings`, `configured`; `failed` says why for `configure` and
+  `start`. `ae-ui-sdk`'s feature `heap` gives a module without `ae-render-sdk` its heap.
+- **A scene that stands still.** `ClientStep::still` returns a number: the scene is drawn once more, its
+  display is copied to an image that stays (`Tail::keep`), and from then on a graph of the copy and the
+  tail is drawn (`Tail::still`). The module's `frame` and the engine's inputs do not run. Another
+  number, another size or a changed setting takes the picture again. The start menu is the same graph
+  with a black pass (`SceneApp::ui_only`).
+- **The sim's pause.** `SimSpeed::hold` is the menu's, beside the player's pause; the sim stops for
+  either. A network game's cannot be held.
+- **One table of settings.** `settings.rs` replaces the hand-written argument parser and usage text. What was
+  said is kept as names and texts (`Args`), and each match makes its options of it from nothing, so
+  a value from a menu takes the same way as one from the command line.
+- **One window.** `session.rs` keeps the window, the Vulkan instance and the HDR state, and starts a render
+  thread (and device) for each start menu and match. A match's map and modules are read on a thread
+  while the start menu goes on; its sim module and models are still read after it closes.
+- **Changed for the player:** in Skirmish Escape no longer quits; it opens the menu.
+
+TODO:
+
+- Settings kept between runs (a file, and which of them belong in it).
+- Sounds from the menu module: its audio half is `ae-render-sdk`'s.
+- Read the sim's module and the models before the start menu closes: the window shows its last frame
+  until then.
+- A scene behind the start menu.
+
 ## TODO (open, not a priority now)
 
 - **Unit commands** (§ Unit commands):

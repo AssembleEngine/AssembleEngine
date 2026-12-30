@@ -72,6 +72,8 @@ cargo run --release -p ae-client -- --package path/to/map                # Skirm
 cargo run --release -p ae-client -- --capture mesas.ppm                  # 300 sim ticks, then an offscreen frame + GPU ms per pass
 cargo run --release -p ae-client -- --units 0 --camera 7036,1196,22,0.1,-1,28.5 # look up from underwater
 cargo run --release -p ae-client -- --units 0                            # terrain only
+cargo run --release -p ae-client -- --menu                               # begins with the game's start menu; leaving a match comes back to it (docs/game-ui.md § The menu)
+cargo run --release -p ae-client -- --menu --menu-module skirmish_menu --units 500   # another menu module; the options are what the menu starts from
 cargo run --release -p ae-client -- --client-module skirmish             # the client module (HUD and scene), rebuilt and swapped in while running when its sources change
 cargo run --release -p ae-client -- --tileset NAME                       # the map drawn with another set of the content's tilesets/ (none: plain colours; M: the same, B: blend weights)
 cargo run --release -p ae-client -- --units 0 --camera 4096,4096,450,0.6,0.45   # the river and its causeway: waves, glints, foam (O: water)
@@ -144,8 +146,10 @@ engine's letter keys take Ctrl (plain letters are the game's orders): Ctrl+T wir
 colour by LOD depth, Ctrl+G fog, Ctrl+C freeze the LOD, Ctrl+P print the camera (as `--camera`, at
 the distance the zoom glides to), Ctrl+V v-sync, Ctrl+N render module flag 0, Ctrl+M tileset,
 Ctrl+B blend weights, Ctrl+O water, Ctrl+H shadows, Ctrl+Z bloom, Ctrl+X explosion under the mouse,
-**Ctrl+U HDR/SDR**, **F8 GPU profiling**, Esc quits (or, while a UI text field has focus, leaves
-it). The fog of war's look is set at the start: `--set fog.look=today`, `a`, `b`, `c` or `d` (the
+**Ctrl+U HDR/SDR**, **F8 GPU profiling**. Esc leaves a UI text field that has focus; else it is the
+game's, if the game has a menu (Skirmish: it drops the armed command, or opens the menu), and quits if
+not. A switch that is on by default is turned off with `--no-NAME`, and any switch can be said either
+way (`--shadows`, `--no-shadows`); the last one said holds. The fog of war's look is set at the start: `--set fog.look=today`, `a`, `b`, `c` or `d` (the
 default).
 
 Workarounds for particular GPU drivers are switched with `--set driver.KEY=1` or `=0`, in the

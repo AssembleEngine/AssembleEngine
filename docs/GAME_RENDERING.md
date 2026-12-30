@@ -55,6 +55,10 @@ HDR display can show. That one image serves every kind of display.
 One more thing happens outside the graph: when the terrain changed, the engine copies the new heights to the
 GPU before your first pass.
 
+While a menu keeps the scene still (`docs/game-ui.md` § The menu), the engine draws the scene once more
+and copies its display image. After that its graph is that copy and the tail, and the module's `frame`
+does not run until the menu closes.
+
 ## The frame graph
 
 A frame is a list of **passes**. A pass is one step of GPU work: fill a texture with a compute shader, draw all

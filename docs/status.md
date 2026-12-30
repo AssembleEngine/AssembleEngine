@@ -113,6 +113,12 @@ The renderer is Vulkan 1.3 with a frame graph (`ae_framegraph`), which works out
 order from what each pass declares. Every pass reads its images, samplers and buffers through one
 global bindless descriptor set. GPU tests render offscreen and must produce no validation messages.
 
+**A game may have a menu.** `ae-client --menu` begins with the game's start menu, and a module can open a
+menu over a match, with the sim, the scene or both standing still. The menu is a WASM module of its
+own with RmlUi documents, drawn by the same renderer; it gets every setting of the command line with
+its kind and limits, and changes them (`docs/game-ui.md` § The menu). Skirmish's is
+`client/skirmish_menu`; Escape opens it.
+
 **The game draws its own scene.** The game's client module (`client/skirmish`, one WASM) declares the
 frame graph, its pipelines and shaders, and a callback per pass that records commands. When its
 sources change, it is rebuilt and swapped in while the client runs. The engine keeps what every game
