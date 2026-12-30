@@ -26,6 +26,7 @@ use ae_render::terrain::view::VisionFeed;
 use ae_render::units::RenderLink;
 use ae_services::nav::Map;
 use ae_ui_sdk::{Connection, Player, Seat};
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -92,6 +93,8 @@ fn options(units: u32) -> SimOptions {
         models: Vec::new(),
         own_models: None,
         channels: ae_store::channel::Channels::new(),
+        load: None,
+        saves: Default::default(),
     }
 }
 
@@ -604,4 +607,68 @@ fn a_window_out_of_sync_joins_again() {
         said.contains("handed the image of tick ") && said.contains("refused a connection: this seat's world differed"),
         "{said}"
     );
+}
+
+/// A match that stands still is saved, and another begins where it was; one of
+/// another size refuses the save before it begins.
+#[test]
+fn a_paused_match_is_saved_and_goes_on_in_another() {
+    let _one = crate::ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    let dir = std::env::temp_dir().join(format!("ae-client-saves-{}", std::process::id()));
+    let image = crate::saves::path(Some(&dir), "Mesas 1.5").unwrap();
+    let start = |o: SimOptions, speed: SimSpeed| {
+        let mut o = o;
+        let link = o.render_link().expect("the render link");
+        attach(&link);
+        let view = UiViewFeed::default();
+        let ui = UiQueue::default();
+        let feed = Some(view.clone());
+        let thread = SimThread::start(false, o, link, Arc::default(), None, ui, speed, feed, None);
+        (thread, view)
+    };
+    let tick = |view: &UiViewFeed| view.lock().unwrap().map_or(0, |v| v.tick);
+
+    let (o, speed) = (options(FEW), SimSpeed::default());
+    let jobs = o.saves.clone();
+    let (thread, view) = start(o, speed.clone());
+    until("the match", || tick(&view) >= 10);
+    assert!(speed.hold(true));
+    let (done, saved) = std::sync::mpsc::channel();
+    let ask = |name: &str, image: &std::path::Path| {
+        jobs.lock().unwrap().push(crate::saves::Job {
+            name: name.into(),
+            image: image.into(),
+            game: "skirmish".into(),
+            settings: BTreeMap::from([("units".into(), FEW.to_string())]),
+            camera: Some([1.0, 2.0, 3.0, 4.0, 5.0]),
+            done: done.clone(),
+        })
+    };
+    ask("Mesas 1.5", &image);
+    let (name, written) = saved.recv_timeout(Duration::from_secs(60)).expect("an answer");
+    written.expect("written");
+    assert_eq!(name, "Mesas 1.5");
+    let listed = crate::saves::list(Some(&dir));
+    assert_eq!((listed.len(), &listed[0].name[..]), (1, "Mesas 1.5"));
+    assert!(listed[0].refused.is_none() && listed[0].seconds >= 10.0 / 30.0);
+    // One asked for as the match ends is written before it is gone.
+    let last = crate::saves::path(Some(&dir), "last").unwrap();
+    ask("last", &last);
+    let ended = thread.stop().unwrap().tick;
+    assert!(saved.try_recv().expect("an answer").1.is_ok() && last.is_file());
+
+    let bytes = Arc::new(ae_sim::runtime::snapshot::read_file(&image).unwrap());
+    let at = ae_sim::runtime::snapshot::Header::read(&bytes).unwrap().tick;
+    assert!(at >= 10 && at >= ended, "saved at {at}, the match ended at {ended}");
+    let error = options(FEW + 1).accepts(&bytes).unwrap_err().to_string();
+    assert!(error.contains("game parameters"), "{error}");
+    let mut o = options(FEW);
+    o.accepts(&bytes).expect("a save of this world");
+    o.load = Some(bytes);
+    let (thread, view) = start(o, SimSpeed::default());
+    until("the match that goes on", || tick(&view) > 0);
+    assert!(tick(&view) > at, "it goes on after tick {at}");
+    until("ten ticks more", || tick(&view) >= at + 10);
+    thread.stop().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
 }

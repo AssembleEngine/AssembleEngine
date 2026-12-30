@@ -27,8 +27,10 @@ pub use serde_json::{Value, json};
 /// added the `cursor` command, version 11 `zoom`, version 12 `save`; version
 /// 13 the menu: the `open_menu`, `set_pause`, `close_menu`, `configure`,
 /// `start` and `quit` commands and the `menu`, `paused`, `menu_closed`,
-/// `settings` and `configured` events. A module of another version is refused.
-pub const VERSION: u32 = 13;
+/// `settings` and `configured` events; version 14 the saves and the maps: the
+/// `save_match`, `load_match` and `delete_save` commands and the `maps`,
+/// `saves` and `saved` events. A module of another version is refused.
+pub const VERSION: u32 = 14;
 pub const MAX_MODULE_BYTES: usize = 16 * 1024 * 1024;
 /// The largest event batch or command list, in encoded bytes.
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
@@ -175,6 +177,25 @@ pub enum Command {
     /// Begin a match with the settings as they are now. During a match it
     /// ends that one first.
     Start,
+    /// Save the running match as `save`, in place of an older save of that
+    /// name: letters, digits, spaces and `-_.,`, at most 60. A match whose sim
+    /// stands still is saved too. Answered by [`Event::Saved`], which may take
+    /// a second, or [`Event::Failed`]; a network game has no saves.
+    SaveMatch {
+        save: String,
+    },
+    /// Go on with the match saved as `save`, ending the running one. What
+    /// the match is made of ([`Save::settings`]) becomes the settings, as if
+    /// configured. A save this client cannot go on with is refused
+    /// ([`Event::Failed`]) while the running match goes on.
+    LoadMatch {
+        save: String,
+    },
+    /// Delete a save for good. Answered by [`Event::Saves`] or
+    /// [`Event::Failed`].
+    DeleteSave {
+        save: String,
+    },
     /// Close the client.
     Quit,
 }
@@ -202,6 +223,44 @@ impl Pause {
         scene: false,
     };
     pub const ALL: Self = Self { sim: true, scene: true };
+}
+
+/// A map the game can be played on: a map package beside the ones the client
+/// was given, in its `--packages` directories, or in the game's `maps/`.
+/// The setting `map` with its name chooses it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Map {
+    /// The package's.
+    pub name: String,
+    /// What the map says of itself.
+    pub about: String,
+    /// Its side, metres.
+    pub size: f32,
+    /// How many start points it has.
+    pub starts: u32,
+    /// Its picture for a document's `img`, under the package's `ui/` as any
+    /// other: the map package's `ui/preview.png`.
+    pub picture: Option<String>,
+    /// The settings chose it when the list was made.
+    pub chosen: bool,
+}
+
+/// A saved match of the game.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Save {
+    pub name: String,
+    /// How long the match had run, seconds of the game.
+    pub seconds: f32,
+    /// How long ago it was saved, seconds.
+    pub age: u64,
+    /// The settings that make the match what it is and were not at their
+    /// defaults, such as `map` and `units`.
+    pub settings: BTreeMap<String, String>,
+    /// Why it cannot be loaded, if that is known already: it was saved by
+    /// another build of the engine.
+    pub refused: Option<String>,
 }
 
 /// One setting of the client: every option of its command line that says how
@@ -345,6 +404,9 @@ pub enum Action {
     SetPause,
     Configure,
     Start,
+    SaveMatch,
+    LoadMatch,
+    DeleteSave,
 }
 
 /// Who a connection is in a network game.
@@ -428,9 +490,9 @@ pub enum Event {
     /// variable. `value` is the whole variable after the change.
     Changed { model: String, field: String, value: Value },
     /// A command was refused. The host also logs why. For
-    /// [`Command::Configure`] and [`Command::Start`] `target` says why, for the
-    /// player to read; a match that could not start is told to the start
-    /// menu that comes back.
+    /// [`Command::Configure`], [`Command::Start`] and the saves' commands
+    /// `target` says why, for the player to read; a match that could not
+    /// start is told to the start menu that comes back.
     Failed { action: Action, target: String },
     /// To a menu module: the menu is open as `name`. The start menu is
     /// [`START_MENU`], opened by the client before any match; any other name
@@ -451,6 +513,14 @@ pub enum Event {
     MenuClosed,
     /// To a menu module, before each [`Event::Menu`]: every setting, as it is.
     Settings { settings: Vec<Setting> },
+    /// To a menu module: the maps the game can be played on, once they are
+    /// read; before the first [`Event::Menu`] or soon after it.
+    Maps { maps: Vec<Map> },
+    /// To a menu module: the game's saves, the newest first: before each
+    /// [`Event::Menu`], and when they change.
+    Saves { saves: Vec<Save> },
+    /// To the module that saved it: the match is saved as `save`.
+    Saved { save: String },
     /// To the module that configured it: a setting has this value now.
     Configured { setting: String, value: String },
     /// The drawable size in pixels, which input positions are in. Sent

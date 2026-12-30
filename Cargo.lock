@@ -52,6 +52,7 @@ dependencies = [
  "embed-resource",
  "glam 0.30.10",
  "gpu-allocator",
+ "serde",
  "serde_json",
  "wat",
 ]

@@ -189,8 +189,12 @@ fn stamp_tree(dir: &Path, hash: &mut DefaultHasher) {
 /// Writes a content file's text: the file's path in the content, the text.
 pub type Saver = Box<dyn Fn(&str, &str) -> Result<()> + Send>;
 
+/// Pictures for the documents that are not in the package (the maps'), by path.
+pub type Pictures = Arc<Mutex<HashMap<String, Vec<u8>>>>;
+
 pub struct Hud {
     source: Source,
+    pictures: Pictures,
     /// The module load the UI was started for, while its UI runs (a call
     /// that fails stops it until the next load).
     started: Option<u64>,
@@ -265,20 +269,39 @@ impl Hud {
     /// thread's. `watch` reloads documents, styles and fonts on a change.
     pub fn new(source: &Source, watch: bool) -> Result<Self> {
         let files = source.clone();
-        let context = Context::new(Box::new(move |path| files.read(path, MAX_FILE_BYTES)))?;
-        Ok(Self::over(context, source, watch, None))
+        let pictures = Pictures::default();
+        let more = pictures.clone();
+        let read = move |path: &str| match more.lock().unwrap_or_else(|p| p.into_inner()).get(path) {
+            Some(bytes) => Ok(bytes.clone()),
+            None => files.read(path, MAX_FILE_BYTES),
+        };
+        let context = Context::new(Box::new(read))?;
+        Ok(Self::over(context, source, watch, None, pictures))
     }
 
     /// Another module's UI from the same documents, drawn over this one
     /// ([`stacked`]).
     pub fn beside(&self, watch: bool) -> Result<Self> {
         let context = self.context.beside()?;
-        Ok(Self::over(context, &self.source, watch, self.fonts_hash))
+        Ok(Self::over(
+            context,
+            &self.source,
+            watch,
+            self.fonts_hash,
+            self.pictures.clone(),
+        ))
     }
 
-    fn over(context: Context, source: &Source, watch: bool, fonts_hash: Option<u64>) -> Self {
+    /// Give the documents a picture at `path` (`ui/...`).
+    pub fn add_picture(&self, path: String, bytes: Vec<u8>) {
+        let mut pictures = self.pictures.lock().unwrap_or_else(|p| p.into_inner());
+        pictures.insert(path, bytes);
+    }
+
+    fn over(context: Context, source: &Source, watch: bool, fonts_hash: Option<u64>, pictures: Pictures) -> Self {
         Self {
             source: source.clone(),
+            pictures,
             started: None,
             tried: None,
             pending: Vec::new(),
@@ -718,6 +741,9 @@ impl Hud {
                     | Command::CloseMenu
                     | Command::Configure { .. }
                     | Command::Start
+                    | Command::SaveMatch { .. }
+                    | Command::LoadMatch { .. }
+                    | Command::DeleteSave { .. }
                     | Command::Quit) => {
                         self.asks.push(command);
                         continue;
@@ -746,6 +772,9 @@ impl Hud {
                         | Command::CloseMenu
                         | Command::Configure { .. }
                         | Command::Start
+                        | Command::SaveMatch { .. }
+                        | Command::LoadMatch { .. }
+                        | Command::DeleteSave { .. }
                         | Command::Quit => {
                             unreachable!("applied above")
                         }

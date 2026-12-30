@@ -1,5 +1,5 @@
-/* The menu (menu.rml): the start menu, the menu of a match and the
-   settings. */
+/* The menu (menu.rml): the start menu, the menu of a match and the pages
+   they lead to. */
 #menu-back {
     position: absolute;
     top: 0;
@@ -11,12 +11,16 @@
 }
 #menu-back.start { background-color: #0a1219; }
 #menu {
-    top: 26%;
+    top: 16%;
     left: 50%;
-    width: 320px;
+    width: 354px;
+    max-height: 80%;
+    box-sizing: border-box;
+    overflow: hidden auto;
     margin-left: -177px;
     padding: 26px 16px 22px;
     text-align: center;
+    background-color: #101b24;
 }
 #menu h1 {
     font-size: 34px;
@@ -28,7 +32,8 @@
     padding: 8px 20px;
 }
 .note { color: #f0b08a; word-break: break-word; }
-#settings {
+.note.fine { color: #c1d5df; }
+.page {
     top: 8%;
     left: 50%;
     width: 820px;
@@ -37,6 +42,40 @@
     margin-left: -427px;
     background-color: #101b24;
 }
+.page .content {
+    position: absolute;
+    top: 56px;
+    bottom: 82px;
+    left: 16px;
+    right: 8px;
+    padding-right: 8px;
+    overflow: hidden auto;
+}
+.page .content.under { top: 104px; }
+.page .note {
+    position: absolute;
+    bottom: 54px;
+    left: 16px;
+    right: 16px;
+    height: 18px;
+    margin: 0;
+    overflow: hidden;
+    white-space: nowrap;
+}
+.page .foot {
+    position: absolute;
+    bottom: 14px;
+    left: 16px;
+    right: 16px;
+}
+.page .foot button {
+    display: inline-block;
+    width: 120px;
+    margin: 0 8px 0 0;
+    text-align: center;
+}
+.panel button.main { background-color: #2f5868; border-color: #73cfca; }
+.panel button.danger { background-color: #6b2f28; border-color: #e08a78; }
 #settings h1 .when {
     margin-left: 14px;
     font-size: 13px;
@@ -53,8 +92,8 @@
     padding-right: 8px;
     overflow: hidden auto;
 }
-#settings-list scrollbarvertical { width: 8px; }
-#settings-list scrollbarvertical sliderbar {
+#menu scrollbarvertical, .content scrollbarvertical, #settings-list scrollbarvertical { width: 8px; }
+#menu scrollbarvertical sliderbar, .content scrollbarvertical sliderbar, #settings-list scrollbarvertical sliderbar {
     width: 8px;
     min-height: 24px;
     background-color: #426173;
@@ -90,7 +129,7 @@
     font-size: 13px;
     color: #c1d5df;
 }
-.setting input.text {
+.setting input.text, #save-name {
     display: block;
     width: 280px;
     height: 20px;
@@ -102,21 +141,56 @@
     border-radius: 3px;
     cursor: text;
 }
-.setting input.text:focus { border-color: #73cfca; }
-#settings-note {
+.setting input.text:focus, #save-name:focus { border-color: #73cfca; }
+/* A new game: the maps on the left, what is chosen for them on the right. */
+#game .content { overflow: hidden; }
+#maps {
     position: absolute;
-    bottom: 54px;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 380px;
+    overflow: hidden auto;
+}
+#maps button.map {
+    display: flex;
+    align-items: center;
+    margin: 0 8px 8px 0;
+    padding: 8px;
+    text-align: left;
+}
+#maps button.map img {
+    width: 128px;
+    height: 128px;
+    margin-right: 12px;
+    border-radius: 3px;
+}
+#maps .map-text { flex: 1; }
+#maps .name { margin: 0 0 4px; font-size: 19px; color: #edf5f6; }
+#maps .hint { margin: 2px 0 0; }
+#maps button.selected .hint { color: #c1d5df; }
+button.selected { background-color: #2f5868; border-color: #73cfca; }
+#choices {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 400px;
+    right: 0;
+    overflow: hidden auto;
+}
+#choices h2 { margin: 14px 0 6px; font-size: 16px; color: #c1d5df; }
+#choices > h2:first-child { margin-top: 0; }
+#choices .option button { margin: 0 6px 6px 0; padding: 5px 13px; }
+/* The saves. */
+#save-as {
+    position: absolute;
+    top: 56px;
     left: 16px;
     right: 16px;
-    height: 18px;
-    margin: 0;
-    overflow: hidden;
-    white-space: nowrap;
+    display: flex;
+    align-items: center;
 }
-#settings-back {
-    position: absolute;
-    bottom: 14px;
-    left: 16px;
-    width: 120px;
-    text-align: center;
-}
+#save-as button { width: 120px; margin: 0 0 0 10px; text-align: center; }
+#save-as .hint { margin-left: 14px; }
+.setting .save-buttons { width: 300px; margin-left: 16px; text-align: right; }
+#multiplayer .command { color: #88d6ce; }

@@ -16,12 +16,15 @@
 use crate::hud::{Camera, Hud, Source};
 use crate::input::Router;
 use crate::menu::{self, Menu, Open};
+use crate::saves;
 use crate::settings::Settings;
 use crate::sim::{self, PlayersFeed, SimSpeed, UiInput, UiQueue, UiViewFeed};
 use ae_render::scene::{ClientStep, ModuleUi};
 use ae_render::terrain::view::{TerrainSource, TerrainView};
 use ae_render::window::{CursorSheet, HeldKeys, WindowEvents, keys};
 use ae_ui_sdk::{Action, Command, Event, Pause};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -44,6 +47,8 @@ pub enum Request {
     Leave,
     /// Begin a match with the settings as they are.
     Start,
+    /// Go on with the match saved in this image.
+    Load(PathBuf),
     /// A setting that takes effect at once has another value.
     Apply,
     /// Ctrl+U: HDR on or off.
@@ -60,6 +65,9 @@ pub enum Request {
     /// The game's pointer image (`None`: the system's).
     Cursor(Option<Arc<CursorSheet>>),
 }
+
+/// What the window could not do for the UI, and why.
+pub type Refusal = (Action, String);
 
 /// The world's side of the client.
 pub struct World {
@@ -86,9 +94,17 @@ pub struct World {
     /// The game's menu, and whether the client began with it.
     pub menu: Option<menu::From>,
     pub has_start: bool,
+    /// The game's name, the settings its match was made with, and where its
+    /// saves are asked for (`None`: this match has none).
+    pub game: String,
+    pub made: BTreeMap<String, String>,
+    pub jobs: Option<saves::Jobs>,
     /// Why another match could not begin, for whoever asked.
-    pub failures: Receiver<String>,
+    pub failures: Receiver<Refusal>,
 }
+
+/// A save's name, and whether it is written.
+type Saved = (String, anyhow::Result<()>);
 
 pub struct Play {
     inputs: Receiver<Input>,
@@ -106,6 +122,8 @@ pub struct Play {
     wanted: Option<(String, Pause)>,
     /// The menu was open in the last frame.
     was_open: bool,
+    /// How the saves went.
+    saved: (Sender<Saved>, Receiver<Saved>),
     /// Counts the scene's stops: each keeps a picture of its own.
     stops: u64,
     shown: Option<Arc<CursorSheet>>,
@@ -128,7 +146,9 @@ impl Play {
             hud.set_saver(saver);
         }
         let menu = match (&hud, world.menu.take(), &world.settings) {
-            (Some(hud), Some(from), Some(settings)) => Some(Menu::new(hud.beside(true)?, from, settings.clone())),
+            (Some(hud), Some(from), Some(settings)) => {
+                Some(Menu::new(hud.beside(true)?, from, settings.clone(), &world.game))
+            }
             _ => None,
         };
         Ok(Self {
@@ -137,6 +157,7 @@ impl Play {
             menu,
             wanted: None,
             was_open: false,
+            saved: std::sync::mpsc::channel(),
             stops: 0,
             shown: None,
             hud,
@@ -276,7 +297,78 @@ impl Play {
             }
             Command::Start => self.request(Request::Start),
             Command::Quit => self.request(Request::Quit),
+            Command::SaveMatch { save } => {
+                if let Err(error) = self.save(save) {
+                    self.refuse(by_menu, Action::SaveMatch, &error);
+                }
+            }
+            Command::LoadMatch { save } => {
+                let saves = self.menu.as_ref().and_then(|m| m.saves.as_deref());
+                match saves::path(saves, &save) {
+                    Ok(image) => self.request(Request::Load(image)),
+                    Err(error) => self.refuse(by_menu, Action::LoadMatch, &error),
+                }
+            }
+            Command::DeleteSave { save } => {
+                if let Some(menu) = &mut self.menu {
+                    menu.delete_save(&save);
+                }
+            }
             _ => {}
+        }
+    }
+
+    fn refuse(&mut self, by_menu: bool, action: Action, error: &anyhow::Error) {
+        if let Some(asker) = self.asker(by_menu) {
+            asker.tell(menu::refused(action, error));
+        }
+    }
+
+    /// Have the sim thread save the match.
+    fn save(&self, name: String) -> anyhow::Result<()> {
+        saves::check(self.world.sim_speed.is_fixed(), self.world.jobs.is_some())?;
+        let dir = self.menu.as_ref().and_then(|m| m.saves.as_deref());
+        let image = saves::path(dir, &name)?;
+        let camera = self.world.terrain.lock().unwrap_or_else(|p| p.into_inner()).camera;
+        let job = saves::Job {
+            name,
+            image,
+            game: self.world.game.clone(),
+            settings: self.world.made.clone(),
+            camera: Some([
+                camera.target.x,
+                camera.target.y,
+                camera.distance,
+                camera.yaw,
+                camera.pitch,
+            ]),
+            done: self.saved.0.clone(),
+        };
+        if let Some(jobs) = &self.world.jobs {
+            jobs.lock().unwrap_or_else(|p| p.into_inner()).push(job);
+        }
+        Ok(())
+    }
+
+    /// Tell whoever has the input now how the saves went.
+    fn tell_saved(&mut self, open: bool) {
+        while let Ok((save, written)) = self.saved.1.try_recv() {
+            let event = match written {
+                Ok(()) => {
+                    println!("saved as {save:?}");
+                    Event::Saved { save }
+                }
+                Err(error) => {
+                    eprintln!("{save:?} is not saved: {error:#}");
+                    menu::refused(Action::SaveMatch, &error)
+                }
+            };
+            if let Some(asker) = self.asker(open) {
+                asker.tell(event);
+            }
+            if open && let Some(menu) = &mut self.menu {
+                menu.tell_saves();
+            }
         }
     }
 
@@ -340,14 +432,12 @@ impl ClientStep for Play {
             self.held = HeldKeys::default();
             self.cursor = None;
         }
-        while let Ok(target) = self.world.failures.try_recv() {
+        while let Ok((action, target)) = self.world.failures.try_recv() {
             if let Some(asker) = self.asker(open) {
-                asker.tell(Event::Failed {
-                    action: Action::Start,
-                    target,
-                });
+                asker.tell(Event::Failed { action, target });
             }
         }
+        self.tell_saved(open);
         // Escape is a running HUD's, when it has a menu to open with it.
         self.router.keeps_escape =
             self.hud.as_ref().is_some_and(Hud::running) && self.menu.as_ref().is_some_and(Menu::works);
@@ -609,6 +699,9 @@ mod tests {
                 settings: None,
                 menu: None,
                 has_start: false,
+                game: "skirmish".into(),
+                made: BTreeMap::new(),
+                jobs: None,
                 failures: channel().1,
             };
             let wasm = match hud {
@@ -880,7 +973,7 @@ mod tests {
         let hud = rig.play.hud.as_ref().expect("the HUD").beside(false)?;
         rig.play.world.settings = Some(settings.clone());
         rig.play.world.has_start = true;
-        rig.play.menu = Some(Menu::new(hud, from, settings));
+        rig.play.menu = Some(Menu::new(hud, from, settings, "skirmish"));
         rig.step(Vec::new());
         let since = Instant::now();
         while !rig.play.menu.as_mut().is_some_and(Menu::settled) {
@@ -962,6 +1055,64 @@ mod tests {
         rig.requests.try_iter().count();
         press(&mut rig, "menu-leave");
         assert_eq!(rig.requests.try_iter().last(), Some(Request::Leave));
+        Ok(())
+    }
+
+    /// The pause menu saves the match under the name it offers, with the settings
+    /// it was made with and not those changed since; the save is written while
+    /// everything stands still, and what comes of it is told.
+    #[test]
+    #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
+    fn the_match_is_saved_from_its_menu() -> anyhow::Result<()> {
+        let _turn = crate::hud::tests::RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        let mut rig = with_menu(SimSpeed::default())?;
+        let dir = std::env::temp_dir().join(format!("ae-play-saves-{}", std::process::id()));
+        rig.play.menu.as_mut().unwrap().saves = Some(dir.clone());
+        let jobs = saves::Jobs::default();
+        rig.play.world.jobs = Some(jobs.clone());
+        rig.play.world.made = BTreeMap::from([("units".to_string(), "40".to_string())]);
+        rig.play.world.settings.as_ref().unwrap().set("units", "70")?;
+        let since = Instant::now();
+        while !rig.play.menu.as_mut().unwrap().maps_read() {
+            assert!(since.elapsed().as_secs() < 20, "the maps are not read");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        escape(&mut rig);
+        press(&mut rig, "menu-save");
+        press(&mut rig, "save-do");
+        assert!(rig.speed.paused());
+        let job = jobs.lock().unwrap().pop().expect("a save");
+        assert!(jobs.lock().unwrap().is_empty());
+        assert_eq!((&job.name[..], &job.image), ("Mesas 1", &dir.join("Mesas 1.aesnap")));
+        assert_eq!((&job.settings["units"][..], &job.game[..]), ("40", "skirmish"));
+        let camera = rig.terrain.lock().unwrap().camera;
+        assert_eq!(job.camera.unwrap()[2], camera.distance);
+
+        // Written: the list has it, and the next one is offered another name.
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(&job.image, "image")?;
+        let about = saves::About {
+            game: job.game.clone(),
+            engine: ae_version::ENGINE.into(),
+            settings: job.settings.clone(),
+            camera: job.camera,
+            tick: 3,
+            seconds: 0.1,
+        };
+        std::fs::write(job.image.with_extension("json"), serde_json::to_vec(&about)?)?;
+        job.done.send((job.name.clone(), Ok(())))?;
+        rig.step(Vec::new());
+        rig.step(Vec::new());
+        press(&mut rig, "saves-back");
+        press(&mut rig, "menu-save");
+        press(&mut rig, "save-do");
+        assert_eq!(jobs.lock().unwrap().pop().expect("another").name, "Mesas 2");
+        press(&mut rig, "saves-back");
+        press(&mut rig, "menu-load");
+        rig.requests.try_iter().count();
+        press(&mut rig, "load-Mesas 1");
+        assert_eq!(rig.requests.try_iter().last(), Some(Request::Load(job.image)));
+        std::fs::remove_dir_all(&dir)?;
         Ok(())
     }
 

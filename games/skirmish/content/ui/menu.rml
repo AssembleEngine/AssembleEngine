@@ -7,21 +7,88 @@
 <body data-model="menu">
     <!-- Over a match it dims what is behind; the start menu has nothing there. -->
     <div id="menu-back" data-class-start="start"></div>
-    <div class="panel" id="menu" data-if="!in_settings">
+    <div class="panel" id="menu" data-if="page == 'main'">
         <h1><img class="emblem" src="images/emblem.png"/>{{title}}</h1>
         <p data-if="text != ''">{{text}}</p>
-        <p class="note" id="menu-note" data-if="note != ''">{{note}}</p>
-        <p id="menu-loading" data-if="loading">Loading the match…</p>
+        <p class="note" id="menu-note" data-class-fine="fine" data-if="note != ''">{{note}}</p>
         <div data-if="!loading">
             <button id="menu-resume" data-if="!start" data-event-click="resume()">Resume</button>
-            <button id="menu-play" data-if="start" data-event-click="play()">Play</button>
-            <button id="menu-settings" data-event-click="settings()">Settings</button>
-            <button id="menu-restart" data-if="!start &amp;&amp; !online" data-event-click="play()">Restart the match</button>
+            <button id="menu-play" data-if="start" data-event-click="go('game')">New game</button>
+            <button id="menu-save" data-if="!start &amp;&amp; !online" data-event-click="go('save')">Save the game</button>
+            <button id="menu-load" data-if="!online" data-event-click="go('load')">Load a game</button>
+            <button id="menu-multiplayer" data-if="start" data-event-click="go('multiplayer')">Multiplayer</button>
+            <button id="menu-settings" data-event-click="go('settings')">Settings</button>
+            <button id="menu-restart" data-if="!start &amp;&amp; !online" data-event-click="restart()">Restart the match</button>
             <button id="menu-leave" data-if="!start &amp;&amp; has_start" data-event-click="leave()">Leave the match</button>
             <button id="menu-quit" data-event-click="quit()">Quit</button>
         </div>
     </div>
-    <div class="panel" id="settings" data-if="in_settings">
+    <div class="panel page" id="game" data-if="page == 'game'">
+        <h1>New game</h1>
+        <div class="content" id="game-content">
+            <div id="maps">
+                <div data-for="map : maps">
+                    <button class="map" data-attr-id="'map-' + map.name" data-class-selected="map.on" data-event-click="map(map.name)">
+                        <img data-if="map.picture != ''" data-attr-src="map.picture"/>
+                        <div class="map-text"><p class="name">{{map.title}}</p><p class="hint">{{map.about}}</p><p class="hint">{{map.across}}</p></div>
+                    </button>
+                </div>
+            </div>
+            <div id="choices">
+                <h2>Game</h2>
+                <div class="options"><div class="option" data-for="kind : kinds"><button data-attr-id="'kind-' + kind.name" data-class-selected="kind.on" data-event-click="kind(kind.name)">{{kind.label}}</button></div></div>
+                <p class="hint">{{kind_help}}</p>
+                <div data-if="plays">
+                    <h2>Your side</h2>
+                    <div class="options"><div class="option" data-for="side, n : sides"><button data-attr-id="'side-' + side.name" data-class-selected="side.on" data-event-click="side(n)">{{side.label}}</button></div></div>
+                </div>
+                <h2>Units a side to begin with</h2>
+                <div class="options"><div class="option" data-for="army : armies"><button data-attr-id="'units-' + army.name" data-class-selected="army.on" data-event-click="units(army.name)">{{army.label}}</button></div></div>
+                <p class="hint">6 is a factory and a squad to build up from. Large armies need a fast computer.</p>
+            </div>
+        </div>
+        <p class="note" id="game-note" data-class-fine="fine">{{note}}</p>
+        <div class="foot" data-if="!loading">
+            <button id="game-start" class="main" data-event-click="begin()">Start</button>
+            <button id="game-back" data-event-click="go('main')">Back</button>
+        </div>
+    </div>
+    <div class="panel page" id="saves" data-if="page == 'save' || page == 'load'">
+        <h1>{{page == 'save' ? 'Save the game' : 'Load a game'}}</h1>
+        <div id="save-as" data-if="page == 'save'">
+            <input type="text" id="save-name" maxlength="60" data-value="save_name"/>
+            <button id="save-do" class="main" data-if="!save_busy" data-event-click="save()">{{save_replaces ? 'Replace' : 'Save'}}</button>
+            <span class="hint" data-if="save_busy">Saving…</span>
+        </div>
+        <div class="content" data-class-under="page == 'save'">
+            <p class="hint" data-if="no_saves">There are no saves yet.</p>
+            <div data-for="save : saves">
+                <div class="setting">
+                    <div class="about">
+                        <p class="name">{{save.name}}</p>
+                        <p class="hint">{{save.about}}</p>
+                    </div>
+                    <div class="save-buttons" data-if="!loading">
+                        <button data-if="page == 'save'" data-attr-id="'pick-' + save.name" data-event-click="pick(save.name)">Use this name</button>
+                        <button data-if="page == 'load' &amp;&amp; !save.refused" data-attr-id="'load-' + save.name" data-event-click="load(save.name)">Load</button>
+                        <button data-attr-id="'delete-' + save.name" data-class-danger="save.doomed" data-event-click="delete(save.name)">{{save.doomed ? 'Delete for good' : 'Delete'}}</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <p class="note" id="saves-note" data-class-fine="fine">{{note}}</p>
+        <div class="foot"><button id="saves-back" data-if="!loading" data-event-click="go('main')">Back</button></div>
+    </div>
+    <div class="panel page" id="multiplayer" data-if="page == 'multiplayer'">
+        <h1>Multiplayer</h1>
+        <div class="content">
+            <p>Not in the menu yet.</p>
+            <p>A network game can be joined from a terminal today: whoever hosts it runs ae-relay and sends each player an address and an invite.</p>
+            <p class="command">ae-client --connect ADDRESS:PORT --invite INVITE</p>
+        </div>
+        <div class="foot"><button id="multiplayer-back" data-event-click="go('main')">Back</button></div>
+    </div>
+    <div class="panel page" id="settings" data-if="page == 'settings'">
         <h1>Settings<span class="when" data-if="!start">Changes wait for the next match, but for those marked “at once”.</span></h1>
         <div class="tabs">
             <!-- Bindings go on a child, as in intel.rml. -->
@@ -47,7 +114,7 @@
             </div>
         </div>
         <p class="note" id="settings-note">{{note}}</p>
-        <button id="settings-back" data-event-click="back()">Back</button>
+        <div class="foot"><button id="settings-back" data-event-click="go('main')">Back</button></div>
     </div>
 </body>
 </rml>

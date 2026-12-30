@@ -1,8 +1,9 @@
 //! Skirmish's menu: the start menu (`ae-client --menu`), the menu a match
-//! opens with Escape (the HUD's: `client/skirmish/src/ui.rs`), and the
-//! settings, which both lead to. One document, `ui/menu.rml`, shows the page
-//! that is on; this module fills its `menu` data model and gives the client
-//! its commands.
+//! opens with Escape (the HUD's: `client/skirmish/src/ui.rs`), and the pages
+//! they lead to: a new game ([`game`]), the saves ([`saves`]), the settings and
+//! a word on multiplayer. One document, `ui/menu.rml`, shows the page that is
+//! on; this module fills its `menu` data model and gives the client its
+//! commands.
 //!
 //! What stands still is decided here and in the HUD: a match opens the menu
 //! with everything still, and the settings let the scene go on under them,
@@ -12,6 +13,9 @@
 //! are the HUD's: it shows what the client lists, by kind.
 
 #![cfg(target_arch = "wasm32")]
+
+mod game;
+mod saves;
 
 use ae_ui_sdk::{
     Action, Applies, Command, Declaration, Event, Model, Pause, START_MENU, Setting, SettingKind, Type, Value, json,
@@ -25,6 +29,32 @@ const DOCUMENT: &str = "ui/menu.rml";
 /// A number with a range wider than this is typed, not slid.
 const WIDEST_LEVER: f64 = 100.0;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Page {
+    #[default]
+    Main,
+    /// A new game: what to play, and where.
+    Game,
+    Save,
+    Load,
+    Settings,
+    Multiplayer,
+}
+
+impl Page {
+    /// Its name in the document.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Game => "game",
+            Self::Save => "save",
+            Self::Load => "load",
+            Self::Settings => "settings",
+            Self::Multiplayer => "multiplayer",
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     /// The document is open, shown or hidden.
@@ -33,12 +63,15 @@ struct State {
     start: bool,
     online: bool,
     has_start: bool,
-    /// The settings' page is on.
-    in_settings: bool,
+    page: Page,
     /// A match was asked for.
     loading: bool,
+    game: game::Game,
+    saves: saves::Saves,
     /// What went wrong last, for the player.
     note: String,
+    /// The save that was written last, while nothing went wrong since.
+    saved: Option<String>,
     settings: Vec<Setting>,
     group: String,
     /// What is typed in a field and not given yet.
@@ -71,20 +104,22 @@ fn init() -> Declaration {
         ("start", Type::Bool),
         ("online", Type::Bool),
         ("has_start", Type::Bool),
-        ("in_settings", Type::Bool),
+        ("page", Type::String),
         ("loading", Type::Bool),
         ("note", Type::String),
+        ("fine", Type::Bool),
         ("groups", Type::list(tab)),
         ("rows", Type::list(row)),
     ];
+    let fields = fields.into_iter().chain(game::fields()).chain(saves::fields());
     let events = [
-        "play", "resume", "settings", "back", "leave", "quit", "group", "toggle", "choose", "lever", "typed", "enter",
-        "reset",
+        "go", "begin", "restart", "resume", "leave", "quit", "group", "toggle", "choose", "lever", "typed", "enter",
+        "reset", "map", "kind", "side", "units", "save", "pick", "load", "delete",
     ];
     Declaration {
         models: vec![Model {
             name: MODEL.into(),
-            fields: fields.into_iter().map(|(name, ty)| (name.into(), ty)).collect(),
+            fields: fields.map(|(name, ty)| (name.into(), ty)).collect(),
             events: events.map(String::from).into(),
         }],
     }
@@ -212,32 +247,67 @@ impl State {
         self.configure(name, value, commands);
     }
 
-    /// Turn to the settings or back. Over a match the scene goes on under the
-    /// settings, and stands still again after them; its sim waits all along.
-    fn turn(&mut self, in_settings: bool, commands: &mut Vec<Command>) {
+    /// Turn to a page. Over a match the scene goes on under the settings, and
+    /// stands still again after them; its sim waits all along.
+    fn turn(&mut self, page: Page, commands: &mut Vec<Command>) {
         for name in self.drafts.keys().cloned().collect::<Vec<_>>() {
             self.enter(&name, commands);
         }
-        self.in_settings = in_settings;
+        let was = std::mem::replace(&mut self.page, page);
         self.note.clear();
-        if !self.start && !self.online {
+        self.saved = None;
+        self.saves.doomed.clear();
+        match page {
+            Page::Save => self.saves.suggest(&game::map_title(&self.game.map)),
+            Page::Game => self.game.read(&self.settings),
+            _ => {}
+        }
+        if !self.start && !self.online && (was == Page::Settings) != (page == Page::Settings) {
             commands.push(Command::SetPause {
-                pause: if in_settings { Pause::SIM } else { Pause::ALL },
+                pause: if page == Page::Settings { Pause::SIM } else { Pause::ALL },
             });
         }
+    }
+
+    /// Begin a match.
+    fn begin(&mut self, command: Command, commands: &mut Vec<Command>) {
+        self.loading = true;
+        self.note.clear();
+        commands.push(command);
     }
 
     fn press(&mut self, name: &str, args: &[Value], commands: &mut Vec<Command>) {
         let text = |n: usize| args.get(n).and_then(Value::as_str).unwrap_or_default().to_string();
         match name {
-            "play" => {
-                self.loading = true;
-                self.note.clear();
-                commands.push(Command::Start);
+            "go" => {
+                let page = match text(0).as_str() {
+                    "game" => Page::Game,
+                    "save" => Page::Save,
+                    "load" => Page::Load,
+                    "settings" => Page::Settings,
+                    "multiplayer" => Page::Multiplayer,
+                    _ => Page::Main,
+                };
+                self.turn(page, commands);
             }
+            "begin" => {
+                commands.extend(self.game.settings());
+                self.begin(Command::Start, commands);
+            }
+            "restart" => self.begin(Command::Start, commands),
+            "map" => self.game.take_map(&text(0)),
+            "kind" => self.game.take_kind(&text(0)),
+            "side" => self.game.side = args.first().and_then(Value::as_i64).unwrap_or_default(),
+            "units" => self.game.units = text(0),
+            "save" => {
+                self.note.clear();
+                self.saved = None;
+                commands.extend(self.saves.save());
+            }
+            "pick" => self.saves.name = text(0),
+            "load" => self.begin(Command::LoadMatch { save: text(0) }, commands),
+            "delete" => commands.extend(self.saves.delete(&text(0))),
             "resume" => commands.push(Command::CloseMenu),
-            "settings" => self.turn(true, commands),
-            "back" => self.turn(false, commands),
             "leave" => commands.push(Command::Leave),
             "quit" => commands.push(Command::Quit),
             "group" => self.group = text(0),
@@ -296,19 +366,25 @@ impl State {
             (false, true) => ("Menu", "The game goes on: no player can stop a network game."),
             (false, false) => ("Paused", ""),
         };
+        let note = match &self.saved {
+            _ if self.loading => "Loading the match…".into(),
+            Some(save) if self.note.is_empty() => format!("Saved as “{save}”."),
+            _ => self.note.clone(),
+        };
         let now = [
             ("title", json!(title)),
             ("text", json!(text)),
             ("start", json!(self.start)),
             ("online", json!(self.online)),
             ("has_start", json!(self.has_start)),
-            ("in_settings", json!(self.in_settings)),
+            ("page", json!(self.page.name())),
             ("loading", json!(self.loading)),
-            ("note", json!(self.note)),
+            ("note", json!(note)),
+            ("fine", json!(self.loading || self.note.is_empty())),
             ("groups", json!(tabs)),
             ("rows", json!(rows)),
         ];
-        for (field, value) in now {
+        for (field, value) in now.into_iter().chain(self.game.values()).chain(self.saves.values()) {
             if self.shown.get(field) != Some(&value) {
                 commands.push(Command::set(MODEL, field, value.clone()));
                 self.shown.insert(field, value);
@@ -322,7 +398,20 @@ fn update(events: Vec<Event>) -> Vec<Command> {
         let mut commands = Vec::new();
         for event in events {
             match event {
-                Event::Settings { settings } => state.settings = settings,
+                Event::Settings { settings } => {
+                    state.settings = settings;
+                    state.game.read(&state.settings);
+                }
+                Event::Maps { maps } => {
+                    state.game.take_maps(maps);
+                    state.game.read(&state.settings);
+                }
+                Event::Saves { saves } => state.saves.take(saves),
+                Event::Saved { save } => {
+                    state.saves.busy = false;
+                    state.note.clear();
+                    state.saved = Some(save);
+                }
                 Event::Menu {
                     name,
                     online,
@@ -332,7 +421,10 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                     state.start = name == START_MENU;
                     state.online = online;
                     state.has_start = has_start;
-                    state.in_settings = false;
+                    state.page = Page::Main;
+                    state.saved = None;
+                    state.saves.busy = false;
+                    state.saves.doomed.clear();
                     state.loading = false;
                     state.note.clear();
                     commands.push(if state.loaded {
@@ -353,9 +445,27 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                     }
                 }
                 Event::Failed {
-                    action: Action::Configure,
+                    action: Action::Configure | Action::DeleteSave,
                     target,
                 } => state.note = target,
+                Event::Failed {
+                    action: Action::SaveMatch,
+                    target,
+                } => {
+                    state.saves.busy = false;
+                    state.note = format!("Not saved: {target}");
+                }
+                Event::Failed {
+                    action: Action::LoadMatch,
+                    target,
+                } => {
+                    state.loading = false;
+                    state.note = format!("The save could not be loaded: {target}");
+                }
+                Event::Changed { field, value, .. } if field == saves::NAME => {
+                    state.saves.name = value.as_str().unwrap_or_default().into();
+                    state.shown.insert(saves::NAME, value);
+                }
                 Event::Failed {
                     action: Action::Start,
                     target,
@@ -370,8 +480,8 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                     repeat: false,
                     ..
                 } if !state.loading => {
-                    if state.in_settings {
-                        state.turn(false, &mut commands);
+                    if state.page != Page::Main {
+                        state.turn(Page::Main, &mut commands);
                     } else if !state.start {
                         commands.push(Command::CloseMenu);
                     }

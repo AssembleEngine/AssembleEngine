@@ -16,6 +16,7 @@ use ae_render::swapchain::{HdrRequest, PresentPolicy};
 use ae_render_abi::module::audio::{BUS_MUSIC, BUS_UI, BUS_WORLD, MASTER};
 use ae_ui_sdk::{Applies, Setting, SettingKind};
 use anyhow::{Context, Result, ensure};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// What values a setting takes, and the options that give them: all but a
@@ -145,6 +146,13 @@ const TABLE: &[Def] = &[
         Kind::List,
         |g| g.o.package_dirs.join("\n"),
         "Directories packages are looked for in",
+    ),
+    def(
+        "game",
+        "map",
+        Kind::Text,
+        |g| or_none(g.o.map.as_ref()),
+        "The map, by its package's name or a path (the packages' own if empty)",
     ),
     def(
         "game",
@@ -732,6 +740,8 @@ const TABLE: &[Def] = &[
 /// The options no menu sees, and whether each takes a value.
 const TOOLS: &[(&str, bool)] = &[
     ("--menu", false),
+    ("--load", true),
+    ("--saves", true),
     ("--help", false),
     ("-h", false),
     ("--seconds", true),
@@ -805,6 +815,22 @@ fn overlap_name(mode: DecalParallaxOverlapMode) -> &'static str {
     }
 }
 
+/// The settings that make a match what it is, which a save keeps. Not those
+/// that say where the game itself comes from: a save goes on in the game that is
+/// here, which its image is checked against.
+const WORLD: [&str; 10] = [
+    "map",
+    "units",
+    "battle",
+    "battle2",
+    "observer",
+    "teams",
+    "param",
+    "param2",
+    "crater-scale",
+    "quake",
+];
+
 /// The settings that are a mixer's volume, and its bus.
 const VOLUMES: [(&str, u32); 4] = [
     ("volume", MASTER),
@@ -814,8 +840,8 @@ const VOLUMES: [(&str, u32); 4] = [
 ];
 
 /// A command line: each option with its value, in order.
-#[derive(Default)]
-struct Line(Vec<(String, Option<String>)>);
+#[derive(Clone, Default)]
+pub struct Line(Vec<(String, Option<String>)>);
 
 impl Line {
     fn new(args: impl IntoIterator<Item = String>) -> Self {
@@ -899,6 +925,21 @@ impl Line {
     }
 }
 
+impl Line {
+    /// What it says of the [`WORLD`]'s settings.
+    fn world(&self) -> BTreeMap<String, String> {
+        let said = |name: &&str| Some((name.to_string(), self.value(find(name)?)?));
+        let mut world: BTreeMap<String, String> = WORLD.iter().filter_map(said).collect();
+        // (A path holds from any directory.)
+        if let Some(map) = world.get_mut("map")
+            && let Ok(path) = std::fs::canonicalize(&*map)
+        {
+            *map = path.to_string_lossy().into();
+        }
+        world
+    }
+}
+
 struct Inner {
     line: Line,
     /// The match's sound, whose volumes the game's HUD changes too.
@@ -972,8 +1013,35 @@ impl Settings {
     /// The options of the next match: its packages, content and map are
     /// loaded.
     pub fn options(&self) -> Result<Options> {
-        self.lock().hear();
-        complete(self.given()?)
+        let line = {
+            let mut inner = self.lock();
+            inner.hear();
+            inner.line.clone()
+        };
+        let mut o = complete(read_args(line.args())?)?;
+        o.world = line.world();
+        Ok(o)
+    }
+
+    /// Make the settings of a match's world those of `world`, the ones it does
+    /// not say their defaults. Returns the command line before.
+    pub fn set_world(&self, world: &BTreeMap<String, String>) -> Result<Line> {
+        if let Some(other) = world.keys().find(|k| !WORLD.contains(&k.as_str())) {
+            anyhow::bail!("the save has a setting {other:?} that is not of a match's world");
+        }
+        let mut inner = self.lock();
+        inner.hear();
+        let mut line = inner.line.clone();
+        for name in WORLD {
+            let def = find(name).expect("a setting of the world's");
+            line.set(def, world.get(name).map_or("", String::as_str))?;
+        }
+        Ok(std::mem::replace(&mut inner.line, line))
+    }
+
+    /// The command line as [`Self::set_world`] found it.
+    pub fn put_back(&self, line: Line) {
+        self.lock().line = line;
     }
 
     /// Every setting, as it is.
@@ -1145,6 +1213,32 @@ mod tests {
         let args: Vec<String> = s.lock().line.args().collect();
         assert_eq!(args.join(" "), "--seconds 3 --units 40 --fifo --set c=3");
         assert_eq!(s.given().unwrap().o.seconds, Some(3.0), "a tool's option stays");
+    }
+
+    /// A save's settings replace those of the match's world, and no other; put
+    /// back, all are as they were.
+    #[test]
+    fn a_save_s_settings_are_the_world_s_alone() {
+        let s = settings("--units 500 --battle --mailbox --volume 0.5");
+        assert_eq!(
+            s.lock().line.world(),
+            [("units", "500"), ("battle", "true")]
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .into()
+        );
+        let args = |s: &Settings| s.lock().line.args().collect::<Vec<_>>().join(" ");
+        let before = args(&s);
+        let saved = BTreeMap::from([("units".into(), "40".into()), ("observer".into(), "1".into())]);
+        let line = s.set_world(&saved).unwrap();
+        assert_eq!(args(&s), "--mailbox --volume 0.5 --units 40 --observer 1");
+        assert_eq!(s.lock().line.world(), saved);
+        s.put_back(line);
+        assert_eq!(args(&s), before);
+        for bad in [("volume", "1"), ("units", "many")] {
+            let bad = BTreeMap::from([(bad.0.to_string(), bad.1.to_string())]);
+            assert!(s.set_world(&bad).is_err());
+            assert_eq!(args(&s), before);
+        }
     }
 
     /// A value the option would refuse is refused with its reason, and

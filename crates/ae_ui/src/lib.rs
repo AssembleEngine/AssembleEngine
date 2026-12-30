@@ -369,6 +369,9 @@ impl Context {
             | Command::CloseMenu
             | Command::Configure { .. }
             | Command::Start
+            | Command::SaveMatch { .. }
+            | Command::LoadMatch { .. }
+            | Command::DeleteSave { .. }
             | Command::Quit => {
                 bail!("not a document command; the client applies it")
             }

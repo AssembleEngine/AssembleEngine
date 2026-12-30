@@ -105,6 +105,10 @@ pub struct SimOptions {
     /// The channels the sim sends on and the client module reads (the
     /// game's effects); the default has none.
     pub channels: ae_store::channel::Channels,
+    /// A save's image the first match goes on from (a rematch begins anew).
+    pub load: Option<Arc<Vec<u8>>>,
+    /// Saves asked for while a match played alone runs.
+    pub saves: crate::saves::Jobs,
 }
 
 /// `--connect`: a game through `ae-relay`.
@@ -394,6 +398,19 @@ impl SimOptions {
         Ok(ae_replay::origin(ae_version::ENGINE, config))
     }
 
+    /// Whether `image` is a save of this world, and what differs if not.
+    pub fn accepts(&mut self, image: &[u8]) -> Result<()> {
+        let header = ae_sim::runtime::snapshot::Header::read(image)?;
+        let module = self.module()?;
+        let here = Header::of(ae_version::ENGINE, &module, [0; 2], BTreeMap::new(), CHECKPOINT_EVERY)?;
+        header.check(
+            here.module_hash,
+            here.schema_hash,
+            [self.param(), self.param2],
+            &self.origin()?,
+        )
+    }
+
     /// The content's and the host plugins' configuration.
     fn config(&self, packages: &[String]) -> Result<BTreeMap<String, String>> {
         let mut config = BTreeMap::new();
@@ -625,6 +642,15 @@ impl Sim {
     pub fn load(&mut self, image: &[u8]) -> Result<u64> {
         self.rt.join_snapshot(&mut self.world, image)?;
         Ok(self.world.tick)
+    }
+
+    /// The world as it is between two ticks, for a save.
+    pub fn capture(&self) -> Result<ae_sim::runtime::snapshot::Capture> {
+        self.rt.capture(&self.world)
+    }
+
+    pub fn tick_now(&self) -> u64 {
+        self.world.tick
     }
 
     /// Publish the observer's vision here (with an observer).
@@ -1191,13 +1217,17 @@ fn run(
                 played?
             }
             None => {
-                if !again && let Some(path) = std::env::var_os("AE_LOAD_SNAPSHOT") {
-                    let image = ae_sim::runtime::snapshot::read_file(path)?;
-                    sim.load(&image)?;
+                let load = match (o.load.take(), std::env::var_os("AE_LOAD_SNAPSHOT")) {
+                    (None, Some(path)) if !again => Some(Arc::new(ae_sim::runtime::snapshot::read_file(path)?)),
+                    (load, _) => load,
+                };
+                if let Some(image) = load {
+                    let tick = sim.load(&image).context("the save could not be loaded")?;
+                    eprintln!("sim: goes on from a save, at tick {tick}");
                     show.restored(&mut sim, &ui);
                     sim.stream(show.link, Duration::from_secs_f32(TICK_SECONDS))?;
                 }
-                play_alone(&mut sim, &ui, &speed, &mut show, stop)?
+                play_alone(&mut sim, &ui, &speed, &o.saves, &mut show, stop)?
             }
         };
         if next == Next::Over {
@@ -1290,8 +1320,16 @@ impl Autosave {
     }
 }
 
-/// Tick at the nav rate times `speed`.
-fn play_alone(sim: &mut Sim, ui: &UiQueue, speed: &SimSpeed, show: &mut Show, stop: &AtomicBool) -> Result<Next> {
+/// Tick at the nav rate times `speed`, and make the `saves` asked for.
+fn play_alone(
+    sim: &mut Sim,
+    ui: &UiQueue,
+    speed: &SimSpeed,
+    saves: &crate::saves::Jobs,
+    show: &mut Show,
+    stop: &AtomicBool,
+) -> Result<Next> {
+    let mut writer = crate::saves::Writer::default();
     let mut autosave = Autosave::from_env()?;
     let mut rate = speed.current();
     let mut period = Duration::from_secs_f32(TICK_SECONDS / rate);
@@ -1299,6 +1337,8 @@ fn play_alone(sim: &mut Sim, ui: &UiQueue, speed: &SimSpeed, show: &mut Show, st
     let mut late = 0;
     let mut par = ParWindow::from_env();
     while !stop.load(Ordering::Relaxed) {
+        // (While paused too: a game saves from its menu.)
+        writer.poll(sim, saves);
         if speed.paused() {
             // No ticks while paused; on resume, schedule from now and do
             // not let the idle time count against the measured tick rate.
@@ -1320,6 +1360,7 @@ fn play_alone(sim: &mut Sim, ui: &UiQueue, speed: &SimSpeed, show: &mut Show, st
         let t0 = Instant::now();
         let inputs = std::mem::take(&mut *ui.lock().unwrap_or_else(|p| p.into_inner()));
         if inputs.iter().any(|i| matches!(i, UiInput::Rematch)) {
+            writer.finish(sim, saves);
             return Ok(Next::Rematch);
         }
         sim.tick_with(&inputs)?;
@@ -1343,6 +1384,7 @@ fn play_alone(sim: &mut Sim, ui: &UiQueue, speed: &SimSpeed, show: &mut Show, st
             }
         }
     }
+    writer.finish(sim, saves);
     Ok(Next::Over)
 }
 

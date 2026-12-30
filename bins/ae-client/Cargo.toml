@@ -38,6 +38,7 @@ gpu-allocator = { version = "0.28.0", default-features = false, features = ["std
 glam = "0.30"
 ash.workspace = true
 anyhow.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 
 [features]

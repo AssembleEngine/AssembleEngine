@@ -11,14 +11,15 @@
 
 use crate::hud::{Hud, Source};
 use crate::input::Router;
-use crate::play::{Input, Request};
+use crate::play::{Input, Refusal, Request};
 use crate::settings::Settings;
 use crate::watch::ModuleWatch;
 use ae_render::module::SceneWasm;
 use ae_render::scene::{ClientStep, ModuleUi};
 use ae_render::window::{CursorSheet, WindowEvents, keys};
-use ae_ui_sdk::{Action, Command, Event, Pause, START_MENU};
+use ae_ui_sdk::{Action, Command, Event, Map, Pause, START_MENU};
 use anyhow::{Context as _, Result};
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -60,11 +61,27 @@ pub struct Menu {
     open: Option<Open>,
     /// The load that heard of `open` as it is.
     told: Option<u64>,
+    /// The maps being read, off the render thread, and those read.
+    reading: Option<JoinHandle<Vec<Listed>>>,
+    maps: Vec<Map>,
+    /// Where the game's saves are.
+    pub saves: Option<PathBuf>,
 }
 
+type Listed = (Map, Option<crate::maps::Picture>);
+
 impl Menu {
-    /// The menu `from` over `hud`'s context; its module loads meanwhile.
-    pub fn new(hud: Hud, from: From, settings: Settings) -> Self {
+    /// `game`'s menu `from` over `hud`'s context; its module loads meanwhile.
+    pub fn new(hud: Hud, from: From, settings: Settings, game: &str) -> Self {
+        let (given, name) = (settings.clone(), game.to_string());
+        let reading = std::thread::Builder::new().name("maps".into()).spawn(move || {
+            let given = given.given();
+            given.map_or_else(|_| Vec::new(), |given| crate::maps::list(&given.o, &name))
+        });
+        let saves = settings
+            .given()
+            .ok()
+            .and_then(|given| crate::saves::dir(&given.o, game));
         let source = from.clone();
         let loading = std::thread::Builder::new().name("menu load".into()).spawn(move || {
             let bytes = match source {
@@ -86,6 +103,45 @@ impl Menu {
             _watch: None,
             open: None,
             told: None,
+            reading: reading.ok(),
+            maps: Vec::new(),
+            saves,
+        }
+    }
+
+    /// Take the maps when they are read.
+    fn read(&mut self) {
+        let Some(reading) = self.reading.take_if(|r| r.is_finished()) else {
+            return;
+        };
+        for (map, picture) in reading.join().unwrap_or_default() {
+            if let Some((path, bytes)) = picture {
+                self.hud.add_picture(path, bytes);
+            }
+            self.maps.push(map);
+        }
+        if self.told.is_some() {
+            let maps = self.maps.clone();
+            self.hud.tell(Event::Maps { maps });
+        }
+    }
+
+    /// Whether the maps are read, for the next step to take.
+    #[cfg(test)]
+    pub fn maps_read(&mut self) -> bool {
+        self.reading.as_ref().is_none_or(|r| r.is_finished())
+    }
+
+    pub fn tell_saves(&mut self) {
+        let saves = crate::saves::list(self.saves.as_deref());
+        self.hud.tell(Event::Saves { saves });
+    }
+
+    /// Delete a save, or say why it is still there.
+    pub fn delete_save(&mut self, save: &str) {
+        match crate::saves::path(self.saves.as_deref(), save).and_then(|image| crate::saves::delete(&image)) {
+            Ok(()) => self.tell_saves(),
+            Err(error) => self.hud.tell(refused(Action::DeleteSave, &error)),
         }
     }
 
@@ -178,6 +234,7 @@ impl Menu {
     /// not run, Escape.
     pub fn step(&mut self, extent: [u32; 2], events: &mut WindowEvents) {
         self.load();
+        self.read();
         let mut module = ModuleUi::new(self.wasm.as_mut(), self.generation);
         self.hud.update(&mut module, extent, None, None);
         if self.hud.running()
@@ -185,6 +242,12 @@ impl Menu {
             && let Some(open) = &self.open
         {
             self.told = Some(self.generation);
+            if self.reading.is_none() {
+                let maps = self.maps.clone();
+                self.hud.tell(Event::Maps { maps });
+            }
+            let saves = crate::saves::list(self.saves.as_deref());
+            self.hud.tell(Event::Saves { saves });
             self.hud.tell(Event::Settings {
                 settings: self.settings.list(),
             });
@@ -215,6 +278,14 @@ impl Menu {
     }
 }
 
+/// Why `action` was not done, for the module that asked.
+pub fn refused(action: Action, error: &anyhow::Error) -> Event {
+    Event::Failed {
+        action,
+        target: format!("{error:#}"),
+    }
+}
+
 /// A batch that lets go of every press.
 pub fn lost() -> WindowEvents {
     WindowEvents {
@@ -235,10 +306,7 @@ pub fn configure(settings: Option<&Settings>, hud: &mut Hud, setting: String, va
             now
         }
         Err(error) => {
-            hud.tell(Event::Failed {
-                action: Action::Configure,
-                target: format!("{error:#}"),
-            });
+            hud.tell(refused(Action::Configure, &error));
             false
         }
     }
@@ -250,7 +318,7 @@ pub struct StartMenu {
     inputs: Receiver<Input>,
     requests: Sender<Request>,
     /// Why a match could not start, for the menu.
-    failures: Receiver<String>,
+    failures: Receiver<Refusal>,
     menu: Menu,
     typing: bool,
     cursor: Option<Arc<CursorSheet>>,
@@ -261,11 +329,11 @@ impl StartMenu {
     pub fn new(
         inputs: Receiver<Input>,
         requests: Sender<Request>,
-        failures: Receiver<String>,
-        (source, from): (Source, From),
+        failures: Receiver<Refusal>,
+        (source, from, game): (Source, From, String),
         settings: Settings,
     ) -> Result<Self> {
-        let mut menu = Menu::new(Hud::new(&source, true)?, from, settings);
+        let mut menu = Menu::new(Hud::new(&source, true)?, from, settings, &game);
         menu.open(Open {
             name: START_MENU.into(),
             pause: Pause::NONE,
@@ -296,6 +364,15 @@ impl StartMenu {
             }
             Command::Start => self.request(Request::Start),
             Command::Quit => self.request(Request::Quit),
+            Command::LoadMatch { save } => match crate::saves::path(self.menu.saves.as_deref(), &save) {
+                Ok(image) => self.request(Request::Load(image)),
+                Err(error) => self.menu.hud.tell(refused(Action::LoadMatch, &error)),
+            },
+            Command::DeleteSave { save } => self.menu.delete_save(&save),
+            Command::SaveMatch { .. } => {
+                let error = anyhow::anyhow!("there is no match to save");
+                self.menu.hud.tell(refused(Action::SaveMatch, &error));
+            }
             // Another page of the same menu.
             Command::OpenMenu { name, .. } => {
                 if let Some(open) = self.menu.opened() {
@@ -321,11 +398,8 @@ impl ClientStep for StartMenu {
         self.menu.step(extent, &mut events);
         // (After the step: the menu has heard it is open.)
         if self.menu.told.is_some() {
-            for target in self.failures.try_iter() {
-                self.menu.hud.tell(Event::Failed {
-                    action: Action::Start,
-                    target,
-                });
+            for (action, target) in self.failures.try_iter() {
+                self.menu.hud.tell(Event::Failed { action, target });
             }
         }
         for ask in self.menu.hud.take_asks() {
@@ -376,26 +450,42 @@ mod tests {
     use std::sync::mpsc::channel;
     use std::time::Instant;
 
-    /// Skirmish's start menu asks for a match, says why it could not start and
-    /// can be tried again; with no module that works the client closes.
+    /// Skirmish's start menu asks for the match chosen, says why it could not
+    /// start and can be tried again; it lists the saves, loads one and deletes
+    /// one asked for twice. With no module that works the client closes.
     #[test]
     #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
     fn the_start_menu_begins_a_match_and_says_why_it_did_not() -> Result<()> {
         let _turn = crate::hud::tests::RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
         let source = Source::from_source_game("skirmish").context("Skirmish's UI")?;
+        let saves = std::env::temp_dir().join(format!("ae-menu-saves-{}", std::process::id()));
+        let image = crate::saves::path(Some(&saves.join("skirmish")), "Mesas 1")?;
+        std::fs::create_dir_all(saves.join("skirmish"))?;
+        std::fs::write(&image, "image")?;
+        let about = crate::saves::About {
+            game: "skirmish".into(),
+            engine: ae_version::ENGINE.into(),
+            settings: Default::default(),
+            camera: None,
+            tick: 60,
+            seconds: 2.0,
+        };
+        std::fs::write(image.with_extension("json"), serde_json::to_vec(&about)?)?;
+        let settings = Settings::new(["--saves".to_string(), saves.to_string_lossy().into()]);
         let start = |from: &str| {
             let (input, inputs) = channel();
             let (asked, requests) = channel();
             let (failures, failed) = channel();
-            let menu = (source.clone(), From::Build(from.into()));
-            let step = StartMenu::new(inputs, asked, failed, menu, Settings::new([]))?;
+            let menu = (source.clone(), From::Build(from.into()), "skirmish".into());
+            let step = StartMenu::new(inputs, asked, failed, menu, settings.clone())?;
             anyhow::Ok((step, input, requests, failures))
         };
         let (mut step, input, requests, failures) = start("skirmish_menu")?;
         let frame = |step: &mut StartMenu| step.step(&mut ModuleUi::new(None, 0), [1600, 900]);
         let since = Instant::now();
-        while step.menu.told.is_none() {
+        while step.menu.told.is_none() || step.menu.reading.is_some() {
             assert!(since.elapsed().as_secs() < 100, "the menu does not load");
+            assert!(step.menu.works(), "the menu does not start");
             frame(&mut step);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -429,14 +519,40 @@ mod tests {
                 .filter(|r| !matches!(r, Request::Cursor(_)))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(press(&mut step, "menu-play"), [Request::Start]);
-        assert_eq!(press(&mut step, "menu-play"), [], "it loads: there is no button");
-        failures.send("no such map".into())?;
-        assert_eq!(press(&mut step, "menu-loading"), []);
-        assert_eq!(press(&mut step, "menu-play"), [Request::Start], "once more");
-        failures.send("no such map".into())?;
-        press(&mut step, "menu-loading");
+        let given = || settings.given().expect("they are read");
+        assert_eq!(press(&mut step, "menu-play"), []);
+        for id in ["map-skirmish-mesas", "side-1", "units-50"] {
+            assert_eq!(press(&mut step, id), []);
+        }
+        assert_eq!(given().o.units, 10_000, "nothing is set before the match");
+        assert_eq!(press(&mut step, "game-start"), [Request::Start]);
+        let o = given().o;
+        assert_eq!(
+            (o.units, o.observer, o.map.as_deref()),
+            (50, Some(1), Some(crate::MESAS))
+        );
+        failures.send((Action::Start, "no such map".into()))?;
+        assert_eq!(press(&mut step, "game-note"), []);
+        press(&mut step, "kind-battle2");
+        assert_eq!(press(&mut step, "game-start"), [Request::Start], "once more");
+        assert!(given().battle2 && given().o.observer.is_none());
+        failures.send((Action::Start, "no such map".into()))?;
+        press(&mut step, "game-note");
+        press(&mut step, "game-back");
+
+        press(&mut step, "menu-load");
+        assert_eq!(press(&mut step, "load-Mesas 1"), [Request::Load(image.clone())]);
+        failures.send((Action::LoadMatch, "damaged".into()))?;
+        press(&mut step, "saves-note");
+        press(&mut step, "delete-Mesas 1");
+        assert!(image.is_file(), "asked once");
+        press(&mut step, "delete-Mesas 1");
+        assert!(!image.exists() && !image.with_extension("json").exists());
+        press(&mut step, "saves-back");
+        press(&mut step, "menu-multiplayer");
+        press(&mut step, "multiplayer-back");
         assert_eq!(press(&mut step, "menu-quit"), [Request::Quit]);
+        std::fs::remove_dir_all(&saves)?;
 
         // (One runtime of RmlUi at a time.)
         drop(step);
@@ -504,7 +620,26 @@ mod tests {
         let instance = Arc::new(GpuInstance::new(&[], Some(true))?);
         let gpu = Arc::new(GpuDevice::new(instance, None)?);
         let source = Source::from_source_game("skirmish").context("Skirmish's UI")?;
-        let settings = Settings::new([]);
+        let saves = std::env::temp_dir().join(format!("ae-menu-drawn-saves-{}", std::process::id()));
+        std::fs::create_dir_all(saves.join("skirmish"))?;
+        for (name, engine, seconds) in [
+            ("Mesas 1", ae_version::ENGINE, 754.0),
+            ("Before the bridge", ae_version::ENGINE, 4000.0),
+            ("Old", "0.0.1+0123456789ab", 61.0),
+        ] {
+            let image = crate::saves::path(Some(&saves.join("skirmish")), name)?;
+            let about = crate::saves::About {
+                game: "skirmish".into(),
+                engine: engine.into(),
+                settings: [("map".to_string(), crate::MESAS.to_string())].into(),
+                camera: None,
+                tick: 1,
+                seconds,
+            };
+            std::fs::write(&image, "image")?;
+            std::fs::write(image.with_extension("json"), serde_json::to_vec(&about)?)?;
+        }
+        let settings = Settings::new(["--saves".to_string(), saves.to_string_lossy().into()]);
         let mut spec = crate::output_spec(&settings.given()?.o);
         spec.encoding = ae_render::encode::OutputEncoding::Sdr;
         let (press, ids) = channel();
@@ -513,8 +648,8 @@ mod tests {
         let (_failures, failed) = channel();
         let mut app = SceneApp::ui_only(Tail::new(Output::Readback, spec)).with_client(Box::new(move || {
             let from = From::Build("skirmish_menu".into());
-            let mut menu = StartMenu::new(inputs, asked, failed, (source, from), settings)?;
-            while !menu.menu.settled() {
+            let mut menu = StartMenu::new(inputs, asked, failed, (source, from, "skirmish".into()), settings)?;
+            while !menu.menu.settled() || menu.menu.reading.as_ref().is_some_and(|r| !r.is_finished()) {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             Ok(Box::new(Pressed { menu, input, ids }) as Box<dyn ClientStep>)
@@ -537,6 +672,16 @@ mod tests {
             Ok(pixels)
         };
         let mut pages = vec![shot(&mut app, "start")?];
+        for (page, back) in [
+            ("menu-play", "game-back"),
+            ("menu-load", "saves-back"),
+            ("menu-multiplayer", "multiplayer-back"),
+        ] {
+            press.send(page)?;
+            pages.push(shot(&mut app, page)?);
+            press.send(back)?;
+            shot(&mut app, back)?;
+        }
         press.send("menu-settings")?;
         for group in [
             "group-game",
@@ -558,6 +703,7 @@ mod tests {
         for (k, page) in pages.iter().enumerate() {
             assert!(pages[..k].iter().all(|p| p != page), "page {k} is another picture");
         }
+        std::fs::remove_dir_all(&saves)?;
         drop(h);
         RenderApp::destroy(&mut app, &gpu);
         let counters = &gpu.instance.counters;
