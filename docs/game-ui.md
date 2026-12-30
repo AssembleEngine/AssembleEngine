@@ -156,8 +156,10 @@ page is made from this list alone: its tabs, headings, levers and choices.
 
 - **The client's** are the options of its command line that say how to play. Their table is in
   [`settings.rs`](../bins/ae-client/src/settings.rs); tests hold it against the option parser and see that each
-  has a label and a place. At once: the volumes, `vsync`, `hdr`, `paper-white`, `peak`, `maximized` and `sim-speed`. The
-  keys that change one of these change the setting.
+  has a label and a place. At once: the volumes, `vsync`, `hdr`, `paper-white`, `peak`, `maximized`,
+  `fullscreen` and `sim-speed`. The keys that change one of these change the setting. `fullscreen` is a window without
+  borders at the desktop's resolution: the display's mode stays as it is, and Alt+Tab goes to other windows.
+  F11 and Alt+Enter switch it; they are the window's keys, which no module hears.
 - **The game's** are declared by its client module with `ae_render_sdk::settings!`, and read by the same
   declaration, so a default or a range is written in one place. Skirmish's are in
   [`options.rs`](../client/skirmish/src/options.rs):

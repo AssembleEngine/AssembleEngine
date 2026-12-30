@@ -73,8 +73,9 @@ cargo run --release -p ae-client -- --capture mesas.ppm                  # 300 s
 cargo run --release -p ae-client -- --units 0 --camera 7036,1196,22,0.1,-1,28.5 # look up from underwater
 cargo run --release -p ae-client -- --units 0                            # terrain only
 cargo run --release -p ae-client -- --menu                               # begin with Skirmish's start menu; the other options are the settings it begins with (docs/game-ui.md § The menu)
+cargo run --release -p ae-client -- --menu --fullscreen                  # over the whole screen, a window without borders (Alt+Tab works); F11 and Alt+Enter switch it, as does the menu: Settings, Display
 cargo run --release -p ae-client -- --menu --menu-module skirmish_menu   # another menu module: a name under client/, or a .wasm file
-AE_INPUT='5:0.5,0.29;6:0.278,0.844;20:escape' cargo run --release -p ae-client -- --menu --maximized --units 200 --seconds 30   # a run nobody sits at: left presses there (the window's fractions) at 5 and 6 s, Escape at 20 s; these are the buttons of a 1536x864 window, another size has them elsewhere
+AE_INPUT='5:0.5,0.29;6:0.278,0.844;20:escape' cargo run --release -p ae-client -- --menu --maximized --units 200 --seconds 30   # a run nobody sits at: left presses there (the window's fractions) at 5 and 6 s, Escape at 20 s (`f11` is that key); these are the buttons of a 1536x864 window, another size has them elsewhere
 cargo run --release -p ae-client -- --map target/coast                   # a match on another map: a package's path, or the name of one the start menu lists
 cargo run --release -p ae-client -- --load "Mesas 1"                      # go on with a match saved from the menu (a name, or an .aesnap file)
 cargo run --release -p ae-client -- --menu --saves DIR                   # keep the saves in DIR (else assemble-engine/saves/<game>/ in the user's data directory)
@@ -157,7 +158,7 @@ engine's letter keys take Ctrl (plain letters are the game's orders): Ctrl+T wir
 colour by LOD depth, Ctrl+G fog, Ctrl+C freeze the LOD, Ctrl+P print the camera (as `--camera`, at
 the distance the zoom glides to), Ctrl+V v-sync, Ctrl+N render module flag 0, Ctrl+M tileset,
 Ctrl+B blend weights, Ctrl+O water, Ctrl+H shadows, Ctrl+Z bloom, Ctrl+X explosion under the mouse,
-**Ctrl+U HDR/SDR**, **F8 GPU profiling**, Esc opens the game's menu, or quits a game that has none (while a UI text field has focus it leaves
+**Ctrl+U HDR/SDR**, **F11 or Alt+Enter fullscreen** (in a text field too), **F8 GPU profiling**, Esc opens the game's menu, or quits a game that has none (while a UI text field has focus it leaves
 it). The fog of war's look is set at the start: `--set fog.look=today`, `a`, `b`, `c` or `d` (the
 default).
 
