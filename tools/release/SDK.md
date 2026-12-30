@@ -26,7 +26,7 @@ bots. While it runs, an edit under `client/skirmish` is rebuilt and swapped in. 
 To make the one file that players need:
 
 ```sh
-ae-tool pack games/skirmish/content mygame.aegame --module skirmish --client-module skirmish
+ae-tool pack games/skirmish/content mygame.aegame --module skirmish --client-module skirmish --menu-module skirmish_menu
 ae-client --package mygame.aegame --battle --units 200
 ```
 
@@ -38,6 +38,7 @@ ae-client --package mygame.aegame --battle --units 200
 | `games/skirmish/content` | Units, weapons, models, sounds, scars, and the HUD's documents |
 | `games/skirmish/maps` | A map |
 | `client/skirmish` | The client module: the HUD and the renderer, with its shaders |
+| `client/skirmish_menu` | The menu: the start menu (`ae-client --menu`), a match's and the settings |
 | `sdk/` | The crates a game uses: `ae-sdk`, `ae-render-sdk`, `ae-ui-sdk` |
 | `crates/` | What those crates need |
 

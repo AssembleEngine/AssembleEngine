@@ -51,6 +51,8 @@ pub const PARTICLES_PREFIX: &str = "particles/";
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Path used by the packer when adding a game's client module.
 pub const DEFAULT_CLIENT_MODULE: &str = "client/module.wasm";
+/// The same of its menu's.
+pub const DEFAULT_MENU_MODULE: &str = "client/menu.wasm";
 
 #[derive(Clone, Debug)]
 enum Mount {
@@ -149,7 +151,7 @@ pub fn check_audio_path(path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Validate a package-relative path to a game's client module
+/// Validate a package-relative path to a game's client module, or its menu's
 /// (`client/*.wasm`).
 pub fn check_client_module_path(path: &str) -> Result<()> {
     check_path(path)?;
@@ -341,6 +343,11 @@ pub struct Manifest {
     /// (`--client-module` overrides it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_module: Option<String>,
+    /// The game's menu module, a `client/*.wasm` path: the UI of its start
+    /// menu and of the one in a match, over the same documents
+    /// (`--menu-module` overrides it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub menu_module: Option<String>,
     /// The engine version ([`ENGINE_VERSION`]) the package's WASM modules
     /// were built for, written by `ae-tool pack`. The interfaces between a
     /// module and the engine change between versions, so only that version
@@ -371,7 +378,7 @@ impl Manifest {
             m.name,
             m.kind
         );
-        if let Some(entry) = &m.client_module {
+        for entry in [&m.client_module, &m.menu_module].into_iter().flatten() {
             ensure!(m.kind == "game", "only game packages may declare a client module");
             check_client_module_path(entry)?;
         }
@@ -670,6 +677,7 @@ mod tests {
             manifest.replace("client/scene.wasm", "scene.wasm"),
             manifest.replace("client/scene.wasm", "client/scene.json"),
             manifest.replace("client/scene.wasm", "ui/scene.wasm"),
+            manifest.replace(r#""client_module""#, r#""menu_module":"menu.wasm","client_module""#),
         ] {
             assert!(Manifest::parse(&wrong).is_err(), "{wrong}");
         }
