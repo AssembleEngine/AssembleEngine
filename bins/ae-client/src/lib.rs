@@ -3,7 +3,7 @@
 //! ```text
 //! ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--mailbox] [--maximized]
 //!           [--frames-in-flight N] [--prepare-early never|tick|always] [--units N] [--workers N] [--ticks N]
-//!           [--client-module NAME|FILE.wasm] [--capture FILE.ppm]
+//!           [--menu] [--client-module NAME|FILE.wasm] [--menu-module NAME|FILE.wasm] [--capture FILE.ppm]
 //! ```
 //!
 //! The HUD and the scene are the game's client module: Skirmish's (`client/skirmish`), or
@@ -226,14 +226,17 @@ pub mod effects;
 mod ground;
 mod hud;
 mod input;
+mod menu;
 mod models;
 #[cfg(test)]
 mod online_test;
 mod play;
+mod settings;
 mod shadow_pages;
 mod sim;
 mod watch;
 
+use crate::settings::Settings;
 use ae_ground::out::GroundOut;
 use ae_nav::terrain::{NO_WATER, Terrain};
 use ae_render::decals::{DecalDebug, DecalParallaxOverlapMode, DecalReliefMode, DecalReliefSettings};
@@ -244,7 +247,7 @@ use ae_render::terrain::camera::Camera;
 use ae_render::terrain::info::Wireframe;
 use ae_render::terrain::tileset::{self, Tileset};
 use ae_render::terrain::view::{TerrainSource, TerrainView, VisionFeed};
-use ae_render::thread::{GpuRenderConfig, GpuRenderThread, HdrControl};
+use ae_render::thread::{GpuRenderConfig, GpuRenderStats, GpuRenderThread, HdrControl};
 use ae_render::units::{RenderLink, Still, UnitClass, UnitsSetup};
 use ae_render::window::{HeldKeys, SdlWindow, SurfaceSource as _, keys};
 use ae_services::nav::Map;
@@ -308,8 +311,14 @@ struct Options {
     ticks: u64,
     /// `--client-module NAME|FILE.wasm`: overrides the game's.
     client_module: Option<String>,
+    /// `--menu`: begin with the game's start menu, not with a match.
+    menu: bool,
+    /// `--menu-module NAME|FILE.wasm`: overrides the game's.
+    menu_module: Option<String>,
     /// The game package's client module (its manifest's `client_module`).
     package_client: Option<Arc<Vec<u8>>>,
+    /// The game's menu (`None`: it has none).
+    menu_from: Option<menu::From>,
     quake: u8,
     /// Start in the tileset's blend-weight view.
     weights: bool,
@@ -489,7 +498,10 @@ impl Default for Options {
             workers: ae_threads::sim_threads(),
             ticks: 300,
             client_module: None,
+            menu: false,
+            menu_module: None,
             package_client: None,
+            menu_from: None,
             quake: 0,
             tileset: None,
             weights: false,
@@ -567,23 +579,50 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 1.0;
 
-const USAGE: &str = "ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--music DIR|off] [--mailbox] [--maximized] [--frames-in-flight N] [--prepare-early never|tick|always] [--units N] [--workers N] [--ticks N] [--client-module NAME|FILE.wasm] [--quake TICK] [--tileset NAME|none] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE [--trust-images]] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--music DIR|off] [--mailbox] [--maximized] [--frames-in-flight N] [--prepare-early never|tick|always] [--units N] [--workers N] [--ticks N] [--menu] [--client-module NAME|FILE.wasm] [--menu-module NAME|FILE.wasm] [--quake TICK] [--tileset NAME|none] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure|--no-auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE [--trust-images]] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full] [--bench-shadow-pages] [--bench-vision]";
 
+/// What a command line says, before anything it names is loaded.
+#[derive(Default)]
+struct Given {
+    o: Options,
+    observer_given: bool,
+    units_given: bool,
+    tileset_given: bool,
+    battle: bool,
+    battle2: bool,
+    crater_scale: Option<f64>,
+    trust_images: bool,
+    connect: Option<std::net::SocketAddr>,
+    invite: Option<ae_net::Invite>,
+    /// `--ev100` alone is a manual exposure; with `--auto-exposure` (either
+    /// order) it is the reference the scene is stored at.
+    ev100_given: bool,
+    auto_given: Option<bool>,
+}
+
 /// The options in `args` (the command line without the program's name).
-fn parse(mut args: impl Iterator<Item = String>) -> Result<Options> {
-    let mut o = Options::default();
-    let mut observer_given = false;
-    let mut units_given = false;
-    let mut tileset_given = false;
-    let mut battle = false;
-    let mut battle2 = false;
-    let mut crater_scale: Option<f64> = None;
-    let mut trust_images = false;
-    let (mut connect, mut invite) = (None, None);
-    // `--ev100` alone is a manual exposure; with `--auto-exposure` (either
-    // order) it is the reference the scene is stored at.
-    let (mut ev100_given, mut auto_given) = (false, false);
+fn parse(args: impl Iterator<Item = String>) -> Result<Options> {
+    complete(read_args(args)?)
+}
+
+/// Read `args`, each checked by itself; nothing is loaded.
+fn read_args(mut args: impl Iterator<Item = String>) -> Result<Given> {
+    let mut given = Given::default();
+    let Given {
+        o,
+        observer_given,
+        units_given,
+        tileset_given,
+        battle,
+        battle2,
+        crater_scale,
+        trust_images,
+        connect,
+        invite,
+        ev100_given,
+        auto_given,
+    } = &mut given;
     let value = |name: &str, args: &mut dyn Iterator<Item = String>| {
         args.next().with_context(|| format!("{name} needs a value"))
     };
@@ -684,7 +723,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options> {
             "--capture" => o.capture = Some(value("--capture", &mut args)?),
             "--units" => {
                 o.units = value("--units", &mut args)?.parse().context("--units")?;
-                units_given = true;
+                *units_given = true;
             }
             "--workers" => {
                 o.workers = value("--workers", &mut args)?
@@ -697,8 +736,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options> {
             "--tileset" => {
                 let name = value("--tileset", &mut args)?;
                 o.tileset = (name != "none").then_some(name);
-                tileset_given = true;
+                *tileset_given = true;
             }
+            "--menu-module" => o.menu_module = Some(value("--menu-module", &mut args)?),
+            "--menu" => o.menu = true,
             "--weights" => o.weights = true,
             "--no-water" => o.water = false,
             "--water-reflection" => {
@@ -744,9 +785,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options> {
             }
             "--ev100" => {
                 o.tone.ev100 = value("--ev100", &mut args)?.parse().context("--ev100")?;
-                ev100_given = true;
+                *ev100_given = true;
             }
-            "--auto-exposure" => auto_given = true,
+            "--auto-exposure" => *auto_given = Some(true),
+            "--no-auto-exposure" => *auto_given = Some(false),
             "--sun-lux" => o.tone.sun_illuminance = value("--sun-lux", &mut args)?.parse().context("--sun-lux")?,
             "--sky-lux" => o.tone.sky_illuminance = value("--sky-lux", &mut args)?.parse().context("--sky-lux")?,
             "--clouds" => {
@@ -960,23 +1002,23 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options> {
             "--param" => o.param = Some(value("--param", &mut args)?.parse().context("--param")?),
             "--param2" => o.param2 = value("--param2", &mut args)?.parse().context("--param2")?,
             "--crater-scale" => {
-                crater_scale = Some(
+                *crater_scale = Some(
                     value("--crater-scale", &mut args)?
                         .parse::<f64>()
                         .context("--crater-scale")?,
                 )
             }
-            "--trust-images" => trust_images = true,
+            "--trust-images" => *trust_images = true,
             "--connect" => {
                 let relay = value("--connect", &mut args)?;
-                connect = Some(relay.parse().with_context(|| format!("--connect {relay}"))?);
+                *connect = Some(relay.parse().with_context(|| format!("--connect {relay}"))?);
             }
-            "--invite" => invite = Some(value("--invite", &mut args)?.parse().context("--invite")?),
-            "--battle" => battle = true,
-            "--battle2" => battle2 = true,
+            "--invite" => *invite = Some(value("--invite", &mut args)?.parse().context("--invite")?),
+            "--battle" => *battle = true,
+            "--battle2" => *battle2 = true,
             "--model" => o.models.push(models::parse_arg(&value("--model", &mut args)?)?),
             "--observer" => {
-                observer_given = true;
+                *observer_given = true;
                 o.observer = match value("--observer", &mut args)?.as_str() {
                     "all" => None,
                     n => Some(n.parse().context("--observer N|all")?),
@@ -1008,6 +1050,26 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options> {
             other => bail!("unknown argument {other:?}\n{USAGE}"),
         }
     }
+    Ok(given)
+}
+
+/// The options of what was `given`: the packages, the content and the map it
+/// names are loaded, and what goes together is checked.
+fn complete(given: Given) -> Result<Options> {
+    let Given {
+        mut o,
+        mut observer_given,
+        units_given,
+        tileset_given,
+        battle,
+        battle2,
+        crater_scale,
+        trust_images,
+        connect,
+        invite,
+        ev100_given,
+        auto_given,
+    } = given;
     if o.water_quality == WaterQuality::Off {
         o.water = false;
     }
@@ -1022,6 +1084,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options> {
             game_package = true;
             o.game = game.manifest.name.clone();
             o.game_ui = hud::Source::from_game(game);
+            o.menu_from = package_menu(game)?;
             if let Some(entry) = &game.manifest.client_module {
                 o.package_client = Some(Arc::new(vfs.read(entry)?.into()));
             }
@@ -1132,11 +1195,13 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options> {
         let game = ae_vfs::Package::open(content)?;
         if game.manifest.kind == "game" && game.manifest.name == o.game {
             o.game_ui = hud::Source::from_game(&game);
+            o.menu_from = package_menu(&game)?;
         }
     }
     if !game_package && o.wasm.is_none() && o.game_ui.is_none() {
         o.game_ui = hud::Source::from_source_game(&o.game);
     }
+    o.menu_from = menu_from(&o, &o.game, o.menu_from.clone(), game_package);
     if battle || battle2 {
         let name = if battle { "--battle" } else { "--battle2" };
         anyhow::ensure!(
@@ -1177,13 +1242,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options> {
     if o.bench.as_ref().is_some_and(|b| b.target.is_empty()) {
         bail!("--frames, --warmup, --label, --out, --no-save and --bench-* options go with --bench\n{USAGE}");
     }
-    if auto_given {
-        o.tone.auto = true;
-    } else if ev100_given {
-        // A fixed EV is the manual exposure: auto-exposure would cancel it
-        // out.
-        o.tone.auto = false;
-    }
+    // A fixed EV is the manual exposure: auto-exposure would cancel it out.
+    o.tone.auto = auto_given.unwrap_or(!ev100_given && o.tone.auto);
     Ok(o)
 }
 
@@ -1707,6 +1767,50 @@ fn client_module(o: &Options) -> Result<(Option<String>, Vec<u8>)> {
         )
     })?;
     Ok((Some(o.game.clone()), wasm))
+}
+
+/// The menu module a game package declares.
+fn package_menu(game: &ae_vfs::Package) -> Result<Option<menu::From>> {
+    let Some(entry) = &game.manifest.menu_module else {
+        return Ok(None);
+    };
+    let mut vfs = ae_vfs::Vfs::new();
+    vfs.mount_packages(std::slice::from_ref(game));
+    Ok(Some(menu::From::Bytes(Arc::new(vfs.read(entry)?.into()))))
+}
+
+/// `game`'s menu: `--menu-module`'s, else its package's, else, for a game that
+/// is no package, the checkout's `client/<game>_menu`.
+fn menu_from(o: &Options, game: &str, package: Option<menu::From>, is_package: bool) -> Option<menu::From> {
+    if let Some(name) = &o.menu_module {
+        return Some(menu::From::Build(name.clone()));
+    }
+    let own = format!("{game}_menu");
+    let source = !is_package && ae_render::module::module_dir(&own).join("Cargo.toml").is_file();
+    package.or_else(|| source.then_some(menu::From::Build(own)))
+}
+
+/// The game's documents and its menu, for the start menu: found without
+/// loading the game's content or its map.
+fn start_menu_of(o: &Options) -> Result<(hud::Source, menu::From)> {
+    let packages = match o.packages.is_empty() {
+        true => Vec::new(),
+        false => ae_vfs::resolve_specs(&o.package_dirs, &o.packages)?,
+    };
+    let mut game = packages.iter().rev().find(|p| p.manifest.kind == "game").cloned();
+    let packed = game.is_some();
+    if let (None, Some(content)) = (&game, &o.content)
+        && std::path::Path::new(content).join(ae_vfs::MANIFEST).is_file()
+    {
+        game = Some(ae_vfs::Package::open(content)?).filter(|g| g.manifest.kind == "game" && g.manifest.name == o.game);
+    }
+    let name = game.as_ref().map_or(&o.game, |g| &g.manifest.name);
+    let package = game.as_ref().map(package_menu).transpose()?.flatten();
+    let ui = (game.as_ref().and_then(hud::Source::from_game))
+        .or_else(|| hud::Source::from_source_game(name).filter(|_| !packed));
+    ui.zip(menu_from(o, name, package, packed)).with_context(|| {
+        format!("--menu: the game {name} has no menu (client/{name}_menu, or its package's `menu_module`)")
+    })
 }
 
 /// What the window's title calls the client module.
@@ -2581,7 +2685,10 @@ fn profile_header(
     header
 }
 
-fn run(mut o: Options) -> Result<ExitCode> {
+/// One run without a start menu: a match (another when the game's menu asks
+/// for one), a capture or a benchmark. `settings` are what `o` was made from
+/// (`None`: they are not the game's to change).
+fn run(mut o: Options, settings: Option<Settings>) -> Result<ExitCode> {
     let workarounds = ae_render::driver_shenanigans::take_choices(&mut o.set)?;
     // Safety: this is the only thread yet, and there is no Vulkan instance.
     unsafe { ae_render::driver_shenanigans::apply(&workarounds) };
@@ -2619,23 +2726,431 @@ fn run(mut o: Options) -> Result<ExitCode> {
     if o.capture.is_none() {
         ae_render::startup::begin();
     }
-    let (source, nav) = ae_render::startup::phase("terrain", || terrain_source(&o))?;
-    let source = Arc::new(source);
+    let ground = load_ground(&o)?;
     if let Some(path) = &o.capture {
-        return capture(source, nav, &o, path);
+        return capture(ground.0, ground.1, &o, path);
     }
-    let since = Instant::now();
-    let (width, height) = o.stage.as_ref().map_or((1280, 720), |_| effects::WINDOW);
-    let mut window = SdlWindow::new("AssembleEngine", width, height)?;
-    if o.maximized {
-        window.maximize();
+    let mut screen = Screen::open(&o, settings)?;
+    let mut end = play_match(&mut screen, o, ground, &mut None)?;
+    while end == End::Start {
+        end = begin(&mut screen, &mut None)?;
     }
-    // The run's one Vulkan instance: held until the run ends, dropped before
-    // the window.
-    ae_render::startup::log("window", since);
-    let vulkan = ae_render::startup::phase("Vulkan instance", || {
-        anyhow::Ok(Arc::new(GpuInstance::new(&window.instance_extensions()?, None)?))
-    })?;
+    Ok(screen.code())
+}
+
+/// The map's ground, for the scene and for the sim.
+fn load_ground(o: &Options) -> Result<(Arc<TerrainSource>, Arc<Terrain>)> {
+    let (source, nav) = ae_render::startup::phase("terrain", || terrain_source(o))?;
+    Ok((Arc::new(source), nav))
+}
+
+/// A run that begins with the game's start menu (`--menu`): matches follow
+/// from it and end in it.
+fn run_from_menu(settings: Settings) -> Result<ExitCode> {
+    let mut given = settings.given()?;
+    let workarounds = ae_render::driver_shenanigans::take_choices(&mut given.o.set)?;
+    // Safety: this is the only thread yet, and there is no Vulkan instance.
+    unsafe { ae_render::driver_shenanigans::apply(&workarounds) };
+    // (A game with no menu says so before a window opens.)
+    start_menu_of(&given.o)?;
+    ae_render::device::keep_pipelines_on_disk();
+    ae_render::module::keep_compiled_on_disk();
+    let mut screen = Screen::open(&given.o, Some(settings))?;
+    screen.has_start = true;
+    let mut start: Option<StartScreen> = None;
+    let mut failed = None;
+    let mut end = End::Leave;
+    loop {
+        end = match end {
+            End::Quit => {
+                if let Some(start) = start.take() {
+                    screen.stop(start.thread)?;
+                }
+                return Ok(screen.code());
+            }
+            End::Leave => start_menu(&mut screen, &mut start, failed.take())?,
+            End::Start => begin(&mut screen, &mut start).unwrap_or_else(|error| {
+                eprintln!("the match could not go on: {error:#}");
+                failed = Some(format!("{error:#}"));
+                End::Leave
+            }),
+        };
+    }
+}
+
+/// How the start menu or a match ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    /// The client closes.
+    Quit,
+    /// The player left the match: the start menu, if there is one.
+    Leave,
+    /// Another match.
+    Start,
+}
+
+/// What outlives a match: the window, the Vulkan instance, and the picture's
+/// output as the keys and the settings have it.
+struct Screen {
+    /// The run's one Vulkan instance: dropped before the window.
+    vulkan: Arc<GpuInstance>,
+    window: SdlWindow,
+    settings: Option<Settings>,
+    /// The client began with the start menu.
+    has_start: bool,
+    /// When the first frame's thread started, for `--seconds`.
+    clock: Option<Instant>,
+    seconds: Option<f32>,
+    hdr: HdrControl,
+    /// The HDR mode asked for last, which Ctrl+U turns on.
+    hdr_mode: HdrRequest,
+    hdr_settings: Arc<Mutex<HdrSettings>>,
+    /// SDL's HDR properties arrive with the compositor's surface description
+    /// after the event: read them until the SDR white level is there.
+    hdr_settle: Option<Instant>,
+    vsync: bool,
+    maximized: bool,
+    /// A validation message was reported.
+    invalid: bool,
+}
+
+impl Screen {
+    fn open(o: &Options, settings: Option<Settings>) -> Result<Self> {
+        let since = Instant::now();
+        let (width, height) = o.stage.as_ref().map_or((1280, 720), |_| effects::WINDOW);
+        let mut window = SdlWindow::new("AssembleEngine", width, height)?;
+        if o.maximized {
+            window.maximize();
+        }
+        ae_render::startup::log("window", since);
+        let vulkan = ae_render::startup::phase("Vulkan instance", || {
+            anyhow::Ok(Arc::new(GpuInstance::new(&window.instance_extensions()?, None)?))
+        })?;
+        // SDL owns the window's HDR state and delivers it once the window is
+        // mapped; read it before the swapchain is created (M13 stage 5).
+        let state = ae_render::startup::phase("window's HDR state", || {
+            ae_render::display::settled_hdr_state(&mut window)
+        });
+        let (hdr, display_peak) = hdr_control(o.hdr, &state);
+        println!(
+            "[hdr] --hdr {} | SDL HDR {} | SDR white {:.1} nits | headroom {:.3}x | paper white {} | peak {}",
+            settings::hdr_name(o.hdr),
+            if state.enabled { "enabled" } else { "off" },
+            state.paper_white_nits(),
+            hdr.headroom,
+            o.paper_white
+                .map(|n| format!("{n:.1} nits (--paper-white)"))
+                .unwrap_or_else(|| "the WSI's reference".into()),
+            o.peak
+                .map(|n| format!("{n:.1} nits (--peak)"))
+                .unwrap_or_else(|| format!("paper white × headroom (the panel's {display_peak:.1} nits)")),
+        );
+        Ok(Self {
+            vulkan,
+            window,
+            settings,
+            has_start: false,
+            clock: None,
+            seconds: o.seconds,
+            hdr,
+            hdr_mode: o.hdr,
+            hdr_settings: Arc::new(Mutex::new(HdrSettings {
+                paper_white: o.paper_white,
+                peak: o.peak,
+                headroom: hdr.headroom,
+                display_peak,
+            })),
+            hdr_settle: None,
+            vsync: o.present == PresentPolicy::Fifo,
+            maximized: o.maximized,
+            invalid: false,
+        })
+    }
+
+    fn config(&self, o: &Options) -> GpuRenderConfig {
+        GpuRenderConfig {
+            frames_in_flight: o.frames_in_flight,
+            early: o.early,
+            present: present(self.vsync),
+            max_fps: 0,
+            profile: o.gpu_profile,
+            verbose: false,
+            record_threads: o.record_threads,
+            hdr: self.hdr,
+        }
+    }
+
+    /// The window as a new UI finds it: the system's pointer, no text field.
+    /// Its first frame's thread starts `--seconds`.
+    fn fresh(&mut self) {
+        self.window.set_cursor(None);
+        self.window.set_text_input(false);
+        self.clock.get_or_insert_with(Instant::now);
+    }
+
+    fn time_is_up(&self) -> bool {
+        (self.seconds.zip(self.clock)).is_some_and(|(s, since)| since.elapsed().as_secs_f32() >= s)
+    }
+
+    /// The window's events for the render thread and the HDR state; the
+    /// input goes to the client step through `input`. Returns whether the
+    /// window was closed.
+    fn pump(&mut self, thread: &GpuRenderThread, input: &std::sync::mpsc::Sender<play::Input>) -> bool {
+        let events = self.window.pump();
+        // The window's own: resize, minimise, the HDR state.
+        thread.handle_events(&events);
+        let quit = events.quit;
+        if events.hdr_changed || events.display_changed {
+            // The compositor's HDR switch or a display change: re-read SDL
+            // and recreate the swapchain for the new state.
+            self.hdr_settle = Some(Instant::now());
+        }
+        if !events.inputs.is_empty() {
+            let _ = input.send(play::Input {
+                events,
+                held: self.window.held(),
+                cursor: self.window.cursor(),
+            });
+        }
+        self.settle_hdr(thread);
+        quit
+    }
+
+    fn settle_hdr(&mut self, thread: &GpuRenderThread) {
+        let Some(since) = self.hdr_settle else { return };
+        let state = ae_render::display::hdr_state(&self.window);
+        if state.sdr_white_level <= 0.0 && since.elapsed().as_millis() <= 800 {
+            return;
+        }
+        let (hdr, display_peak) = hdr_control(self.hdr.request, &state);
+        self.hdr = hdr;
+        if let Ok(mut settings) = self.hdr_settings.lock() {
+            settings.headroom = hdr.headroom;
+            settings.display_peak = display_peak;
+        }
+        println!(
+            "[hdr] window state changed: HDR {} | SDR white {:.1} nits | headroom {:.3}x | peak {:.1} nits | {}",
+            if state.enabled { "enabled" } else { "off" },
+            state.paper_white_nits(),
+            hdr.headroom,
+            display_peak,
+            if hdr.capable { "capable" } else { "SDR only" }
+        );
+        thread.set_hdr(hdr);
+        self.hdr_settle = None;
+    }
+
+    fn set_hdr(&mut self, thread: &GpuRenderThread, request: HdrRequest) {
+        self.hdr.request = request;
+        println!(
+            "HDR {}",
+            match request {
+                HdrRequest::Off => "off (SDR)",
+                on => settings::hdr_name(on),
+            }
+        );
+        thread.set_hdr(self.hdr);
+    }
+
+    fn toggle_hdr(&mut self, thread: &GpuRenderThread) {
+        let request = match self.hdr.request {
+            HdrRequest::Off => self.hdr_mode.toggled_on(),
+            _ => HdrRequest::Off,
+        };
+        self.set_hdr(thread, request);
+        if let Some(settings) = &self.settings {
+            settings.note("hdr", settings::hdr_name(request));
+        }
+    }
+
+    fn set_vsync(&mut self, thread: &GpuRenderThread, on: bool) {
+        self.vsync = on;
+        thread.set_present(present(on));
+        println!("vsync {}", if on { "on" } else { "off" });
+    }
+
+    /// The settings that take effect at once, as they are now.
+    fn apply(&mut self, thread: &GpuRenderThread) {
+        let Some(Ok(given)) = self.settings.as_ref().map(Settings::given) else {
+            return;
+        };
+        let o = &given.o;
+        let vsync = o.present == PresentPolicy::Fifo;
+        if vsync != self.vsync {
+            self.set_vsync(thread, vsync);
+        }
+        if o.hdr != self.hdr.request {
+            self.hdr_mode = o.hdr;
+            self.set_hdr(thread, o.hdr);
+        }
+        if let Ok(mut settings) = self.hdr_settings.lock() {
+            settings.paper_white = o.paper_white;
+            settings.peak = o.peak;
+        }
+        if o.maximized != self.maximized {
+            self.maximized = o.maximized;
+            match o.maximized {
+                true => self.window.maximize(),
+                false => self.window.restore(),
+            }
+        }
+    }
+
+    /// Do what a client step asked of the window; what is not the window's
+    /// comes back.
+    fn answer(&mut self, thread: &GpuRenderThread, request: play::Request) -> Option<play::Request> {
+        match request {
+            play::Request::ToggleHdr => self.toggle_hdr(thread),
+            play::Request::ToggleVsync => {
+                self.set_vsync(thread, !self.vsync);
+                if let Some(settings) = &self.settings {
+                    settings.note("vsync", if self.vsync { "true" } else { "false" });
+                }
+            }
+            play::Request::Apply => self.apply(thread),
+            play::Request::TextInput(on) => self.window.set_text_input(on),
+            play::Request::Cursor(sheet) => self.window.set_cursor(sheet.as_ref()),
+            other => return Some(other),
+        }
+        None
+    }
+
+    /// Stop a render thread: its counts, or the error that stopped it.
+    fn stop(&mut self, mut thread: GpuRenderThread) -> Result<GpuRenderStats> {
+        let stats = thread.stop();
+        self.invalid |= stats.validation_errors + stats.validation_warnings > 0;
+        match &stats.error {
+            Some(error) => bail!("render thread: {error}"),
+            None => Ok(stats),
+        }
+    }
+
+    fn code(&self) -> ExitCode {
+        match self.invalid {
+            true => ExitCode::from(1),
+            false => ExitCode::SUCCESS,
+        }
+    }
+}
+
+fn present(vsync: bool) -> PresentPolicy {
+    match vsync {
+        true => PresentPolicy::Fifo,
+        false => PresentPolicy::Mailbox,
+    }
+}
+
+/// What the swapchain is asked for on a display in `state`, and the
+/// display's peak, nits.
+fn hdr_control(request: HdrRequest, state: &ae_render::display::HdrState) -> (HdrControl, f32) {
+    let capable = state.enabled && state.headroom > 1.0 && state.sdr_white_level > 0.0;
+    let headroom = if capable { state.headroom } else { 1.0 };
+    let peak = if capable { state.peak_nits() } else { 0.0 };
+    let control = HdrControl {
+        request,
+        capable,
+        headroom,
+    };
+    (control, peak)
+}
+
+/// The start menu on the screen. It stays there while a match loads.
+struct StartScreen {
+    thread: GpuRenderThread,
+    input: std::sync::mpsc::Sender<play::Input>,
+    requests: std::sync::mpsc::Receiver<play::Request>,
+    failures: std::sync::mpsc::Sender<String>,
+}
+
+impl StartScreen {
+    fn open(screen: &mut Screen) -> Result<Self> {
+        use ae_render::scene::{Output, SceneApp, Tail};
+        let settings = screen.settings.clone().context("a start menu has settings")?;
+        let o = settings.given()?.o;
+        let menu = start_menu_of(&o)?;
+        let (input, inputs) = std::sync::mpsc::channel();
+        let (asked, requests) = std::sync::mpsc::channel();
+        let (failures, failed) = std::sync::mpsc::channel();
+        let app = SceneApp::ui_only(Tail::new(Output::Present, output_spec(&o)))
+            .with_hdr(screen.hdr_settings.clone(), o.display_gamut)
+            .with_client(Box::new(move || {
+                let step = menu::StartMenu::new(inputs, asked, failed, menu, settings)?;
+                Ok(Box::new(step) as Box<dyn ae_render::scene::ClientStep>)
+            }));
+        screen.fresh();
+        screen.window.set_title("AssembleEngine");
+        let config = GpuRenderConfig {
+            // Nothing moves here that needs more.
+            max_fps: 120,
+            ..screen.config(&o)
+        };
+        Ok(Self {
+            thread: GpuRenderThread::start(screen.vulkan.clone(), &screen.window, app, config)?,
+            input,
+            requests,
+            failures,
+        })
+    }
+}
+
+/// The start menu until the player begins a match or quits. `failed`: why the
+/// match before could not start.
+fn start_menu(screen: &mut Screen, shown: &mut Option<StartScreen>, failed: Option<String>) -> Result<End> {
+    if shown.is_none() {
+        *shown = Some(StartScreen::open(screen)?);
+    }
+    let start = shown.as_ref().context("the start menu")?;
+    if let Some(why) = failed {
+        let _ = start.failures.send(why);
+    }
+    loop {
+        let mut end = screen.pump(&start.thread, &start.input).then_some(End::Quit);
+        for request in start.requests.try_iter() {
+            match screen.answer(&start.thread, request) {
+                Some(play::Request::Quit | play::Request::Leave) => end = Some(End::Quit),
+                Some(play::Request::Start) => end = end.or(Some(End::Start)),
+                _ => {}
+            }
+        }
+        if let Some(end) = end {
+            return Ok(end);
+        }
+        if !start.thread.running() || screen.time_is_up() {
+            return Ok(End::Quit);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// A match with the settings as they are now, the start menu in front of it
+/// while it loads.
+fn begin(screen: &mut Screen, start: &mut Option<StartScreen>) -> Result<End> {
+    let settings = screen.settings.as_ref().context("a match needs its settings")?;
+    let mut o = settings.options()?;
+    // (The driver's were chosen when the client started.)
+    ae_render::driver_shenanigans::take_choices(&mut o.set)?;
+    ae_threads::configure(o.workers);
+    let ground = load_ground(&o)?;
+    play_match(screen, o, ground, start)
+}
+
+fn output_spec(o: &Options) -> ae_render::scene::OutputSpec {
+    ae_render::scene::OutputSpec {
+        encoding: ae_render::encode::OutputEncoding::Sdr,
+        levels: ae_render::encode::DisplayLevels::FLAT,
+        working: o.working_space,
+        gamut: ae_render::colorspace::Gamut::Bt709,
+    }
+}
+
+/// One match, from its modules to its last line. `before` is on the screen
+/// until the match's own render thread takes it.
+fn play_match(
+    screen: &mut Screen,
+    o: Options,
+    (source, nav): (Arc<TerrainSource>, Arc<Terrain>),
+    before: &mut Option<StartScreen>,
+) -> Result<End> {
     let since = Instant::now();
     let content = content_reader(&o)?;
     // After the window (SDL's init on the main thread), dropped before it.
@@ -2653,53 +3168,9 @@ fn run(mut o: Options) -> Result<ExitCode> {
         }
     };
     ae_render::startup::log("content and audio", since);
-    // SDL owns the window's HDR state and delivers it once the window is
-    // mapped; read it before the swapchain is created (M13 stage 5).
-    let display_state = ae_render::startup::phase("window's HDR state", || {
-        ae_render::display::settled_hdr_state(&mut window)
-    });
-    let mut hdr_capable = display_state.enabled && display_state.headroom > 1.0 && display_state.sdr_white_level > 0.0;
-    let mut headroom = if hdr_capable { display_state.headroom } else { 1.0 };
-    let mut display_peak = if hdr_capable { display_state.peak_nits() } else { 0.0 };
-    let mut hdr_request = o.hdr;
-    let hdr_settings = Arc::new(Mutex::new(HdrSettings {
-        paper_white: o.paper_white,
-        peak: o.peak,
-        headroom,
-        display_peak,
-    }));
-    println!(
-        "[hdr] --hdr {} | SDL HDR {} | SDR white {:.1} nits | headroom {:.3}x | paper white {} | peak {}",
-        match hdr_request {
-            HdrRequest::Off => "off",
-            HdrRequest::Auto => "auto",
-            HdrRequest::Hdr10 => "hdr10",
-            HdrRequest::ScRgb => "scrgb",
-        },
-        if display_state.enabled { "enabled" } else { "off" },
-        display_state.paper_white_nits(),
-        headroom,
-        o.paper_white
-            .map(|n| format!("{n:.1} nits (--paper-white)"))
-            .unwrap_or_else(|| "the WSI's reference".into()),
-        o.peak
-            .map(|n| format!("{n:.1} nits (--peak)"))
-            .unwrap_or_else(|| format!("paper white × headroom (the panel's {display_peak:.1} nits)")),
-    );
-    let config = GpuRenderConfig {
-        frames_in_flight: o.frames_in_flight,
-        early: o.early,
-        present: o.present,
-        max_fps: 0,
-        profile: o.gpu_profile,
-        verbose: false,
-        record_threads: o.record_threads,
-        hdr: HdrControl {
-            request: hdr_request,
-            capable: hdr_capable,
-            headroom,
-        },
-    };
+    if let Some(settings) = &screen.settings {
+        settings.follow(sound.as_ref().map(|s| s.out.clone()));
+    }
     let mut sim_thread = None;
     let mut ground_thread = None;
     let mut edits = None;
@@ -2708,7 +3179,6 @@ fn run(mut o: Options) -> Result<ExitCode> {
         Some(_) => sim::SimSpeed::fixed(),
         None => sim::SimSpeed::starting_at(o.sim_speed),
     };
-    let mut vsync = o.present == PresentPolicy::Fifo;
     let mut profiling = o.gpu_profile;
     let ui_view = o.game_ui.as_ref().map(|_| sim::UiViewFeed::default());
     // Input goes to the client step on the render thread; what it asks of
@@ -2728,8 +3198,8 @@ fn run(mut o: Options) -> Result<ExitCode> {
         Some(_) => ae_store::channel::Channels::measured(),
         None => ae_store::channel::Channels::new(),
     };
-    let (mut thread, module) = {
-        use ae_render::scene::{NoAssets, Output, OutputSpec, SceneApp, Tail};
+    let (thread, module) = {
+        use ae_render::scene::{NoAssets, Output, SceneApp, Tail};
         // Both modules are built (a nested cargo build each, a real compile
         // after their sources change) before the sim's thread starts, so
         // the sim does not tick while the client module still builds.
@@ -2769,19 +3239,13 @@ fn run(mut o: Options) -> Result<ExitCode> {
             inputs = stage.set(inputs, &source, &o)?;
         }
         let terrain = inputs.view.clone();
-        let spec = OutputSpec {
-            encoding: ae_render::encode::OutputEncoding::Sdr,
-            levels: ae_render::encode::DisplayLevels::FLAT,
-            working: o.working_space,
-            gamut: ae_render::colorspace::Gamut::Bt709,
-        };
         let mut app = SceneApp::new(
             wasm.clone(),
-            Tail::new(Output::Present, spec).with_scaling(scaling(&o)?),
+            Tail::new(Output::Present, output_spec(&o)).with_scaling(scaling(&o)?),
             Box::new(inputs),
             Box::new(NoAssets),
         )
-        .with_hdr(hdr_settings.clone(), o.display_gamut)
+        .with_hdr(screen.hdr_settings.clone(), o.display_gamut)
         .with_content(content.clone(), channels.clone())
         .with_audio(
             sound
@@ -2803,6 +3267,9 @@ fn run(mut o: Options) -> Result<ExitCode> {
             exercise: o.exercise,
             closest: o.stage.as_ref().map(|_| effects::CLOSEST),
             saver: o.stage.as_ref().map(|_| effects::saver(&o)),
+            settings: screen.settings.clone(),
+            menu: o.menu_from.clone(),
+            has_start: screen.has_start,
         };
         let hud = o.game_ui.clone().map(|source| (source, true));
         app = app.with_client(Box::new(move || {
@@ -2815,7 +3282,16 @@ fn run(mut o: Options) -> Result<ExitCode> {
             app.status.clone(),
         );
         ae_render::startup::log("render thread starts", Instant::now());
-        (GpuRenderThread::start(vulkan.clone(), &window, app, config)?, module)
+        // One swapchain to a window: the start menu's goes first.
+        if let Some(start) = before.take() {
+            screen.stop(start.thread)?;
+        }
+        screen.fresh();
+        let config = screen.config(&o);
+        (
+            GpuRenderThread::start(screen.vulkan.clone(), &screen.window, app, config)?,
+            module,
+        )
     };
     let started = Instant::now();
     let mut sample = (Instant::now(), 0u64);
@@ -2826,9 +3302,6 @@ fn run(mut o: Options) -> Result<ExitCode> {
     // Wayland session has no synthetic keyboard here: flip every N seconds.
     let hdr_toggle_seconds: Option<f32> = std::env::var("AE_HDR_TOGGLE_SECONDS").ok().and_then(|s| s.parse().ok());
     let mut next_hdr_toggle = 0.0f32;
-    // SDL's HDR properties arrive with the compositor's surface description
-    // after the event: read them until the SDR white level is there.
-    let mut hdr_settle: Option<Instant> = None;
     let mut channel_window_started = Instant::now();
     // `AE_AUDIO_STATS=S`: the mixer's frames every S seconds (each window
     // on its own).
@@ -2839,7 +3312,7 @@ fn run(mut o: Options) -> Result<ExitCode> {
         .map(Duration::from_secs_f32);
     let mut audio_window_started = Instant::now();
     let mut audio_was = ae_audio::Stats::default();
-    loop {
+    let end = loop {
         if let (Some(every), Some(sound)) = (audio_window, &sound)
             && audio_window_started.elapsed() >= every
         {
@@ -2873,24 +3346,13 @@ fn run(mut o: Options) -> Result<ExitCode> {
             let beat = (started.elapsed().as_secs_f32() * effects::BEATS) as u64;
             *view.lock().unwrap_or_else(|p| p.into_inner()) = Some(effects::beat(beat));
         }
-        let events = window.pump();
-        // The window's own: resize, minimise, the HDR state.
-        thread.handle_events(&events);
-        let (quit, hdr_changed, display_changed) = (events.quit, events.hdr_changed, events.display_changed);
-        if !events.inputs.is_empty() {
-            let _ = input_tx.send(play::Input {
-                events,
-                held: window.held(),
-                cursor: window.cursor(),
-            });
-        }
-        let (mut toggle_hdr, mut toggle_vsync, mut quit_asked) = (false, false, false);
+        let mut end = screen.pump(&thread, &input_tx).then_some(End::Quit);
         for request in requests.try_iter() {
-            match request {
-                play::Request::Quit => quit_asked = true,
-                play::Request::ToggleHdr => toggle_hdr = true,
-                play::Request::ToggleVsync => toggle_vsync = true,
-                play::Request::ToggleProfile => {
+            match screen.answer(&thread, request) {
+                Some(play::Request::Quit) => end = Some(End::Quit),
+                Some(play::Request::Leave) => end = end.or(Some(End::Leave)),
+                Some(play::Request::Start) => end = end.or(Some(End::Start)),
+                Some(play::Request::ToggleProfile) => {
                     profiling = !profiling;
                     thread.set_profile(profiling);
                     println!(
@@ -2902,7 +3364,7 @@ fn run(mut o: Options) -> Result<ExitCode> {
                         }
                     );
                 }
-                play::Request::PrintProfile if profiling => {
+                Some(play::Request::PrintProfile) if profiling => {
                     let render = thread.stats();
                     let units = sim_thread
                         .as_ref()
@@ -2923,84 +3385,24 @@ fn run(mut o: Options) -> Result<ExitCode> {
                         None => println!("GPU profile: no frame read back yet"),
                     }
                 }
-                play::Request::PrintProfile => {}
-                play::Request::TextInput(on) => window.set_text_input(on),
-                play::Request::Cursor(sheet) => window.set_cursor(sheet.as_ref()),
+                _ => {}
             }
         }
         let hdr_toggle_due = hdr_toggle_seconds.is_some_and(|_| started.elapsed().as_secs_f32() >= next_hdr_toggle);
         if hdr_toggle_due {
             next_hdr_toggle += hdr_toggle_seconds.unwrap_or(1.0);
         }
-        if toggle_hdr || hdr_toggle_due {
-            hdr_request = if hdr_request == HdrRequest::Off {
-                o.hdr.toggled_on()
-            } else {
-                HdrRequest::Off
-            };
-            println!(
-                "HDR {}",
-                if hdr_request == HdrRequest::Off {
-                    "off (SDR)"
-                } else {
-                    match hdr_request {
-                        HdrRequest::Hdr10 => "hdr10",
-                        HdrRequest::ScRgb => "scrgb",
-                        _ => "auto",
-                    }
-                }
-            );
-            thread.set_hdr(HdrControl {
-                request: hdr_request,
-                capable: hdr_capable,
-                headroom,
-            });
+        if hdr_toggle_due {
+            screen.toggle_hdr(&thread);
         }
-        if hdr_changed || display_changed {
-            // The compositor's HDR switch or a display change: re-read SDL
-            // and recreate the swapchain for the new state.
-            hdr_settle = Some(Instant::now());
+        if !thread.running() || screen.time_is_up() {
+            end = Some(End::Quit);
         }
-        if let Some(since) = hdr_settle {
-            let state = ae_render::display::hdr_state(&window);
-            if state.sdr_white_level > 0.0 || since.elapsed().as_millis() > 800 {
-                hdr_capable = state.enabled && state.headroom > 1.0 && state.sdr_white_level > 0.0;
-                headroom = if hdr_capable { state.headroom } else { 1.0 };
-                display_peak = if hdr_capable { state.peak_nits() } else { 0.0 };
-                if let Ok(mut settings) = hdr_settings.lock() {
-                    settings.headroom = headroom;
-                    settings.display_peak = display_peak;
-                }
-                println!(
-                    "[hdr] window state changed: HDR {} | SDR white {:.1} nits | headroom {:.3}x | peak {:.1} nits | {}",
-                    if state.enabled { "enabled" } else { "off" },
-                    state.paper_white_nits(),
-                    headroom,
-                    display_peak,
-                    if hdr_capable { "capable" } else { "SDR only" }
-                );
-                thread.set_hdr(HdrControl {
-                    request: hdr_request,
-                    capable: hdr_capable,
-                    headroom,
-                });
-                hdr_settle = None;
-            }
-        }
-        if toggle_vsync {
-            vsync = !vsync;
-            thread.set_present(if vsync {
-                PresentPolicy::Fifo
-            } else {
-                PresentPolicy::Mailbox
-            });
-            println!("vsync {}", if vsync { "on" } else { "off" });
-        }
-        if quit || quit_asked || !thread.running() || o.seconds.is_some_and(|s| started.elapsed().as_secs_f32() >= s) {
-            break;
+        if let Some(end) = end {
+            break end;
         }
         if o.exercise {
-            exercise(&mut window, started, &mut step);
+            exercise(&mut screen.window, started, &mut step);
         }
         // The sim ticks once the window shows its first frame.
         if let Some(sim) = &sim_thread
@@ -3064,13 +3466,16 @@ fn run(mut o: Options) -> Result<ExitCode> {
                 _ => String::new(),
             };
             let name = o.stage.as_ref().map_or("AssembleEngine", |_| "AssembleEngine effects");
-            window.set_title(&format!("{name} | {fps:.0} fps{gpu}{detail}"));
+            screen.window.set_title(&format!("{name} | {fps:.0} fps{gpu}{detail}"));
             sample = (now, frames);
         }
         std::thread::sleep(Duration::from_millis(2));
-    }
-    let stats = thread.stop();
+    };
+    let stopped = screen.stop(thread);
     // No more batches: close the sound before the window.
+    if let Some(settings) = &screen.settings {
+        settings.follow(None);
+    }
     drop(sound);
     drop(ground_thread);
     if channel_window.is_some() {
@@ -3098,6 +3503,7 @@ fn run(mut o: Options) -> Result<ExitCode> {
             );
         }
     }
+    let stats = stopped?;
     if o.record_threads > 1 {
         println!(
             "{} of {} frames recorded on {} threads",
@@ -3115,14 +3521,7 @@ fn run(mut o: Options) -> Result<ExitCode> {
         stats.acquire_timeouts,
         validation_text(stats.validation, stats.validation_errors, stats.validation_warnings)
     );
-    if let Some(error) = stats.error {
-        bail!("render thread: {error}");
-    }
-    Ok(if stats.validation_errors + stats.validation_warnings > 0 {
-        ExitCode::from(1)
-    } else {
-        ExitCode::SUCCESS
-    })
+    Ok(end)
 }
 
 /// The game UI's camera for screen positions: the same projection
@@ -3197,7 +3596,18 @@ static ONE_RUNTIME: Mutex<()> = Mutex::new(());
 
 /// The client: its options from the command line, then its run.
 pub fn client() -> ExitCode {
-    exit(parse(std::env::args().skip(1)).and_then(run))
+    let settings = Settings::new(std::env::args().skip(1));
+    exit(settings.given().and_then(|given| {
+        if !given.o.menu {
+            return run(complete(given)?, Some(settings));
+        }
+        let tool = given.o.capture.is_some() || given.o.bench.is_some() || given.o.probe_display;
+        anyhow::ensure!(
+            !tool,
+            "--menu goes with a window, not with a capture, a benchmark or a probe"
+        );
+        run_from_menu(settings)
+    }))
 }
 
 /// A run's exit code; what stopped it goes to the terminal.

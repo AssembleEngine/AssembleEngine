@@ -91,14 +91,29 @@ impl Sound {
         let device = Device::open(mixer)?;
         Ok(Self {
             _device: device,
-            out: Arc::new(Output(audio)),
+            out: Arc::new(Output::new(audio)),
         })
     }
 }
 
-pub struct Output(Audio);
+pub struct Output(Audio, Instance);
 
 impl Output {
+    pub fn new(audio: Audio) -> Self {
+        // An instance that plays nothing, to read the volumes with.
+        let ears = audio.instance();
+        Self(audio, ears)
+    }
+
+    /// The user's volume of a bus or of `MASTER`.
+    pub fn volume(&self, bus: u32) -> f32 {
+        self.1.volume(bus)
+    }
+
+    pub fn set_volume(&self, bus: u32, volume: f32) {
+        self.0.set_volume(bus, volume);
+    }
+
     /// The mixer's counters.
     pub fn stats(&self) -> Stats {
         self.0.stats()
@@ -204,7 +219,7 @@ mod tests {
             let (audio, mut mixer) = Audio::new(Arc::new(move |path: &str| vfs.read(path).ok()));
             audio.set_speakers(speakers);
             mixer.set_limiter(limited);
-            let out = Output(audio);
+            let out = Output::new(audio);
             let mut sink = out.instance();
             let id = sink.sound("audio/explosion.wav");
             let started = Instant::now();
@@ -288,7 +303,7 @@ mod tests {
             assert_eq!(u16::from_le_bytes([bytes[22], bytes[23]]), 1, "{f} is mono");
         }
         let (audio, _mixer) = Audio::new(Arc::new(move |path: &str| vfs.read(path).ok()));
-        let out = Output(audio);
+        let out = Output::new(audio);
         let sink = out.instance();
         for f in positioned.iter().chain(&hud) {
             let id = sink.sound(f);
@@ -323,7 +338,7 @@ mod tests {
             assert_eq!((bytes[at + 11], rate), (2, ae_audio::RATE), "{path}");
         }
         let (audio, mut mixer) = Audio::new(Arc::new(move |path: &str| vfs.read(path).ok()));
-        let out = Output(audio);
+        let out = Output::new(audio);
         let mut sink = out.instance();
         let list = |paths: &[&str]| Playlist {
             tracks: (paths.iter())
@@ -374,7 +389,7 @@ mod tests {
         vfs.mount(concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/skirmish/content"))
             .unwrap();
         let (audio, mut mixer) = Audio::new(Arc::new(move |path: &str| vfs.read(path).ok()));
-        let out = Output(audio);
+        let out = Output::new(audio);
         let mut sink = out.instance();
         assert_eq!(sink.sound("data/effects.json"), MISSING, "only audio/ holds sounds");
         let id = sink.sound("audio/click.wav");
@@ -417,7 +432,7 @@ mod tests {
             .unwrap();
         let (audio, mut mixer) = Audio::new(Arc::new(move |path: &str| vfs.read(path).ok()));
         audio.set_speakers(true);
-        let out = Output(audio);
+        let out = Output::new(audio);
         let mut sink = out.instance();
         let id = sink.sound("audio/hum.wav");
         let started = Instant::now();
@@ -500,7 +515,7 @@ mod tests {
                 .unwrap();
             let (audio, mut mixer) = Audio::new(Arc::new(move |path: &str| vfs.read(path).ok()));
             audio.set_speakers(speakers);
-            let out = Output(audio);
+            let out = Output::new(audio);
             let mut sink = out.instance();
             let ids = [sink.sound("audio/shot.wav"), sink.sound("audio/explosion.wav")];
             let started = Instant::now();

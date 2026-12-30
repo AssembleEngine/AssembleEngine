@@ -18,7 +18,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::ptr::NonNull;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 static RUNTIME: Mutex<()> = Mutex::new(());
 
@@ -83,6 +83,8 @@ pub struct Image {
     pub size: [u32; 2],
     pub rgba: Box<[u8]>,
     pub srgb: bool,
+    /// The MSDF atlas's revision, which grows as glyphs join it (0: an image).
+    pub revision: u64,
 }
 
 pub struct Frame {
@@ -93,6 +95,50 @@ pub struct Frame {
     /// The images the draws use. An image keeps its `Arc` while RmlUi
     /// holds its texture, so the renderer uploads it once.
     pub images: Vec<Arc<Image>>,
+    /// The atlas's start-over its text is laid out for
+    /// ([`Context::glyphs`]).
+    pub glyphs: u64,
+}
+
+impl Frame {
+    /// `above` drawn over this frame: both of one runtime, of one size and
+    /// laid out for the same glyphs (else `above` alone).
+    pub fn under(&self, above: &Frame) -> Frame {
+        let fits = self.extent == above.extent && self.glyphs == above.glyphs;
+        let mut out = Frame {
+            extent: above.extent,
+            vertices: Vec::new(),
+            draws: Vec::new(),
+            atlas: above.atlas.clone(),
+            images: Vec::new(),
+            glyphs: above.glyphs,
+        };
+        for frame in [fits.then_some(self), Some(above)].into_iter().flatten() {
+            let (vertices, images) = (out.vertices.len() as u32, out.images.len() as u32);
+            out.vertices.extend_from_slice(&frame.vertices);
+            out.images.extend(frame.images.iter().cloned());
+            out.draws.extend(frame.draws.iter().map(|draw| Draw {
+                vertices: draw.vertices.start + vertices..draw.vertices.end + vertices,
+                clip: draw.clip,
+                op: match draw.op {
+                    Op::Paint {
+                        fill: Fill::Image(image),
+                        mask,
+                    } => Op::Paint {
+                        fill: Fill::Image(image + images),
+                        mask,
+                    },
+                    op => op,
+                },
+            }));
+        }
+        // An atlas only grows between start-overs, so the later one has the
+        // glyphs of both.
+        if fits && self.atlas.revision > above.atlas.revision {
+            out.atlas = self.atlas.clone();
+        }
+        out
+    }
 }
 
 /// The largest image side the UI decodes or accepts: every Vulkan 1.3
@@ -116,14 +162,23 @@ pub enum Button {
     Middle = 2,
 }
 
-/// One RmlUi context with the game's documents and data models.
+/// One RmlUi context with a module's documents and data models. Contexts
+/// made from one another ([`Context::beside`]) share the package's files, the
+/// fonts and the glyph atlas, and nothing else.
 pub struct Context {
     native: NonNull<c_void>,
-    state: NonNull<State>,
     inbox: NonNull<Inbox>,
-    files: NonNull<FileStore>,
     models: Vec<Model>,
-    _runtime: MutexGuard<'static, ()>,
+    /// Dropped after the native context above it.
+    runtime: Rc<Runtime>,
+}
+
+/// RmlUi's runtime, one a process: what its contexts share.
+struct Runtime {
+    native: NonNull<c_void>,
+    state: NonNull<State>,
+    files: NonNull<FileStore>,
+    _one: MutexGuard<'static, ()>,
 }
 
 struct State {
@@ -141,6 +196,8 @@ struct State {
     /// Hashes of the fonts registered, so a restart does not register a
     /// font twice.
     fonts: HashSet<u64>,
+    /// How often the atlas started over.
+    glyphs: u64,
     vertices: Vec<Vertex>,
     draws: Vec<Draw>,
     error: Option<anyhow::Error>,
@@ -159,9 +216,13 @@ impl Context {
     /// Start the process-wide RmlUi runtime. All C++ work stays on the
     /// creating thread. `files` serves RML, RCSS and templates by path.
     pub fn new(files: Files) -> Result<Self> {
-        let runtime = RUNTIME
-            .try_lock()
-            .map_err(|_| anyhow::anyhow!("RmlUi is already in use"))?;
+        // (Poisoned, it was let go of by a thread that panicked, whose runtime
+        // is gone.)
+        let runtime = match RUNTIME.try_lock() {
+            Ok(one) => one,
+            Err(TryLockError::Poisoned(one)) => one.into_inner(),
+            Err(TryLockError::WouldBlock) => bail!("RmlUi is already in use (`Context::beside` adds a context)"),
+        };
         let state = leak(State {
             text: TextSystem::new(true),
             layouts: Default::default(),
@@ -172,34 +233,68 @@ impl Context {
             images: Vec::new(),
             image_index: HashMap::new(),
             fonts: HashSet::new(),
+            glyphs: 0,
             vertices: Vec::new(),
             draws: Vec::new(),
             error: None,
         });
-        let inbox = leak(Inbox::default());
         let files = leak(FileStore {
             read: files,
             open: HashMap::new(),
             next: 1,
         });
         // Each allocation keeps its address for every native callback.
-        let native = unsafe { ae_ui_create(state.as_ptr().cast(), inbox.as_ptr().cast(), files.as_ptr().cast()) };
+        let native = unsafe { ae_ui_runtime_create(state.as_ptr().cast(), files.as_ptr().cast()) };
         let Some(native) = NonNull::new(native) else {
             unsafe {
                 drop(Box::from_raw(state.as_ptr()));
-                drop(Box::from_raw(inbox.as_ptr()));
                 drop(Box::from_raw(files.as_ptr()));
             }
             bail!("initialize RmlUi");
         };
-        Ok(Self {
+        Self::of(Rc::new(Runtime {
             native,
             state,
-            inbox,
             files,
+            _one: runtime,
+        }))
+    }
+
+    /// Another context of this one's runtime, for another module: documents,
+    /// data models, focus and events of its own, from the same package.
+    pub fn beside(&self) -> Result<Self> {
+        Self::of(self.runtime.clone())
+    }
+
+    fn of(runtime: Rc<Runtime>) -> Result<Self> {
+        let inbox = leak(Inbox::default());
+        let native = unsafe { ae_ui_create(runtime.native, inbox.as_ptr().cast()) };
+        let Some(native) = NonNull::new(native) else {
+            unsafe { drop(Box::from_raw(inbox.as_ptr())) };
+            bail!("create an RmlUi context");
+        };
+        Ok(Self {
+            native,
+            inbox,
             models: Vec::new(),
-            _runtime: runtime,
+            runtime,
         })
+    }
+
+    /// The state the native callbacks share; no native call may run while it
+    /// is held.
+    #[allow(clippy::mut_from_ref)]
+    fn state(&self) -> &mut State {
+        // SAFETY: the runtime and its contexts stay on one thread
+        // (`NonNull`), and no method keeps this over a native call.
+        unsafe { &mut *self.runtime.state.as_ptr() }
+    }
+
+    /// Counts the glyph atlas's start-overs, whichever context caused them:
+    /// text rendered at another count ([`Frame::glyphs`]) has to be rendered
+    /// again to be drawn with the atlas there is now.
+    pub fn glyphs(&self) -> u64 {
+        self.state().glyphs
     }
 
     /// Close every document, drop every model and forget cached styles.
@@ -268,7 +363,13 @@ impl Context {
             | Command::Leave
             | Command::Rematch
             | Command::Zoom { .. }
-            | Command::Save { .. } => {
+            | Command::Save { .. }
+            | Command::OpenMenu { .. }
+            | Command::SetPause { .. }
+            | Command::CloseMenu
+            | Command::Configure { .. }
+            | Command::Start
+            | Command::Quit => {
                 bail!("not a document command; the client applies it")
             }
         };
@@ -413,9 +514,10 @@ impl Context {
 
     /// Begin a fresh glyph cache and invalidate retained geometry using its UVs.
     pub fn reset_atlas(&mut self) -> Result<()> {
-        let state = unsafe { &mut *self.state.as_ptr() };
+        let state = self.state();
         state.atlas = Atlas::new(2048)?;
         state.image = None;
+        state.glyphs += 1;
         unsafe { ae_ui_invalidate_fonts() };
         Ok(())
     }
@@ -423,7 +525,7 @@ impl Context {
     /// Forget every package font: text shapes from the system fonts alone
     /// until [`Self::add_font`] registers others. Starts a fresh glyph cache.
     pub fn clear_fonts(&mut self) -> Result<()> {
-        let state = unsafe { &mut *self.state.as_ptr() };
+        let state = self.state();
         state.text = TextSystem::new(true);
         state.layouts.clear();
         state.fonts.clear();
@@ -434,7 +536,7 @@ impl Context {
     /// documents can name its families. Returns them. Registering the same
     /// bytes again does nothing and returns no families.
     pub fn add_font(&mut self, bytes: Vec<u8>) -> Result<Vec<String>> {
-        let state = unsafe { &mut *self.state.as_ptr() };
+        let state = self.state();
         let mut hash = DefaultHasher::new();
         bytes.hash(&mut hash);
         if !state.fonts.insert(hash.finish()) {
@@ -470,7 +572,7 @@ impl Context {
         ensure!(width > 0 && height > 0, "empty UI viewport");
         let rendered = unsafe { ae_ui_render(self.native, i32::try_from(width)?, i32::try_from(height)?) };
         // Native callbacks have returned and cannot access State here.
-        let state = unsafe { &mut *self.state.as_ptr() };
+        let state = self.state();
         let vertices = std::mem::take(&mut state.vertices);
         let draws = std::mem::take(&mut state.draws);
         let images = std::mem::take(&mut state.images);
@@ -494,6 +596,7 @@ impl Context {
             draws,
             atlas: image.clone(),
             images,
+            glyphs: state.glyphs,
         })
     }
 }
@@ -507,25 +610,38 @@ fn atlas_image(atlas: &Atlas) -> Image {
         size: atlas.size(),
         rgba: atlas.rgba().into(),
         srgb: false,
+        revision: atlas.revision(),
     }
 }
 
 impl Drop for Context {
     fn drop(&mut self) {
-        // Shutdown releases RmlUi's meshes, files and model bindings while
-        // the Rust side they point into still exists.
+        // The native side lets go of the model bindings while the Rust nodes
+        // they point into still exist.
         unsafe {
             ae_ui_destroy(self.native);
             self.models.clear();
-            drop(Box::from_raw(self.state.as_ptr()));
             drop(Box::from_raw(self.inbox.as_ptr()));
+        }
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        // Shutdown releases RmlUi's meshes, textures and files while the Rust
+        // side they point into still exists.
+        unsafe {
+            ae_ui_runtime_destroy(self.native);
+            drop(Box::from_raw(self.state.as_ptr()));
             drop(Box::from_raw(self.files.as_ptr()));
         }
     }
 }
 
 unsafe extern "C" {
-    fn ae_ui_create(state: *mut c_void, inbox: *mut c_void, files: *mut c_void) -> *mut c_void;
+    fn ae_ui_runtime_create(state: *mut c_void, files: *mut c_void) -> *mut c_void;
+    fn ae_ui_runtime_destroy(runtime: NonNull<c_void>);
+    fn ae_ui_create(runtime: NonNull<c_void>, inbox: *mut c_void) -> *mut c_void;
     fn ae_ui_model_create(ui: NonNull<c_void>, name: *const c_char) -> u32;
     fn ae_ui_model_bind(ui: NonNull<c_void>, model: u32, field: *const c_char, node: *mut c_void) -> bool;
     fn ae_ui_model_event(ui: NonNull<c_void>, model: u32, name: *const c_char, event: u32) -> bool;
@@ -705,6 +821,7 @@ fn decode_image(bytes: &[u8]) -> Result<Image> {
         size: [width, height],
         rgba: rgba.into_raw().into(),
         srgb: true,
+        revision: 0,
     })
 }
 
@@ -755,6 +872,7 @@ unsafe extern "C" fn ae_ui_texture_generate(
             size: [width, height],
             rgba: unpremultiply(pixels),
             srgb: true,
+            revision: 0,
         })
     })();
     add_texture(state, image)

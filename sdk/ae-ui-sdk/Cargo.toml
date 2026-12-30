@@ -5,7 +5,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# The module's heap over the engine's page pool, for a module that is only UI
+# (a menu); `ae-render-sdk` brings a client module's.
+heap = ["dep:ae-heap"]
+
 [dependencies]
+ae-heap = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 

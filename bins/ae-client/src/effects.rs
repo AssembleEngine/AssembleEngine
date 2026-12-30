@@ -354,7 +354,7 @@ pub(crate) fn beat(n: u64) -> UiView {
 
 /// The editor: its options from the command line, then its run.
 pub fn editor() -> ExitCode {
-    exit(options(std::env::args().skip(1)).and_then(run))
+    exit(options(std::env::args().skip(1)).and_then(|o| run(o, None)))
 }
 
 /// The client's options for the editor's `args`.

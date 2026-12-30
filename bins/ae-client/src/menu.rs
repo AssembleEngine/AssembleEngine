@@ -1,0 +1,560 @@
+//! The game's menu: a WASM module of its own that is a UI and no scene
+//! (`client/<game>_menu`, or its package's `menu_module`), beside the client
+//! module and over the same documents. The client begins with it (`--menu`:
+//! [`StartMenu`]), and in a match the HUD opens it (`Command::OpenMenu`;
+//! [`crate::play::Play`] runs it).
+//!
+//! What it shows and does is the game's, and so is what stands still
+//! meanwhile: the client gives no pause of its own. The client's part is to
+//! load it, give it the input, the settings ([`crate::settings`]) and its
+//! place over the HUD, and do what it asks.
+
+use crate::hud::{Hud, Source};
+use crate::input::Router;
+use crate::play::{Input, Request};
+use crate::settings::Settings;
+use crate::watch::ModuleWatch;
+use ae_render::module::SceneWasm;
+use ae_render::scene::{ClientStep, ModuleUi};
+use ae_render::window::{CursorSheet, WindowEvents, keys};
+use ae_ui_sdk::{Action, Command, Event, Pause, START_MENU};
+use anyhow::{Context as _, Result};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+
+/// Where a menu module comes from.
+#[derive(Clone)]
+pub enum From {
+    /// Built from `client/NAME`, or read from a `.wasm` file, and watched.
+    Build(String),
+    /// A package's.
+    Bytes(Arc<Vec<u8>>),
+}
+
+type Loading = JoinHandle<Result<(Vec<u8>, SceneWasm)>>;
+
+/// The menu opened: what the game asked, and what the client made of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Open {
+    pub name: String,
+    /// What does stand still (a network game's sim does not).
+    pub pause: Pause,
+    pub in_match: bool,
+    pub online: bool,
+    pub has_start: bool,
+}
+
+pub struct Menu {
+    hud: Hud,
+    router: Router,
+    settings: Settings,
+    from: From,
+    /// The module being built and compiled, off the render thread.
+    loading: Option<Loading>,
+    wasm: Option<SceneWasm>,
+    /// Counts the loads, for [`Hud::update`].
+    generation: u64,
+    reload: Arc<Mutex<Option<Vec<u8>>>>,
+    _watch: Option<ModuleWatch>,
+    open: Option<Open>,
+    /// The load that heard of `open` as it is.
+    told: Option<u64>,
+}
+
+impl Menu {
+    /// The menu `from` over `hud`'s context; its module loads meanwhile.
+    pub fn new(hud: Hud, from: From, settings: Settings) -> Self {
+        let source = from.clone();
+        let loading = std::thread::Builder::new().name("menu load".into()).spawn(move || {
+            let bytes = match source {
+                From::Build(name) => ae_render::module::build(&name)?,
+                From::Bytes(bytes) => bytes.to_vec(),
+            };
+            let wasm = SceneWasm::load_ui(&ae_render::module::engine(), &bytes)?;
+            Ok((bytes, wasm))
+        });
+        Self {
+            hud,
+            router: Router::default(),
+            settings,
+            from,
+            loading: loading.ok(),
+            wasm: None,
+            generation: 0,
+            reload: Arc::default(),
+            _watch: None,
+            open: None,
+            told: None,
+        }
+    }
+
+    /// Take the module when it has loaded.
+    fn load(&mut self) {
+        if let Some(loading) = self.loading.take_if(|l| l.is_finished()) {
+            match loading
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("its loading panicked")))
+            {
+                Ok((bytes, wasm)) => {
+                    self.wasm = Some(wasm);
+                    self.generation += 1;
+                    if let From::Build(name) = &self.from {
+                        self._watch = Some(ModuleWatch::start(name.clone(), bytes, self.reload.clone()));
+                    }
+                }
+                Err(error) => eprintln!("the menu could not be loaded: {error:#}"),
+            }
+        }
+        // (Not after a load that failed: only a menu that runs is watched.)
+        if let Some(bytes) = self.reload.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            match SceneWasm::load_ui(&ae_render::module::engine(), &bytes) {
+                Ok(wasm) => {
+                    self.wasm = Some(wasm);
+                    self.generation += 1;
+                }
+                Err(error) => eprintln!("the menu's new module is refused: {error:#}"),
+            }
+        }
+    }
+
+    /// Whether it has loaded, or never will.
+    pub fn settled(&mut self) -> bool {
+        self.load();
+        self.loading.is_none()
+    }
+
+    /// Whether it can be shown, or may yet (it is loading).
+    pub fn works(&self) -> bool {
+        let stopped = self.hud.tried() == Some(self.generation) && !self.hud.running();
+        self.loading.is_some() || self.wasm.is_some() && !stopped
+    }
+
+    pub fn open(&mut self, open: Open) {
+        self.open = Some(open);
+        self.told = None;
+    }
+
+    pub fn opened(&mut self) -> Option<&mut Open> {
+        self.open.as_mut()
+    }
+
+    pub fn shown(&self) -> Option<&Open> {
+        self.open.as_ref()
+    }
+
+    /// Close it, and let it know.
+    pub fn close(&mut self) {
+        if self.open.take().is_none() {
+            return;
+        }
+        // End its presses and its hold of the pointer.
+        self.update(&mut lost());
+        if self.told.take().is_some() {
+            self.hud.tell(Event::MenuClosed);
+            self.update(&mut WindowEvents::default());
+        }
+        // What it asked while closing has nobody to answer it.
+        self.hud.take_asks();
+        self.hud.take_leave();
+    }
+
+    fn update(&mut self, events: &mut WindowEvents) {
+        let mut module = ModuleUi::new(self.wasm.as_mut(), self.generation);
+        self.hud.input(&mut module, &mut self.router, events);
+        // (No match to send orders to, and no camera of its own.)
+        self.hud.take_sent();
+        self.hud.take_zoom();
+        self.hud.take_rematch();
+    }
+
+    /// One frame of the open menu over this batch's input. `events` keeps
+    /// what is the client's own: the window's keys and, when the menu does
+    /// not run, Escape.
+    pub fn step(&mut self, extent: [u32; 2], events: &mut WindowEvents) {
+        self.load();
+        let mut module = ModuleUi::new(self.wasm.as_mut(), self.generation);
+        self.hud.update(&mut module, extent, None, None);
+        if self.hud.running()
+            && self.told != Some(self.generation)
+            && let Some(open) = &self.open
+        {
+            self.told = Some(self.generation);
+            self.hud.tell(Event::Settings {
+                settings: self.settings.list(),
+            });
+            self.hud.tell(Event::Menu {
+                name: open.name.clone(),
+                pause: open.pause,
+                in_match: open.in_match,
+                online: open.online,
+                has_start: open.has_start,
+            });
+        }
+        self.router.keeps_escape = self.hud.running();
+        self.update(events);
+        *events = WindowEvents {
+            quit: events.quit,
+            typing: events.typing,
+            pressed: events.pressed & (keys::U | keys::V | keys::F8 | keys::P),
+            ..WindowEvents::default()
+        };
+    }
+
+    pub fn hud(&mut self) -> &mut Hud {
+        &mut self.hud
+    }
+
+    pub fn cursor(&self) -> Option<Arc<CursorSheet>> {
+        self.hud.cursor()
+    }
+}
+
+/// A batch that lets go of every press.
+pub fn lost() -> WindowEvents {
+    WindowEvents {
+        inputs: vec![ae_render::window::Input::FocusLost],
+        ..WindowEvents::default()
+    }
+}
+
+/// Give a setting another value for the module behind `hud`, and tell it.
+/// Returns whether that is to take effect now.
+pub fn configure(settings: Option<&Settings>, hud: &mut Hud, setting: String, value: &str) -> bool {
+    let set = settings
+        .context("there are no settings here")
+        .and_then(|s| s.set(&setting, value));
+    match set {
+        Ok((value, now)) => {
+            hud.tell(Event::Configured { setting, value });
+            now
+        }
+        Err(error) => {
+            hud.tell(Event::Failed {
+                action: Action::Configure,
+                target: format!("{error:#}"),
+            });
+            false
+        }
+    }
+}
+
+/// The start menu's client step: the menu alone, over an app with no scene
+/// (`SceneApp::ui_only`).
+pub struct StartMenu {
+    inputs: Receiver<Input>,
+    requests: Sender<Request>,
+    /// Why a match could not start, for the menu.
+    failures: Receiver<String>,
+    menu: Menu,
+    typing: bool,
+    cursor: Option<Arc<CursorSheet>>,
+}
+
+impl StartMenu {
+    /// Made on the render thread, as [`crate::play::Play`] is.
+    pub fn new(
+        inputs: Receiver<Input>,
+        requests: Sender<Request>,
+        failures: Receiver<String>,
+        (source, from): (Source, From),
+        settings: Settings,
+    ) -> Result<Self> {
+        let mut menu = Menu::new(Hud::new(&source, true)?, from, settings);
+        menu.open(Open {
+            name: START_MENU.into(),
+            pause: Pause::NONE,
+            in_match: false,
+            online: false,
+            has_start: true,
+        });
+        Ok(Self {
+            inputs,
+            requests,
+            failures,
+            menu,
+            typing: false,
+            cursor: None,
+        })
+    }
+
+    fn request(&self, request: Request) {
+        let _ = self.requests.send(request);
+    }
+
+    fn answer(&mut self, ask: Command) {
+        match ask {
+            Command::Configure { setting, value } => {
+                if configure(Some(&self.menu.settings), &mut self.menu.hud, setting, &value) {
+                    self.request(Request::Apply);
+                }
+            }
+            Command::Start => self.request(Request::Start),
+            Command::Quit => self.request(Request::Quit),
+            // Another page of the same menu.
+            Command::OpenMenu { name, .. } => {
+                if let Some(open) = self.menu.opened() {
+                    open.name = name;
+                    self.menu.told = None;
+                }
+            }
+            Command::SetPause { .. } => self.menu.hud.tell(Event::Failed {
+                action: Action::SetPause,
+                target: "there is no match to pause".into(),
+            }),
+            _ => {}
+        }
+    }
+}
+
+impl ClientStep for StartMenu {
+    fn step(&mut self, _: &mut ModuleUi<'_>, extent: [u32; 2]) -> Option<Arc<ae_ui::Frame>> {
+        let mut events = WindowEvents::default();
+        for input in self.inputs.try_iter() {
+            events.inputs.extend(input.events.inputs);
+        }
+        self.menu.step(extent, &mut events);
+        // (After the step: the menu has heard it is open.)
+        if self.menu.told.is_some() {
+            for target in self.failures.try_iter() {
+                self.menu.hud.tell(Event::Failed {
+                    action: Action::Start,
+                    target,
+                });
+            }
+        }
+        for ask in self.menu.hud.take_asks() {
+            self.answer(ask);
+        }
+        if events.quit || self.menu.hud.take_leave() || !self.menu.works() {
+            self.request(Request::Quit);
+        }
+        if events.pressed & keys::U != 0 {
+            self.request(Request::ToggleHdr);
+        }
+        if events.pressed & keys::V != 0 {
+            self.request(Request::ToggleVsync);
+        }
+        if events.typing != self.typing {
+            self.typing = events.typing;
+            self.request(Request::TextInput(self.typing));
+        }
+        if let Some(cursor) = changed(&mut self.cursor, self.menu.cursor()) {
+            self.request(Request::Cursor(cursor));
+        }
+        self.menu.hud.take_frame()
+    }
+}
+
+/// The pointer image to show when it is another than `shown`.
+#[allow(clippy::option_option)]
+pub fn changed(
+    shown: &mut Option<Arc<CursorSheet>>,
+    now: Option<Arc<CursorSheet>>,
+) -> Option<Option<Arc<CursorSheet>>> {
+    let same = match (&*shown, &now) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (a, b) => a.is_none() && b.is_none(),
+    };
+    (!same).then(|| {
+        shown.clone_from(&now);
+        now
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ae_render::window::{Click, HeldKeys, Input as Key};
+    use std::sync::mpsc::channel;
+    use std::time::Instant;
+
+    /// Skirmish's start menu asks for a match, says why it could not start and
+    /// can be tried again; with no module that works the client closes.
+    #[test]
+    #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
+    fn the_start_menu_begins_a_match_and_says_why_it_did_not() -> Result<()> {
+        let _turn = crate::hud::tests::RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        let source = Source::from_source_game("skirmish").context("Skirmish's UI")?;
+        let start = |from: &str| {
+            let (input, inputs) = channel();
+            let (asked, requests) = channel();
+            let (failures, failed) = channel();
+            let menu = (source.clone(), From::Build(from.into()));
+            let step = StartMenu::new(inputs, asked, failed, menu, Settings::new([]))?;
+            anyhow::Ok((step, input, requests, failures))
+        };
+        let (mut step, input, requests, failures) = start("skirmish_menu")?;
+        let frame = |step: &mut StartMenu| step.step(&mut ModuleUi::new(None, 0), [1600, 900]);
+        let since = Instant::now();
+        while step.menu.told.is_none() {
+            assert!(since.elapsed().as_secs() < 100, "the menu does not load");
+            frame(&mut step);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let press = |step: &mut StartMenu, id: &str| {
+            let (x, y) = step
+                .menu
+                .hud
+                .middle("ui/menu.rml", id)
+                .unwrap_or_else(|| panic!("no {id}"));
+            let inputs = [true, false].map(|down| Key::Button {
+                button: Click::LEFT,
+                down,
+                x,
+                y,
+                mods: 0,
+            });
+            let events = WindowEvents {
+                inputs: inputs.into(),
+                ..WindowEvents::default()
+            };
+            let batch = Input {
+                events,
+                held: HeldKeys::default(),
+                cursor: None,
+            };
+            input.send(batch).expect("the step is there");
+            frame(step);
+            frame(step);
+            requests
+                .try_iter()
+                .filter(|r| !matches!(r, Request::Cursor(_)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(press(&mut step, "menu-play"), [Request::Start]);
+        assert_eq!(press(&mut step, "menu-play"), [], "it loads: there is no button");
+        failures.send("no such map".into())?;
+        assert_eq!(press(&mut step, "menu-loading"), []);
+        assert_eq!(press(&mut step, "menu-play"), [Request::Start], "once more");
+        failures.send("no such map".into())?;
+        press(&mut step, "menu-loading");
+        assert_eq!(press(&mut step, "menu-quit"), [Request::Quit]);
+
+        // (One runtime of RmlUi at a time.)
+        drop(step);
+        let (mut step, _input, requests, _failures) = start("/nowhere/menu.wasm")?;
+        while !step.menu.settled() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        step.step(&mut ModuleUi::new(None, 0), [1600, 900]);
+        assert_eq!(requests.try_iter().next(), Some(Request::Quit));
+        Ok(())
+    }
+
+    /// The start menu, its buttons pressed by their names.
+    struct Pressed {
+        menu: StartMenu,
+        input: Sender<Input>,
+        ids: Receiver<&'static str>,
+    }
+
+    impl ClientStep for Pressed {
+        fn step(&mut self, module: &mut ModuleUi<'_>, extent: [u32; 2]) -> Option<Arc<ae_ui::Frame>> {
+            for id in self.ids.try_iter() {
+                let (x, y) = self
+                    .menu
+                    .menu
+                    .hud
+                    .middle("ui/menu.rml", id)
+                    .unwrap_or_else(|| panic!("no {id}"));
+                for down in [true, false] {
+                    let events = WindowEvents {
+                        inputs: vec![Key::Button {
+                            button: Click::LEFT,
+                            down,
+                            x,
+                            y,
+                            mods: 0,
+                        }],
+                        ..WindowEvents::default()
+                    };
+                    let _ = self.input.send(Input {
+                        events,
+                        held: HeldKeys::default(),
+                        cursor: None,
+                    });
+                }
+            }
+            self.menu.step(module, extent)
+        }
+    }
+
+    /// The start menu and every page of its settings are drawn over an app
+    /// with no scene (`AE_TEST_CAPTURE_DIR` saves them).
+    #[test]
+    #[ignore = "needs a Vulkan 1.3 GPU, the wasm32-wasip1-threads target and installed outline fonts"]
+    fn the_start_menu_is_drawn_without_a_scene() -> Result<()> {
+        use ae_render::device::{GpuDevice, GpuInstance};
+        use ae_render::executor::ExecutorConfig;
+        use ae_render::scene::{Output, SceneApp, Tail};
+        use ae_render::thread::{Headless, RenderApp, TargetInfo};
+        const EXTENT: ash::vk::Extent2D = ash::vk::Extent2D {
+            width: 1536,
+            height: 864,
+        };
+        let _turn = crate::hud::tests::RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        let instance = Arc::new(GpuInstance::new(&[], Some(true))?);
+        let gpu = Arc::new(GpuDevice::new(instance, None)?);
+        let source = Source::from_source_game("skirmish").context("Skirmish's UI")?;
+        let settings = Settings::new([]);
+        let mut spec = crate::output_spec(&settings.given()?.o);
+        spec.encoding = ae_render::encode::OutputEncoding::Sdr;
+        let (press, ids) = channel();
+        let (input, inputs) = channel();
+        let (asked, _requests) = channel();
+        let (_failures, failed) = channel();
+        let mut app = SceneApp::ui_only(Tail::new(Output::Readback, spec)).with_client(Box::new(move || {
+            let from = From::Build("skirmish_menu".into());
+            let mut menu = StartMenu::new(inputs, asked, failed, (source, from), settings)?;
+            while !menu.menu.settled() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Ok(Box::new(Pressed { menu, input, ids }) as Box<dyn ClientStep>)
+        }));
+        let mut h = {
+            let target = TargetInfo {
+                extent: EXTENT,
+                format: ash::vk::Format::R8G8B8A8_SRGB,
+                color_space: ash::vk::ColorSpaceKHR::SRGB_NONLINEAR,
+            };
+            Headless::new(&gpu, &mut app, target, ExecutorConfig::default())?
+        };
+        let mut shot = |app: &mut SceneApp, name: &str| -> Result<Vec<u8>> {
+            h.frames(app, 4)?;
+            h.wait()?;
+            let pixels = app.readback().context("a picture")?;
+            if let Ok(dir) = std::env::var("AE_TEST_CAPTURE_DIR") {
+                crate::write_ppm(&format!("{dir}/menu-{name}.ppm"), &pixels, EXTENT)?;
+            }
+            Ok(pixels)
+        };
+        let mut pages = vec![shot(&mut app, "start")?];
+        press.send("menu-settings")?;
+        for group in [
+            "group-game",
+            "group-network",
+            "group-sound",
+            "group-display",
+            "group-graphics",
+            "group-advanced",
+        ] {
+            if group != "group-game" {
+                press.send(group)?;
+            }
+            pages.push(shot(&mut app, group)?);
+            if group == "group-sound" {
+                press.send("lever-volume-ui")?;
+                shot(&mut app, "lever")?;
+            }
+        }
+        for (k, page) in pages.iter().enumerate() {
+            assert!(pages[..k].iter().all(|p| p != page), "page {k} is another picture");
+        }
+        drop(h);
+        RenderApp::destroy(&mut app, &gpu);
+        let counters = &gpu.instance.counters;
+        assert_eq!((counters.errors(), counters.warnings()), (0, 0), "validation messages");
+        Ok(())
+    }
+}

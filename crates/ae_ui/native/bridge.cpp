@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <tuple>
 #include <vector>
@@ -151,8 +152,11 @@ private:
                 pack(vertex.colour), 0});
         }
         const int clip[] = {region.Left(), region.Top(), region.Right(), region.Bottom()};
-        ae_ui_triangles(state, triangles.data(), triangles.size(), scissor ? clip : nullptr, uint64_t(texture), op,
-            test);
+        // A mask is its geometry's area, whatever the scissor: RmlUi sets one for
+        // a box whose scissor is empty (a row scrolled out of sight), and does
+        // not set it again for the next box with the same mask.
+        const bool cut = scissor && op == paint;
+        ae_ui_triangles(state, triangles.data(), triangles.size(), cut ? clip : nullptr, uint64_t(texture), op, test);
     }
 
     void* state;
@@ -376,10 +380,11 @@ struct Shapes {
     Node nodes[3];
 };
 
-struct Ui {
-    Ui(void* state, void* inbox, void* files) :
-        renderer(state), fonts(state), files(files), shapes(inbox), inbox(inbox) {}
-    ~Ui() {
+// RmlUi's one runtime and what its contexts share: the renderer, the fonts
+// and the package's files.
+struct Runtime {
+    Runtime(void* state, void* files) : renderer(state), fonts(state), files(files) {}
+    ~Runtime() {
         if (initialized)
             Rml::Shutdown();
         Rml::SetFontEngineInterface(nullptr);
@@ -392,26 +397,42 @@ struct Ui {
     Fonts fonts;
     PackageFiles files;
     System system;
+    uint32_t contexts = 0;
+    bool initialized = false;
+};
+
+// One context of the runtime: its documents and data models are its own.
+struct Ui {
+    explicit Ui(void* inbox) : shapes(inbox), inbox(inbox) {}
+
     Shapes shapes;
     void* inbox;
     Rml::Context* context = nullptr;
     std::map<Rml::String, Rml::ElementDocument*> documents;
     std::vector<std::pair<Rml::String, Rml::DataModelConstructor>> models;
-    bool initialized = false;
 };
 } // namespace
 
 extern "C" {
-void* ae_ui_create(void* state, void* inbox, void* files) noexcept {
-    auto ui = std::make_unique<Ui>(state, inbox, files);
-    Rml::SetRenderInterface(&ui->renderer);
-    Rml::SetFontEngineInterface(&ui->fonts);
-    Rml::SetFileInterface(&ui->files);
-    Rml::SetSystemInterface(&ui->system);
+void* ae_ui_runtime_create(void* state, void* files) noexcept {
+    auto runtime = std::make_unique<Runtime>(state, files);
+    Rml::SetRenderInterface(&runtime->renderer);
+    Rml::SetFontEngineInterface(&runtime->fonts);
+    Rml::SetFileInterface(&runtime->files);
+    Rml::SetSystemInterface(&runtime->system);
     if (!Rml::Initialise())
         return nullptr;
-    ui->initialized = true;
-    ui->context = Rml::CreateContext("main", {1, 1});
+    runtime->initialized = true;
+    return runtime.release();
+}
+
+// After every context of it.
+void ae_ui_runtime_destroy(Runtime* runtime) noexcept { delete runtime; }
+
+void* ae_ui_create(Runtime* runtime, void* inbox) noexcept {
+    auto ui = std::make_unique<Ui>(inbox);
+    // A name of its own, never used again.
+    ui->context = Rml::CreateContext("ui" + std::to_string(runtime->contexts++), {1, 1});
     if (!ui->context)
         return nullptr;
     // The UI redraws on change, not every frame, so a smooth scroll would
@@ -645,7 +666,11 @@ bool ae_ui_element_rect(Ui* ui, const char* path, size_t len, const char* id, fl
 
 void ae_ui_invalidate_fonts() noexcept { Rml::ReleaseFontResources(); }
 
-void ae_ui_destroy(Ui* ui) noexcept { delete ui; }
+void ae_ui_destroy(Ui* ui) noexcept {
+    ae_ui_reset(ui);
+    Rml::RemoveContext(ui->context->GetName());
+    delete ui;
+}
 
 void ae_ui_add_quad(Rml::Mesh* mesh, const float* bounds, const float* uv, uint32_t color) noexcept {
     const Rml::ColourbPremultiplied rgba(color & 255, (color >> 8) & 255, (color >> 16) & 255, color >> 24);

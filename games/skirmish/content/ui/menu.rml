@@ -1,0 +1,53 @@
+<rml>
+<head>
+    <title>Menu</title>
+    <link type="text/rcss" href="skirmish.rcss"/>
+    <link type="text/rcss" href="menu.rcss"/>
+</head>
+<body data-model="menu">
+    <!-- Over a match it dims what is behind; the start menu has nothing there. -->
+    <div id="menu-back" data-class-start="start"></div>
+    <div class="panel" id="menu" data-if="!in_settings">
+        <h1><img class="emblem" src="images/emblem.png"/>{{title}}</h1>
+        <p data-if="text != ''">{{text}}</p>
+        <p class="note" id="menu-note" data-if="note != ''">{{note}}</p>
+        <p id="menu-loading" data-if="loading">Loading the match…</p>
+        <div data-if="!loading">
+            <button id="menu-resume" data-if="!start" data-event-click="resume()">Resume</button>
+            <button id="menu-play" data-if="start" data-event-click="play()">Play</button>
+            <button id="menu-settings" data-event-click="settings()">Settings</button>
+            <button id="menu-restart" data-if="!start &amp;&amp; !online" data-event-click="play()">Restart the match</button>
+            <button id="menu-leave" data-if="!start &amp;&amp; has_start" data-event-click="leave()">Leave the match</button>
+            <button id="menu-quit" data-event-click="quit()">Quit</button>
+        </div>
+    </div>
+    <div class="panel" id="settings" data-if="in_settings">
+        <h1>Settings</h1>
+        <div class="tabs">
+            <!-- Bindings go on a child, as in intel.rml. -->
+            <div class="tab" data-for="tab : groups"><button data-attr-id="'group-' + tab.name" data-class-selected="tab.on" data-event-click="group(tab.name)">{{tab.label}}</button></div>
+        </div>
+        <div id="settings-list">
+            <div data-for="row : rows">
+                <div class="setting">
+                    <div class="about">
+                        <p class="name" data-class-changed="row.changed">{{row.label}}</p>
+                        <p class="hint">{{row.help}}<span class="later" data-if="row.later"> (from the next match)</span></p>
+                    </div>
+                    <div class="value">
+                        <button data-if="row.kind == 'switch'" data-attr-id="'switch-' + row.name" data-class-selected="row.on" data-event-click="toggle(row.name)">{{row.on ? 'On' : 'Off'}}</button>
+                        <div class="lever" data-if="row.kind == 'lever'"><input type="range" min="0" max="100" step="1" data-attr-id="'lever-' + row.name" data-attr-value="row.lever" data-event-change="lever(row.name, ev.value)"/><span class="percent">{{row.value}}</span></div>
+                        <div class="options" data-if="row.kind == 'choice'">
+                            <div class="option" data-for="option : row.options"><button data-class-selected="option.on" data-event-click="choose(row.name, option.name)">{{option.label}}</button></div>
+                        </div>
+                        <input type="text" data-if="row.kind == 'text' || row.kind == 'list'" data-attr-id="'text-' + row.name" data-attr-value="row.value" data-event-change="typed(row.name, ev.value, ev.linebreak)" data-event-blur="enter(row.name)"/>
+                    </div>
+                    <div class="reset"><button data-if="row.changed" data-event-click="reset(row.name)">Default</button></div>
+                </div>
+            </div>
+        </div>
+        <p class="note" id="settings-note">{{note}}</p>
+        <button id="settings-back" data-event-click="back()">Back</button>
+    </div>
+</body>
+</rml>

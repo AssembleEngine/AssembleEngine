@@ -118,6 +118,9 @@ pub struct Router {
     generation: u64,
     /// Keys whose press went to the module, so their release does too.
     keys: [u64; 4],
+    /// Escape is the module's (it has a menu to open or to leave) and does
+    /// not quit.
+    pub keeps_escape: bool,
 }
 
 impl Router {
@@ -272,7 +275,7 @@ impl Router {
                         });
                     }
                     if down && !repeat {
-                        events.quit |= key == ui_keys::ESCAPE;
+                        events.quit |= key == ui_keys::ESCAPE && !self.keeps_escape;
                         events.pressed |= toggle;
                     }
                 }

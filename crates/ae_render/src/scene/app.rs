@@ -93,6 +93,14 @@ pub trait ClientStep {
     /// module's UI half. Returns a new UI frame for the tail to composite
     /// (`None`: keep the last).
     fn step(&mut self, module: &mut ModuleUi<'_>, extent: [u32; 2]) -> Option<Arc<ae_ui::Frame>>;
+
+    /// Whether the scene stands still, asked after each step: from the next
+    /// frame its last picture is shown again under the UI, and neither the
+    /// scene module nor the engine's inputs run, until this is `None` again.
+    /// Another number draws the scene once more and keeps that.
+    fn still(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// Makes the [`ClientStep`] on the render thread, once.
@@ -211,11 +219,24 @@ struct Key {
     generation: u64,
     /// The display levels' bits (a new headroom or override redeclares).
     levels: [u32; 2],
+    shown: Shown,
+}
+
+/// What a frame shows under the UI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shown {
+    /// The scene.
+    Scene,
+    /// The scene, and a copy of it is kept ([`Tail::keep`]).
+    Kept,
+    /// The kept picture, or with no scene module nothing ([`Tail::still`]).
+    Still,
 }
 
 pub struct SceneApp {
     engine: wasmtime::Engine,
-    wasm: Vec<u8>,
+    /// The scene module (`None`: an app of a UI alone).
+    wasm: Option<Vec<u8>>,
     scene: Option<ModuleScene>,
     pub tail: Tail,
     pub inputs: Box<dyn EngineSide>,
@@ -232,6 +253,11 @@ pub struct SceneApp {
     /// The last error the module caused (it keeps its last good graph).
     pub status: Arc<Mutex<Option<String>>>,
     frames: u64,
+    /// What the client step last said ([`ClientStep::still`]).
+    still: Option<u64>,
+    /// The kept picture's number and what it was declared for, once its frame
+    /// is on its way.
+    picture: Option<(u64, Key)>,
     /// `prepare_early` made this frame's data and ran the module's frame:
     /// `prepare` has the slot's part left.
     early: bool,
@@ -254,6 +280,20 @@ pub struct SceneApp {
 
 impl SceneApp {
     pub fn new(wasm: Vec<u8>, tail: Tail, inputs: Box<dyn EngineSide>, assets: Box<dyn AssetLoader + Send>) -> Self {
+        Self::with_scene(Some(wasm), tail, inputs, assets)
+    }
+
+    /// No scene: the client step's UI over black (a start menu).
+    pub fn ui_only(tail: Tail) -> Self {
+        Self::with_scene(None, tail, Box::new(super::NoInputs), Box::new(super::NoAssets))
+    }
+
+    fn with_scene(
+        wasm: Option<Vec<u8>>,
+        tail: Tail,
+        inputs: Box<dyn EngineSide>,
+        assets: Box<dyn AssetLoader + Send>,
+    ) -> Self {
         Self {
             engine: crate::module::engine(),
             wasm,
@@ -270,6 +310,8 @@ impl SceneApp {
             reload: Arc::new(Mutex::new(None)),
             status: Arc::new(Mutex::new(None)),
             frames: 0,
+            still: None,
+            picture: None,
             early: false,
             early_frames: 0,
             hdr: None,
@@ -398,7 +440,13 @@ impl SceneApp {
         let mut module = ModuleUi::new(wasm, self.generation);
         let frame = step.step(&mut module, [self.extent.width, self.extent.height]);
         self.tail.set_ui_frame(frame);
+        self.still = step.still();
         Ok(())
+    }
+
+    /// What the frame declared last shows under the UI.
+    fn shown(&self) -> Shown {
+        self.cached.as_ref().map_or(Shown::Scene, |(key, ..)| key.shown)
     }
 
     /// The last frame read back (offscreen).
@@ -487,9 +535,12 @@ impl RenderApp for SceneApp {
         crate::startup::phase("scene inputs created", || {
             self.inputs.create(gpu, bindless, frames_in_flight)
         })?;
-        if self.scene.is_none() {
-            let scene = crate::startup::phase("client module loaded", || self.load_scene(&self.wasm))
-                .context("the scene module")?;
+        self.picture = None;
+        if let Some(wasm) = &self.wasm
+            && self.scene.is_none()
+        {
+            let scene =
+                crate::startup::phase("client module loaded", || self.load_scene(wasm)).context("the scene module")?;
             self.scene = Some(scene);
         }
         self.cached = None;
@@ -506,7 +557,7 @@ impl RenderApp for SceneApp {
         // is there.
         let restart = self.inputs.render_link().is_some_and(|link| link.take_restart());
         let newer = self.reload.lock().unwrap().take();
-        if let Some(bytes) = newer.or_else(|| restart.then(|| self.wasm.clone())) {
+        if let Some(bytes) = newer.or_else(|| self.wasm.clone().filter(|_| restart)) {
             unsafe { gpu.device.device_wait_idle() }?;
             let loaded = self.load_scene(&bytes);
             match loaded {
@@ -520,7 +571,7 @@ impl RenderApp for SceneApp {
                         old.destroy(&gpu, bindless);
                     }
                     self.scene = Some(scene);
-                    self.wasm = bytes;
+                    self.wasm = Some(bytes);
                     self.generation += 1;
                 }
                 Err(e) => *self.status.lock().unwrap() = Some(format!("{e:#}")),
@@ -532,17 +583,39 @@ impl RenderApp for SceneApp {
         }
         self.follow_hdr();
         let l = self.tail.spec.levels;
-        let key = Key {
+        let mut key = Key {
             extent: target.extent,
             format: target.format,
             revision: self.inputs.revision(),
             generation: self.generation,
             levels: [l.paper_white.to_bits(), l.peak.to_bits()],
+            shown: Shown::Scene,
+        };
+        // Standing still, the scene is drawn once more, and kept, for another
+        // picture, size or module, and when its settings changed.
+        key.shown = match self.still {
+            _ if self.wasm.is_none() => Shown::Still,
+            None => Shown::Scene,
+            Some(n) if self.picture == Some((n, key)) && self.tail.has_kept(target.extent) => Shown::Still,
+            Some(_) => Shown::Kept,
         };
         if let Some((k, graph, backbuffer)) = &self.cached
             && *k == key
         {
             return Ok((graph.clone(), *backbuffer));
+        }
+        if key.shown == Shown::Still {
+            if self.shown() != Shown::Still {
+                self.frames_stopped();
+            }
+            let (graph, backbuffer) = self.tail.still(target.extent, GamePass::Tail)?;
+            self.extent = target.extent;
+            self.cached = Some((key, graph.clone(), backbuffer));
+            return Ok((graph, backbuffer));
+        }
+        if key.shown == Shown::Kept {
+            unsafe { gpu.device.device_wait_idle() }?;
+            self.tail.keep(&gpu, target.extent)?;
         }
         let declare_target = self.declare_target(target.extent, target.format);
         let settings = self.inputs.settings();
@@ -560,6 +633,12 @@ impl RenderApp for SceneApp {
             Ok((graph, backbuffer)) => {
                 self.extent = target.extent;
                 self.cached = Some((key, graph.clone(), backbuffer));
+                // The scene moves again (only now: a scene that does not
+                // declare leaves the still graph, which shows the picture).
+                if key.shown == Shown::Scene && self.picture.take().is_some() {
+                    unsafe { gpu.device.device_wait_idle() }?;
+                    self.tail.drop_kept(&gpu);
+                }
                 Ok((graph, backbuffer))
             }
             // The scene keeps its last good graph, as after a trap.
@@ -617,7 +696,11 @@ impl RenderApp for SceneApp {
     }
 
     fn on_rebake(&mut self, indices: &BTreeMap<String, [Option<u32>; 3]>) -> Result<()> {
-        if let Some(scene) = self.scene.as_mut() {
+        // (A still graph's are not the module's: its next graph brings its
+        // own.)
+        if self.shown() != Shown::Still
+            && let Some(scene) = self.scene.as_mut()
+        {
             scene.set_graph_indices(indices.clone());
         }
         Ok(())
@@ -629,7 +712,7 @@ impl RenderApp for SceneApp {
             Early::NewTick => self.tick_pending(),
             Early::Always => true,
         };
-        if self.early || !wanted || !self.inputs.splits() || self.scene.is_none() {
+        if self.early || !wanted || self.shown() == Shown::Still || !self.inputs.splits() || self.scene.is_none() {
             return Ok(());
         }
         // As `prepare` begins, less what a slot takes.
@@ -645,6 +728,24 @@ impl RenderApp for SceneApp {
 
     fn prepare(&mut self, bindless: &mut Bindless, slot: usize) -> Result<()> {
         let gpu = self.gpu.clone().context("prepare before create")?;
+        match self.cached.as_ref().map(|(key, ..)| *key) {
+            Some(Key {
+                shown: Shown::Still, ..
+            }) => {
+                self.run_step()?;
+                return self.tail.prepare(bindless, slot, self.extent);
+            }
+            // The frame prepared here is drawn: its picture is there for the
+            // next.
+            Some(key @ Key { shown: Shown::Kept, .. }) => {
+                let key = Key {
+                    shown: Shown::Scene,
+                    ..key
+                };
+                self.picture = self.still.map(|n| (n, key));
+            }
+            _ => {}
+        }
         if std::mem::take(&mut self.early) {
             // `prepare_early` ran the step and the module's frame: the
             // slot's part is left.
@@ -668,9 +769,10 @@ impl RenderApp for SceneApp {
     }
 
     fn external(&self, resource: ResourceId, slot: usize) -> Option<Binding> {
-        self.tail
-            .external(resource)
-            .or_else(|| self.scene.as_ref()?.external(resource, slot, self.inputs.as_ref()))
+        self.tail.external(resource).or_else(|| match self.shown() {
+            Shown::Still => None,
+            _ => self.scene.as_ref()?.external(resource, slot, self.inputs.as_ref()),
+        })
     }
 
     fn recorder(&mut self) -> &mut dyn Recorder<GamePass> {
@@ -709,7 +811,9 @@ impl RenderApp for SceneApp {
 
 impl Recorder<GamePass> for SceneApp {
     fn record_uploads(&self, gpu: &GpuDevice, cmd: vk::CommandBuffer, slot: usize) {
-        self.inputs.record_uploads(gpu, cmd, slot);
+        if self.shown() != Shown::Still {
+            self.inputs.record_uploads(gpu, cmd, slot);
+        }
     }
 
     fn skip(&self, pass: &GamePass) -> bool {
@@ -741,5 +845,3 @@ impl Recorder<GamePass> for SceneApp {
         }
     }
 }
-
-impl SceneApp {}

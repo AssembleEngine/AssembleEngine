@@ -1,0 +1,115 @@
+/* The menu (menu.rml): the start menu, the menu of a match and the
+   settings. */
+#menu-back {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background-color: #060b10a0;
+    pointer-events: auto;
+}
+#menu-back.start { background-color: #0a1219; }
+#menu {
+    top: 26%;
+    left: 50%;
+    width: 320px;
+    margin-left: -177px;
+    padding: 26px 16px 22px;
+    text-align: center;
+}
+#menu h1 {
+    font-size: 34px;
+    margin: 0 0 12px;
+}
+#menu button {
+    font-size: 17px;
+    margin: 9px 30px 0;
+    padding: 8px 20px;
+}
+.note { color: #f0b08a; }
+#settings {
+    top: 8%;
+    left: 50%;
+    width: 820px;
+    height: 76%;
+    max-height: none;
+    margin-left: -427px;
+}
+.tab, .option { display: inline-block; }
+#settings-list {
+    position: absolute;
+    top: 88px;
+    bottom: 82px;
+    left: 16px;
+    right: 8px;
+    padding-right: 8px;
+    overflow: hidden auto;
+}
+#settings-list scrollbarvertical { width: 8px; }
+#settings-list scrollbarvertical sliderbar {
+    width: 8px;
+    min-height: 24px;
+    background-color: #426173;
+    border-radius: 3px;
+}
+.setting {
+    display: flex;
+    align-items: center;
+    padding: 5px 0;
+    border-bottom: 1px #20313d;
+}
+.setting .about { flex: 1; }
+.setting .name { margin: 0; color: #edf5f6; }
+.setting .name.changed { color: #9be3a6; }
+.setting .hint { margin: 1px 0 0; }
+.setting .later { color: #b79a6a; }
+.setting .value { width: 300px; margin-left: 16px; }
+.setting .reset { width: 74px; margin-left: 8px; }
+.setting button {
+    display: inline-block;
+    margin: 0 4px 3px 0;
+    font-size: 13px;
+    padding: 3px 9px;
+}
+.setting button.selected {
+    background-color: #2f5868;
+    border-color: #73cfca;
+}
+.setting .lever { display: flex; align-items: center; }
+.setting .percent {
+    width: 62px;
+    text-align: right;
+    font-size: 13px;
+    color: #c1d5df;
+}
+.setting input.text {
+    display: block;
+    width: 280px;
+    height: 20px;
+    padding: 3px 8px;
+    font-size: 13px;
+    color: #edf5f6;
+    background-color: #0c151c;
+    border: 1px #426173;
+    border-radius: 3px;
+    cursor: text;
+}
+.setting input.text:focus { border-color: #73cfca; }
+#settings-note {
+    position: absolute;
+    bottom: 54px;
+    left: 16px;
+    right: 16px;
+    height: 18px;
+    margin: 0;
+    overflow: hidden;
+    white-space: nowrap;
+}
+#settings-back {
+    position: absolute;
+    bottom: 14px;
+    left: 16px;
+    width: 120px;
+    text-align: center;
+}

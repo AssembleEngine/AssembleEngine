@@ -420,8 +420,19 @@ pub struct SceneFrame {
     pub uploads: Vec<(ae_render_abi::commands::Upload, Vec<u8>)>,
 }
 
-/// A loaded version-6 render module: a game's scene renderer
-/// ([`ae_render_abi::module::CONTRACT_VERSION`]).
+/// What a scene is asked of a module that is a UI alone.
+const NO_SCENE: &str = "the module has no scene";
+
+/// The scene half of a module ([`ae_render_abi::module::CONTRACT_VERSION`]).
+struct SceneExports {
+    declare: TypedFunc<(), u32>,
+    frame: TypedFunc<(), u32>,
+    declare_input: u32,
+    input: u32,
+}
+
+/// A loaded client module: a game's scene renderer with its UI
+/// ([`Self::load`]), or a UI alone, such as its menu ([`Self::load_ui`]).
 pub struct SceneWasm {
     store: Store<ModuleHost>,
     ui: Option<UiExports>,
@@ -429,10 +440,7 @@ pub struct SceneWasm {
     /// The module's memory laid out: the pool its heap and the render
     /// world's columns share.
     space: Arc<GuestSpace>,
-    declare: TypedFunc<(), u32>,
-    frame: TypedFunc<(), u32>,
-    declare_input: u32,
-    input: u32,
+    scene: Option<SceneExports>,
     indices: Option<(u32, u32)>,
     /// The compiled module, for [`Self::start_worker`]'s instance.
     module: wasmtime::Module,
@@ -1062,11 +1070,58 @@ fn instantiate(
     Ok((store, instance))
 }
 
+impl SceneExports {
+    fn find(instance: &wasmtime::Instance, store: &mut Store<ModuleHost>) -> Result<Self> {
+        let mut get = |name: &str| {
+            instance
+                .get_typed_func::<(), u32>(&mut *store, name)
+                .map_err(anyhow::Error::from)
+                .with_context(|| format!("export `{name}`"))
+        };
+        let version = get(abi::EXPORT_VERSION)?;
+        let declare_input = get(abi::EXPORT_DECLARE_INPUT)?;
+        let declare = get(abi::EXPORT_DECLARE)?;
+        let input = get(abi::EXPORT_INPUT)?;
+        let frame = get(abi::EXPORT_FRAME)?;
+        let mut call = |export: TypedFunc<(), u32>, what: &'static str| {
+            export.call(&mut *store, ()).map_err(anyhow::Error::from).context(what)
+        };
+        let v = call(version, "render module version")?;
+        ensure!(
+            v == abi::CONTRACT_VERSION,
+            "render module contract version {v}; a scene module runs version {} (rebuild the module)",
+            abi::CONTRACT_VERSION
+        );
+        Ok(Self {
+            declare_input: call(declare_input, "render module declaration input")?,
+            input: call(input, "render module frame input")?,
+            declare,
+            frame,
+        })
+    }
+}
+
 impl SceneWasm {
+    /// A game's client module: its scene and, if it has one, its UI.
     pub fn load(engine: &Engine, bytes: &[u8]) -> Result<Self> {
         static LAST: LastCompiled = LastCompiled::new();
         let module = crate::startup::phase("client module compiled or read from disk", || LAST.get(engine, bytes))
             .context("compiling the render module")?;
+        Self::start(engine, module, true)
+    }
+
+    /// A module that is a UI and no scene, a game's menu: the same contract
+    /// without the scene's exports, in a memory of its own.
+    pub fn load_ui(engine: &Engine, bytes: &[u8]) -> Result<Self> {
+        static LAST: LastCompiled = LastCompiled::new();
+        let module = crate::startup::phase("menu module compiled or read from disk", || LAST.get(engine, bytes))
+            .context("compiling the menu module")?;
+        let module = Self::start(engine, module, false)?;
+        ensure!(module.has_ui(), "a menu module has a UI (`ae_ui_sdk::export!`)");
+        Ok(module)
+    }
+
+    fn start(engine: &Engine, module: wasmtime::Module, with_scene: bool) -> Result<Self> {
         let mut memory_type = None;
         for import in module.imports() {
             match (import.module(), import.name(), import.ty()) {
@@ -1137,53 +1192,29 @@ impl SceneWasm {
                 .map_err(anyhow::Error::from)
                 .context("the render module's constructors")?;
         }
-        let mut get = |name: &str| {
-            instance
-                .get_typed_func::<(), u32>(&mut store, name)
-                .map_err(anyhow::Error::from)
-                .with_context(|| format!("export `{name}`"))
-        };
-        let version = get(abi::EXPORT_VERSION)?;
-        let declare_input = get(abi::EXPORT_DECLARE_INPUT)?;
-        let declare = get(abi::EXPORT_DECLARE)?;
-        let input = get(abi::EXPORT_INPUT)?;
-        let frame = get(abi::EXPORT_FRAME)?;
         let ui = UiExports::find(&instance, &mut store)?;
-        let v = version
-            .call(&mut store, ())
-            .map_err(anyhow::Error::from)
-            .context("render module version")?;
-        ensure!(
-            v == abi::CONTRACT_VERSION,
-            "render module contract version {v}; a scene module runs version {} (rebuild the module)",
-            abi::CONTRACT_VERSION
-        );
-        let declare_input = declare_input
-            .call(&mut store, ())
-            .map_err(anyhow::Error::from)
-            .context("render module declaration input")?;
-        let input = input
-            .call(&mut store, ())
-            .map_err(anyhow::Error::from)
-            .context("render module frame input")?;
+        let scene = if with_scene {
+            Some(SceneExports::find(&instance, &mut store)?)
+        } else {
+            None
+        };
         let mut m = Self {
             store,
             ui,
             memory,
             space,
-            declare,
-            frame,
-            declare_input,
-            input,
+            scene,
             indices: None,
             module,
             worker: None,
             loaded: Instant::now(),
         };
-        m.bytes(input, abi::FRAME_DATA_BYTES as u32)
-            .context("the frame input is outside the module's memory")?;
-        m.bytes(declare_input, abi::DECLARE_AREA_BYTES as u32)
-            .context("the declaration input is outside the module's memory")?;
+        if let Some((declare_input, input)) = m.scene.as_ref().map(|s| (s.declare_input, s.input)) {
+            m.bytes(input, abi::FRAME_DATA_BYTES as u32)
+                .context("the frame input is outside the module's memory")?;
+            m.bytes(declare_input, abi::DECLARE_AREA_BYTES as u32)
+                .context("the declaration input is outside the module's memory")?;
+        }
         Ok(m)
     }
 
@@ -1395,11 +1426,12 @@ impl SceneWasm {
         area[..abi::DECLARE_INPUT_BYTES].copy_from_slice(&input.to_bytes());
         area[abi::SETTINGS_OFFSET..abi::SETTINGS_OFFSET + 4].copy_from_slice(&(settings.len() as u32).to_le_bytes());
         area[abi::SETTINGS_OFFSET + 4..].copy_from_slice(settings.as_bytes());
-        self.write(self.declare_input, &area)?;
+        let scene = self.scene.as_ref().context(NO_SCENE)?;
+        let (declare, at) = (scene.declare.clone(), scene.declare_input);
+        self.write(at, &area)?;
         self.indices = None;
         guard(&mut self.store);
-        let ptr = self
-            .declare
+        let ptr = declare
             .call(&mut self.store, ())
             .map_err(|e| self.failed(e.into()))
             .context("render module `declare`")?;
@@ -1435,9 +1467,11 @@ impl SceneWasm {
 
     pub fn frame(&mut self, data: &abi::FrameData) -> Result<SceneFrame> {
         self.worker_failed()?;
-        self.write(self.input, &data.to_bytes())?;
+        let scene = self.scene.as_ref().context(NO_SCENE)?;
+        let (frame, at) = (scene.frame.clone(), scene.input);
+        self.write(at, &data.to_bytes())?;
         guard(&mut self.store);
-        let called = self.frame.call(&mut self.store, ());
+        let called = frame.call(&mut self.store, ());
         end_turn(&mut self.store);
         if let Some(r) = self.store.data().world.as_ref().and_then(|l| l.reader()) {
             r.go_on();

@@ -188,6 +188,8 @@ pub const MIN_SPEED: f32 = 0.25;
 pub struct SimSpeed {
     speed: Arc<AtomicU32>,
     paused: Arc<AtomicBool>,
+    /// An open menu holds the sim, whatever the player's own pause says.
+    held: Arc<AtomicBool>,
     /// A network game's: the relay sets the pace, for every player.
     fixed: bool,
 }
@@ -197,6 +199,7 @@ impl Default for SimSpeed {
         Self {
             speed: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             paused: Arc::new(AtomicBool::new(false)),
+            held: Arc::new(AtomicBool::new(false)),
             fixed: false,
         }
     }
@@ -227,13 +230,26 @@ impl SimSpeed {
         speed
     }
 
+    /// Nothing ticks: the player's pause, or a menu's.
     pub fn paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed) || self.held.load(Ordering::Relaxed)
+    }
+
+    pub fn paused_by_player(&self) -> bool {
         self.paused.load(Ordering::Relaxed)
+    }
+
+    /// Hold the sim for a menu, or let it go on (if the player did not pause
+    /// it). Returns whether it is held: a network game's is not.
+    pub fn hold(&self, on: bool) -> bool {
+        let held = on && !self.fixed;
+        self.held.store(held, Ordering::Relaxed);
+        held
     }
 
     /// Pause if running, resume if paused; returns the new state.
     pub fn toggle_pause(&self) -> bool {
-        let paused = !self.paused() && !self.fixed;
+        let paused = !self.paused_by_player() && !self.fixed;
         self.paused.store(paused, Ordering::Relaxed);
         paused
     }
@@ -246,8 +262,13 @@ impl SimSpeed {
     /// Start at `speed` (`--sim-speed`; at least [`MIN_SPEED`]).
     pub fn starting_at(speed: f32) -> Self {
         let s = Self::default();
-        s.set(speed.max(MIN_SPEED));
+        s.go_at(speed);
         s
+    }
+
+    /// Go at `speed` (at least [`MIN_SPEED`]).
+    pub fn go_at(&self, speed: f32) {
+        self.set(speed.max(MIN_SPEED));
     }
 
     /// Half as fast (clamped at [`MIN_SPEED`]).

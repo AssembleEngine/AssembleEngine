@@ -216,11 +216,9 @@ pub struct Hud {
     /// The command records the module sent for the sim, each with the
     /// observer epoch it was made in: (epoch, stream, records).
     sent: Vec<(u64, u64, Vec<u8>)>,
-    /// The pointer image the module asked for, those read so far, and one
-    /// the window has yet to hear of.
+    /// The pointer image the module asked for, and those read so far.
     cursor: Option<Cursor>,
     cursors: HashMap<Cursor, Arc<CursorSheet>>,
-    new_cursor: Option<Option<Arc<CursorSheet>>>,
     /// The module said that the player leaves.
     leaves: bool,
     /// The module said that the player wants a rematch.
@@ -232,8 +230,15 @@ pub struct Hud {
     /// Selections the module made, in order (for tests).
     #[cfg(test)]
     choices: Vec<(u64, Arc<[u64]>)>,
+    /// What the module asked of the client around it, in order: the menu,
+    /// the settings, a match, the end.
+    asks: Vec<Command>,
+    /// The pointer image shown now.
+    sheet: Option<Arc<CursorSheet>>,
     /// A new frame for the tail.
     frame: Option<Arc<Frame>>,
+    /// The frame drawn last.
+    last: Option<Arc<Frame>>,
 }
 
 /// The camera of this frame: world to clip space, and the ground height at
@@ -261,7 +266,18 @@ impl Hud {
     pub fn new(source: &Source, watch: bool) -> Result<Self> {
         let files = source.clone();
         let context = Context::new(Box::new(move |path| files.read(path, MAX_FILE_BYTES)))?;
-        Ok(Self {
+        Ok(Self::over(context, source, watch, None))
+    }
+
+    /// Another module's UI from the same documents, drawn over this one
+    /// ([`stacked`]).
+    pub fn beside(&self, watch: bool) -> Result<Self> {
+        let context = self.context.beside()?;
+        Ok(Self::over(context, &self.source, watch, self.fonts_hash))
+    }
+
+    fn over(context: Context, source: &Source, watch: bool, fonts_hash: Option<u64>) -> Self {
+        Self {
             source: source.clone(),
             started: None,
             tried: None,
@@ -275,22 +291,66 @@ impl Hud {
                 next: Instant::now(),
             }),
             dirty: false,
-            fonts_hash: None,
+            fonts_hash,
             claims: Claims::default(),
             camera: None,
             selection: (0, Arc::from([])),
             sent: Vec::new(),
             cursor: None,
             cursors: HashMap::new(),
-            new_cursor: None,
             leaves: false,
             rematch: false,
             zoom: None,
             saver: None,
             #[cfg(test)]
             choices: Vec::new(),
+            asks: Vec::new(),
+            sheet: None,
             frame: None,
-        })
+            last: None,
+        }
+    }
+
+    /// The module load the UI was last started for, or tried to be.
+    pub fn tried(&self) -> Option<u64> {
+        self.tried
+    }
+
+    /// The middle of an element of a document, in fractions of the window.
+    #[cfg(test)]
+    pub fn middle(&mut self, document: &str, id: &str) -> Option<(f32, f32)> {
+        let [x, y, w, h] = self.context.element_rect(document, id)?;
+        let [width, height] = self.extent.map(|side| side as f32);
+        Some(((x + w * 0.5) / width, (y + h * 0.5) / height))
+    }
+
+    /// Whether the module's UI runs.
+    pub fn running(&self) -> bool {
+        self.started.is_some()
+    }
+
+    /// Tell the module something at its next update.
+    pub fn tell(&mut self, event: Event) {
+        self.pending.push(event);
+    }
+
+    /// What the module asked of the client since the last call, in order.
+    pub fn take_asks(&mut self) -> Vec<Command> {
+        std::mem::take(&mut self.asks)
+    }
+
+    /// The pointer image it shows.
+    pub fn cursor(&self) -> Option<Arc<CursorSheet>> {
+        self.sheet.clone()
+    }
+
+    /// Its frame as it is now, laid out for the glyph atlas there is now
+    /// (another UI beside it may have started that over).
+    pub fn current(&mut self) -> Option<Arc<Frame>> {
+        if self.last.as_ref().is_some_and(|f| f.glyphs != self.context.glyphs()) {
+            self.redraw();
+        }
+        self.last.clone()
     }
 
     /// The module's selection and the observer epoch it was made in.
@@ -303,11 +363,6 @@ impl Hud {
     /// (observer epoch, stream, records).
     pub fn take_sent(&mut self) -> Vec<(u64, u64, Vec<u8>)> {
         std::mem::take(&mut self.sent)
-    }
-
-    /// The pointer image for the window, when it changed since the last call.
-    pub fn take_cursor(&mut self) -> Option<Option<Arc<CursorSheet>>> {
-        self.new_cursor.take()
     }
 
     /// Show the pointer as `cursor` from now on.
@@ -335,7 +390,7 @@ impl Hud {
             }
         });
         self.cursor = cursor;
-        self.new_cursor = Some(sheet);
+        self.sheet = sheet;
     }
 
     /// Whether the player left since the last call.
@@ -658,6 +713,15 @@ impl Hud {
                         }
                         continue;
                     }
+                    command @ (Command::OpenMenu { .. }
+                    | Command::SetPause { .. }
+                    | Command::CloseMenu
+                    | Command::Configure { .. }
+                    | Command::Start
+                    | Command::Quit) => {
+                        self.asks.push(command);
+                        continue;
+                    }
                     command => command,
                 };
                 let result = self.context.apply(&command);
@@ -676,7 +740,13 @@ impl Hud {
                         | Command::Leave
                         | Command::Rematch
                         | Command::Zoom { .. }
-                        | Command::Save { .. } => {
+                        | Command::Save { .. }
+                        | Command::OpenMenu { .. }
+                        | Command::SetPause { .. }
+                        | Command::CloseMenu
+                        | Command::Configure { .. }
+                        | Command::Start
+                        | Command::Quit => {
                             unreachable!("applied above")
                         }
                     };
@@ -690,10 +760,28 @@ impl Hud {
     fn redraw(&mut self) {
         self.dirty = false;
         match self.context.render(self.extent) {
-            Ok(frame) => self.frame = Some(Arc::new(frame)),
+            Ok(frame) => {
+                let frame = Arc::new(frame);
+                self.last = Some(frame.clone());
+                self.frame = Some(frame);
+            }
             Err(error) => report("Game UI render failed", &error),
         }
     }
+}
+
+/// `above`'s frame over `below`'s. When the two together fill the glyph
+/// atlas, drawing one starts it over under the other: then `above` alone.
+pub fn stacked(below: &mut Hud, above: &mut Hud) -> Option<Arc<Frame>> {
+    for _ in 0..2 {
+        let (Some(under), Some(over)) = (below.current(), above.current()) else {
+            break;
+        };
+        if under.glyphs == over.glyphs {
+            return Some(Arc::new(under.under(&over)));
+        }
+    }
+    above.current()
 }
 
 /// The SDL number of a button, as the router counts them.
@@ -1509,15 +1597,11 @@ pub(crate) mod tests {
         // With 7 selected the pointer over the enemy 13 is the attack's
         // (what the right button gives there), and the system's again over
         // the ground.
-        hud.take_cursor();
         send(&mut hud, &mut router, vec![moved(at(510.0, 305.0))]);
-        let shown = hud.take_cursor().context("the pointer changed over the enemy")?;
-        assert!(shown.is_some_and(|sheet| sheet.frames == 12 && !sheet.png.is_empty()));
+        let shown = hud.cursor().context("the pointer changed over the enemy")?;
+        assert!(shown.frames == 12 && !shown.png.is_empty());
         send(&mut hud, &mut router, vec![moved(at(100.0, 380.0))]);
-        assert!(
-            matches!(hud.take_cursor(), Some(None)),
-            "the usual pointer over the ground"
-        );
+        assert!(hud.cursor().is_none(), "the usual pointer over the ground");
 
         // An observer change mid-press: the module drops its selection
         // and the press, whose release picks nothing; it still claims the

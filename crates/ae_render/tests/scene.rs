@@ -120,6 +120,70 @@ fn a_scene_module_keeps_state_reads_uploads_and_skips_idle_passes() {
     );
 }
 
+/// While the client step has the scene stand still, its last picture stays and
+/// the module does not run; another number draws it once more, as does another
+/// size; then it goes on from where it stood. Without a module there is only
+/// the UI, over black.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn a_scene_that_stands_still_keeps_its_picture_and_goes_on() {
+    use ae_render::scene::{ClientStep, ModuleUi};
+    use std::sync::Mutex;
+    struct Step(Arc<Mutex<Option<u64>>>);
+    impl ClientStep for Step {
+        fn step(&mut self, _: &mut ModuleUi<'_>, _: [u32; 2]) -> Option<Arc<ae_ui::Frame>> {
+            None
+        }
+        fn still(&self) -> Option<u64> {
+            *self.0.lock().unwrap()
+        }
+    }
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const YELLOW: [u8; 4] = [255, 255, 0, 255];
+    let gpu = gpu();
+    let still = Arc::new(Mutex::new(None));
+    let theirs = still.clone();
+    // Yellow from the module's fifth frame on.
+    let mut app = app("threshold=5").with_client(Box::new(move || Ok(Box::new(Step(theirs)) as Box<dyn ClientStep>)));
+    let mut h = headless(&gpu, &mut app);
+    let mut shows = |app: &mut SceneApp, frames: usize, colour: [u8; 4], what: &str| {
+        h.frames(app, frames).unwrap();
+        h.wait().unwrap();
+        assert_eq!(pixel(&app.readback().unwrap(), 10, 10), colour, "{what}");
+        h.stats().bakes
+    };
+    shows(&mut app, 1, RED, "the first frame");
+    *still.lock().unwrap() = Some(1);
+    // This frame hears of it (2), the next keeps the picture (3).
+    let bakes = shows(&mut app, 3, RED, "kept");
+    assert_eq!(shows(&mut app, 20, RED, "the module does not run"), bakes, "one graph");
+    // Another picture: a still frame hears of it, and the module's fourth
+    // frame is kept.
+    *still.lock().unwrap() = Some(2);
+    shows(&mut app, 20, RED, "one more frame of the module");
+    *still.lock().unwrap() = None;
+    // A still frame hears of it; then the module's fifth.
+    shows(&mut app, 2, YELLOW, "it goes on");
+    shows(&mut app, 10, YELLOW, "and on");
+    drop(h);
+    RenderApp::destroy(&mut app, &gpu);
+
+    let spec = app.tail.spec;
+    let mut app = SceneApp::ui_only(Tail::new(Output::Readback, spec));
+    let mut h = headless(&gpu, &mut app);
+    h.frames(&mut app, 3).unwrap();
+    h.wait().unwrap();
+    assert_eq!(pixel(&app.readback().unwrap(), 10, 10), [0, 0, 0, 255], "no scene");
+    drop(h);
+    RenderApp::destroy(&mut app, &gpu);
+    let counters = &gpu.instance.counters;
+    assert_eq!(
+        (counters.errors(), counters.warnings()),
+        (0, 0),
+        "validation messages (see stderr)"
+    );
+}
+
 /// Not a GPU test: the module reads the render world the host attached, in
 /// its own memory, through `ae-render-sdk`'s `world` (its `update` sums
 /// component `0x20` into the upload's second word).

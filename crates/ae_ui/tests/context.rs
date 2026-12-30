@@ -500,3 +500,103 @@ fn a_package_font_is_used_by_its_family_name() -> Result<()> {
     assert_eq!(width(&mut ui)?, mono);
     Ok(())
 }
+
+/// Two modules' contexts on one runtime: each has its own documents, models
+/// and events, resetting one leaves the other's, and their frames stack,
+/// unless the atlas started over between them.
+#[test]
+#[ignore = "needs installed sans-serif outline fonts"]
+fn contexts_beside_each_other_share_only_the_glyphs() -> Result<()> {
+    let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    let extent = [320, 200];
+    let mut hud = context(Arc::default())?;
+    let mut menu = hud.beside()?;
+    for (context, title) in [(&mut hud, "Hud"), (&mut menu, "Menu")] {
+        context.declare(&declaration())?;
+        context.apply(&Command::set("hud", "title", json!(title)))?;
+        context.apply(&Command::open("ui/hud.rml"))?;
+    }
+    let below = hud.render(extent)?;
+    let above = menu.render(extent)?;
+    ensure!(below.glyphs == above.glyphs, "one atlas");
+    let both = below.under(&above);
+    ensure!(both.draws.len() == below.draws.len() + above.draws.len());
+    ensure!(both.vertices.len() == below.vertices.len() + above.vertices.len());
+    ensure!(
+        both.atlas.revision == below.atlas.revision.max(above.atlas.revision),
+        "the later atlas has the glyphs of both"
+    );
+    let last = both.draws.last().unwrap().vertices.end as usize;
+    ensure!(last <= both.vertices.len(), "the draws are over their own vertices");
+
+    // A press in the one is no event of the other.
+    menu.pointer(Some([60, 62]), 0);
+    menu.button(Button::Left, true, 0);
+    menu.button(Button::Left, false, 0);
+    ensure!(!menu.take_events().is_empty() && hud.take_events().is_empty());
+
+    // The menu goes; the HUD draws as before.
+    menu.reset();
+    let again = hud.render(extent)?;
+    ensure!(again.draws.len() == below.draws.len() && again.vertices.len() == below.vertices.len());
+
+    // A fresh atlas (whoever starts it): the old frame no longer fits.
+    menu.reset_atlas()?;
+    ensure!(hud.glyphs() != again.glyphs, "the HUD's frame is stale");
+    let above = menu.render(extent)?;
+    ensure!(
+        again.under(&above).draws.len() == above.draws.len(),
+        "a stale frame is left out"
+    );
+    let again = hud.render(extent)?;
+    ensure!(again.glyphs == above.glyphs && again.draws.len() == below.draws.len());
+
+    // Either may go first.
+    drop(hud);
+    menu.declare(&declaration())?;
+    menu.apply(&Command::open("ui/hud.rml"))?;
+    ensure!(!menu.render(extent)?.draws.is_empty());
+    drop(menu);
+    context(Arc::default())?;
+    Ok(())
+}
+
+/// A clip mask is the area of its box whatever the scissor is meanwhile: one
+/// set for a row scrolled out of sight is still the panel's for what follows
+/// the list (RmlUi sets a mask again only for another box).
+#[test]
+fn a_clip_mask_is_not_cut_by_the_scissor() -> Result<()> {
+    let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    let row = "<div class='row'><div class='round'><div class='tall'/></div></div>";
+    let rml = format!(
+        "<rml><head><style>
+            body, div {{ display: block; }}
+            body {{ width: 100%; height: 100%; }}
+            #panel {{ position: absolute; top: 10px; left: 10px; width: 200px; height: 200px;
+                overflow: hidden; border-radius: 5px; }}
+            #list {{ height: 100px; overflow: hidden auto; }}
+            scrollbarvertical {{ width: 8px; }}
+            .row {{ height: 40px; background-color: #333; }}
+            .round {{ height: 20px; overflow: hidden; border-radius: 4px; }}
+            .tall {{ height: 30px; background-color: #444; }}
+            #after {{ position: absolute; bottom: 5px; left: 5px; width: 50px; height: 20px;
+                background-color: #f00; }}
+        </style></head><body><div id='panel'><div id='list'>{}</div><div id='after'/></div></body></rml>",
+        row.repeat(10)
+    );
+    let mut ui = Context::new(Box::new(move |_| Ok(rml.clone().into_bytes())))?;
+    ui.apply(&Command::open("ui/list.rml"))?;
+    let frame = ui.render([400, 300])?;
+    let masks: Vec<_> = frame.draws.iter().filter(|d| matches!(d.op, Op::Mask(_))).collect();
+    ensure!(
+        masks.len() > 2 && frame.draws.iter().any(|d| d.clip.is_some()),
+        "masks and a scissor"
+    );
+    ensure!(masks.iter().all(|d| d.clip.is_none()), "a mask is cut by a scissor");
+    let last = frame.draws.last().unwrap();
+    ensure!(
+        matches!(last.op, Op::Paint { mask: 1, .. }) && last.clip.is_none(),
+        "the box after the list"
+    );
+    Ok(())
+}

@@ -8,6 +8,10 @@
 //! a pixel ([`guest::ground`]), and gives the player's orders: it sends the
 //! game's command records to the sim itself ([`guest::send`]).
 
+#[cfg(all(feature = "heap", target_family = "wasm", target_os = "wasi"))]
+#[global_allocator]
+static HEAP: ae_heap::PageHeap = ae_heap::PageHeap;
+
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -20,9 +24,11 @@ pub use serde_json::{Value, json};
 /// the `players` event; version 8 the `leave` and `rematch` commands and
 /// a player's `rematch`; version 9 removed the `target` command (the
 /// module sends its orders itself, `guest::send`) and added `ground`; version 10
-/// added the `cursor` command, version 11 `zoom`, version 12 `save`. A module of another
-/// version is refused.
-pub const VERSION: u32 = 12;
+/// added the `cursor` command, version 11 `zoom`, version 12 `save`; version
+/// 13 the menu: the `open_menu`, `set_pause`, `close_menu`, `configure`,
+/// `start` and `quit` commands and the `menu`, `paused`, `menu_closed`,
+/// `settings` and `configured` events. A module of another version is refused.
+pub const VERSION: u32 = 13;
 pub const MAX_MODULE_BYTES: usize = 16 * 1024 * 1024;
 /// The largest event batch or command list, in encoded bytes.
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
@@ -117,8 +123,9 @@ pub enum Command {
     Cursor {
         cursor: Option<Cursor>,
     },
-    /// The player leaves the game: the client closes, and a network game
-    /// goes on without them.
+    /// The player leaves the match (a network game goes on without them):
+    /// back to the start menu if the client began with it, else the client
+    /// closes. From the start menu it closes the client.
     Leave,
     /// The player wants another match. Alone it begins at once; in a network
     /// game when every player has asked ([`Player::rematch`]). The module
@@ -137,9 +144,130 @@ pub enum Command {
         file: String,
         text: String,
     },
+    /// Open the game's menu (its menu module, a WASM of its own) over what is
+    /// on the screen. `name` is the game's: the menu module gets it in
+    /// [`Event::Menu`] and decides what to show. Until it is closed the menu
+    /// alone gets the input. What stands still meanwhile is the game's
+    /// decision: `pause` says it each time, and [`Command::SetPause`] changes it.
+    /// Of an open menu it changes the name and the pause. [`Event::Failed`]
+    /// when the game has no menu.
+    OpenMenu {
+        name: String,
+        pause: Pause,
+    },
+    /// Change what stands still while the menu is open: a menu may let the
+    /// scene go on to show what a setting does. Answered by
+    /// [`Event::Paused`]; [`Event::Failed`] when no menu is open over a match.
+    SetPause {
+        pause: Pause,
+    },
+    /// Close the menu, and end its pause. Nothing in the start menu, which has
+    /// nothing behind it.
+    CloseMenu,
+    /// Give a setting ([`Setting`]) another value, as its command-line option
+    /// would; an empty one gives it its default back. A setting that takes
+    /// effect at once does; the others wait for the next [`Command::Start`].
+    /// Answered by [`Event::Configured`] or [`Event::Failed`].
+    Configure {
+        setting: String,
+        value: String,
+    },
+    /// Begin a match with the settings as they are now. During a match it
+    /// ends that one first.
+    Start,
+    /// Close the client.
+    Quit,
+}
+
+/// What stands still while a menu is open. The client has no default: the
+/// game says both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pause {
+    /// The sim, and with it every animation clock. A network game has no
+    /// pause: its sim goes on.
+    pub sim: bool,
+    /// The scene: its last picture stays behind the UI, and drawing costs next
+    /// to nothing. Its sounds fade out, as when the window is minimized.
+    pub scene: bool,
+}
+
+impl Pause {
+    pub const NONE: Self = Self {
+        sim: false,
+        scene: false,
+    };
+    pub const SIM: Self = Self {
+        sim: true,
+        scene: false,
+    };
+    pub const ALL: Self = Self { sim: true, scene: true };
+}
+
+/// One setting of the client: every option of its command line that says how
+/// to play, and none that has it do something else (a capture, a benchmark).
+/// Values are text, as on the command line.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Setting {
+    /// Such as `units` or `volume-music`: the option without its dashes; a
+    /// switch that is on unless said otherwise has the name of what it turns
+    /// off (`shadows` for `--no-shadows`).
+    pub name: String,
+    /// What it is about: `game`, `sound`, `display`, `graphics`...
+    pub group: String,
+    /// A line on what it does.
+    pub help: String,
+    pub kind: SettingKind,
+    /// Its value now, and with nothing said. Empty: the client decides.
+    pub value: String,
+    pub default: String,
+    pub applies: Applies,
+}
+
+/// What values a [`Setting`] takes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingKind {
+    /// `true` or `false`.
+    Switch,
+    Number {
+        whole: bool,
+        min: Option<f64>,
+        max: Option<f64>,
+    },
+    /// One of these.
+    Choice(Vec<String>),
+    Text,
+    /// Any number of values, a line each.
+    List,
+}
+
+/// When a new value of a [`Setting`] takes effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Applies {
+    /// At once, in a running match too.
+    Now,
+    /// With the next match.
+    NextMatch,
 }
 
 impl Command {
+    pub fn open_menu(name: &str, pause: Pause) -> Self {
+        Self::OpenMenu {
+            name: name.into(),
+            pause,
+        }
+    }
+
+    pub fn configure(setting: &str, value: impl ToString) -> Self {
+        Self::Configure {
+            setting: setting.into(),
+            value: value.to_string(),
+        }
+    }
+
     pub fn open(document: &str) -> Self {
         Self::Open {
             document: document.into(),
@@ -213,6 +341,10 @@ pub enum Action {
     Hide,
     Set,
     Save,
+    OpenMenu,
+    SetPause,
+    Configure,
+    Start,
 }
 
 /// Who a connection is in a network game.
@@ -295,8 +427,32 @@ pub enum Event {
     /// A two-way binding (`data-value`, `data-checked`) changed a top-level
     /// variable. `value` is the whole variable after the change.
     Changed { model: String, field: String, value: Value },
-    /// A command was refused. The host also logs why.
+    /// A command was refused. The host also logs why. For
+    /// [`Command::Configure`] and [`Command::Start`] `target` says why, for the
+    /// player to read; a match that could not start is told to the start
+    /// menu that comes back.
     Failed { action: Action, target: String },
+    /// To a menu module: the menu is open as `name`. The start menu is
+    /// [`START_MENU`], opened by the client before any match; any other name
+    /// comes from [`Command::OpenMenu`]. `pause` is what does stand still,
+    /// `online` whether the match is a network game (whose sim no client can
+    /// hold), and `has_start` whether [`Command::Leave`] goes back to a start
+    /// menu.
+    Menu {
+        name: String,
+        pause: Pause,
+        in_match: bool,
+        online: bool,
+        has_start: bool,
+    },
+    /// To a menu module: what stands still now, after [`Command::SetPause`].
+    Paused { pause: Pause },
+    /// To a menu module: the menu is closed.
+    MenuClosed,
+    /// To a menu module, before each [`Event::Menu`]: every setting, as it is.
+    Settings { settings: Vec<Setting> },
+    /// To the module that configured it: a setting has this value now.
+    Configured { setting: String, value: String },
     /// The drawable size in pixels, which input positions are in. Sent
     /// after `started` and whenever the window resizes.
     Viewport { width: u32, height: u32 },
@@ -335,6 +491,9 @@ pub enum Event {
     /// without further events.
     FocusLost,
 }
+
+/// The name the client opens the start menu with ([`Event::Menu`]).
+pub const START_MENU: &str = "start";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
