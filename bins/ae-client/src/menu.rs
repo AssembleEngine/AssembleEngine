@@ -246,8 +246,7 @@ impl Menu {
     }
 
     /// One frame of the open menu over this batch's input. `events` keeps
-    /// what is the client's own: the window's keys and, when the menu does
-    /// not run, Escape.
+    /// what is the client's own: the window's keys.
     pub fn step(&mut self, extent: [u32; 2], events: &mut WindowEvents) {
         self.load();
         self.read();
@@ -276,10 +275,8 @@ impl Menu {
         } else if self.told.is_some() && self.heard != self.settings.generation() {
             self.tell_settings();
         }
-        self.router.keeps_escape = self.hud.running();
         self.update(events);
         *events = WindowEvents {
-            quit: events.quit,
             typing: events.typing,
             pressed: events.pressed & (keys::U | keys::V | keys::F8 | keys::P),
             ..WindowEvents::default()
@@ -444,9 +441,8 @@ impl ClientStep for StartMenu {
         for ask in self.menu.hud.take_asks() {
             self.answer(ask);
         }
-        // (One that stopped may come back when its sources change; until then
-        // Escape quits.)
-        if events.quit || self.menu.hud.take_leave() || self.menu.missing() {
+        // (One that stopped may come back when its sources change.)
+        if self.menu.hud.take_leave() || self.menu.missing() {
             self.request(Request::Quit);
         }
         if events.pressed & keys::U != 0 {

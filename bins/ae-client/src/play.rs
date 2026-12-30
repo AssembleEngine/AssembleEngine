@@ -449,9 +449,6 @@ impl ClientStep for Play {
             }
         }
         self.tell_saved(open);
-        // Escape is a running HUD's, when it has a menu to open with it.
-        self.router.keeps_escape =
-            self.hud.as_ref().is_some_and(Hud::running) && self.menu.as_ref().is_some_and(Menu::works);
         // The game UI takes its share of the input first; `events` keeps the world's.
         match &mut self.hud {
             Some(hud) => {
@@ -513,9 +510,6 @@ impl ClientStep for Play {
         if events.typing != self.typing {
             self.typing = events.typing;
             self.request(Request::TextInput(self.typing));
-        }
-        if events.quit {
-            self.request(Request::Quit);
         }
         let left = |hud: Option<&mut Hud>| hud.is_some_and(Hud::take_leave);
         if left(self.menu.as_mut().map(Menu::hud)) | left(self.hud.as_mut()) {
@@ -783,8 +777,8 @@ mod tests {
     }
 
     /// Without a HUD: the window's keys come back as requests (P's after
-    /// the camera line), a click orders nothing (orders are the client
-    /// module's), Y asks for the next observer and pause pauses.
+    /// the camera line) and Escape as none, a click orders nothing (orders
+    /// are the client module's), Y asks for the next observer and pause pauses.
     #[test]
     fn the_step_turns_the_world_input_into_requests_and_orders() -> anyhow::Result<()> {
         let mut rig = Rig::new(None)?;
@@ -801,7 +795,6 @@ mod tests {
         assert_eq!(
             rig.requests.try_iter().collect::<Vec<_>>(),
             [
-                Request::Quit,
                 Request::ToggleHdr,
                 Request::ToggleVsync,
                 Request::ToggleProfile,

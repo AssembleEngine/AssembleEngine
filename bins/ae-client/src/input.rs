@@ -139,9 +139,6 @@ pub struct Router {
     generation: u64,
     /// Keys whose press went to the module, so their release does too.
     keys: [u64; 4],
-    /// Escape is the module's (it has a menu to open or to leave) and does
-    /// not quit.
-    pub keeps_escape: bool,
 }
 
 impl Router {
@@ -276,7 +273,7 @@ impl Router {
                                 mods,
                             });
                         }
-                        // Escape leaves the field instead of quitting.
+                        // Escape leaves the field.
                         if key == ui_keys::ESCAPE {
                             if down {
                                 ui.blur();
@@ -296,7 +293,6 @@ impl Router {
                         });
                     }
                     if down && !repeat {
-                        events.quit |= key == ui_keys::ESCAPE && !self.keeps_escape;
                         events.pressed |= toggle;
                     }
                 }
@@ -738,7 +734,7 @@ mod tests {
     #[test]
     fn a_focused_text_field_takes_the_keyboard_until_escape_or_a_world_press() {
         let (mut router, mut ui) = (Router::default(), Fake::default());
-        // Without focus, keys toggle and Escape quits; text is ignored.
+        // Without focus, keys toggle; text is ignored.
         let events = route(
             &mut router,
             &mut ui,
@@ -775,11 +771,12 @@ mod tests {
             ]
         );
 
-        // Escape leaves the field and does not quit.
+        // Escape leaves the field; with none, it is a key like the others and
+        // does not quit.
         let events = route(&mut router, &mut ui, vec![key(ui_keys::ESCAPE, 0, true)]);
         assert!(!events.quit && !events.typing);
         let events = route(&mut router, &mut ui, vec![key(ui_keys::ESCAPE, 0, true)]);
-        assert!(events.quit);
+        assert!(!events.quit);
 
         // A press on the world takes focus from the field.
         ui.focused = true;
