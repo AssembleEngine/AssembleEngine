@@ -96,7 +96,8 @@
 //! with no upper limit; the sim becomes compute-bound; `--sim-speed X|max` sets
 //! where it starts), Pause pauses and
 //! resumes the sim and every animation clock (water, decals, particles),
-//! `[`/`]` more or less terrain detail, F8 GPU profiling, Esc quits. The engine's letter keys take
+//! `[`/`]` more or less terrain detail, F8 GPU profiling, Esc quits, or is the
+//! game's when it has a menu to open with it. The engine's letter keys take
 //! Ctrl (plain letters, the left and right buttons are the game's): Ctrl+T wireframe, Ctrl+L
 //! colour by LOD depth, Ctrl+G fog, Ctrl+C freeze the LOD, Ctrl+P print the camera (as `--camera`,
 //! at the distance the zoom settles at), Ctrl+V v-sync (on by default; `--mailbox` starts it off;
@@ -106,6 +107,12 @@
 //! (intelligence) and its commands (`docs/COMMANDS.md`). How its beams and the ends of its
 //! lasers are drawn: `--set beams.KEY=VALUE` and `--set bursts.KEY=VALUE`. The fog of war's look:
 //! `--set fog.look=today|a|b|c|d`.
+//!
+//! `--menu` begins with the game's start menu ([`menu`]), not with a match. A
+//! game's menu is a module of its own (`client/<game>_menu`, its package's
+//! `menu_module`, or `--menu-module`'s), and its settings are this command
+//! line ([`settings`]). `AE_INPUT=3:0.5,0.42;8:escape` presses there at 3 s and
+//! Escape at 8 s, for a run nobody sits at.
 //!
 //! F8 (`--gpu-profile` starts with it on; off by default, and off creates
 //! no query pool and records no query) times every pass and every draw and
@@ -2812,6 +2819,42 @@ struct Screen {
     maximized: bool,
     /// A validation message was reported.
     invalid: bool,
+    /// `AE_INPUT`'s presses still to come.
+    script: Vec<(f32, [ae_render::window::Input; 2])>,
+}
+
+/// `AE_INPUT`: presses for a run nobody sits at (a Wayland session has no
+/// synthetic keyboard), such as `3:0.5,0.42;8:escape`: seconds after the first
+/// frame's thread started, and Escape or a left click at that point of the
+/// window (fractions of it).
+fn scripted_input(script: &str) -> Result<Vec<(f32, [ae_render::window::Input; 2])>> {
+    use ae_render::window::{Click, Input, ui_keys};
+    let mut presses = Vec::new();
+    for press in script.split(';').filter(|p| !p.is_empty()) {
+        let what = || format!("AE_INPUT: {press:?} is not SECONDS:escape or SECONDS:X,Y");
+        let (at, input) = press.split_once(':').with_context(what)?;
+        let inputs = if input == "escape" {
+            [true, false].map(|down| Input::Key {
+                key: ui_keys::ESCAPE,
+                toggle: 0,
+                down,
+                repeat: false,
+                mods: 0,
+            })
+        } else {
+            let (x, y) = input.split_once(',').with_context(what)?;
+            let (x, y) = (x.parse().with_context(what)?, y.parse().with_context(what)?);
+            [true, false].map(|down| Input::Button {
+                button: Click::LEFT,
+                down,
+                x,
+                y,
+                mods: 0,
+            })
+        };
+        presses.push((at.parse().with_context(what)?, inputs));
+    }
+    Ok(presses)
 }
 
 impl Screen {
@@ -2864,6 +2907,7 @@ impl Screen {
             vsync: o.present == PresentPolicy::Fifo,
             maximized: o.maximized,
             invalid: false,
+            script: scripted_input(&std::env::var("AE_INPUT").unwrap_or_default())?,
         })
     }
 
@@ -2896,7 +2940,13 @@ impl Screen {
     /// input goes to the client step through `input`. Returns whether the
     /// window was closed.
     fn pump(&mut self, thread: &GpuRenderThread, input: &std::sync::mpsc::Sender<play::Input>) -> bool {
-        let events = self.window.pump();
+        let mut events = self.window.pump();
+        let clock = self.clock.map_or(0.0, |since| since.elapsed().as_secs_f32());
+        if let Some(due) = self.script.iter().position(|press| press.0 <= clock) {
+            let (at, inputs) = self.script.remove(due);
+            println!("AE_INPUT: the press of {at} s");
+            events.inputs.extend(inputs);
+        }
         // The window's own: resize, minimise, the HDR state.
         thread.handle_events(&events);
         let quit = events.quit;

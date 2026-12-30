@@ -63,7 +63,7 @@ fn init() -> Declaration {
         ("lever", Type::Int),
         ("options", Type::list(tab.clone())),
         ("changed", Type::Bool),
-        ("later", Type::Bool),
+        ("at_once", Type::Bool),
     ]);
     let fields = [
         ("title", Type::String),
@@ -183,7 +183,7 @@ fn row(s: &Setting, in_match: bool) -> Value {
         "lever": lever_of(s),
         "options": options,
         "changed": s.value != s.default,
-        "later": in_match && s.applies == Applies::NextMatch,
+        "at_once": in_match && s.applies == Applies::Now,
     })
 }
 
