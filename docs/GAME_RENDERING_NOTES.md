@@ -549,6 +549,16 @@ shorten the lists. The rays' and the bolts' lights reach 10 m (`effects.json`: a
 look's and a plasma's `light.range`; a plasma's `light` is the bolt's light, candela and
 metres, and a shot's `exhaust.light` a rocket's).
 
+The water's surface walks its lights once a quad (`water.frag` under `LIGHTS_QUAD`): each of
+the four pixels takes every fourth light of the first one's cluster at its own point and
+normal, and quad subgroup operations sum the four. No light is left out; a light's glint is
+that of the pixel that took it, so bright streaks step by two pixels. A pixel hidden by the
+shapes off the map stays until the end for the other three. These are shader variants of
+their own (`water*_quad.frag`), drawn where the device has quad operations in fragments, full
+quads and maximal reconvergence (`DECLARE_FRAGMENT_QUADS`). Elsewhere, and with
+`--set water.lights.quad=0`, every pixel walks its own list, by shaders without quad
+operations.
+
 Full-resolution packets also composite beams, bolts, rockets, flares, sparks and sweeps when the
 device exposes `DECLARE_FRAGMENT_STORES`. Use `--set particles.effect_oit=0` to compare
 with the direct overlay used by sorted and half-resolution rendering. The host and client
@@ -581,8 +591,8 @@ module both need rebuilding to enable capture.
   puffs where none may. Sweeps are listed in every tile, though they only add light: drawn into the background they are
   behind every beam, so a choice made by tile shows the tiles' edges where many beams overlap.
 - `effects.fragments` allocates four bytes per pixel plus a shared pool of 16-byte
-  fragments, up to three per screen pixel on average, with a 256 MiB total limit (2.5 per
-  pixel at 3840x1600), or 128 MiB without `DECLARE_LARGE_BUFFERS`. It is a `State` buffer: the frames in
+  fragments, up to eight per screen pixel on average, with a 512 MiB total limit (5.2 per
+  pixel at 3840x1600), or 128 MiB without `DECLARE_LARGE_BUFFERS`: 490 MB at 3072x1208. It is a `State` buffer: the frames in
   flight share one copy. A fragment that gives and hides at most 1/255 of the display's
   white is not drawn.
 - The pool is kept from running out by a cut (`effects_budget.comp`, the third word): over nine tenths of it asked for

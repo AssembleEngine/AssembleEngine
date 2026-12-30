@@ -14875,7 +14875,8 @@ works and its settings.
   a pixel, pixels that differ by more than 24 of 255 from a pool that holds everything: 66,731 before and 4,323 now (of
   1600x900; 57 at most); between two runs, 107 at most before and 5 now. With room for all, no pixel changes.
 - **Known**: when more is asked for than the pool has, the faint parts of beams are behind all puffs. A sudden jump (a cut
-  of the camera) may overflow it for some frames, until the cut has risen. The timings of the next table are from before the
+  of the camera) may overflow it for some frames, until the cut has risen (since 2026-12-30 the pool holds 8 a pixel: § The water's
+  lights once a quad, and the flash of the beams). The timings of the next table are from before the
   last seven changes (zooming, colour, blocks, lasers that went out, depth, too faint, the cut); those after it are newer.
 
 **The merge, measured** (2026-12-14; RTX 3060 Ti, driver 620.85.02, release, offscreen, 300 frames a run, three rounds in
@@ -17647,6 +17648,46 @@ Not built, not measured:
 - List building is 0.13 to 0.16 ms over master's with the fit (2.5 times the index entries).
 - The fit in motion: the slices move in quarter-octave steps as lights come and go. The picture does not depend on
   the slicing, so only the passes' times can change with a step; not measured.
+
+## The water's lights once a quad, and the flash of the beams (2026-12-30, branch `water-quad-lights`)
+
+Built:
+
+- **The water's lights are walked once a quad** (`docs/GAME_RENDERING_NOTES.md` has how). On by default where the
+  device can; `--set water.lights.quad=0` draws with the shaders from before, the same bytes. The user approved the
+  look from clips at 60 frames a second.
+- **Captures over time are repeatable.** `--capture-seconds` pinned the clock of the water and the particles, but the
+  moment between two ticks that units and shots were drawn at came from the wall clock. The capture says it now
+  (`ae_store::render::Writer::hold_age`).
+- **The effects' pool holds 8 fragments a pixel**, 3 before. Its cut follows what the last frame asked for, so when
+  beams filled the picture from one frame to the next the pool ran out for a frame; what it refused, by the order the
+  GPU ran in, was blended behind the rest and showed as a flash. The user chose more memory over an estimate of the
+  beams' coverage.
+
+Measured in the shelf map's battle of `--units 400`, 3072x1208 with 4x MSAA, RTX 3060 Ti, offscreen, four runs a
+variant in mirrored order:
+
+| (ms) | before | after |
+|---|---|---|
+| `water`, camera 80 m away, each run's median of 120 frames | 2.12 (2.08 to 2.23) | 1.62 (1.60 to 1.64) |
+| all passes, camera 30 m away, the mean of ticks 600 to 690, the pool of 3 and of 8 | 17.55 | 17.97 |
+| the same, the heaviest tenth of the frames | 20.61 | 21.49 |
+
+- **The picture with the shared walk**: at 80 m 1.6% of the pixels change at all over two seconds of the fight and
+  0.05% by 8 levels of 255 or more; at 30 m 0.4% and 0.01%. Where pixels change, their flicker from frame to frame
+  is within 0.1% of what it was, and the light steps by 2x2 pixels.
+- **What the pool is asked for**, fragments a pixel, the most of any frame: 1.3 at 80 m, 3.6 low along the front, 4.0
+  at 30 m, 6.6 as the camera dives from 60 m to 8 m and back. The pool takes 490 MB at 3072x1208 (193 before). Its
+  512 MiB limit leaves 5.2 a pixel at 3840x1600 and 3.8 at 3840x2160.
+- **Equal runs**: at 30 m 11 of 11 repeats differed from the first in the frame of the flash with the pool of 3, and
+  none of 4 with the pool of 8. About 500 of the 3.7 million pixels still differ, nearly all by a level or two; in
+  the dive one of 3 repeats had 77 pixels off by 16 levels or more in one frame, with room left in the pool. Neither
+  is traced.
+
+Not built:
+
+- The same walk for the terrain, whose lights cost less (about 0.46 ms at 10 m, by subtraction) and which would need
+  a pass of its own over the checkerboard's quads.
 
 ## TODO (open, not a priority now)
 
