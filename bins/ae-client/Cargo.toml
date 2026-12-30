@@ -47,6 +47,7 @@ serde_json.workspace = true
 bundled-sdl = ["ae_render/bundled-sdl", "ae_audio/bundled-sdl"]
 
 [build-dependencies]
+ae_modules.workspace = true
 embed-resource.workspace = true
 
 [dev-dependencies]

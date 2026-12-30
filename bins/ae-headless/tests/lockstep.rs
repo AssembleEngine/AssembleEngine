@@ -30,6 +30,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 fn relay_exe() -> PathBuf {
+    // The clients run the game as it was built.
+    ae_sim::build::game("skirmish").expect("build games/skirmish");
     let headless = PathBuf::from(env!("CARGO_BIN_EXE_ae-headless"));
     let relay = headless.with_file_name(format!("ae-relay{}", std::env::consts::EXE_SUFFIX));
     // Same profile as this test's binaries.

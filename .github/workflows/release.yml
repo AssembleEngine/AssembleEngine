@@ -182,6 +182,9 @@ jobs:
       - run: glslc --version
 
       - name: Build
+        env:
+          # The programs alone: the game is packed by a job of its own.
+          AE_BUILD_GAME: "0"
         run: >-
           cargo build --locked --release --features ae-client/bundled-sdl
           -p ae-client -p ae-headless -p ae-relay -p ae-tool

@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ae_modules.workspace = true
 serde.workspace = true
 postcard.workspace = true
 zstd.workspace = true

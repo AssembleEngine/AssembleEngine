@@ -3,16 +3,12 @@
 //! file's lower-case stem (`Fox.glb` is model `fox`): units whose `Anim`
 //! names it are posed from their channels (`poser.rs`).
 //!
-//! FILE is an engine model (`.aemodel`), or a glTF (`.glb`, `.gltf`)
-//! converted by `ae-tool model convert` into `target/models/<name>.aemodel`
-//! (again when the glTF is newer). The client does not link the converter
-//! (its image decoders and the C++ Basis transcoder); `ae-tool` is built
-//! into `target/tools` on first use.
+//! FILE is an engine model (`.aemodel`); `ae-tool model convert` makes one
+//! from a glTF. The client does not link the converter (its image decoders and
+//! the C++ Basis transcoder).
 
-use ae_sim::build::repo_root;
-use anyhow::{Context, Result, bail, ensure};
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use anyhow::{Context, Result, bail};
+use std::path::Path;
 use std::sync::Arc;
 
 pub use ae_model::Model;
@@ -84,19 +80,23 @@ fn clip_names(model: &Model) -> String {
     format!(" ({})", names.join(", "))
 }
 
-/// Read an engine model, converting a glTF first.
-pub fn load(path: &Path) -> Result<Model> {
-    let ext = path
+/// Read an engine model.
+pub fn load(file: &Path) -> Result<Model> {
+    let ext = file
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let file = match ext.as_str() {
-        "aemodel" => path.to_path_buf(),
-        "glb" | "gltf" => converted(path)?,
-        _ => bail!("{}: expected a .aemodel, .glb or .gltf file", path.display()),
-    };
-    let bytes = std::fs::read(&file).with_context(|| format!("read {}", file.display()))?;
+    match ext.as_str() {
+        "aemodel" => {}
+        "glb" | "gltf" => bail!(
+            "{0} is a glTF: convert it first (`ae-tool model convert {0} {1}`) and name the .aemodel",
+            file.display(),
+            file.with_extension("aemodel").display()
+        ),
+        _ => bail!("{}: expected a .aemodel file", file.display()),
+    }
+    let bytes = std::fs::read(file).with_context(|| format!("read {}", file.display()))?;
     let mut model = Model::from_bytes(&bytes).with_context(|| format!("{}", file.display()))?;
     // A wreck's textures are in the model it was, a path in the content: the
     // folder above the file that has it.
@@ -126,39 +126,6 @@ pub fn from_content(vfs: &ae_vfs::Vfs, name: &str, classes: &[u32]) -> Result<Ve
             model: model.clone(),
         })
         .collect())
-}
-
-/// `target/models/<stem>.aemodel`, converted when missing or older than
-/// the glTF.
-fn converted(gltf: &Path) -> Result<PathBuf> {
-    let stem = gltf.file_stem().and_then(|s| s.to_str()).context("model file name")?;
-    let out = repo_root().join("target/models").join(format!("{stem}.aemodel"));
-    let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    let source = modified(gltf).with_context(|| format!("no model {}", gltf.display()))?;
-    // Also when the cache is of another format version (a newer engine).
-    let cached = || -> Option<u32> {
-        let bytes = std::fs::read(&out).ok()?;
-        (bytes.len() >= 12 && bytes[..8] == ae_model::MAGIC)
-            .then(|| u32::from_le_bytes(bytes[8..12].try_into().unwrap()))
-    };
-    if modified(&out).is_some_and(|m| m >= source) && cached() == Some(ae_model::VERSION) {
-        return Ok(out);
-    }
-    std::fs::create_dir_all(out.parent().unwrap())?;
-    eprintln!("converting {} (ae-tool model convert)", gltf.display());
-    let root = repo_root();
-    let status = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .args(["run", "--release", "--quiet", "-p", "ae-tool", "--manifest-path"])
-        .arg(root.join("Cargo.toml"))
-        .arg("--target-dir")
-        .arg(root.join("target/tools"))
-        .args(["--", "model", "convert"])
-        .arg(gltf)
-        .arg(&out)
-        .status()
-        .context("run cargo for ae-tool")?;
-    ensure!(status.success(), "converting {} failed", gltf.display());
-    Ok(out)
 }
 
 /// `UnitsSetup::models` for `classes` classes: each class's model, the

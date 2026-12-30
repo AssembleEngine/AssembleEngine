@@ -236,6 +236,7 @@ mod input;
 mod maps;
 mod menu;
 mod models;
+mod modules;
 #[cfg(test)]
 mod online_test;
 mod play;
@@ -606,7 +607,7 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 1.0;
 
-const USAGE: &str = "ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--music DIR|off] [--mailbox] [--maximized] [--fullscreen] [--frames-in-flight N] [--prepare-early never|tick|always] [--units N] [--workers N] [--ticks N] [--menu] [--client-module NAME|FILE.wasm] [--menu-module NAME|FILE.wasm] [--quake TICK] [--tileset NAME|none] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure|--no-auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE [--trust-images]] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--map NAME|PATH] [--load NAME|FILE] [--saves DIR] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel|.glb|.gltf ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--music DIR|off] [--mailbox] [--maximized] [--fullscreen] [--frames-in-flight N] [--prepare-early never|tick|always] [--units N] [--workers N] [--ticks N] [--menu] [--client-module NAME|FILE.wasm] [--menu-module NAME|FILE.wasm] [--quake TICK] [--tileset NAME|none] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure|--no-auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE [--trust-images]] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--map NAME|PATH] [--load NAME|FILE] [--saves DIR] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full] [--bench-shadow-pages] [--bench-vision]";
 
 /// What a command line says, before anything it names is loaded.
@@ -1800,16 +1801,16 @@ fn water_params(look: Option<ae_map::WaterLook>) -> ae_render::water::WaterParam
 
 /// The game's client module (its HUD and scene): `--client-module` (an in-repo `client/NAME`,
 /// or a `.wasm` file), else the game package's (its manifest's
-/// `client_module`), else the checkout's `client/<game>`. With the name a
-/// watcher rebuilds it from (`None`: the package's bytes).
+/// `client_module`), else the checkout's `client/<game>` as it was last built.
+/// With the name a watcher finds its file by (`None`: the package's bytes).
 fn client_module(o: &Options) -> Result<(Option<String>, Vec<u8>)> {
     if let Some(name) = &o.client_module {
-        return Ok((Some(name.clone()), ae_render::module::build(name)?));
+        return Ok((Some(name.clone()), ae_render::module::built(name)?));
     }
     if let Some(bytes) = &o.package_client {
         return Ok((None, bytes.as_ref().clone()));
     }
-    let wasm = ae_render::module::build(&o.game).with_context(|| {
+    let wasm = ae_render::module::built(&o.game).with_context(|| {
         format!(
             "the game's client module (client/{}; --client-module names another)",
             o.game
@@ -1832,11 +1833,11 @@ fn package_menu(game: &ae_vfs::Package) -> Result<Option<menu::From>> {
 /// is no package, the checkout's `client/<game>_menu`.
 fn menu_from(o: &Options, game: &str, package: Option<menu::From>, is_package: bool) -> Option<menu::From> {
     if let Some(name) = &o.menu_module {
-        return Some(menu::From::Build(name.clone()));
+        return Some(menu::From::Built(name.clone()));
     }
     let own = format!("{game}_menu");
     let source = !is_package && ae_render::module::module_dir(&own).join("Cargo.toml").is_file();
-    package.or_else(|| source.then_some(menu::From::Build(own)))
+    package.or_else(|| source.then_some(menu::From::Built(own)))
 }
 
 /// The game's documents, its menu and its name, for the start menu: found
@@ -1870,6 +1871,9 @@ fn start_menu_of(o: &Options) -> Result<(hud::Source, menu::From, String, menu::
         let mut vfs = ae_vfs::Vfs::new();
         vfs.mount_packages(std::slice::from_ref(game));
         of.package_client = Some(Arc::new(vfs.read(entry)?.into()));
+    }
+    if let Some((_, from)) = &menu {
+        modules::check(&of, Some(from), !packed && o.units > 0)?;
     }
     let module: menu::ClientModule = Box::new(move || Ok(client_module(&of)?.1));
     menu.map(|(ui, from)| (ui, from, name.clone(), module))
@@ -2787,6 +2791,7 @@ fn run(mut o: Options, settings: Option<Settings>) -> Result<ExitCode> {
             ..b.clone()
         });
     }
+    modules::check(&o, o.menu_from.as_ref(), o.units > 0 && o.loaded_map.is_some())?;
     ae_render::device::keep_pipelines_on_disk();
     ae_render::module::keep_compiled_on_disk();
     if o.capture.is_none() {
@@ -3383,10 +3388,7 @@ fn play_match(
     };
     let (thread, module) = {
         use ae_render::scene::{NoAssets, Output, SceneApp, Tail};
-        // Both modules are built (a nested cargo build each, a real compile
-        // after their sources change) before the sim's thread starts, so
-        // the sim does not tick while the client module still builds.
-        let (name, wasm) = ae_render::startup::phase("client module built (cargo)", || client_module(&o))?;
+        let (name, wasm) = client_module(&o)?;
         settings::check_set(&wasm, &o.set)?;
         if let Some(settings) = &screen.settings {
             settings.declare(&wasm)?;
@@ -3397,7 +3399,7 @@ fn play_match(
             o.load = None;
             s.channels = channels.clone();
             jobs = o.online.is_none().then(|| s.saves.clone());
-            let link = ae_render::startup::phase("sim module built (cargo), models read", || s.render_link())?;
+            let link = ae_render::startup::phase("models read", || s.render_link())?;
             inputs = inputs.with_units(ae_render::startup::phase("units set up", || {
                 units_setup(&s, link.clone(), o.unit_min_pixels)
             })?);
@@ -3469,8 +3471,8 @@ fn play_match(
         app = app.with_client(Box::new(move || {
             Ok(Box::new(play::Play::new(input_rx, request_tx, hud, world)?) as Box<dyn ae_render::scene::ClientStep>)
         }));
-        // A module built from source is rebuilt and swapped in when its
-        // sources change; a package's is not watched.
+        // A module that is a file is swapped in again when the file changes
+        // (`ae-tool build --watch`); a package's is not watched.
         let module = (
             name.map(|name| watch::ModuleWatch::start(name, wasm, app.reload.clone())),
             app.status.clone(),
@@ -4283,6 +4285,7 @@ mod tests {
             load: None,
             saves: Default::default(),
         };
+        modules::build_skirmish();
         let mut s = sim::Sim::new(&o, None).expect("the sim");
         s.tick().expect("a tick");
         let bases = s.bases().expect("the match's bases");
@@ -4324,6 +4327,7 @@ mod tests {
             _ => Vec::new(),
         };
         o.own_bot = true;
+        modules::build_skirmish();
         let mut s = sim::Sim::new(&sim_options(&o).unwrap().unwrap(), None).expect("the sim");
         let mut last: BTreeMap<u64, (f32, f32)> = BTreeMap::new();
         for n in 1..=ticks {
@@ -4377,6 +4381,7 @@ mod tests {
             load: None,
             saves: Default::default(),
         };
+        modules::build_skirmish();
         let mut s = sim::Sim::new(&o, None).expect("the sim");
         s.tick().expect("a tick");
         let view = s.ui_view().expect("an observer view");
@@ -4429,6 +4434,7 @@ mod tests {
             load: None,
             saves: Default::default(),
         };
+        modules::build_skirmish();
         let mut s = sim::Sim::new(&o, None).expect("the sim");
         s.tick().expect("a tick");
         let first = s.ui_view().expect("a spectator's view");
@@ -4511,6 +4517,7 @@ mod tests {
             .expect("a render world"),
         );
         link.attach(world.writer().expect("its writer"));
+        modules::build_skirmish();
         let mut s = sim::Sim::new(&o, None).expect("the sim").with_vision(vision.clone());
         s.tick().expect("a tick");
         s.stream(&link, Duration::from_secs_f32(1.0 / 30.0)).expect("a stream");

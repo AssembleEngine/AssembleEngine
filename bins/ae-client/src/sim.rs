@@ -344,11 +344,11 @@ impl SimOptions {
         Ok(out)
     }
 
-    /// The sim module's bytes: `--wasm`'s, or `games/<game>` built once.
+    /// The sim module's bytes: the package's, or `games/<game>`'s as it was
+    /// last built, read once.
     pub fn module(&mut self) -> Result<Arc<Vec<u8>>> {
         if self.wasm.is_none() {
-            let wasm = ae_sim::build::game(&self.game).with_context(|| format!("building games/{}", self.game))?;
-            self.wasm = Some(Arc::new(wasm));
+            self.wasm = Some(Arc::new(ae_sim::build::built_game(&self.game)?));
         }
         Ok(self.wasm.clone().unwrap())
     }
@@ -580,7 +580,7 @@ impl Sim {
     pub fn new(o: &SimOptions, ground: Option<Arc<GroundOut>>) -> Result<Self> {
         let wasm = match &o.wasm {
             Some(w) => w.to_vec(),
-            None => ae_sim::build::game(&o.game).with_context(|| format!("building games/{}", o.game))?,
+            None => ae_sim::build::built_game(&o.game)?,
         };
         let mut nav = NavPlugin { ground, ..o.plugin() };
         nav.props = o.props(nav.extent())?.map(Arc::new);

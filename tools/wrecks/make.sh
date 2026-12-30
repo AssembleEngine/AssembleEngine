@@ -13,7 +13,7 @@ out=${1:-$content/models}
 [ $# -gt 0 ] && shift
 only=" $* "
 if [ -z "${AE_TOOL:-}" ]; then
-    cargo build --release -p ae-tool --manifest-path "$root/Cargo.toml"
+    cargo build --release --bin ae-tool --manifest-path "$root/Cargo.toml"
     AE_TOOL=$root/target/release/ae-tool
 fi
 mkdir -p "$out/wrecks" "$out/props/wrecks"

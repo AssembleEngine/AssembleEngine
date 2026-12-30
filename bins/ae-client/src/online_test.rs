@@ -50,6 +50,8 @@ fn built(name: &str) -> Command {
     let me = std::env::current_exe().unwrap();
     let dir = me.parent().unwrap().parent().unwrap();
     BUILT.call_once(|| {
+        // (The program runs the game as it was built.)
+        crate::modules::build_skirmish();
         let mut cargo = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
         cargo.args([
             "build",
@@ -73,6 +75,7 @@ fn built(name: &str) -> Command {
 }
 
 fn options(units: u32) -> SimOptions {
+    crate::modules::build_skirmish();
     SimOptions {
         map: Map::LandCrossing,
         map_cells: 256,

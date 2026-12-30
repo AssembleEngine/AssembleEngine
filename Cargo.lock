@@ -32,6 +32,7 @@ dependencies = [
  "ae_ground",
  "ae_map",
  "ae_model",
+ "ae_modules",
  "ae_nav",
  "ae_net",
  "ae_net_client",
@@ -73,6 +74,7 @@ dependencies = [
  "ae_bot",
  "ae_catalog",
  "ae_map",
+ "ae_modules",
  "ae_nav",
  "ae_net",
  "ae_net_client",
@@ -144,6 +146,7 @@ dependencies = [
  "ae_gltf",
  "ae_map",
  "ae_model",
+ "ae_modules",
  "ae_nav",
  "ae_profile",
  "ae_render",
@@ -325,6 +328,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ae_modules"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+]
+
+[[package]]
 name = "ae_nav"
 version = "0.1.0"
 dependencies = [
@@ -379,6 +389,7 @@ dependencies = [
  "ae_framegraph",
  "ae_gltf",
  "ae_model",
+ "ae_modules",
  "ae_nav",
  "ae_render_abi",
  "ae_store",
@@ -459,6 +470,7 @@ dependencies = [
  "ae-sdk",
  "ae_abi",
  "ae_math",
+ "ae_modules",
  "ae_profile",
  "ae_sim_types",
  "ae_spatial",

@@ -27,6 +27,7 @@
 
 use crate::colorspace::{Gamut, WorkingSpace};
 use crate::encode::{DisplayLevels, OutputEncoding};
+use ae_modules::{Kind, Module};
 use ae_render_abi::module::{self as abi, DeclareInput};
 use ae_store::ComponentId;
 use ae_store::channel::{Channel, Channels, Content, Side};
@@ -34,12 +35,10 @@ use ae_store::render::{Ahead, Query, Reader, RenderComponent, RenderWorld, View,
 use ae_ui::module::{HasUi, Projector, UiExports, UiHost};
 use ae_wasm::LastCompiled;
 use ae_wasm::guest::{self, GuestHeap, GuestIo, GuestPages, GuestSpace};
-use ae_wasm::source_root as repo_root;
 use anyhow::{Context as _, Result, bail, ensure};
 use ash::vk;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -332,25 +331,45 @@ impl GuestIo for ModuleHost {
     }
 }
 
-pub const MODULE_TARGET: &str = "wasm32-wasip1-threads";
-
-/// The flags every client module (scene and UI) is built with
-/// (`CARGO_ENCODED_RUSTFLAGS`, `\x1f`-separated; the caller's own flags are
-/// not passed on): 128-bit WASM SIMD, the constructors exported for the
-/// host to run, what a second instance needs to have a stack and thread
-/// locals of its own ([`Worker`]), and a 4 GiB maximum memory (the target's
-/// own is 1 GiB).
-pub const MODULE_RUSTFLAGS: &str = "-Ctarget-feature=+simd128\x1f-Clink-arg=--export=__wasm_call_ctors\x1f-Clink-arg=--export=__wasi_init_tp\x1f-Clink-arg=--export-if-defined=__stack_pointer\x1f-Clink-arg=--export-if-defined=__tls_base\x1f-Clink-arg=--export-if-defined=__tls_size\x1f-Clink-arg=--export-if-defined=__tls_align\x1f-Clink-arg=--export-if-defined=__wasm_init_tls\x1f-Clink-arg=--max-memory=4294967296";
-
 /// The source directory of an in-repo client module (`client/<name>`).
 pub fn module_dir(name: &str) -> PathBuf {
-    repo_root().join("client").join(name)
+    Module::client(name).dir
 }
 
-/// `cargo build --release` the in-repo client module `client/<name>` (crate
-/// `ae_client_<name>`) for [`MODULE_TARGET`] and return its bytes, or read
-/// `name` as a file when it ends in `.wasm`. Build output goes to
-/// `target/client-modules`.
+/// Where `client/<name>`'s module goes when it is built, or `name` itself
+/// when it ends in `.wasm`.
+pub fn wasm_path(name: &str) -> PathBuf {
+    match name.ends_with(".wasm") {
+        true => name.into(),
+        false => Module::client(name).wasm,
+    }
+}
+
+/// `client/<name>`'s module as it was last built, or the file `name` when it
+/// ends in `.wasm`. It is not built here: a missing one is an error that says
+/// how to.
+pub fn built(name: &str) -> Result<Vec<u8>> {
+    let wasm = wasm_path(name);
+    if name.ends_with(".wasm") {
+        return std::fs::read(&wasm).with_context(|| format!("read {name}"));
+    }
+    module_manifest(&module_dir(name))?;
+    ae_modules::read_built(&format!("client/{name}"), name, &wasm)
+}
+
+fn module_manifest(dir: &Path) -> Result<PathBuf> {
+    let manifest = dir.join("Cargo.toml");
+    ensure!(
+        manifest.exists(),
+        "no client module here (looked for {})",
+        manifest.display()
+    );
+    Ok(manifest)
+}
+
+/// Build the in-repo client module `client/<name>` (crate
+/// `ae_client_<name>`) and return its bytes, or read `name` as a file when it
+/// ends in `.wasm`. For tools and tests: the client reads [`built`] ones.
 pub fn build(name: &str) -> Result<Vec<u8>> {
     if name.ends_with(".wasm") {
         return std::fs::read(name).with_context(|| format!("read {name}"));
@@ -358,35 +377,12 @@ pub fn build(name: &str) -> Result<Vec<u8>> {
     build_crate(&module_dir(name), &format!("ae_client_{name}"))
 }
 
-/// `cargo build --release` the render module crate in `dir` (crate
-/// `crate_name`) for [`MODULE_TARGET`] and return its bytes.
-///
-/// Render modules are built with WASM SIMD ([`MODULE_RUSTFLAGS`]): their
-/// floats need not be exact (only the sim's must be), so they take every
-/// optimisation the target offers.
+/// Build the client module crate in `dir` (crate `crate_name`,
+/// [`Kind::command`]) and return its bytes.
 pub fn build_crate(dir: &Path, crate_name: &str) -> Result<Vec<u8>> {
-    let name = crate_name;
-    let manifest = dir.join("Cargo.toml");
-    ensure!(
-        manifest.exists(),
-        "no render module `{name}` (looked for {})",
-        manifest.display()
-    );
-    let target_dir = repo_root().join("target/client-modules");
-    let output = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .args([
-            "build",
-            "--release",
-            "--quiet",
-            "--target",
-            MODULE_TARGET,
-            "--manifest-path",
-        ])
-        .arg(&manifest)
-        .arg("--target-dir")
-        .arg(&target_dir)
-        .env_remove("RUSTFLAGS")
-        .env("CARGO_ENCODED_RUSTFLAGS", MODULE_RUSTFLAGS)
+    let manifest = module_manifest(dir)?;
+    let output = (Kind::Client.command(dir))
+        .arg("--quiet")
         .output()
         .map_err(anyhow::Error::from)
         .context("run cargo for the render module")?;
@@ -396,10 +392,7 @@ pub fn build_crate(dir: &Path, crate_name: &str) -> Result<Vec<u8>> {
         manifest.display(),
         String::from_utf8_lossy(&output.stderr)
     );
-    let wasm = target_dir
-        .join(MODULE_TARGET)
-        .join("release")
-        .join(format!("{name}.wasm"));
+    let wasm = Kind::Client.wasm(crate_name);
     std::fs::read(&wasm).with_context(|| format!("read {}", wasm.display()))
 }
 
@@ -1157,7 +1150,7 @@ impl SceneWasm {
         ensure!(
             module_pages < max_pages,
             "the module's memory may grow to {max_pages} pages, no room past its own {module_pages} \
-             (client modules link with --max-memory=4294967296: MODULE_RUSTFLAGS)"
+             (client modules link with --max-memory=4294967296: ae_modules::CLIENT_RUSTFLAGS)"
         );
         let memory = SharedMemory::new(
             engine,

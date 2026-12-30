@@ -129,7 +129,6 @@ pub fn open(settings: &Settings, image: &Path) -> Result<Options> {
         let bytes =
             phase("load: save read", || read_file(image)).with_context(|| format!("reading {}", image.display()))?;
         let mut sim = sim_options(&o)?.context("a save needs units")?;
-        phase("load: sim module built (cargo)", || sim.module())?;
         phase("load: save checked against the content", || sim.accepts(&bytes))?;
         o.camera = about.camera.or(o.camera);
         o.load = Some(Arc::new(bytes));

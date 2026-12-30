@@ -1,3 +1,10 @@
+# `cargo game`: build the game's modules (`ae-tool build`) and no program.
+# `cargo build` and `cargo run` build them too, with the programs that read
+# them (`ae_modules::build_with_program`). `cargo game --watch` builds them
+# again at every edit, for a client that is running.
+[alias]
+game = "run --release --bin ae-tool -- build"
+
 # C and C++ dependencies (meshoptimizer and Basis Universal in the model
 # converter, zstd, ...) compile with strict IEEE float semantics, the set
 # RecoilEngine syncs with (its CMakeLists.txt and tools/sync-test): the

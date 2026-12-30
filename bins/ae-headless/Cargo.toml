@@ -29,6 +29,7 @@ ae_store.workspace = true
 ae-sdk = { workspace = true, features = ["nav"] }
 
 [build-dependencies]
+ae_modules.workspace = true
 embed-resource.workspace = true
 
 [dev-dependencies]

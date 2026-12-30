@@ -7,6 +7,7 @@ license.workspace = true
 build = "build.rs"
 
 [dependencies]
+ae_modules.workspace = true
 ae_framegraph.workspace = true
 ae_text.workspace = true
 ae_ui.workspace = true

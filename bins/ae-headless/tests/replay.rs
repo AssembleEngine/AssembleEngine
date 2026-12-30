@@ -12,6 +12,13 @@
 use std::process::Command;
 
 fn headless(args: &[&str]) -> (bool, String) {
+    // The program runs games as they were built.
+    static BUILT: std::sync::Once = std::sync::Once::new();
+    BUILT.call_once(|| {
+        for game in ["skirmish", "sandbox"] {
+            ae_sim::build::game(game).expect("build the game");
+        }
+    });
     let out = Command::new(env!("CARGO_BIN_EXE_ae-headless"))
         .args(args)
         .output()

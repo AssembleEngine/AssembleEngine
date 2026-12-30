@@ -1,38 +1,58 @@
-//! Building in-repo sim modules (`games/*`) for tools and tests.
+//! In-repo sim modules (`games/*`): reading the ones already built
+//! (`ae_modules`), for the programs that run them, and building them, for
+//! tools and tests.
 
-pub use ae_wasm::source_root as repo_root;
+use ae_modules::{Kind, Module};
+pub use ae_modules::{not_built, source_root as repo_root};
 use anyhow::{Context, Result, ensure};
-use std::path::Path;
-use std::process::Command;
+use std::path::{Path, PathBuf};
 
-pub const GUEST_TARGET: &str = "wasm32-wasip1-threads";
+/// Where `games/<name>`'s module goes when it is built, or `name` itself when
+/// it ends in `.wasm`.
+pub fn game_wasm(name: &str) -> PathBuf {
+    match name.ends_with(".wasm") {
+        true => name.into(),
+        false => Module::sim(name).wasm,
+    }
+}
 
-/// `cargo build --release` a guest crate for the sim target and return its
-/// wasm bytes. Guest crates have their own workspace; their build output
-/// goes to `target/game-guests`.
+/// `games/<name>`'s module as it was last built, or the file `name` when it
+/// ends in `.wasm`. It is not built here: a missing one is an error that says
+/// how to.
+pub fn built_game(name: &str) -> Result<Vec<u8>> {
+    let wasm = game_wasm(name);
+    if name.ends_with(".wasm") {
+        return std::fs::read(&wasm).with_context(|| format!("read {name}"));
+    }
+    game_manifest(name)?;
+    snapshot_checked(ae_modules::read_built(&format!("games/{name}"), name, &wasm)?)
+}
+
+fn snapshot_checked(bytes: Vec<u8>) -> Result<Vec<u8>> {
+    ae_wasm::snapshot::check(&bytes).context("linked game violates snapshot requirements")?;
+    Ok(bytes)
+}
+
+fn game_manifest(name: &str) -> Result<PathBuf> {
+    let manifest = repo_root().join("games").join(name).join("Cargo.toml");
+    ensure!(
+        manifest.exists(),
+        "no game `{name}` (looked for {}; run from the checkout or the unpacked SDK, or name a --package)",
+        manifest.display()
+    );
+    Ok(manifest)
+}
+
+/// Build the guest crate `crate_name` of `manifest` ([`Kind::command`]) and
+/// return its wasm bytes.
 pub fn build_guest(manifest: &Path, crate_name: &str) -> Result<Vec<u8>> {
-    let target_dir = repo_root().join("target/game-guests");
-    let status = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .args([
-            "build",
-            "--release",
-            "--quiet",
-            "--target",
-            GUEST_TARGET,
-            "--manifest-path",
-        ])
-        .arg(manifest)
-        .arg("--target-dir")
-        .arg(&target_dir)
-        .env_remove("RUSTFLAGS")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+    let dir = manifest.parent().context("a manifest's directory")?;
+    let status = (Kind::Sim.command(dir))
+        .arg("--quiet")
         .status()
         .context("run cargo for the guest")?;
     ensure!(status.success(), "guest build failed: {}", manifest.display());
-    let wasm = target_dir
-        .join(GUEST_TARGET)
-        .join("release")
-        .join(format!("{crate_name}.wasm"));
+    let wasm = Kind::Sim.wasm(crate_name);
     std::fs::read(&wasm).with_context(|| format!("read {}", wasm.display()))
 }
 
@@ -42,13 +62,5 @@ pub fn game(name: &str) -> Result<Vec<u8>> {
     if name.ends_with(".wasm") {
         return std::fs::read(name).with_context(|| format!("read {name}"));
     }
-    let manifest = repo_root().join("games").join(name).join("Cargo.toml");
-    ensure!(
-        manifest.exists(),
-        "no game `{name}` (looked for {}; run from the checkout or the unpacked SDK, or name a --package)",
-        manifest.display()
-    );
-    let bytes = build_guest(&manifest, &format!("ae_game_{name}"))?;
-    ae_wasm::snapshot::check(&bytes).context("linked game violates snapshot requirements")?;
-    Ok(bytes)
+    snapshot_checked(build_guest(&game_manifest(name)?, &format!("ae_game_{name}"))?)
 }

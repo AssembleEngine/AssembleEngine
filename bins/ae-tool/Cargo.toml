@@ -9,6 +9,7 @@ license.workspace = true
 tracy = ["ae_profile/tracy"]
 
 [dependencies]
+ae_modules.workspace = true
 ae_wasm.workspace = true
 ae_catalog.workspace = true
 ae_gltf.workspace = true

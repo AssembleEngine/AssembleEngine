@@ -1,0 +1,9 @@
+[package]
+name = "ae_modules"
+description = "The games' WASM modules in a source tree: where each is, building it, and building the game with the programs that run it."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true

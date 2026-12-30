@@ -1,6 +1,7 @@
 //! Developer tool.
 //!
 //! ```text
+//! ae-tool build [NAME]... [--watch]     # a game's modules (sim, client, menu; Skirmish's) for the programs that run it; --watch: again at every edit
 //! ae-tool bench list
 //! ae-tool bench <suite>|all [--small] [--quick] [--threads N] [--label NAME] [--out DIR] [--no-save]
 //! ae-tool bench-diff <base> <head> [--time-tolerance PCT] [--all]
@@ -31,6 +32,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+mod build_modules;
 mod check_math;
 mod check_snapshot;
 mod hrir;
@@ -42,6 +44,7 @@ mod tileset;
 mod wreck;
 
 const USAGE: &str = "usage:
+  ae-tool build [NAME]... [--watch]
   ae-tool bench list
   ae-tool bench <suite>|all [--small] [--quick] [--threads N] [--label NAME] [--out DIR] [--no-save]
   ae-tool bench-diff <base> <head> [--time-tolerance PCT] [--all]
@@ -417,6 +420,7 @@ fn hooks_install() -> Result<()> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
+        Some("build") => build_modules::run(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("bench") => bench(&args[1..]).map(|()| ExitCode::SUCCESS),
         Some("bench-diff") => bench_diff(&args[1..]),
         Some("navbench") => navbench(&args[1..]),

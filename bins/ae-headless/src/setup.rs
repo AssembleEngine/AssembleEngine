@@ -81,7 +81,7 @@ impl Setup {
             vfs.read(MODULE)?.into()
         } else {
             ensure!(!o.game.is_empty(), "no --game, and no package has a {MODULE}");
-            ae_sim::build::game(&o.game)?
+            ae_sim::build::built_game(&o.game)?
         };
         let catalog = if vfs.list("defs", "json")?.is_empty() {
             None

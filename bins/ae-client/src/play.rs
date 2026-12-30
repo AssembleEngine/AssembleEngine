@@ -978,7 +978,8 @@ mod tests {
         rig.speed = speed.clone();
         rig.play.world.sim_speed = speed;
         let settings = Settings::new(["--volume".to_string(), "0.5".to_string()]);
-        let from = menu::From::Build("skirmish_menu".into());
+        crate::modules::build_skirmish();
+        let from = menu::From::Built("skirmish_menu".into());
         let hud = rig.play.hud.as_ref().expect("the HUD").beside(false)?;
         rig.play.world.settings = Some(settings.clone());
         rig.play.world.has_start = true;

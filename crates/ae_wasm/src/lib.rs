@@ -26,30 +26,11 @@ pub mod guest;
 pub mod snapshot;
 
 use anyhow::{Context, Result, bail, ensure};
-use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use wasmtime::{
     Config, Engine, ExternType, Instance as WasmInstance, Linker, MemoryType, Module, SharedMemory, Store, TypedFunc,
     Val, WasmParams, WasmResults,
 };
-
-/// The source tree games and client modules are built from: the current
-/// directory or the nearest one above it that is a checkout or the SDK
-/// archive unpacked (it holds `sdk/ae-sdk` and `games`), else the checkout
-/// this program was built in. A released program was built on another
-/// machine, so there only the first applies.
-pub fn source_root() -> PathBuf {
-    std::env::current_dir()
-        .ok()
-        .and_then(|dir| root_above(&dir))
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-}
-
-fn root_above(dir: &Path) -> Option<PathBuf> {
-    dir.ancestors()
-        .find(|d| d.join("sdk/ae-sdk/Cargo.toml").is_file() && d.join("games").is_dir())
-        .map(Path::to_path_buf)
-}
 
 pub const PAGE_BYTES: u64 = 65536;
 pub use ae_sim_types::runtime::{DEFAULT_STACK_BYTES, Metering};
@@ -379,23 +360,5 @@ impl<T: 'static> InstanceSet<T> {
     /// Allocate from the guest heap (through instance 0).
     pub fn malloc(&mut self, bytes: u32) -> Result<u32> {
         guest_malloc(&self.malloc, &mut self.instances[0], bytes)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_source_root_is_the_nearest_tree_above() {
-        let base = std::env::temp_dir().join(format!("ae-source-root-{}", std::process::id()));
-        let deep = base.join("games/skirmish/src");
-        std::fs::create_dir_all(&deep).unwrap();
-        assert_ne!(root_above(&deep).as_deref(), Some(&*base), "no SDK there yet");
-        std::fs::create_dir_all(base.join("sdk/ae-sdk")).unwrap();
-        std::fs::write(base.join("sdk/ae-sdk/Cargo.toml"), "").unwrap();
-        assert_eq!(root_above(&deep).as_deref(), Some(&*base));
-        assert_eq!(root_above(&base).as_deref(), Some(&*base));
-        std::fs::remove_dir_all(base).unwrap();
     }
 }

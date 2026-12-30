@@ -27,8 +27,8 @@ use std::thread::JoinHandle;
 /// Where a menu module comes from.
 #[derive(Clone)]
 pub enum From {
-    /// Built from `client/NAME`, or read from a `.wasm` file, and watched.
-    Build(String),
+    /// `client/NAME`'s as it was last built, or a `.wasm` file: watched.
+    Built(String),
     /// A package's.
     Bytes(Arc<Vec<u8>>),
 }
@@ -91,9 +91,7 @@ impl Menu {
         let source = from.clone();
         let loading = std::thread::Builder::new().name("menu load".into()).spawn(move || {
             let bytes = match source {
-                From::Build(name) => {
-                    ae_render::startup::phase("menu module built (cargo)", || ae_render::module::build(&name))?
-                }
+                From::Built(name) => ae_render::module::built(&name)?,
                 From::Bytes(bytes) => bytes.to_vec(),
             };
             let wasm = SceneWasm::load_ui(&ae_render::module::engine(), &bytes)?;
@@ -171,7 +169,7 @@ impl Menu {
                 Ok((bytes, wasm)) => {
                     self.wasm = Some(wasm);
                     self.generation += 1;
-                    if let From::Build(name) = &self.from {
+                    if let From::Built(name) = &self.from {
                         self._watch = Some(ModuleWatch::start(name.clone(), bytes, self.reload.clone()));
                     }
                 }
@@ -512,7 +510,8 @@ mod tests {
             let (asked, requests) = channel();
             let (failures, failed) = channel();
             let module: ClientModule = Box::new(|| ae_render::module::build("skirmish"));
-            let menu = (source.clone(), From::Build(from.into()), "skirmish".into(), module);
+            crate::modules::build_skirmish();
+            let menu = (source.clone(), From::Built(from.into()), "skirmish".into(), module);
             let step = StartMenu::new(inputs, asked, failed, menu, settings.clone())?;
             anyhow::Ok((step, input, requests, failures))
         };
@@ -750,7 +749,8 @@ mod tests {
         let (asked, _requests) = channel();
         let (_failures, failed) = channel();
         let mut app = SceneApp::ui_only(Tail::new(Output::Readback, spec)).with_client(Box::new(move || {
-            let from = From::Build("skirmish_menu".into());
+            crate::modules::build_skirmish();
+            let from = From::Built("skirmish_menu".into());
             let mut menu = StartMenu::new(
                 inputs,
                 asked,
