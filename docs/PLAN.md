@@ -17522,13 +17522,46 @@ shader at a time, and a run-time switch dropped the beams' lights or all the lig
 - **The lists** (`--set lights.stats=1`, read off pictures at ticks 630, 660 and 690): 387, 414 and 459 lights on
   the frame's list, 100,122, 96,602 and 100,026 entries in the 46,080 clusters' lists (2.2 a cluster), 54, 48 and 54
   lights in the fullest cluster, and no list cut. A pixel walks its own cluster's list: at most 54 lights here.
-- **Not measured**: how long the lists are at the pixels that pay (the counters are sums over all clusters), and how
-  many of a list's lights change the pixel by anything that shows.
+- **At the pixels.** A scratch patch made the tonemap write, in place of the picture, each pixel's list length and how
+  many of the list's lights are inside their range at the point (the same three ticks, one frame each; 92.6% of the
+  pixels, the HUD's panels left out; the water's surface taken as the plane at its level; a count is right within 1,
+  the output's dither, so the fullest list reads 49 at tick 660). The water's surface, 85% of the screen, has 15 to 17
+  lights in its list (mean and median; a tenth of its pixels 20 to 24 or more, 5% none), and the ground under it the
+  same; dry ground 0.4 to 1.9; the units' pixels, 8 to 9% of the screen, 19 to 23. Inside their range are 58 to 61% of
+  the water's entries (9 to 10 lights) and 37 to 41% of the units'. The other entries leave at the distance test,
+  before the BRDF, so tighter lists would save less than those entries' share (about 40% on the water, 60% on the
+  units); not timed. A beam's light is a capsule with a range of 14 m (`effects.json`'s `light.range`).
+- **Which walk the picture shows** (tick 660: the batch's own pictures with the walk compiled out of one pass,
+  against the unchanged one; the surfaces from the counts above). Where water is in front, without the surface's
+  walk 8.6% of the pixels change by 1 level of 255 or more, 2.6% by 2 and 0.6% by 8 (0.23 levels on average); without
+  the terrain's 91.7%, 82.0% and 70.0% (42.7 levels). The violet wash over the water in a fight is the bed's light
+  seen through it. The surface's own walk, the costliest (1.53 ms), gives its glints and lights its foam: in that
+  frame along the far shore and at a few hits. One frame from one camera, not rated in motion.
+- **What the lights in range add.** The same patch with a floor (tick 660): a light is dropped at a point where its
+  brightest channel gives under the floor's lux, in every walk. Each picture against the one with no floor, which a
+  second capture repeats to the byte; shares of the pixels where water is in front (the surface and the bed through
+  it), and the lights left of the surface's list:
+
+  | floor (lux) | lights left of 9.1 | changed by 1 level of 255 or more | by 2 | by 4 |
+  |---|---|---|---|---|
+  | 1,000 | 8.6 | 5.0% | 0.0% | 0.0% |
+  | 2,000 | 8.3 | 8.9% | 0.4% | 0.0% |
+  | 4,000 | 7.7 | 18.4% | 2.2% | 0.1% |
+  | 8,000 | 6.8 | 36.5% | 12.0% | 2.7% |
+  | 16,000 | 5.5 | 60.5% | 30.3% | 15.4% |
+  | no lights | 0 | 91.8% | 83.1% | 75.8% |
+
+  The floor is a measuring device: it is on the illuminance, before the cosine and the BRDF, it drops a light after
+  computing it, and it is hard at its edge. The curve is not rated as a look and not timed, and the range a floor
+  stands for was not worked out (a tint has unit luminance, so a violet beam's brightest channel is above its lux;
+  the sun gives 100,000).
+- **Not measured**: the time the entries outside their range take, the time a shorter range would save, and any of
+  this in motion.
 
 TODO:
 - Make the walk cheaper where it costs most, the water first. The 3.4 ms is the most there is to gain, with no lights
   at all: with them off 3.3 of the picture's 3.7 million pixels change, 2.2 million of them by 8 levels of 255 or
-  more.
+  more. The water surface's walk costs the most (1.53 ms) and shows in the fewest pixels (above).
 
 ## TODO (open, not a priority now)
 
