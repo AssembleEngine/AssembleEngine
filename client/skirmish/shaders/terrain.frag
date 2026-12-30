@@ -134,7 +134,8 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Tiles
     vec4 means[12];     // per layer: mean albedo (linear) and height
     vec4 roughness[12]; // per layer: x GGX roughness, y close-up detail, z strata,
                         // w the strata's bands a metre
-    vec4 specular[12];   // per layer: x the speculars' strength
+    vec4 specular[12];   // per layer: x the speculars' strength, y the height's
+                         // range in metres (0: it does not shade itself)
     vec4 params;        // x, y cliff slope start/end, z blend depth, w detail tilt
     vec4 warp;          // x boundary warp (cells), y 1 / its feature size (world units),
                         // z macro variation, w 1 / its feature size
@@ -350,6 +351,8 @@ Tap cliffTap(uint layer, vec3 P, vec3 dx, vec3 dy, vec3 n, bool antiTiled) {
     return project(layer, P, dx, dy, n, axes, antiTiled);
 }
 
+#include "terrain_relief.glsl"
+
 // A layer's close-up detail (its `detail`, 0: none): its own texture at
 // `DETAIL_REPEATS` times the repeats modulates the albedo about the
 // layer's mean and adds its normal, fading out before a pixel stops
@@ -377,7 +380,9 @@ const vec3 LAYER_COLORS[12] = vec3[](
     vec3(0.15, 0.35, 0.95), vec3(0.90, 0.45, 0.10), vec3(0.45, 0.25, 0.10), vec3(0.95, 0.10, 0.85),
     vec3(0.10, 0.85, 0.80), vec3(0.95, 0.95, 0.95), vec3(0.50, 0.10, 0.60), vec3(0.95, 0.15, 0.10));
 
-struct Surface { vec3 albedo; vec3 normal; vec3 weights; float roughness; float specular; };
+// `top`: the layer that shows most, `topShare` its share (0..1), `topCliff`
+// whether as the cliff's.
+struct Surface { vec3 albedo; vec3 normal; vec3 weights; float roughness; float specular; uint top; float topShare; bool topCliff; };
 
 // Two-level blending. Broad masks: the material cells around the pixel
 // (bilinear between cell centres) and the cliff mask from the slope,
@@ -505,6 +510,9 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
     groundN = normalize(groundN);
     float slope = 1.0 - mix(n.y, groundN.y, tiles.params.w);
     float cliff = smoothstep(tiles.params.x, tiles.params.y, slope);
+    // On near flat ground only a ripple's steep side tilts this far: it is no
+    // cliff, and its shadow would show the rock's colour.
+    if (RELIEF_ON) cliff *= smoothstep(0.35, 0.65, (1.0 - n.y) / tiles.params.x);
     layer[2] = tiles.materials[mats[0]].y;
     taps[2] = cliff > 0.0 ? cliffTap(layer[2], P, dx, dy, n, true) : Tap(vec4(0.0), n, 0.0);
     // Once several metres fit in a pixel, a height winner flickers
@@ -567,7 +575,8 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
         if (w[i] > 0.0) top = max(top, tall[i] + w[i]);
     }
     float floorH = top - tiles.params.z;
-    Surface s = Surface(vec3(0.0), vec3(0.0), vec3(0.0), 0.0, 0.0);
+    Surface s = Surface(vec3(0.0), vec3(0.0), vec3(0.0), 0.0, 0.0, layer[0], 0.0, false);
+    vec3 shares;
     float total = 0.0;
     float variance = 0.0;
     for (int i = 0; i < 3; i++) {
@@ -581,7 +590,13 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
         s.roughness += b * tiles.roughness[layer[i]].x;
         s.specular += b * tiles.specular[layer[i]].x;
         total += b;
+        shares[i] = b;
     }
+    // The first two are one where they are the same layer.
+    if (layer[1] == layer[0]) shares.xy = vec2(shares.x + shares.y, 0.0);
+    s.topShare = max(shares.x, max(shares.y, shares.z)) / total;
+    s.topCliff = shares.z > max(shares.x, shares.y);
+    s.top = s.topCliff ? layer[2] : shares.y > shares.x ? layer[1] : layer[0];
     // Anti-tiling: a broad brightness variation over every layer.
     vec2 m = P.xz * tiles.warp.w;
     float macroNoise = valueNoise(m) * 0.6 + valueNoise(m * 2.7 + 11.3) * 0.4;
@@ -725,6 +740,9 @@ void main() {
     float roughness = 0.85;
     float metallic = 0.0;
     float specular = 1.0;
+    uint top = 0u;
+    float topShare = 0.0;
+    bool topCliff = false;
     vec3 albedo;
     if ((u.cfg.z & FLAG_TILESET) != 0u) {
         Surface ts = tileset(cell, bed, inWorld, dPdx, dPdy, n);
@@ -737,6 +755,9 @@ void main() {
         n = ts.normal;
         roughness = ts.roughness;
         specular = ts.specular;
+        top = ts.top;
+        topShare = ts.topShare;
+        topCliff = ts.topCliff;
     } else {
         // Without a tileset: the height palette, or the gameplay materials'
         // (the tileset replaces both, so they are not computed under it).
@@ -837,7 +858,15 @@ void main() {
     // metallic (F0 = its colour).
     vec3 sunlight = aeUnitTint(AE_SUN_TINT, wide) * u.photometry.z;
     float open = sunAt(ground.xz, ground.y);
-    vec3 sunE = sunlight * min(open, units) * tint;
+    float lit = min(open, units);
+    if (RELIEF_ON && lit > 0.0 && topShare > 0.5) {
+        // The layer's own shadows, gone toward where another shows as much;
+        // the water takes them as it does the normals.
+        float share = smoothstep(0.5, 0.75, topShare);
+        if (u.water.y > 0.5) share *= 1.0 - smoothstep(0.0, 0.65, u.water.x - bed);
+        lit *= reliefSun(top, inWorld, dPdx, dPdy, heightNormal, L, layerAxes(top, heightNormal, topCliff), share);
+    }
+    vec3 sunE = sunlight * lit * tint;
     SurfaceBRDF s = SurfaceBRDF(albedo, mix(vec3(0.04), albedo, metallic), max(roughness, 0.04), metallic,
                                 mix(specular, 1.0, metallic));
     vec3 color = brdfLight(s, shadeN, V, L, sunE);

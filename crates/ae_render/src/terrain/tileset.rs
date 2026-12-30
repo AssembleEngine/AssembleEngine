@@ -42,6 +42,9 @@ pub struct LayerSettings {
     pub tile_size: f32,
     /// Scale of the detail normal (0: flat, 1: as generated).
     pub normal_strength: f32,
+    /// Metres between the height map's 0 and 1: how far the layer's relief
+    /// shades itself from the sun. 0: it does not.
+    pub height: f32,
     /// GGX roughness of the layer's speculars (0 mirror, 1 fully rough).
     pub roughness: f32,
     /// The strength of the speculars, 0..=1 (glTF's `specularFactor`): what
@@ -178,7 +181,7 @@ pub struct TilesetUbo {
     /// Per layer: x = GGX roughness, y = close-up detail, z = strata,
     /// w = 1 / the strata's band height (world units).
     pub roughness: [[f32; 4]; MAX_LAYERS],
-    /// Per layer: x = the speculars' strength.
+    /// Per layer: x = the speculars' strength, y = the height map's metres.
     pub specular: [[f32; 4]; MAX_LAYERS],
     /// x, y: cliff slope start and end; z: blend depth; w: detail tilt.
     pub params: [f32; 4],
@@ -253,6 +256,9 @@ impl Tileset {
                     l.albedo.len(),
                     l.normal.len()
                 ));
+            }
+            if !(0.0..=10.0).contains(&s.height) {
+                return Err(format!("layer `{}`: height {} m out of range", s.name, s.height));
             }
             if !share(s.specular) {
                 return Err(format!("layer `{}`: specular {} out of range", s.name, s.specular));
@@ -363,6 +369,7 @@ impl Tileset {
         }
         for (slot, l) in u.specular.iter_mut().zip(&self.layers) {
             slot[0] = l.settings.specular;
+            slot[1] = l.settings.height;
         }
         u.params = [
             self.cliff_slope.0,
@@ -421,6 +428,10 @@ pub struct FileLayer {
     pub name: String,
     pub tile_size: f32,
     pub normal_strength: f32,
+    /// Metres between the height map's 0 and 1: how far the layer's relief
+    /// shades itself from the sun. 0: it does not.
+    #[serde(default)]
+    pub height: f32,
     pub roughness: f32,
     /// The speculars' strength.
     #[serde(default = "one")]
@@ -499,6 +510,7 @@ pub fn load_with<B: AsRef<[u8]>>(read: &dyn Fn(&str) -> anyhow::Result<B>) -> an
                 name: l.name.clone(),
                 tile_size: l.tile_size,
                 normal_strength: l.normal_strength,
+                height: l.height,
                 roughness: l.roughness,
                 specular: l.specular,
                 projection: if l.triplanar {
@@ -577,6 +589,7 @@ mod tests {
                 name: name.into(),
                 tile_size,
                 normal_strength: 1.0,
+                height: 0.0,
                 roughness: 0.9,
                 specular: 1.0,
                 projection: Projection::ByOrientation,
@@ -625,6 +638,7 @@ mod tests {
         assert!(broken(|t| t.cliff_slope = (0.5, 0.2)).contains("cliff slope"));
         assert!(broken(|t| t.layers[0].settings.roughness = 1.5).contains("roughness"));
         assert!(broken(|t| t.layers[0].settings.specular = 1.5).contains("specular"));
+        assert!(broken(|t| t.layers[0].settings.height = -0.1).contains("height"));
         assert!(broken(|t| t.relief_tint = 2.0).contains("relief tint"));
         assert!(broken(|t| t.materials[2].name = "sand".into()).contains("two materials"));
         for bad in [-0.1, 1.1, f32::NAN] {
@@ -669,10 +683,12 @@ mod tests {
         (t.anti_tiling, t.relief_tint) = (0.5, 0.25);
         t.layers[0].settings.strata = (0.4, 5.0);
         t.layers[0].settings.specular = 0.25;
+        t.layers[1].settings.height = 0.5;
         let u = t.ubo();
         assert_eq!(u.anti_tiling, [0.5, 0.25, 0.0, 0.0]);
         assert_eq!(u.roughness[0], [0.9, 0.0, 0.4, 0.2]);
         assert_eq!([u.specular[0][0], u.specular[1][0]], [0.25, 1.0]);
+        assert_eq!([u.specular[0][1], u.specular[1][1]], [0.0, 0.5]);
         // The mean over mip 0, colour in linear light.
         let red = (srgb_decode(200) + srgb_decode(55)) / 2.0;
         assert!((u.means[0][0] - red).abs() < 1e-4, "{} vs {red}", u.means[0][0]);

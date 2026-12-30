@@ -28,6 +28,7 @@ pub fn plain() -> Tileset {
                 name: "grey".into(),
                 tile_size: 24.0,
                 normal_strength: 1.0,
+                height: 0.0,
                 roughness: 0.9,
                 specular: 1.0,
                 projection: Projection::ByOrientation,

@@ -47,6 +47,8 @@ struct SpecLayer {
     source: String,
     tile_size: f32,
     normal_strength: f32,
+    #[serde(default)]
+    height: f32,
     roughness: Option<f32>,
     specular: Option<f32>,
     #[serde(default)]
@@ -253,6 +255,7 @@ fn layer(index: usize, l: &SpecLayer, size: u32, dir: &Path, out: &Path) -> Resu
         name: l.name.clone(),
         tile_size: l.tile_size,
         normal_strength: l.normal_strength,
+        height: l.height,
         roughness,
         specular: l.specular.unwrap_or(1.0),
         triplanar: l.triplanar,
@@ -328,7 +331,7 @@ mod tests {
                 "layers": [{"name": "a", "source": "sources/a", "tile_size": 20.0, "normal_strength": 1.0,
                             "directional": true, "anti_tiling": 0.25, "tint": [0.5, 0.25, 0.0]},
                            {"name": "b", "source": "sources/b", "tile_size": 8.0, "normal_strength": 2.0,
-                            "roughness": 0.4, "specular": 0.25, "triplanar": true, "detail": 1.0, "strata": [0.25, 4.0]}]}"#,
+                            "height": 0.5, "roughness": 0.4, "specular": 0.25, "triplanar": true, "detail": 1.0, "strata": [0.25, 4.0]}]}"#,
         )
         .unwrap();
         let out = dir.join("out");
@@ -348,6 +351,7 @@ mod tests {
         assert_eq!(a.roughness, 0.5, "the scan's mean roughness, to two decimals");
         assert_eq!(b.roughness, 0.4, "the spec's");
         assert_eq!((a.specular, b.specular), (1.0, 0.25), "whole unless the spec asks");
+        assert_eq!((a.height, b.height), (0.0, 0.5));
         assert_eq!(b.projection, tileset::Projection::Triplanar);
         let u = t.ubo();
         assert_eq!(u.anti_tiling, [0.5, 0.5, 0.0, 0.0], "the degree and the relief tint");

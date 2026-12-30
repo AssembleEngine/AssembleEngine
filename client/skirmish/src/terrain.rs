@@ -411,6 +411,7 @@ impl Terrain {
         ground: GroundInputs,
         received: Received,
         lights: LightBuffers,
+        relief: bool,
         samplers: Samplers,
         extra_frame_bytes: usize,
         refract: bool,
@@ -482,8 +483,15 @@ impl Terrain {
                 name,
                 code,
                 flags: 0,
-                // Unit shadows, decals, the decals' relief mode, the scars' stage.
-                spec: vec![u32::from(c.shadows), u32::from(decals.is_some()), mode, stage],
+                // Unit shadows, decals, the decals' relief mode, the scars'
+                // stage, the layers' own shadows.
+                spec: vec![
+                    u32::from(c.shadows),
+                    u32::from(decals.is_some()),
+                    mode,
+                    stage,
+                    u32::from(relief),
+                ],
             })
         };
         // The shading and, with decals, its two stages per relief mode.

@@ -2416,6 +2416,21 @@ fn tileset_scene(
     distance: f32,
     vision: Option<Arc<ae_render::terrain::view::VisionFeed>>,
 ) -> (Vec<u8>, impl Fn(f32, f32, f32) -> (f32, f32)) {
+    tileset_scene_with(gpu, ground, material, tileset, weights, distance, vision, "")
+}
+
+/// [`tileset_scene`] under the module's `settings`.
+#[allow(clippy::too_many_arguments)]
+fn tileset_scene_with(
+    gpu: &Arc<GpuDevice>,
+    ground: impl Fn(usize, usize) -> f32,
+    material: impl Fn(usize, usize) -> u8,
+    tileset: Option<Arc<ae_render::terrain::tileset::Tileset>>,
+    weights: bool,
+    distance: f32,
+    vision: Option<Arc<ae_render::terrain::view::VisionFeed>>,
+    settings: &'static str,
+) -> (Vec<u8>, impl Fn(f32, f32, f32) -> (f32, f32)) {
     use ae_render::terrain::view::{TerrainSource, lod_view};
     use ae_render::thread::{TargetInfo, run_headless};
     use glam::{Vec2, Vec4};
@@ -2431,6 +2446,7 @@ fn tileset_scene(
         // The bit planes as they are: what the callers' brightness is of.
         app.settings += "fog.look=today\n";
     }
+    app.settings += settings;
     let camera = {
         let view = app.view();
         let mut view = view.lock().unwrap();
@@ -6191,6 +6207,71 @@ fn anti_tiling_breaks_the_repeat_and_keeps_the_contrast() {
             "the contrast holds: sd {sd_on:.2} against {sd_off:.2}"
         );
     }
+    assert_clean(&gpu);
+}
+
+/// A layer with a `height` shades itself under the decals' RCSM: ridges of a
+/// known height, straight along z, darken the ground on the side away from the
+/// sun, as far as its slope says, and nothing else. A layer at height 0, the
+/// decals' other relief modes and `terrain.relief=0` draw the same bytes.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn a_layers_height_shades_it_from_the_sun() {
+    let gpu = gpu();
+    const HEIGHT: f32 = 6.0;
+    let ridges = |height: f32| {
+        let mut t = tilesets::plain();
+        let size = t.size as usize;
+        t.layers[0].settings.height = height;
+        // The first half of each repeat stands, the second lies `height` lower.
+        for (i, texel) in t.layers[0].albedo.chunks_mut(4).enumerate() {
+            texel[3] = if i % size < size / 2 { 255 } else { 0 };
+        }
+        t.validate().unwrap();
+        t
+    };
+    let repeat = ridges(HEIGHT).layers[0].settings.tile_size;
+    let shot = |height: f32, settings: &'static str| {
+        tileset_scene_with(
+            &gpu,
+            |_, _| 50.0,
+            |_, _| 0,
+            Some(Arc::new(ridges(height))),
+            false,
+            90.0,
+            None,
+            settings,
+        )
+    };
+    let (off, project) = shot(HEIGHT, "decals.relief=1\n");
+    let (on, _) = shot(HEIGHT, "decals.relief=2\n");
+    let (flat, _) = shot(0.0, "decals.relief=2\n");
+    let (left_out, _) = shot(HEIGHT, "decals.relief=2\nterrain.relief=0\n");
+    capture("layer-shadows", &on, 320, 240);
+    assert!(off == flat, "a layer at height 0 has no shadow");
+    assert!(off == left_out, "terrain.relief=0 leaves the shadows out");
+    // The world x at each column of the picture (yaw 0, from above).
+    let (x0, x1) = (project(240.0, 256.0, 50.0).0, project(272.0, 256.0, 50.0).0);
+    let world = |x: usize| 240.0 + (x as f32 + 0.5 - x0) / (x1 - x0) * 32.0;
+    // `sun_direction` of the module: from -x, so a ridge's shadow lies on +x.
+    let reach = HEIGHT * 0.5 / 0.55;
+    let texel = repeat / 16.0;
+    let (mut dark, mut lit) = ([0u32; 2], [0u32; 2]);
+    for (i, (a, b)) in off.chunks(4).zip(on.chunks(4)).enumerate() {
+        assert!(b[1] <= a[1] + 1, "a shadow only darkens: {a:?} -> {b:?}");
+        let past = world(i % 320).rem_euclid(repeat) - repeat / 2.0;
+        let shaded = u32::from(a[1] > b[1] + 20);
+        if past > texel && past < reach - texel {
+            dark[0] += shaded;
+            dark[1] += 1;
+        } else if past < -texel || past > reach + texel {
+            lit[0] += shaded;
+            lit[1] += 1;
+        }
+    }
+    println!("shaded: {dark:?} of the ridges' shadow, {lit:?} of the rest");
+    assert!(dark[0] as f32 > 0.9 * dark[1] as f32, "the ridges' shadow: {dark:?}");
+    assert!((lit[0] as f32) < 0.01 * lit[1] as f32, "the rest stays lit: {lit:?}");
     assert_clean(&gpu);
 }
 
