@@ -2805,6 +2805,8 @@ struct Screen {
     settings: Option<Settings>,
     /// The client began with the start menu.
     has_start: bool,
+    /// The next match's options, loaded before the last one ended.
+    next: Option<Options>,
     /// When the first frame's thread started, for `--seconds`.
     clock: Option<Instant>,
     seconds: Option<f32>,
@@ -2893,6 +2895,7 @@ impl Screen {
             window,
             settings,
             has_start: false,
+            next: None,
             clock: None,
             seconds: o.seconds,
             hdr,
@@ -3176,7 +3179,10 @@ fn start_menu(screen: &mut Screen, shown: &mut Option<StartScreen>, failed: Opti
 /// while it loads.
 fn begin(screen: &mut Screen, start: &mut Option<StartScreen>) -> Result<End> {
     let settings = screen.settings.as_ref().context("a match needs its settings")?;
-    let mut o = settings.options()?;
+    let mut o = match screen.next.take() {
+        Some(o) => o,
+        None => settings.options()?,
+    };
     // (The driver's were chosen when the client started.)
     ae_render::driver_shenanigans::take_choices(&mut o.set)?;
     ae_threads::configure(o.workers);
@@ -3235,6 +3241,7 @@ fn play_match(
     // the window comes back.
     let (input_tx, input_rx) = std::sync::mpsc::channel::<play::Input>();
     let (request_tx, requests) = std::sync::mpsc::channel::<play::Request>();
+    let (failures, failed) = std::sync::mpsc::channel();
     // The scene through Skirmish's client module (`--client-module` names
     // another), its HUD, the sim's thread and the ground's.
     // `AE_CHANNEL_STATS=S`: the channels' turns every S seconds (each
@@ -3320,6 +3327,7 @@ fn play_match(
             settings: screen.settings.clone(),
             menu: o.menu_from.clone(),
             has_start: screen.has_start,
+            failures: failed,
         };
         let hud = o.game_ui.clone().map(|source| (source, true));
         app = app.with_client(Box::new(move || {
@@ -3401,7 +3409,19 @@ fn play_match(
             match screen.answer(&thread, request) {
                 Some(play::Request::Quit) => end = Some(End::Quit),
                 Some(play::Request::Leave) => end = end.or(Some(End::Leave)),
-                Some(play::Request::Start) => end = end.or(Some(End::Start)),
+                // Settings no match can begin with are refused while this one
+                // still runs.
+                Some(play::Request::Start) => match screen.settings.as_ref().map(Settings::options) {
+                    Some(Ok(next)) => {
+                        screen.next = Some(next);
+                        end = end.or(Some(End::Start));
+                    }
+                    Some(Err(error)) => {
+                        eprintln!("another match cannot begin: {error:#}");
+                        let _ = failures.send(format!("{error:#}"));
+                    }
+                    None => {}
+                },
                 Some(play::Request::ToggleProfile) => {
                     profiling = !profiling;
                     thread.set_profile(profiling);

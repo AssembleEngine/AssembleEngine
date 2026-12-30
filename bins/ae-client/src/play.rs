@@ -86,6 +86,8 @@ pub struct World {
     /// The game's menu, and whether the client began with it.
     pub menu: Option<menu::From>,
     pub has_start: bool,
+    /// Why another match could not begin, for whoever asked.
+    pub failures: Receiver<String>,
 }
 
 pub struct Play {
@@ -319,6 +321,10 @@ impl ClientStep for Play {
         let mut events = self.take_input();
         let size = (extent[0], extent[1]);
         let was_open = self.menu_open();
+        if let Some(menu) = &mut self.menu {
+            // (A menu that stopped takes its rebuilt module here.)
+            menu.settled();
+        }
         self.open_wanted();
         let open = self.menu_open();
         // An open menu takes the batch, and the HUD lets go of its presses.
@@ -333,6 +339,14 @@ impl ClientStep for Play {
             );
             self.held = HeldKeys::default();
             self.cursor = None;
+        }
+        while let Ok(target) = self.world.failures.try_recv() {
+            if let Some(asker) = self.asker(open) {
+                asker.tell(Event::Failed {
+                    action: Action::Start,
+                    target,
+                });
+            }
         }
         // Escape is a running HUD's, when it has a menu to open with it.
         self.router.keeps_escape =
@@ -595,6 +609,7 @@ mod tests {
                 settings: None,
                 menu: None,
                 has_start: false,
+                failures: channel().1,
             };
             let wasm = match hud {
                 Some(_) => Some(SceneWasm::load(

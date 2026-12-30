@@ -143,28 +143,39 @@ fn a_scene_that_stands_still_keeps_its_picture_and_goes_on() {
     let gpu = gpu();
     let still = Arc::new(Mutex::new(None));
     let theirs = still.clone();
-    // Yellow from the module's fifth frame on.
-    let mut app = app("threshold=5").with_client(Box::new(move || Ok(Box::new(Step(theirs)) as Box<dyn ClientStep>)));
+    // Yellow from the module's sixth frame on.
+    let mut app = app("threshold=6").with_client(Box::new(move || Ok(Box::new(Step(theirs)) as Box<dyn ClientStep>)));
     let mut h = headless(&gpu, &mut app);
-    let mut shows = |app: &mut SceneApp, frames: usize, colour: [u8; 4], what: &str| {
+    let shows = |h: &mut Headless<_>, app: &mut SceneApp, frames: usize, colour: [u8; 4], what: &str| {
         h.frames(app, frames).unwrap();
         h.wait().unwrap();
-        assert_eq!(pixel(&app.readback().unwrap(), 10, 10), colour, "{what}");
-        h.stats().bakes
+        let picture = app.readback().unwrap();
+        assert_eq!(pixel(&picture, 10, 10), colour, "{what}");
+        assert_eq!(picture[picture.len() - 4..], colour, "{what}: its last pixel");
+        (h.stats().bakes, picture.len())
     };
-    shows(&mut app, 1, RED, "the first frame");
+    shows(&mut h, &mut app, 1, RED, "the first frame");
     *still.lock().unwrap() = Some(1);
     // This frame hears of it (2), the next keeps the picture (3).
-    let bakes = shows(&mut app, 3, RED, "kept");
-    assert_eq!(shows(&mut app, 20, RED, "the module does not run"), bakes, "one graph");
+    let bakes = shows(&mut h, &mut app, 3, RED, "kept");
+    assert_eq!(
+        shows(&mut h, &mut app, 20, RED, "the module does not run"),
+        bakes,
+        "one graph"
+    );
     // Another picture: a still frame hears of it, and the module's fourth
-    // frame is kept.
+    // frame is kept. Another size: its fifth.
     *still.lock().unwrap() = Some(2);
-    shows(&mut app, 20, RED, "one more frame of the module");
+    shows(&mut h, &mut app, 20, RED, "one more frame of the module");
+    let larger = vk::Extent2D { width: 96, height: 40 };
+    h.resize(larger);
+    let (bakes, size) = shows(&mut h, &mut app, 20, RED, "one more frame, of the new size");
+    assert_eq!(size, 96 * 40 * 4);
+    assert_eq!(shows(&mut h, &mut app, 20, RED, "and no more of them").0, bakes);
     *still.lock().unwrap() = None;
-    // A still frame hears of it; then the module's fifth.
-    shows(&mut app, 2, YELLOW, "it goes on");
-    shows(&mut app, 10, YELLOW, "and on");
+    // A still frame hears of it; then the module's sixth.
+    shows(&mut h, &mut app, 2, YELLOW, "it goes on");
+    shows(&mut h, &mut app, 10, YELLOW, "and on");
     drop(h);
     RenderApp::destroy(&mut app, &gpu);
 
@@ -174,6 +185,10 @@ fn a_scene_that_stands_still_keeps_its_picture_and_goes_on() {
     h.frames(&mut app, 3).unwrap();
     h.wait().unwrap();
     assert_eq!(pixel(&app.readback().unwrap(), 10, 10), [0, 0, 0, 255], "no scene");
+    h.resize(larger);
+    h.frames(&mut app, 3).unwrap();
+    h.wait().unwrap();
+    assert_eq!(app.readback().unwrap().len(), 96 * 40 * 4);
     drop(h);
     RenderApp::destroy(&mut app, &gpu);
     let counters = &gpu.instance.counters;

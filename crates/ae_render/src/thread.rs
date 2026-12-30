@@ -801,6 +801,11 @@ impl<P: Sync> Headless<P> {
         })
     }
 
+    /// The next frames are of another size, as a window's after a resize.
+    pub fn resize(&mut self, extent: vk::Extent2D) {
+        self.target.extent = extent;
+    }
+
     /// Render `frames` frames.
     pub fn frames<A: RenderApp<Pass = P>>(&mut self, app: &mut A, frames: usize) -> Result<()> {
         for _ in 0..frames {

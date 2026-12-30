@@ -130,6 +130,11 @@ impl Menu {
         self.loading.is_some() || self.wasm.is_some() && !stopped
     }
 
+    /// Whether there is no module, nor will be.
+    fn missing(&self) -> bool {
+        self.loading.is_none() && self.wasm.is_none()
+    }
+
     pub fn open(&mut self, open: Open) {
         self.open = Some(open);
         self.told = None;
@@ -326,7 +331,9 @@ impl ClientStep for StartMenu {
         for ask in self.menu.hud.take_asks() {
             self.answer(ask);
         }
-        if events.quit || self.menu.hud.take_leave() || !self.menu.works() {
+        // (One that stopped may come back when its sources change; until then
+        // Escape quits.)
+        if events.quit || self.menu.hud.take_leave() || self.menu.missing() {
             self.request(Request::Quit);
         }
         if events.pressed & keys::U != 0 {
