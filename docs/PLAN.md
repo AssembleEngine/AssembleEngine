@@ -148,8 +148,9 @@ that a model converted on any machine is the same file.
   to keep every call in `ae_math`; `powi`, precision unspecified; `mul_add`, an FMA). `ae_math`'s
   `sim_crates_lint_the_same_rules` keeps the copies equal. The converter (`ae_gltf`) keeps its own
   `clippy.toml` and `libm`. The guests are not workspace members: `tools/clippy-guests.sh` lints
-  each one that depends on `ae-sdk` (12) for wasm32-wasip1-threads with only
-  `clippy::disallowed_methods` denied; CI's Clippy job runs it.
+  each one, the client module and the spikes' guests (21 crates) for wasm32-wasip1-threads with
+  clippy's defaults, `clippy::disallowed_methods` among them, and any warning fails (the
+  client module for the host too, with its tests); CI's Clippy job runs it.
 - **`ae-tool check-math`** reads the compiled native sim (dev profile): no sim crate's object code
   may reference a platform libm transcendental (`sinf`, `pow`, `fma`, …, reached or not), and the
   `ae-headless` binary may import none unless every crate referencing it is listed in the tool's

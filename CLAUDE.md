@@ -51,7 +51,7 @@ cargo test --workspace                                   # everything; builds te
 tools/fmt.sh                                             # format the workspace and the guests
 tools/fmt.sh --check                                     # the same, read-only (the hook runs this)
 cargo clippy --workspace --all-targets -- -D warnings    # the lint gate
-tools/clippy-guests.sh                                   # the sim guests' float rules and dropped futures (not workspace members)
+tools/clippy-guests.sh                                   # the same for the guests, client modules and spikes (not workspace members), with the sim's float rules
 cargo run -p ae-tool -- check-math                       # no platform libm in the sim's compiled code
 ae-tool hooks install                                    # once per clone: git config core.hooksPath .githooks
 cargo test -p ae_sim --test sandbox                      # one integration test file
