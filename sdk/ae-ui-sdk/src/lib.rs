@@ -29,8 +29,9 @@ pub use serde_json::{Value, json};
 /// `start` and `quit` commands and the `menu`, `paused`, `menu_closed`,
 /// `settings` and `configured` events; version 14 the saves and the maps: the
 /// `save_match`, `load_match` and `delete_save` commands and the `maps`,
-/// `saves` and `saved` events. A module of another version is refused.
-pub const VERSION: u32 = 14;
+/// `saves` and `saved` events; version 15 the `scale` command and the
+/// viewport's `desktop`. A module of another version is refused.
+pub const VERSION: u32 = 15;
 pub const MAX_MODULE_BYTES: usize = 16 * 1024 * 1024;
 /// The largest event batch or command list, in encoded bytes.
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
@@ -139,6 +140,13 @@ pub enum Command {
         distance: f32,
         #[serde(default)]
         at: Option<[f32; 2]>,
+    },
+    /// Draw a `dp` of the style sheets as `scale` pixels, until the next
+    /// one (0.1 to 10; else [`Event::Failed`]). A module starts with 1. `px`
+    /// stays a pixel of the drawable. [`scale_for`] works one out from
+    /// [`Event::Viewport`].
+    Scale {
+        scale: f32,
     },
     /// Write `text` over the content's `file`. Only an editor's host does, and
     /// only a file its content directory has; else [`Event::Failed`].
@@ -438,6 +446,7 @@ pub enum Action {
     SaveMatch,
     LoadMatch,
     DeleteSave,
+    Scale,
 }
 
 /// Who a connection is in a network game.
@@ -552,11 +561,16 @@ pub enum Event {
     Saves { saves: Vec<Save> },
     /// To the module that saved it: the match is saved as `save`.
     Saved { save: String },
-    /// To the module that configured it: a setting has this value now.
+    /// To the module that configured it: a setting has this value now. Also to
+    /// the HUD, of a setting its game declares `at_once` that the menu gave
+    /// another value, and again after a restart of the module.
     Configured { setting: String, value: String },
-    /// The drawable size in pixels, which input positions are in. Sent
-    /// after `started` and whenever the window resizes.
-    Viewport { width: u32, height: u32 },
+    /// The drawable size in pixels, which input positions are in, and how
+    /// many of them the desktop's scale setting makes of one at 100%
+    /// (`desktop`): 1.5 for 150%, and 1 where the desktop enlarges the
+    /// window's picture itself. Sent after `started` and whenever one of
+    /// them changes.
+    Viewport { width: u32, height: u32, desktop: f32 },
     /// The pointer moved to `x`, `y` (drawable pixels from the top-left).
     /// Motion is coalesced: only the last position before the next other
     /// event is sent. `over_ui` is true when an element of an open document
@@ -604,6 +618,17 @@ pub enum MouseButton {
     Right,
     X1,
     X2,
+}
+
+/// A [`Command::Scale`] for a window of `size` pixels on a desktop of scale
+/// `desktop` ([`Event::Viewport`]). A UI laid out for a screen of `design` dp
+/// keeps its share of a larger window, and is never smaller than the
+/// desktop's scale asks for. `player` multiplies that (the player's own
+/// setting; 1). A window that would have less than `least` dp, the least the
+/// layout fits, has a smaller UI instead.
+pub fn scale_for(size: [u32; 2], desktop: f32, design: [f32; 2], least: [f32; 2], player: f32) -> f32 {
+    let over = |of: [f32; 2]| (size[0] as f32 / of[0]).min(size[1] as f32 / of[1]);
+    (over(design).max(desktop) * player).min(over(least))
 }
 
 /// Modifier bits in input events.
@@ -795,4 +820,39 @@ macro_rules! export {
             $crate::guest::encode(commands)
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scale_for;
+
+    #[test]
+    fn a_ui_grows_with_the_window_and_the_desktop_and_always_fits() {
+        let scale = |size, desktop, player| scale_for(size, desktop, [1920.0, 1080.0], [1280.0, 720.0], player);
+        for (size, desktop, player, want) in [
+            // The design's own size, and a smaller window: as designed.
+            ([1920, 1080], 1.0, 1.0, 1.0),
+            ([1280, 720], 1.0, 1.0, 1.0),
+            // The same share of a larger one; the desktop's scale is not
+            // multiplied in again.
+            ([2560, 1440], 1.0, 1.0, 4.0 / 3.0),
+            ([3840, 2160], 1.0, 1.0, 2.0),
+            ([3840, 2160], 2.0, 1.0, 2.0),
+            // A wide one by its height.
+            ([3840, 1080], 1.0, 1.0, 1.0),
+            // A window on a scaled desktop: the desktop's, while that fits.
+            ([1920, 1080], 1.25, 1.0, 1.25),
+            ([1920, 1080], 2.0, 1.0, 1.5),
+            ([640, 360], 1.0, 1.0, 0.5),
+            // The player's own.
+            ([3840, 2160], 1.0, 0.75, 1.5),
+            ([1920, 1080], 1.0, 9.0, 1.5),
+        ] {
+            let got = scale(size, desktop, player);
+            assert!(
+                (got - want).abs() < 1e-5,
+                "{size:?} at {desktop}, {player}: {got}, not {want}"
+            );
+        }
+    }
 }

@@ -12,7 +12,7 @@ use ae_ui::module::{Grounder, Projector};
 use ae_ui::{Button, Command, Context, Event, Frame, MAX_FILE_BYTES, MouseButton};
 use ae_ui_sdk::{Action, Cursor, Player};
 use anyhow::{Context as _, Result, ensure};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
@@ -195,6 +195,9 @@ pub type Pictures = Arc<Mutex<HashMap<String, Vec<u8>>>>;
 pub struct Hud {
     source: Source,
     pictures: Pictures,
+    /// The settings that were given another value in this match, for a module
+    /// that starts again.
+    given: BTreeMap<String, String>,
     /// The module load the UI was started for, while its UI runs (a call
     /// that fails stops it until the next load).
     started: Option<u64>,
@@ -207,6 +210,9 @@ pub struct Hud {
     /// A network game's players, as the module last heard.
     players: Arc<[Player]>,
     extent: [u32; 2],
+    /// The desktop's scale: what is set, and what the module last heard.
+    desktop: f32,
+    told_desktop: f32,
     watch: Option<Watch>,
     dirty: bool,
     /// The hash of the font files registered.
@@ -302,6 +308,7 @@ impl Hud {
         Self {
             source: source.clone(),
             pictures,
+            given: BTreeMap::new(),
             started: None,
             tried: None,
             pending: Vec::new(),
@@ -309,6 +316,8 @@ impl Hud {
             view: None,
             players: Arc::from([]),
             extent: [0; 2],
+            desktop: 1.0,
+            told_desktop: 1.0,
             watch: watch.then(|| Watch {
                 stamp: source.stamp(),
                 next: Instant::now(),
@@ -339,10 +348,16 @@ impl Hud {
         self.tried
     }
 
+    /// An element of a document, `[x, y, width, height]` in pixels.
+    #[cfg(test)]
+    pub fn rect(&mut self, document: &str, id: &str) -> Option<[f32; 4]> {
+        self.context.element_rect(document, id)
+    }
+
     /// The middle of an element of a document, in fractions of the window.
     #[cfg(test)]
     pub fn middle(&mut self, document: &str, id: &str) -> Option<(f32, f32)> {
-        let [x, y, w, h] = self.context.element_rect(document, id)?;
+        let [x, y, w, h] = self.rect(document, id)?;
         let [width, height] = self.extent.map(|side| side as f32);
         Some(((x + w * 0.5) / width, (y + h * 0.5) / height))
     }
@@ -350,6 +365,15 @@ impl Hud {
     /// Whether the module's UI runs.
     pub fn running(&self) -> bool {
         self.started.is_some()
+    }
+
+    /// A setting the module takes at once has another value; `tell` it so (it
+    /// asked for none itself).
+    pub fn give(&mut self, setting: String, value: String, tell: bool) {
+        self.given.insert(setting.clone(), value.clone());
+        if tell {
+            self.tell(Event::Configured { setting, value });
+        }
     }
 
     /// Tell the module something at its next update.
@@ -457,8 +481,10 @@ impl Hud {
         self.started = Some(module.generation());
         self.pending.push(Event::Started);
         if !self.extent.contains(&0) {
-            let [width, height] = self.extent;
-            self.pending.push(Event::Viewport { width, height });
+            self.pending.push(self.viewport());
+        }
+        for (setting, value) in self.given.clone() {
+            self.pending.push(Event::Configured { setting, value });
         }
         if let Some(view) = &self.view {
             self.pending.push(Event::Observer { ally: view.ally });
@@ -545,6 +571,21 @@ impl Hud {
         self.dirty = true;
     }
 
+    /// The desktop's scale setting ([`Event::Viewport`]), from the next
+    /// update on.
+    pub fn set_desktop(&mut self, scale: f32) {
+        self.desktop = scale;
+    }
+
+    fn viewport(&self) -> Event {
+        let [width, height] = self.extent;
+        Event::Viewport {
+            width,
+            height,
+            desktop: self.desktop,
+        }
+    }
+
     /// The frame's view, camera and extent: a new module load starts the
     /// UI again, a new observer and a new tick are events, a package change
     /// reloads the documents.
@@ -559,12 +600,13 @@ impl Hud {
             return;
         }
         self.camera = camera;
-        let resized = self.extent != extent;
+        let resized = self.extent != extent || self.told_desktop != self.desktop;
         let observer = |view: &Option<UiView>| view.as_ref().map(|view| view.ally);
         let tick = |view: &Option<UiView>| view.as_ref().map(|view| view.tick);
         let changed_observer = observer(&self.view) != observer(&view);
         let new_tick = tick(&self.view) != tick(&view);
         self.extent = extent;
+        self.told_desktop = self.desktop;
         self.view = view;
         if self.tried != Some(module.generation()) {
             if let Err(error) = self.start(module) {
@@ -572,8 +614,7 @@ impl Hud {
             }
         } else {
             if resized {
-                let [width, height] = extent;
-                self.pending.push(Event::Viewport { width, height });
+                self.pending.push(self.viewport());
             }
             if changed_observer && let Some(view) = &self.view {
                 self.pending.push(Event::Observer { ally: view.ally });
@@ -760,6 +801,7 @@ impl Hud {
                         Command::Show { document } => (Action::Show, document),
                         Command::Hide { document } => (Action::Hide, document),
                         Command::Set { model, field, .. } => (Action::Set, format!("{model}.{field}")),
+                        Command::Scale { scale } => (Action::Scale, scale.to_string()),
                         Command::Claim { .. }
                         | Command::Select { .. }
                         | Command::Cursor { .. }
@@ -1504,6 +1546,36 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// Skirmish's UI keeps its share of the window, is no smaller than the
+    /// desktop's scale asks for, and fits; a change comes with the next update.
+    #[test]
+    #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
+    fn skirmish_ui_scales_with_the_window_and_the_desktop() -> Result<()> {
+        let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        let source = Source::from_source_game("skirmish").context("Skirmish has no source UI")?;
+        let mut hud = Rig::new(&source, false)?;
+        for (extent, desktop, scale) in [
+            ([1920, 1080], 1.0, 1.0),
+            ([3840, 2160], 1.0, 2.0),
+            ([3840, 2160], 2.0, 2.0),
+            ([1920, 1080], 1.25, 1.25),
+            ([1920, 1080], 1.0, 1.0),
+            ([576, 320], 1.0, 0.5),
+        ] {
+            hud.set_desktop(desktop);
+            hud.update(extent, None, None);
+            let [x, y, w, _] = hud.context.element_rect(HUD, "hud").context("HUD panel")?;
+            // 255 dp, its padding and its borders.
+            let want = [20.0, 20.0, 289.0].map(|dp| dp * scale);
+            for (got, want) in [x, y, w].into_iter().zip(want) {
+                assert!((got - want).abs() <= 1.5, "{extent:?} at {desktop}: {got}, not {want}");
+            }
+            let shown = hud.take_frame().context("a frame")?;
+            assert_eq!(shown.extent, extent);
+        }
+        Ok(())
+    }
+
     #[test]
     #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
     fn skirmish_selects_with_the_left_button_it_claims() -> Result<()> {
@@ -2182,10 +2254,23 @@ pub(crate) mod tests {
     #[test]
     #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
     fn the_effect_editor_bends_a_curve() -> Result<()> {
+        bends_a_curve(1.0)
+    }
+
+    /// The same with panels the desktop has larger: 1280 pixels are 1152 dp then.
+    #[test]
+    #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
+    fn the_effect_editor_bends_a_curve_on_a_scaled_desktop() -> Result<()> {
+        bends_a_curve(2.0)
+    }
+
+    fn bends_a_curve(desktop: f32) -> Result<()> {
+        let scale = desktop.min(1280.0 / 1152.0);
         const EFFECTS: &str = "ui/effects.rml";
         let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
         let source = Source::from_source_game("skirmish").context("Skirmish has no source UI")?;
         let (mut hud, _) = hearing(&source)?;
+        hud.set_desktop(desktop);
         let target = ae_render::module::DeclareTarget {
             width: 1280,
             height: 1400,
@@ -2225,15 +2310,18 @@ pub(crate) mod tests {
         // It is drawn where it is, and goes with the pointer.
         let place = |hud: &mut Rig, id: &str| hud.context.element_rect(EFFECTS, id).context(id.to_owned());
         let [gx, gy, gw, gh] = place(&mut hud, "graph-of-size_curve")?;
-        assert_eq!([gw, gh], [300.0, 72.0], "as knobs.rs has it");
+        assert!(
+            (gw - 300.0 * scale).abs() < 1.0 && (gh - 72.0 * scale).abs() < 1.0,
+            "as knobs.rs has it: {gw} {gh}"
+        );
         let [x, y, w, h] = place(&mut hud, "graph-dot-size_curve-1")?;
         let (x, y) = (x + w / 2.0, y + h / 2.0);
         assert!(
-            (x - gx - 75.0).abs() < 2.0 && (y - gy - 54.0).abs() < 2.0,
+            (x - gx - 75.0 * scale).abs() < 2.0 && (y - gy - 54.0 * scale).abs() < 2.0,
             "{x} {y} in {gx} {gy}"
         );
         let mut router = Router::default();
-        let at = |hud: &Rig, dx: f32, dy: f32| fraction(hud, [x + dx, y + dy]);
+        let at = |hud: &Rig, dx: f32, dy: f32| fraction(hud, [x + dx * scale, y + dy * scale]);
         let start = at(&hud, 0.0, 0.0);
         send(
             &mut hud,

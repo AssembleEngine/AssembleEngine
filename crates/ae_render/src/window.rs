@@ -343,6 +343,18 @@ impl SdlWindow {
         (width.max(1) as f32, height.max(1) as f32)
     }
 
+    /// How many of the drawable's pixels the desktop's scale setting makes
+    /// of one at 100%: 1.5 for 150%. 1 where the desktop enlarges the
+    /// window's picture itself (Wayland, for a window that does not ask for
+    /// the display's own pixels, as this one).
+    pub fn desktop_scale(&self) -> f32 {
+        // (0: SDL cannot tell.)
+        match unsafe { sdl::SDL_GetWindowDisplayScale(self.window) } {
+            scale if scale > 0.0 => scale,
+            _ => 1.0,
+        }
+    }
+
     /// The mouse cursor's position as fractions of the window (0..1 from the
     /// top-left, in the same units as [`Click`]). A position is available only
     /// when this window has mouse focus and the cursor is within its bounds.

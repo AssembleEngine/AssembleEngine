@@ -11,12 +11,16 @@
 //!
 //! The settings page knows no setting by name: its tabs, headings, names,
 //! levers and choices are what the client lists, its own settings and those
-//! of `client/skirmish/src/options.rs` alike.
+//! of `client/skirmish/src/options.rs` alike. One is this module's too: the
+//! panels' size ([`scale`]).
 
 #![cfg(target_arch = "wasm32")]
 
 mod game;
 mod saves;
+#[path = "../../skirmish/src/scale.rs"]
+#[allow(dead_code)]
+mod scale;
 
 use ae_ui_sdk::{
     Action, Applies, Command, Curve, Declaration, Event, Model, Pause, START_MENU, Setting, SettingKind, Type, Value,
@@ -418,6 +422,7 @@ impl State {
 }
 
 fn update(events: Vec<Event>) -> Vec<Command> {
+    scale::hear(&events);
     STATE.with_borrow_mut(|state| {
         let mut commands = Vec::new();
         for event in events {
@@ -517,6 +522,10 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                 _ => {}
             }
         }
+        if let Some(s) = state.setting(scale::KEY) {
+            scale::set(&s.value);
+        }
+        commands.extend(scale::ask());
         state.show(&mut commands);
         commands
     })

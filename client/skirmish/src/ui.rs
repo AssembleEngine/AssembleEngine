@@ -37,9 +37,9 @@ const PLAYERS: &str = "ui/players.rml";
 const END: &str = "ui/end.rml";
 /// The command card, while units are selected.
 const COMMANDS: &str = "ui/commands.rml";
-/// A click picks the nearest own unit this close on the screen (pixels).
+/// A click picks the nearest own unit this close on the screen (dp).
 const PICK_RADIUS: f32 = 24.0;
-/// A press that moves this far (pixels, summed over both axes) is a drag.
+/// A press that moves this far (dp, summed over both axes) is a drag.
 const DRAG: f32 = 6.0;
 /// A player this far behind the game, or with a sim this busy, has trouble
 /// to keep up.
@@ -120,7 +120,8 @@ struct State {
 impl State {
     fn dragging(&self) -> Option<[f32; 4]> {
         let ([x0, y0], [x1, y1]) = self.press?;
-        ((x1 - x0).abs() + (y1 - y0).abs() >= DRAG).then(|| [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
+        ((x1 - x0).abs() + (y1 - y0).abs() >= DRAG * crate::scale::pixels())
+            .then(|| [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
     }
 }
 
@@ -289,9 +290,17 @@ fn player_light(p: &Player) -> (&'static str, Vec<String>) {
 }
 
 fn update(events: Vec<Event>) -> Vec<Command> {
-    if crate::stage::is_on() {
-        return crate::stage_ui::update(events);
-    }
+    crate::scale::hear(&events);
+    let scale = crate::scale::ask();
+    let mut commands = match crate::stage::is_on() {
+        true => crate::stage_ui::update(events),
+        false => play(events),
+    };
+    commands.extend(scale);
+    commands
+}
+
+fn play(events: Vec<Event>) -> Vec<Command> {
     crate::sound::update();
     let view = crate::view();
     STATE.with_borrow_mut(|state| {
@@ -687,7 +696,7 @@ fn own_at(view: &View, x: f32, y: f32) -> Option<u64> {
     let screen = ae_ui_sdk::guest::project(&points);
     (own.iter().zip(screen))
         .filter_map(|(r, at)| at.map(|[ux, uy]| (r.entity, (ux - x).hypot(uy - y))))
-        .filter(|&(_, d)| d <= PICK_RADIUS)
+        .filter(|&(_, d)| d <= PICK_RADIUS * crate::scale::pixels())
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(id, _)| id)
 }
@@ -738,7 +747,7 @@ fn pick(state: &State, view: Option<&View>) -> Vec<u64> {
             .collect(),
         None => own
             .map(|(id, (ux, uy))| (id, (ux - x).hypot(uy - y)))
-            .filter(|&(_, distance)| distance <= PICK_RADIUS)
+            .filter(|&(_, distance)| distance <= PICK_RADIUS * crate::scale::pixels())
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(id, _)| id)
             .into_iter()
@@ -804,7 +813,7 @@ fn enemy_at(view: &View, selected: &BTreeSet<u64>, x: f32, y: f32) -> Option<u64
     let screen = ae_ui_sdk::guest::project(&points);
     (flat.iter().zip(screen))
         .filter_map(|(r, at)| at.map(|[ux, uy]| (r.entity, (ux - x).hypot(uy - y))))
-        .filter(|&(_, distance)| distance <= PICK_RADIUS)
+        .filter(|&(_, distance)| distance <= PICK_RADIUS * crate::scale::pixels())
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(id, _)| id)
 }

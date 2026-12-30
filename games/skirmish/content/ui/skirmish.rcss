@@ -1,5 +1,7 @@
 /* Skirmish's client UI. RmlUi has no default style sheet, so block
-   elements are declared here. */
+   elements are declared here. Lengths are in dp, which grow with the window
+   and the desktop's scale (client/skirmish/src/scale.rs); a px is one of the
+   screen's. */
 body, div, h1, h2, p {
     display: block;
 }
@@ -8,65 +10,65 @@ body {
     height: 100%;
     margin: 0;
     font-family: sans-serif;
-    font-size: 15px;
+    font-size: 15dp;
     color: #edf5f6;
     /* Only panels take the pointer; the rest of the screen is the world. */
     pointer-events: none;
 }
 .panel {
     position: absolute;
-    width: 255px;
+    width: 255dp;
     max-height: 70vh;
     overflow: hidden;
-    padding: 15px 16px;
+    padding: 15dp 16dp;
     background-color: #101b24f2;
-    border: 1px #426173;
-    border-top: 2px #73cfca;
-    border-radius: 5px;
+    border: 1dp #426173;
+    border-top: 2dp #73cfca;
+    border-radius: 5dp;
     pointer-events: auto;
 }
-.top-left { top: 20px; left: 20px; }
-.top-right { top: 20px; right: 20px; }
-.bottom-left { bottom: 20px; left: 20px; }
+.top-left { top: 20dp; left: 20dp; }
+.top-right { top: 20dp; right: 20dp; }
+.bottom-left { bottom: 20dp; left: 20dp; }
 /* The command card (commands.rml), over the bottom edge's middle. */
-.bottom-middle { bottom: 20px; left: 50%; width: 470px; margin-left: -251px; }
-#commands { padding: 8px 12px 9px; }
+.bottom-middle { bottom: 20dp; left: 50%; width: 470dp; margin-left: -251dp; }
+#commands { padding: 8dp 12dp 9dp; }
 #commands .tabs button {
-    font-size: 13px;
-    padding: 3px 7px;
+    font-size: 13dp;
+    padding: 3dp 7dp;
 }
 .hint {
     color: #8aa0ab;
-    font-size: 12px;
-    margin: 5px 0 0;
+    font-size: 12dp;
+    margin: 5dp 0 0;
 }
 h1 {
-    font-size: 21px;
+    font-size: 21dp;
     font-weight: bold;
-    margin: 0 0 8px;
+    margin: 0 0 8dp;
 }
 .emblem {
-    width: 24px;
-    height: 24px;
-    margin-right: 8px;
+    width: 24dp;
+    height: 24dp;
+    margin-right: 8dp;
     vertical-align: middle;
 }
 h2 {
     color: #88d6ce;
-    font-size: 13px;
+    font-size: 13dp;
     font-weight: bold;
-    letter-spacing: 0.6px;
-    margin: 9px 0 5px;
+    letter-spacing: 0.6dp;
+    margin: 9dp 0 5dp;
 }
 p {
     color: #c1d5df;
-    margin: 0 0 4px;
+    margin: 0 0 4dp;
 }
 .metric {
     color: #f1fbfa;
-    font-size: 29px;
+    font-size: 29dp;
     font-weight: bold;
-    margin: 1px 0 5px;
+    margin: 1dp 0 5dp;
 }
 /* The music's dropdown: its list lies over what is below it, and past the
    panel's end. */
@@ -74,13 +76,13 @@ p {
 #music-sets { position: relative; }
 #music-sets .arrow {
     float: right;
-    font-size: 10px;
-    line-height: 18px;
+    font-size: 10dp;
+    line-height: 18dp;
     color: #8aa0ab;
 }
 #music-sets button {
     margin-top: 0;
-    font-size: 14px;
+    font-size: 14dp;
     white-space: nowrap;
 }
 #music-sets .list {
@@ -91,34 +93,34 @@ p {
     max-height: 55vh;
     overflow: hidden auto;
     background-color: #101b24;
-    border: 1px #73cfca;
-    border-radius: 3px;
+    border: 1dp #73cfca;
+    border-radius: 3dp;
     z-index: 1;
 }
 #music-sets .list button {
-    padding: 2px 8px;
-    font-size: 13px;
+    padding: 2dp 8dp;
+    font-size: 13dp;
     background-color: transparent;
     border-width: 0;
     border-radius: 0;
 }
 #music-sets .list button:hover { background-color: #365b6e; }
 #music-sets .list button.selected { background-color: #2f5868; }
-#music-sets scrollbarvertical { width: 8px; }
+#music-sets scrollbarvertical { width: 8dp; }
 #music-sets scrollbarvertical sliderbar {
-    width: 8px;
-    min-height: 20px;
+    width: 8dp;
+    min-height: 20dp;
     background-color: #426173;
-    border-radius: 3px;
+    border-radius: 3dp;
 }
 /* The track heard and its author: the lines stay while there is none for a
    moment. */
 #track, #track-by {
-    height: 17px;
-    margin: 5px 0 0;
+    height: 17dp;
+    margin: 5dp 0 0;
     overflow: hidden;
     white-space: nowrap;
-    font-size: 13px;
+    font-size: 13dp;
 }
 #track-by {
     margin: 0;
@@ -128,39 +130,39 @@ p {
 .volume {
     display: flex;
     align-items: center;
-    height: 18px;
-    margin-top: 5px;
-    font-size: 13px;
+    height: 18dp;
+    margin-top: 5dp;
+    font-size: 13dp;
     color: #c1d5df;
 }
-.volume span { width: 54px; }
+.volume span { width: 54dp; }
 .volume .percent {
-    width: 40px;
+    width: 40dp;
     text-align: right;
     color: #8aa0ab;
 }
 input.range {
     display: block;
     flex: 1;
-    height: 14px;
+    height: 14dp;
     focus: none;
 }
 input.range slidertrack {
-    height: 4px;
-    margin: 5px 0;
+    height: 4dp;
+    margin: 5dp 0;
     background-color: #263c49;
-    border-radius: 2px;
+    border-radius: 2dp;
 }
 input.range sliderprogress {
-    height: 4px;
+    height: 4dp;
     background-color: #73cfca;
-    border-radius: 2px;
+    border-radius: 2dp;
 }
 input.range sliderbar {
-    width: 10px;
-    height: 14px;
+    width: 10dp;
+    height: 14dp;
     background-color: #c1d5df;
-    border-radius: 3px;
+    border-radius: 3dp;
 }
 input.range sliderbar:hover, input.range sliderbar:active { background-color: #f1fbfa; }
 input.range sliderarrowdec, input.range sliderarrowinc {
@@ -171,17 +173,17 @@ button {
     display: block;
     color: #edf5f6;
     background-color: #213747;
-    margin-top: 6px;
-    padding: 4px 9px;
-    border: 1px #426173;
-    border-radius: 3px;
+    margin-top: 6dp;
+    padding: 4dp 9dp;
+    border: 1dp #426173;
+    border-radius: 3dp;
 }
 button:hover { background-color: #365b6e; }
 button:active { background-color: #4a7a8f; }
 .tabs button {
     display: inline-block;
-    margin: 2px 4px 2px 0;
-    font-size: 14px;
+    margin: 2dp 4dp 2dp 0;
+    font-size: 14dp;
 }
 .tabs button.selected {
     background-color: #2f5868;
@@ -189,34 +191,34 @@ button:active { background-color: #4a7a8f; }
 }
 .row button {
     display: inline-block;
-    margin-right: 4px;
+    margin-right: 4dp;
 }
 progress {
     display: block;
     width: 100%;
-    height: 6px;
+    height: 6dp;
     background-color: #263c49;
-    margin: 0 0 8px;
+    margin: 0 0 8dp;
 }
 progress fill { background-color: #73cfca; }
 .contact {
     margin: 0;
-    padding: 2px 0;
+    padding: 2dp 0;
     color: #c1d5df;
 }
 .contact.own { color: #9be3a6; }
 /* A network game's players (players.rml): a light each, and what it stands
    for while the pointer is on it or the name. The details open beside the panel, so
    that nothing moves under the pointer. */
-#players { width: 160px; overflow: visible; }
-.player { position: relative; padding: 2px 0; }
+#players { width: 160dp; overflow: visible; }
+.player { position: relative; padding: 2dp 0; }
 .player .light {
     display: inline-block;
-    width: 12px;
-    height: 12px;
-    margin-right: 9px;
-    border-radius: 6px;
-    vertical-align: -1px;
+    width: 12dp;
+    height: 12dp;
+    margin-right: 9dp;
+    border-radius: 6dp;
+    vertical-align: -1dp;
     background-color: #e0564a;
 }
 .player .light.green { background-color: #58c878; }
@@ -224,13 +226,13 @@ progress fill { background-color: #73cfca; }
 .player .details {
     display: none;
     position: absolute;
-    left: 182px;
-    bottom: -4px;
-    width: 220px;
-    padding: 8px 11px;
+    left: 182dp;
+    bottom: -4dp;
+    width: 220dp;
+    padding: 8dp 11dp;
     background-color: #101b24;
-    border: 1px #73cfca;
-    border-radius: 4px;
+    border: 1dp #73cfca;
+    border-radius: 4dp;
     pointer-events: none;
     z-index: 1;
 }
@@ -239,22 +241,22 @@ progress fill { background-color: #73cfca; }
 #end {
     top: 26%;
     left: 50%;
-    width: 340px;
-    margin-left: -187px;
-    padding: 26px 16px 22px;
+    width: 340dp;
+    margin-left: -187dp;
+    padding: 26dp 16dp 22dp;
     text-align: center;
 }
 #end h1 {
-    font-size: 44px;
-    margin: 0 0 10px;
+    font-size: 44dp;
+    margin: 0 0 10dp;
 }
 #end h1.victory { color: #8fe6a4; }
 #end h1.defeat { color: #f08476; }
-#end .row { margin-top: 14px; }
+#end .row { margin-top: 14dp; }
 #end button {
-    font-size: 17px;
-    margin: 0 5px;
-    padding: 7px 20px;
+    font-size: 17dp;
+    margin: 0 5dp;
+    padding: 7dp 20dp;
 }
 /* The player asked already. */
 #end button.asked {
@@ -265,6 +267,6 @@ progress fill { background-color: #73cfca; }
 #drag-box {
     position: absolute;
     box-sizing: border-box;
-    border: 1px #9ef0e4;
+    border: 1dp #9ef0e4;
     background-color: #73cfca2e;
 }

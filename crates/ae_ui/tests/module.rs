@@ -159,6 +159,7 @@ fn input_events_have_a_stable_wire_format() -> Result<()> {
         Event::Viewport {
             width: 1600,
             height: 900,
+            desktop: 1.5,
         },
         Event::Pointer {
             x: 800.0,
@@ -194,7 +195,7 @@ fn input_events_have_a_stable_wire_format() -> Result<()> {
     assert_eq!(
         wire,
         json!([
-            {"event": "viewport", "width": 1600, "height": 900},
+            {"event": "viewport", "width": 1600, "height": 900, "desktop": 1.5},
             {"event": "pointer", "x": 800.0, "y": 450.5, "over_ui": false, "mods": 2},
             {"event": "pointer_left"},
             {"event": "button", "button": "right", "down": false, "x": 1.0, "y": 2.0, "mods": 0, "click": true},

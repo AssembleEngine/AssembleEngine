@@ -290,7 +290,7 @@ const LIGHTNESS: Number = ("lum", "Lightness", SHARE);
 /// A curve's point: when, and how far the value is by then.
 const POINT: [Number; 2] = [("at", "Point, when", SHARE), ("to", "Point, how far", SHARE)];
 
-/// The graph's size (`effects.rcss`), pixels, and the parts its line is drawn
+/// The graph's size (`effects.rcss`), dp, and the parts its line is drawn
 /// in.
 pub const GRAPH: [f32; 2] = [300.0, 72.0];
 pub const BARS: usize = 50;
@@ -384,7 +384,7 @@ pub enum What {
         bars: Vec<i64>,
         open: bool,
     },
-    /// The same to draw in, with its points: where (pixels of [`GRAPH`] from its
+    /// The same to draw in, with its points: where (dp of [`GRAPH`] from its
     /// top left), and whether it is the one with the levers.
     Graph {
         bars: Vec<i64>,

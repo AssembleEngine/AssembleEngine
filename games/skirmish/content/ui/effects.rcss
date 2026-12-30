@@ -1,63 +1,63 @@
 /* The effect editor's panels (effects.rml), over skirmish.rcss. */
-#effects { top: 20px; left: 20px; width: 170px; bottom: 20px; max-height: 100%; }
+#effects { top: 20dp; left: 20dp; width: 170dp; bottom: 20dp; max-height: 100%; }
 #effects .scroll { height: 100%; overflow: hidden auto; }
-#effects h2 { margin-top: 10px; }
-#effects .used { color: #6d828d; font-size: 12px; }
-#effects .lists { display: flex; margin: 10px 0 4px 0; }
-#effects .lists button { width: 66px; margin-right: 3px; }
+#effects h2 { margin-top: 10dp; }
+#effects .used { color: #6d828d; font-size: 12dp; }
+#effects .lists { display: flex; margin: 10dp 0 4dp 0; }
+#effects .lists button { width: 66dp; margin-right: 3dp; }
 #effects .piece { display: flex; align-items: center; }
-#effects .piece img { width: 18px; height: 18px; margin-right: 4px; }
-#effects .piece button { width: 101px; }
-#effects .piece .used { margin-left: 5px; }
+#effects .piece img { width: 18dp; height: 18dp; margin-right: 4dp; }
+#effects .piece button { width: 101dp; }
+#effects .piece .used { margin-left: 5dp; }
 #effects button {
-    width: 135px;
-    margin-top: 2px;
-    padding: 2px 8px;
-    font-size: 13px;
+    width: 135dp;
+    margin-top: 2dp;
+    padding: 2dp 8dp;
+    font-size: 13dp;
 }
 #effects button.selected { background-color: #2f5868; border-color: #73cfca; }
 #effects button.empty { color: #6d828d; }
-scrollbarvertical { width: 8px; }
+scrollbarvertical { width: 8dp; }
 scrollbarvertical sliderbar {
-    width: 8px;
-    min-height: 20px;
+    width: 8dp;
+    min-height: 20dp;
     background-color: #426173;
-    border-radius: 3px;
+    border-radius: 3dp;
 }
 #layers {
-    top: 20px;
-    right: 20px;
-    bottom: 20px;
-    width: 340px;
+    top: 20dp;
+    right: 20dp;
+    bottom: 20dp;
+    width: 340dp;
     max-height: 100%;
     display: flex;
     flex-direction: column;
 }
 #layers > h1, #layers > h2, #layers > div, #layers > p { flex: 0 0 auto; }
-#layers .tabs button, #player .tabs button { font-size: 13px; padding: 3px 8px; }
+#layers .tabs button, #player .tabs button { font-size: 13dp; padding: 3dp 8dp; }
 #layers button.off { color: #6d828d; background-color: #16232d; }
 /* The timeline: `LINE_HEAD` of stage_ui.rs before each bar, and the bar as long
    as `NO_TRACK` of stage.rs leaves. */
-#tracks { position: relative; margin-top: 6px; }
-#ruler { position: relative; height: 14px; }
-#ruler .tick { position: absolute; top: 0; font-size: 11px; color: #6d828d; }
+#tracks { position: relative; margin-top: 6dp; }
+#ruler { position: relative; height: 14dp; }
+#ruler .tick { position: absolute; top: 0; font-size: 11dp; color: #6d828d; }
 #list { max-height: 24vh; overflow: hidden auto; }
-.layer { display: flex; align-items: center; height: 24px; }
+.layer { display: flex; align-items: center; height: 24dp; }
 .layer.chosen { background-color: #22384680; }
-.layer img { width: 20px; height: 20px; margin-right: 4px; }
-.layer button { margin-top: 0; padding: 1px 6px; font-size: 13px; }
-.layer .what { width: 134px; overflow: hidden; white-space: nowrap; }
+.layer img { width: 20dp; height: 20dp; margin-right: 4dp; }
+.layer button { margin-top: 0; padding: 1dp 6dp; font-size: 13dp; }
+.layer .what { width: 134dp; overflow: hidden; white-space: nowrap; }
 .layer .what.selected, .layer .alone.selected { background-color: #2f5868; border-color: #73cfca; }
-.layer .alone { width: 28px; padding: 1px 3px; margin-left: 4px; text-align: center; font-size: 12px; }
-.layer .track { position: absolute; left: 260px; right: 0; height: 24px; overflow: hidden; }
+.layer .alone { width: 28dp; padding: 1dp 3dp; margin-left: 4dp; text-align: center; font-size: 12dp; }
+.layer .track { position: absolute; left: 260dp; right: 0; height: 24dp; overflow: hidden; }
 .layer .track button.span {
     display: flex;
     position: absolute;
-    top: 3px;
-    height: 16px;
+    top: 3dp;
+    height: 16dp;
     margin: 0;
     padding: 0;
-    border: 1px #2b4351;
+    border: 1dp #2b4351;
     drag: drag;
     cursor: move;
 }
@@ -66,79 +66,79 @@ scrollbarvertical sliderbar {
 .layer .track button.span.off { opacity: 0.35; }
 .cell { display: block; flex: 1; height: 100%; pointer-events: none; }
 .cell .fill { display: block; width: 100%; height: 100%; }
-.head { position: absolute; top: 12px; bottom: 0; width: 1px; background-color: #ff7a5c; pointer-events: none; }
-.pictures { display: flex; flex-wrap: wrap; margin: 2px 0 6px 0; }
-.pictures button { width: 44px; height: 44px; margin: 0 4px 4px 0; padding: 1px; background-color: #0b141b; }
+.head { position: absolute; top: 12dp; bottom: 0; width: 1dp; background-color: #ff7a5c; pointer-events: none; }
+.pictures { display: flex; flex-wrap: wrap; margin: 2dp 0 6dp 0; }
+.pictures button { width: 44dp; height: 44dp; margin: 0 4dp 4dp 0; padding: 1dp; background-color: #0b141b; }
 .pictures button.selected { border-color: #73cfca; background-color: #2f5868; }
-.pictures img { width: 44px; height: 44px; }
-.pieces button { display: flex; align-items: center; width: 300px; margin-top: 3px; padding: 2px 6px; font-size: 13px; }
-.pieces img { width: 22px; height: 22px; margin-right: 8px; }
-#more { margin-top: 6px; }
-button.small { width: auto; margin: 0 0 0 4px; padding: 1px 6px; font-size: 12px; }
-#about { margin-top: 4px; }
-#trouble { margin-top: 5px; color: #f0a08c; font-size: 13px; }
-#burst { margin-top: 6px; font-size: 15px; color: #f1fbfa; }
+.pictures img { width: 44dp; height: 44dp; }
+.pieces button { display: flex; align-items: center; width: 300dp; margin-top: 3dp; padding: 2dp 6dp; font-size: 13dp; }
+.pieces img { width: 22dp; height: 22dp; margin-right: 8dp; }
+#more { margin-top: 6dp; }
+button.small { width: auto; margin: 0 0 0 4dp; padding: 1dp 6dp; font-size: 12dp; }
+#about { margin-top: 4dp; }
+#trouble { margin-top: 5dp; color: #f0a08c; font-size: 13dp; }
+#burst { margin-top: 6dp; font-size: 15dp; color: #f1fbfa; }
 /* What the selected layer is made of. */
-#layers #rows { flex: 1 1 0; margin-top: 6px; overflow: hidden auto; }
-.row { display: flex; align-items: center; margin: 0 6px 3px 0; font-size: 12px; }
-.row .label { width: 104px; color: #8aa0ab; }
+#layers #rows { flex: 1 1 0; margin-top: 6dp; overflow: hidden auto; }
+.row { display: flex; align-items: center; margin: 0 6dp 3dp 0; font-size: 12dp; }
+.row .label { width: 104dp; color: #8aa0ab; }
 .row .label.own { color: #f1fbfa; }
-.row .back { width: 17px; margin-left: 3px; }
-.row .back button { width: 13px; margin: 0; padding: 0 1px; font-size: 12px; text-align: center; }
+.row .back { width: 17dp; margin-left: 3dp; }
+.row .back button { width: 13dp; margin: 0; padding: 0 1dp; font-size: 12dp; text-align: center; }
 input.text {
-    width: 52px;
-    height: 16px;
-    margin-left: 6px;
-    padding: 0 4px;
-    font-size: 12px;
+    width: 52dp;
+    height: 16dp;
+    margin-left: 6dp;
+    padding: 0 4dp;
+    font-size: 12dp;
     color: #edf5f6;
     background-color: #0b141b;
-    border: 1px #2b4351;
-    border-radius: 3px;
+    border: 1dp #2b4351;
+    border-radius: 3dp;
     cursor: text;
 }
 input.text:focus { border-color: #73cfca; }
 input.text.wide { width: auto; flex: 1; }
-.row .swatch { width: 30px; height: 14px; margin: 0; padding: 0; border: 1px #8aa0ab; }
+.row .swatch { width: 30dp; height: 14dp; margin: 0; padding: 0; border: 1dp #8aa0ab; }
 .row .swatch:hover, .row .swatch.selected { border-color: #f1fbfa; }
 .chips { display: flex; flex-wrap: wrap; flex: 1; }
-.chips button { width: auto; margin: 0 3px 3px 0; padding: 1px 6px; font-size: 12px; }
+.chips button { width: auto; margin: 0 3dp 3dp 0; padding: 1dp 6dp; font-size: 12dp; }
 .chips button.selected { background-color: #2f5868; border-color: #73cfca; }
-.palette { display: flex; flex-wrap: wrap; width: 308px; margin-bottom: 4px; }
-.palette button { width: 15px; height: 13px; margin: 0 2px 2px 0; padding: 0; border-width: 0; border-radius: 2px; }
+.palette { display: flex; flex-wrap: wrap; width: 308dp; margin-bottom: 4dp; }
+.palette button { width: 15dp; height: 13dp; margin: 0 2dp 2dp 0; padding: 0; border-width: 0; border-radius: 2dp; }
 /* A curve: bars as high as its value, over it (where it is clicked) and its
    points. The graph is as large as `GRAPH` of knobs.rs says. */
 .bar { display: block; position: relative; flex: 1; height: 100%; }
 .bar .fill { display: block; position: absolute; left: 0; right: 0; bottom: 0; background-color: #3f8a92; pointer-events: none; }
-.row button.curve { display: flex; width: 110px; height: 18px; margin: 0; padding: 0; background-color: #0b141b; }
+.row button.curve { display: flex; width: 110dp; height: 18dp; margin: 0; padding: 0; background-color: #0b141b; }
 .row button.curve:hover, .row button.curve.selected { border-color: #f1fbfa; }
-.row .named { flex: 1; margin-left: 8px; color: #8aa0ab; }
+.row .named { flex: 1; margin-left: 8dp; color: #8aa0ab; }
 .graph {
     display: flex;
     position: relative;
-    width: 300px;
-    height: 72px;
-    margin: 6px 0 8px 6px;
+    width: 300dp;
+    height: 72dp;
+    margin: 6dp 0 8dp 6dp;
     background-color: #0b141b;
 }
 .graph button.on { display: block; position: absolute; left: 0; top: 0; width: 100%; height: 100%; margin: 0; padding: 0; border-width: 0; border-radius: 0; background-color: transparent; }
 .graph button.on:hover { background-color: #22384680; }
 .graph button.dot {
     position: absolute;
-    width: 9px;
-    height: 9px;
-    margin: -5px 0 0 -5px;
+    width: 9dp;
+    height: 9dp;
+    margin: -5dp 0 0 -5dp;
     padding: 0;
-    border: 1px #0b141b;
-    border-radius: 5px;
+    border: 1dp #0b141b;
+    border-radius: 5dp;
     background-color: #8aa0ab;
     drag: drag;
 }
 .graph button.dot:hover { background-color: #f1fbfa; }
 .graph button.dot.selected { background-color: #73cfca; border-color: #f1fbfa; }
-#player { bottom: 20px; left: 242px; right: 403px; width: auto; padding: 8px 14px 9px; }
-#player .volume { width: 300px; }
-.gap { display: inline-block; width: 12px; }
-#time { margin-top: 4px; font-size: 13px; }
-#error { top: 20px; left: 242px; width: 460px; border-color: #d0705a; }
+#player { bottom: 20dp; left: 242dp; right: 403dp; width: auto; padding: 8dp 14dp 9dp; }
+#player .volume { width: 300dp; }
+.gap { display: inline-block; width: 12dp; }
+#time { margin-top: 4dp; font-size: 13dp; }
+#error { top: 20dp; left: 242dp; width: 460dp; border-color: #d0705a; }
 #error h2 { color: #f0a08c; }

@@ -121,6 +121,35 @@ fn validates_models_and_refuses_paths_outside_ui() -> Result<()> {
     Ok(())
 }
 
+/// A `dp` is as many pixels as the scale says, at once in the documents that
+/// are open; a `px` stays one.
+#[test]
+fn the_scale_is_the_pixels_of_a_dp() -> Result<()> {
+    let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    const BOXES: &str = r#"<rml><head><style>
+        div { display: block; position: absolute; left: 10dp; top: 10px; width: 40dp; height: 40px; }
+        </style></head><body><div id="box"/></body></rml>"#;
+    let files = [("ui/box.rml", BOXES.as_bytes().to_vec())].into();
+    let mut ui = serve(files, Arc::default())?;
+    let place = |ui: &mut Context| -> Result<_> {
+        ui.render([400, 300])?;
+        Ok(ui.element_rect("ui/box.rml", "box"))
+    };
+    ui.apply(&Command::open("ui/box.rml"))?;
+    assert_eq!(place(&mut ui)?, Some([10.0, 10.0, 40.0, 40.0]));
+    assert!(ui.apply(&Command::Scale { scale: 1.5 })?, "it changed");
+    assert_eq!(place(&mut ui)?, Some([15.0, 10.0, 60.0, 40.0]));
+    assert!(!ui.apply(&Command::Scale { scale: 1.5 })?, "it did not");
+    for bad in [0.0, -1.0, 11.0, f32::NAN, f32::INFINITY] {
+        assert!(ui.apply(&Command::Scale { scale: bad }).is_err(), "{bad}");
+    }
+    // Another module starts with 1.
+    ui.reset();
+    ui.apply(&Command::open("ui/box.rml"))?;
+    assert_eq!(place(&mut ui)?, Some([10.0, 10.0, 40.0, 40.0]));
+    Ok(())
+}
+
 #[test]
 #[ignore = "needs installed sans-serif outline fonts"]
 fn renders_bound_values_and_raises_markup_events() -> Result<()> {

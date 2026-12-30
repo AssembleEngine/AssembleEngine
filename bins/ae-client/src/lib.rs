@@ -2889,6 +2889,8 @@ struct Screen {
     /// SDL's HDR properties arrive with the compositor's surface description
     /// after the event: read them until the SDR white level is there.
     hdr_settle: Option<Instant>,
+    /// The desktop's scale, as the UI last heard it.
+    desktop: f32,
     vsync: bool,
     maximized: bool,
     /// A validation message was reported.
@@ -2979,6 +2981,7 @@ impl Screen {
                 display_peak,
             })),
             hdr_settle: None,
+            desktop: 1.0,
             vsync: o.present == PresentPolicy::Fifo,
             maximized: o.maximized,
             invalid: false,
@@ -3030,15 +3033,24 @@ impl Screen {
             // and recreate the swapchain for the new state.
             self.hdr_settle = Some(Instant::now());
         }
-        if !events.inputs.is_empty() {
-            let _ = input.send(play::Input {
-                events,
-                held: self.window.held(),
-                cursor: self.window.cursor(),
-            });
+        // (Another scale: another display, or another setting of the desktop's.)
+        if !events.inputs.is_empty() || self.window.desktop_scale() != self.desktop {
+            self.tell(input, events);
         }
         self.settle_hdr(thread);
         quit
+    }
+
+    /// A batch of input for the client step. A new UI's first says how the
+    /// desktop is scaled before anything is drawn.
+    fn tell(&mut self, input: &std::sync::mpsc::Sender<play::Input>, events: ae_render::window::WindowEvents) {
+        self.desktop = self.window.desktop_scale();
+        let _ = input.send(play::Input {
+            events,
+            held: self.window.held(),
+            cursor: self.window.cursor(),
+            desktop: self.desktop,
+        });
     }
 
     fn settle_hdr(&mut self, thread: &GpuRenderThread) {
@@ -3196,6 +3208,7 @@ impl StartScreen {
         let (input, inputs) = std::sync::mpsc::channel();
         let (asked, requests) = std::sync::mpsc::channel();
         let (failures, failed) = std::sync::mpsc::channel();
+        screen.tell(&input, Default::default());
         let app = SceneApp::ui_only(Tail::new(Output::Present, output_spec(&o)))
             .with_hdr(screen.hdr_settings.clone(), o.display_gamut)
             .with_client(Box::new(move || {
@@ -3318,6 +3331,7 @@ fn play_match(
     // Input goes to the client step on the render thread; what it asks of
     // the window comes back.
     let (input_tx, input_rx) = std::sync::mpsc::channel::<play::Input>();
+    screen.tell(&input_tx, Default::default());
     let (request_tx, requests) = std::sync::mpsc::channel::<play::Request>();
     let (failures, failed) = std::sync::mpsc::channel();
     // The scene through Skirmish's client module (`--client-module` names

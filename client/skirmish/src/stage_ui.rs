@@ -19,7 +19,7 @@ const VIEWS: [(&str, f32); 3] = [("close", 25.0), ("near", 60.0), ("play", 250.0
 const STEP: f32 = 1.0 / 30.0;
 /// The least size the lever sets, percent.
 const LEAST: f64 = 10.0;
-/// What a line of the timeline has before its bar, pixels (`effects.rcss`).
+/// What a line of the timeline has before its bar, dp (`effects.rcss`).
 const LINE_HEAD: f32 = 260.0;
 /// The most ticks on the timeline, and the seconds they may be apart.
 const MOST_TICKS: f32 = 9.0;
@@ -169,6 +169,7 @@ pub fn init() -> Declaration {
 pub fn update(events: Vec<Event>) -> Vec<Command> {
     let mut commands = Vec::new();
     stage::with(|s| {
+        s.fit(crate::scale::width());
         for event in events {
             match event {
                 Event::Started => commands.push(Command::open(PANELS)),
@@ -252,8 +253,8 @@ fn edited(s: &mut Stage, name: &str, args: &[Value]) -> bool {
                 return true;
             };
             match name {
-                "grab" => s.grab(&id, k as usize, x as f32, y as f32),
-                _ => s.drag(&id, x as f32, y as f32),
+                "grab" => s.grab(&id, k as usize, dps(x), dps(y)),
+                _ => s.drag(&id, dps(x), dps(y)),
             }
         }
         // (Of the graph's bars, the one under the pointer.)
@@ -283,12 +284,12 @@ fn edited(s: &mut Stage, name: &str, args: &[Value]) -> bool {
         }
         "hold_track" => {
             if let (Some(k), Some(x)) = (number(0), number(1)) {
-                s.hold_track(k as usize, x as f32);
+                s.hold_track(k as usize, dps(x));
             }
         }
         "drag_track" => {
             if let Some(x) = number(0) {
-                s.drag_track(x as f32);
+                s.drag_track(dps(x));
             }
         }
         "drop_track" => s.drop_track(),
@@ -327,7 +328,7 @@ fn row(r: Row) -> Value {
         What::Graph { bars, dots } => {
             let dots = dots
                 .iter()
-                .map(|(x, y, on)| json!({"x": format!("{x}px"), "y": format!("{y}px"), "on": on}));
+                .map(|(x, y, on)| json!({"x": format!("{x}dp"), "y": format!("{y}dp"), "on": on}));
             say(json!({"kind": "graph", "bars": high(bars), "dots": dots.collect::<Vec<_>>()}));
         }
         What::Number { text, pos } => say(json!({"kind": "number", "text": text, "pos": pos})),
@@ -415,12 +416,17 @@ fn src(picture: Option<&str>) -> String {
     format!("pictures/{}.png", picture.unwrap_or("glow"))
 }
 
-fn px(v: f32) -> String {
-    format!("{v:.1}px")
+/// A place of the pointer's, which markup has in pixels, in dp.
+fn dps(pixels: f64) -> f32 {
+    pixels as f32 / crate::scale::pixels()
+}
+
+fn dp(v: f32) -> String {
+    format!("{v:.1}dp")
 }
 
 /// Out of sight: a list that the panel draws stays as long as it was.
-const AWAY: &str = "-100px";
+const AWAY: &str = "-100dp";
 
 /// The timeline's ticks: seconds, where the bars start at 0.
 fn ticks(s: &Stage) -> Vec<Value> {
@@ -431,7 +437,7 @@ fn ticks(s: &Stage) -> Vec<Value> {
     let tick = |k: u32| {
         let t = k as f32 * step;
         match t <= long {
-            true => json!({"x": px(LINE_HEAD + t / long * s.wide), "text": format!("{t:.places$}")}),
+            true => json!({"x": dp(LINE_HEAD + t / long * s.wide), "text": format!("{t:.places$}")}),
             false => json!({"x": AWAY, "text": ""}),
         }
     };
@@ -458,7 +464,7 @@ fn values(s: &Stage) -> Vec<Command> {
             };
             json!({
                 "id": k, "text": text, "on": on, "alone": alone,
-                "src": src(picture), "x": px(x), "wide": px(wide), "cells": cells,
+                "src": src(picture), "x": dp(x), "wide": dp(wide), "cells": cells,
             })
         })
         .collect();
@@ -475,7 +481,7 @@ fn values(s: &Stage) -> Vec<Command> {
     };
     let head = match tracks.is_empty() {
         true => AWAY.into(),
-        false => px(LINE_HEAD + (s.age() / long).clamp(0.0, 1.0) * s.wide),
+        false => dp(LINE_HEAD + (s.age() / long).clamp(0.0, 1.0) * s.wide),
     };
     let kinds: Vec<_> = s.addable();
     let more: Vec<_> = (s.more_pictures().into_iter())

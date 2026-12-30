@@ -57,6 +57,7 @@ mod pyramid;
 mod radar;
 mod rays;
 mod reflect;
+mod scale;
 mod seen;
 mod settings;
 mod shadows;
@@ -333,6 +334,7 @@ impl SceneModule for Scene {
     fn declare(env: &Env, g: &mut Graph<Self>, previous: Option<Self>) -> Option<Self> {
         let c = Config::new(env);
         crate::music::start(c.music.as_deref());
+        scale::declared(env.get(&options::UI_SCALE));
         stage::start(env);
         let (w, h) = (env.width, env.height);
         let depth = g.image(

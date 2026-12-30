@@ -11,9 +11,13 @@
 //! | `switch` | nothing; its values are `true` and `false` |
 //! | `number`, `whole` | least, most, step, unit |
 //! | `choice` | for each value: the value, its label |
+//!
+//! A kind with [`AT_ONCE`] after it takes effect in a running match.
 
 /// The name of the section.
 pub const SECTION: &str = "ae.settings";
+/// What follows the kind of a setting that takes effect at once.
+pub const AT_ONCE: &str = " at_once";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
@@ -40,6 +44,8 @@ pub struct Declared {
     pub help: String,
     pub kind: Kind,
     pub default: String,
+    /// Its UI half takes another value in a running match.
+    pub at_once: bool,
 }
 
 impl Declared {
@@ -48,7 +54,11 @@ impl Declared {
         let (key, label, place, help) = (fields.next()?, fields.next()?, fields.next()?, fields.next()?);
         let (kind, default) = (fields.next()?, fields.next()?);
         let rest: Vec<String> = fields.collect();
-        let kind = match (kind.as_str(), rest.as_slice()) {
+        let (kind, at_once) = match kind.strip_suffix(AT_ONCE) {
+            Some(kind) => (kind, true),
+            None => (kind.as_str(), false),
+        };
+        let kind = match (kind, rest.as_slice()) {
             ("switch", []) => Kind::Switch,
             ("number" | "whole", [min, max, step, unit]) => Kind::Number {
                 whole: kind == "whole",
@@ -74,6 +84,7 @@ impl Declared {
             help,
             kind,
             default,
+            at_once,
         };
         let named = [&declared.key, &declared.label, &declared.place, &declared.help];
         (named.iter().all(|s| !s.is_empty()) && declared.takes(&declared.default)).then_some(declared)

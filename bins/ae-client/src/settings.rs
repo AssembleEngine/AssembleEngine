@@ -1448,12 +1448,23 @@ impl Settings {
                 value: inner.line.declared_value(d).unwrap_or_else(|| d.default.clone()),
                 default: d.default.clone(),
                 // (The module reads them as it declares its scene.)
-                applies: Applies::NextMatch,
+                applies: match d.at_once {
+                    true => Applies::Now,
+                    false => Applies::NextMatch,
+                },
             }
         });
         // (The advanced tab stays the last.)
         let (advanced, client): (Vec<Setting>, Vec<Setting>) = client.partition(|s| s.tab == ADVANCED);
         together(client.into_iter().chain(game).chain(advanced).collect())
+    }
+
+    /// The value of a setting of the game's that its HUD takes at once
+    /// (`None`: `name` is none).
+    pub fn at_once(&self, name: &str) -> Option<String> {
+        let inner = self.lock();
+        let d = inner.game.iter().find(|d| d.at_once && d.key == name)?;
+        Some(inner.line.declared_value(d).unwrap_or_else(|| d.default.clone()))
     }
 
     /// Give setting `name` another value (empty: its default). Returns the
@@ -1465,7 +1476,8 @@ impl Settings {
         let inner = &mut *inner;
         if let Some(d) = inner.game.iter().find(|d| d.key == name) {
             inner.line.set_declared(d, value)?;
-            return Ok((inner.line.declared_value(d).unwrap_or_else(|| d.default.clone()), false));
+            let value = inner.line.declared_value(d).unwrap_or_else(|| d.default.clone());
+            return Ok((value, d.at_once));
         }
         let def = find(name).with_context(|| format!("there is no setting {name:?}"))?;
         if def.is(SET).is_some() {
@@ -1718,6 +1730,7 @@ mod tests {
             "icons\tIcons\tInterface/Icons\tHelp\tswitch\ttrue\n",
             "foam\tFoam\tGraphics/Water\tHelp\tnumber\t0.90\t0.0\t2.0\t0.05\tm\n",
             "edge\tEdge\tGraphics/Ground\tHelp\tchoice\ta\ta\tMirror\tb\tSea\n",
+            "size\tSize\tInterface\tHelp\tchoice at_once\t1\t1\t100%\t2\t200%\n",
         ));
         s.declare(&wasm).unwrap();
         s.declare(&wasm).unwrap();
@@ -1735,6 +1748,10 @@ mod tests {
         assert_eq!(water[3] - water[0], 3);
         assert_eq!(s.list()[water[3]].name, "foam");
 
+        assert_eq!(s.set("size", "2").unwrap(), ("2".into(), true));
+        assert_eq!((s.at_once("size"), s.at_once("edge")), (Some("2".into()), None));
+        assert_eq!(list(&s, "size").unwrap().applies, Applies::Now);
+        assert_eq!(s.set("size", "").unwrap(), ("1".into(), true));
         assert_eq!(s.set("edge", "b").unwrap(), ("b".into(), false));
         assert_eq!(s.set("icons", "true").unwrap().0, "true");
         assert_eq!(s.set("set", "more=1\nother=2").unwrap().0, "more=1\nother=2");

@@ -92,7 +92,7 @@ const SETTLES: f32 = 0.3;
 const BODY_FROM_JOINT: [f32; 3] = [0.36, 0.1, -0.1];
 
 /// What of the window's width the timeline has not (`effects.rcss`: the panels
-/// beside it, and what is before it in its lines), and the least it has, pixels.
+/// beside it, and what is before it in its lines), and the least it has, dp.
 const NO_TRACK: f32 = 950.0;
 const LEAST_TRACK: f32 = 200.0;
 
@@ -300,11 +300,11 @@ pub struct Stage {
     /// The weapon that is open: [`Self::effect`] is its hit's.
     weapon: Option<String>,
     effect: String,
-    /// Where on the timeline the pointer took a layer (pixels), and when that
+    /// Where on the timeline the pointer took a layer (dp), and when that
     /// started; the timeline stays as long as it was while it is dragged.
     held: Option<(f32, f32)>,
     stays: Option<f32>,
-    /// The timeline's length on the screen, pixels.
+    /// The timeline's length on the screen, dp.
     pub wide: f32,
     /// It plays the file as it was.
     pub shows_before: bool,
@@ -352,13 +352,11 @@ thread_local! {
 
 /// Set the stage, at the first declaration with its settings.
 pub fn start(env: &Env) {
-    let wide = (env.width as f32 - NO_TRACK).max(LEAST_TRACK);
-    if env.setting("stage.at").is_none() || with(|s| s.wide = wide).is_some() {
+    if env.setting("stage.at").is_none() || is_on() {
         return;
     }
     let read = ae_render_sdk::content::read;
     let mut stage = Stage::new(&|key| env.setting(key), crate::fx::catalogue());
-    stage.wide = wide;
     stage.look(EFFECTS, read(FILES[EFFECTS]));
     stage.look(WEAPONS, read(FILES[WEAPONS]));
     // (A piece or a weapon is none of the game's effects.)
@@ -912,6 +910,11 @@ impl Stage {
         let long = *self.stays.get_or_insert(self.shown());
         let to = (delay + (x - from) / self.wide * long).max(0.0);
         self.change("delay", |k| k.typed("delay", &format!("{to:.2}")));
+    }
+
+    /// The window's width, dp: the timeline has what the panels leave.
+    pub fn fit(&mut self, window: f32) {
+        self.wide = (window - NO_TRACK).max(LEAST_TRACK);
     }
 
     pub fn drop_track(&mut self) {

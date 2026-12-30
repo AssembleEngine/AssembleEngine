@@ -37,6 +37,8 @@ pub struct Input {
     pub held: HeldKeys,
     /// Where the cursor was (the window's fractions), if over it.
     pub cursor: Option<(f32, f32)>,
+    /// The desktop's scale (`SdlWindow::desktop_scale`).
+    pub desktop: f32,
 }
 
 /// What a step asks of the window (main thread).
@@ -183,6 +185,10 @@ impl Play {
             events.inputs.extend(input.events.inputs);
             self.held = input.held;
             self.cursor = input.cursor;
+            let menu = self.menu.as_mut().map(Menu::hud);
+            for hud in self.hud.iter_mut().chain(menu) {
+                hud.set_desktop(input.desktop);
+            }
         }
         events
     }
@@ -288,7 +294,12 @@ impl Play {
                 let settings = self.world.settings.clone();
                 let speed = setting == "sim-speed";
                 let Some(asker) = self.asker(by_menu) else { return };
-                if menu::configure(settings.as_ref(), asker, setting, &value) {
+                if menu::configure(settings.as_ref(), asker, setting.clone(), &value) {
+                    if let (Some(hud), Some(value)) =
+                        (&mut self.hud, settings.as_ref().and_then(|s| s.at_once(&setting)))
+                    {
+                        hud.give(setting, value, by_menu);
+                    }
                     if speed && let Some(given) = settings.and_then(|s| s.given().ok()) {
                         self.world.sim_speed.go_at(given.o.sim_speed);
                     }
@@ -670,6 +681,8 @@ mod tests {
         view: UiViewFeed,
         speed: SimSpeed,
         wasm: Option<SceneWasm>,
+        generation: u64,
+        desktop: f32,
     }
 
     impl Rig {
@@ -722,6 +735,8 @@ mod tests {
                 view,
                 speed,
                 wasm,
+                generation: 0,
+                desktop: 1.0,
             })
         }
 
@@ -735,9 +750,10 @@ mod tests {
                     },
                     held: HeldKeys::default(),
                     cursor: self.cursor,
+                    desktop: self.desktop,
                 })
                 .unwrap();
-            let mut module = ModuleUi::new(self.wasm.as_mut(), 0);
+            let mut module = ModuleUi::new(self.wasm.as_mut(), self.generation);
             self.play.step(&mut module, [1600, 900]);
         }
 
@@ -1055,6 +1071,55 @@ mod tests {
         rig.requests.try_iter().count();
         press(&mut rig, "menu-leave");
         assert_eq!(rig.requests.try_iter().last(), Some(Request::Leave));
+        Ok(())
+    }
+
+    /// The menu and the HUD are as large as the desktop's scale and the player's
+    /// setting have them, which they take at once, and keep when the module
+    /// starts again or the scene is declared again with what the match began with.
+    #[test]
+    #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
+    fn the_menu_is_scaled_with_the_desktop_and_the_setting() -> anyhow::Result<()> {
+        let _turn = crate::hud::tests::RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        let mut rig = with_menu(SimSpeed::default())?;
+        let settings = rig.play.world.settings.clone().unwrap();
+        settings.declare(&ae_render::module::build("skirmish")?)?;
+        escape(&mut rig);
+        // (1600x900: the menu is 354 dp wide, the HUD 289.)
+        let widths = |rig: &mut Rig| {
+            rig.step(Vec::new());
+            rig.step(Vec::new());
+            let menu = rig.play.menu.as_mut().unwrap().hud().rect("ui/menu.rml", "menu");
+            let hud = rig.play.hud.as_mut().unwrap().rect("ui/hud.rml", "hud");
+            [menu.unwrap()[2], hud.unwrap()[2]]
+        };
+        let near = |got: [f32; 2], want: [f32; 2]| {
+            let off = got.iter().zip(want).any(|(got, want)| (got - want).abs() > 1.5);
+            assert!(!off, "{got:?}, not {want:?}");
+        };
+        near(widths(&mut rig), [354.0, 289.0]);
+        rig.desktop = 1.25;
+        near(widths(&mut rig), [442.5, 361.25]);
+        let choose = |rig: &mut Rig, value: &str| {
+            let (setting, value) = ("ui.scale".to_string(), value.to_string());
+            rig.play.answer(Command::Configure { setting, value }, true);
+        };
+        choose(&mut rig, "0.75");
+        let smaller = [354.0 * 1.25 * 0.75, 289.0 * 1.25 * 0.75];
+        near(widths(&mut rig), smaller);
+        assert!(settings.given()?.o.set.contains("ui.scale=0.75"));
+        // None of its values: refused, and nothing changes.
+        choose(&mut rig, "7");
+        near(widths(&mut rig), smaller);
+        // A rebuilt module.
+        rig.wasm = Some(SceneWasm::load(
+            &ae_render::module::engine(),
+            &ae_render::module::build("skirmish")?,
+        )?);
+        rig.generation += 1;
+        near(widths(&mut rig), smaller);
+        choose(&mut rig, "");
+        near(widths(&mut rig), [442.5, 361.25]);
         Ok(())
     }
 

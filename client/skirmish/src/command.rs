@@ -134,7 +134,7 @@ pub const RETURN_FIRE: u32 = 1;
 pub const HOLD_FIRE: u32 = 2;
 pub const HOLD_POSITION: u32 = 4;
 
-/// A press moving this far (pixels, either way) is a drag.
+/// A press moving this far (dp, either way) is a drag.
 pub const DRAG: f32 = 6.0;
 /// A drag adds a point of its line each time the pointer moved this far
 /// (pixels), at most [`MAX_DRAWN`] points.
@@ -238,7 +238,7 @@ impl Intent {
 
     pub fn moved(&mut self, px: [f32; 2], world: &dyn Ask) {
         let Some(p) = &mut self.press else { return };
-        p.dragged |= (px[0] - p.at[0]).abs() + (px[1] - p.at[1]).abs() >= DRAG;
+        p.dragged |= (px[0] - p.at[0]).abs() + (px[1] - p.at[1]).abs() >= DRAG * crate::scale::pixels();
         if far(px, p.last) >= SAMPLE && p.points.len() < MAX_DRAWN {
             p.last = px;
             p.points.extend(world.ground(px));

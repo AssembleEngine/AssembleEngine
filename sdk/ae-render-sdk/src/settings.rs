@@ -21,7 +21,10 @@
 //! The key is that of the render settings, so `--set icons.size=22` gives one
 //! on the command line. A key the client itself writes (`msaa`,
 //! `clouds.cover`, ...) is a setting of the client's and is not declared
-//! again. A value that is none of a setting's reads as the default, a number
+//! again. They take effect with the next match, but for those declared
+//! `at_once` after the bracket: `Event::Configured` tells the module's UI half
+//! of another value, which then goes before the one the scene is declared with.
+//! A value that is none of a setting's reads as the default, a number
 //! out of its range as the nearest end.
 
 /// On or off.
@@ -110,12 +113,12 @@ impl Declared for Choice {
 #[macro_export]
 macro_rules! settings {
     ($($place:literal {
-        $($(#[doc = $help:literal])+ $vis:vis $name:ident = $kind:ident($($of:tt)*);)+
+        $($(#[doc = $help:literal])+ $vis:vis $name:ident = $kind:ident($($of:tt)*) $($when:ident)?;)+
     })+) => {
         $($($crate::__setting!(@const [$(#[doc = $help])+ $vis] $name $kind $($of)*);)+)+
         const _: () = {
             const TEXT: &str = concat!($($(
-                $crate::__setting!(@line $place, [$($help)+], $kind $($of)*),
+                $crate::__setting!(@line $place, [$($help)+], [$($when)?], $kind $($of)*),
             )+)+);
             #[used]
             #[cfg_attr(target_family = "wasm", unsafe(link_section = "ae.settings"))]
@@ -129,6 +132,8 @@ macro_rules! settings {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __setting {
+    (@when) => { "" };
+    (@when at_once) => { " at_once" };
     (@const [$($head:tt)*] $name:ident switch $key:literal, $label:literal, $default:literal) => {
         $($head)* const $name: $crate::settings::Switch = $crate::settings::Switch { key: $key, default: $default };
     };
@@ -147,17 +152,17 @@ macro_rules! __setting {
         $($head)* const $name: $crate::settings::Choice =
             $crate::settings::Choice { key: $key, default: $default, of: &[$($value),+] };
     };
-    (@line $place:literal, [$($help:literal)+], switch $key:literal, $label:literal, $default:literal) => {
-        concat!($key, "\t", $label, "\t", $place, "\t", $($help,)+ "\tswitch\t", $default, "\n")
+    (@line $place:literal, [$($help:literal)+], [$($when:ident)?], switch $key:literal, $label:literal, $default:literal) => {
+        concat!($key, "\t", $label, "\t", $place, "\t", $($help,)+ "\tswitch", $crate::__setting!(@when $($when)?), "\t", $default, "\n")
     };
-    (@line $place:literal, [$($help:literal)+], choice $key:literal, $label:literal, $default:literal,
+    (@line $place:literal, [$($help:literal)+], [$($when:ident)?], choice $key:literal, $label:literal, $default:literal,
         $($value:literal = $says:literal),+ $(,)?) => {
-        concat!($key, "\t", $label, "\t", $place, "\t", $($help,)+ "\tchoice\t", $default,
+        concat!($key, "\t", $label, "\t", $place, "\t", $($help,)+ "\tchoice", $crate::__setting!(@when $($when)?), "\t", $default,
             $("\t", $value, "\t", $says,)+ "\n")
     };
-    (@line $place:literal, [$($help:literal)+], $kind:ident $key:literal, $label:literal,
+    (@line $place:literal, [$($help:literal)+], [$($when:ident)?], $kind:ident $key:literal, $label:literal,
         $default:literal in $min:literal ..= $max:literal step $step:literal, $unit:literal) => {
-        concat!($key, "\t", $label, "\t", $place, "\t", $($help,)+ "\t", stringify!($kind), "\t", $default,
+        concat!($key, "\t", $label, "\t", $place, "\t", $($help,)+ "\t", stringify!($kind), $crate::__setting!(@when $($when)?), "\t", $default,
             "\t", $min, "\t", $max, "\t", $step, "\t", $unit, "\n")
     };
 }
@@ -189,7 +194,7 @@ mod tests {
             /// How many.
             MOST = whole("most", "Most", 8 in 1..=255 step 1, "");
             /// Which one.
-            LOOK = choice("look", "Look", "b", "a" = "The first", "b" = "The second");
+            LOOK = choice("look", "Look", "b", "a" = "The first", "b" = "The second") at_once;
         }
     }
 
@@ -199,13 +204,14 @@ mod tests {
     fn a_setting_is_declared_once() {
         let line = |text: &str| parse(text.as_bytes()).unwrap().remove(0);
         let relief = line(crate::__setting!(@line "Graphics/Ground/Relief",
-            [" Pebbles and ripples throw shadows," " near the camera."], switch "relief", "Shadows", true));
-        let reach = line(crate::__setting!(@line "Graphics", [" How far."],
+            [" Pebbles and ripples throw shadows," " near the camera."], [], switch "relief", "Shadows", true));
+        let reach = line(crate::__setting!(@line "Graphics", [" How far."], [],
             number "reach", "Reach", 16.5 in -4.0..=64.0 step 0.5, "m"));
         assert!(reach.takes("64") && !reach.takes("64.5") && !reach.takes("far"));
-        let look = line(crate::__setting!(@line "Interface", [" Which one."],
+        let look = line(crate::__setting!(@line "Interface", [" Which one."], [at_once],
             choice "look", "Look", "b", "a" = "The first", "b" = "The second"));
         assert!(look.takes("a") && !look.takes("c"));
+        assert!(look.at_once && !relief.at_once && !reach.at_once);
         assert_eq!(relief.place, "Graphics/Ground/Relief");
         assert_eq!(relief.help, "Pebbles and ripples throw shadows, near the camera.");
         assert_eq!((relief.kind, &relief.default[..]), (Kind::Switch, "true"));

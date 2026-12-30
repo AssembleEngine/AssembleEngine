@@ -428,6 +428,7 @@ impl ClientStep for StartMenu {
         let mut events = WindowEvents::default();
         for input in self.inputs.try_iter() {
             events.inputs.extend(input.events.inputs);
+            self.menu.hud.set_desktop(input.desktop);
         }
         self.menu.step(extent, &mut events);
         self.read_settings();
@@ -546,6 +547,7 @@ mod tests {
                 events,
                 held: HeldKeys::default(),
                 cursor: None,
+                desktop: 1.0,
             };
             input.send(batch).expect("the step is there");
             frame(step);
@@ -694,6 +696,7 @@ mod tests {
                         events,
                         held: HeldKeys::default(),
                         cursor: None,
+                        desktop: 1.0,
                     });
                 }
             }

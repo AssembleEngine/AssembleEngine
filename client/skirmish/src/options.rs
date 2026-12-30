@@ -1,7 +1,8 @@
 //! Skirmish's own settings: each declared here once, listed in the menu's
 //! settings beside the client's (`ae_render_sdk::settings`), read with
 //! `env.get(&options::NAME)`, and given on the command line with
-//! `--set KEY=VALUE`. They are read when a match begins.
+//! `--set KEY=VALUE`. They are read when a match begins, and those that are
+//! `at_once` when they change too (`Event::Configured`).
 //!
 //! What the client itself writes among the render settings (`msaa`,
 //! `clouds.cover`, `decals.*`, `tone.sun`, ...) is a setting of the client's,
@@ -10,6 +11,11 @@
 //! ...) is none, and is read by its key where it is used.
 
 ae_render_sdk::settings! {
+    "Interface/Size" {
+        /// How large the panels and menus are, of what suits the window and the desktop
+        pub UI_SCALE = choice("ui.scale", "Panels and menus", "1", "0.75" = "75%", "0.9" = "90%", "1" = "100%",
+            "1.1" = "110%", "1.25" = "125%", "1.5" = "150%", "2" = "200%") at_once;
+    }
     "Interface/Unit icons" {
         /// An icon in place of a unit too small to see
         pub ICONS = switch("icons", "Icons", true);

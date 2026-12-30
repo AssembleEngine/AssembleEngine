@@ -485,6 +485,7 @@ void ae_ui_reset(Ui* ui) noexcept {
     for (auto& [name, model] : ui->models)
         ui->context->RemoveDataModel(name);
     ui->models.clear();
+    ui->context->SetDensityIndependentPixelRatio(1.0f);
     Rml::Factory::ClearStyleSheetCache();
     Rml::Factory::ClearTemplateCache();
     // File textures stay cached by path until released, so an edited image
@@ -566,6 +567,14 @@ bool ae_ui_document(Ui* ui, int op, const char* path, size_t len) noexcept {
     } else {
         it->second->Hide();
     }
+    return true;
+}
+
+// The pixels of a `dp`. Returns whether that changed.
+bool ae_ui_scale(Ui* ui, float pixels) noexcept {
+    if (ui->context->GetDensityIndependentPixelRatio() == pixels)
+        return false;
+    ui->context->SetDensityIndependentPixelRatio(pixels);
     return true;
 }
 

@@ -144,6 +144,8 @@ impl Frame {
 /// The largest image side the UI decodes or accepts: every Vulkan 1.3
 /// device supports 4096.
 pub const MAX_IMAGE_SIDE: u32 = 4096;
+/// The pixels a `dp` may have ([`Context::set_scale`]).
+const SCALES: std::ops::RangeInclusive<f32> = 0.1..=10.0;
 
 /// Check a module's declaration without touching any context: names,
 /// counts and type nesting.
@@ -357,6 +359,7 @@ impl Context {
             Command::Show { document } => (2, document),
             Command::Hide { document } => (3, document),
             Command::Set { model, field, value } => return self.set(model, field, value),
+            Command::Scale { scale } => return self.set_scale(*scale),
             Command::Claim { .. }
             | Command::Select { .. }
             | Command::Cursor { .. }
@@ -387,6 +390,13 @@ impl Context {
             }
         );
         Ok(true)
+    }
+
+    /// Draw a `dp` of the style sheets `scale` pixels large (1 until this is
+    /// called, and again after a reset); returns whether that changed.
+    pub fn set_scale(&mut self, scale: f32) -> Result<bool> {
+        ensure!(SCALES.contains(&scale), "a UI scale of {scale}, not in {SCALES:?}");
+        Ok(unsafe { ae_ui_scale(self.native, scale) })
     }
 
     /// Replace a model value. Only a changed top-level variable is dirtied;
@@ -653,6 +663,7 @@ unsafe extern "C" {
     fn ae_ui_reload(ui: NonNull<c_void>) -> bool;
     fn ae_ui_document(ui: NonNull<c_void>, op: i32, path: *const u8, len: usize) -> bool;
     fn ae_ui_render(ui: NonNull<c_void>, width: i32, height: i32) -> bool;
+    fn ae_ui_scale(ui: NonNull<c_void>, pixels: f32) -> bool;
     fn ae_ui_pointer(ui: NonNull<c_void>, x: i32, y: i32, modifiers: i32) -> bool;
     fn ae_ui_button(ui: NonNull<c_void>, button: i32, down: bool, modifiers: i32) -> bool;
     fn ae_ui_wheel(ui: NonNull<c_void>, dx: f32, dy: f32, modifiers: i32) -> bool;

@@ -13,125 +13,125 @@
 #menu {
     top: 16%;
     left: 50%;
-    width: 354px;
+    width: 354dp;
     max-height: 80%;
     box-sizing: border-box;
     overflow: hidden auto;
-    margin-left: -177px;
-    padding: 26px 16px 22px;
+    margin-left: -177dp;
+    padding: 26dp 16dp 22dp;
     text-align: center;
     background-color: #101b24;
 }
 #menu h1 {
-    font-size: 34px;
-    margin: 0 0 12px;
+    font-size: 34dp;
+    margin: 0 0 12dp;
 }
 #menu button {
-    font-size: 17px;
-    margin: 9px 30px 0;
-    padding: 8px 20px;
+    font-size: 17dp;
+    margin: 9dp 30dp 0;
+    padding: 8dp 20dp;
 }
 .note { color: #f0b08a; word-break: break-word; }
 .note.fine { color: #c1d5df; }
 .page {
     top: 8%;
     left: 50%;
-    width: 820px;
+    width: 820dp;
     height: 76%;
     max-height: none;
-    margin-left: -427px;
+    margin-left: -427dp;
     background-color: #101b24;
 }
 .page .content {
     position: absolute;
-    top: 56px;
-    bottom: 82px;
-    left: 16px;
-    right: 8px;
-    padding-right: 8px;
+    top: 56dp;
+    bottom: 82dp;
+    left: 16dp;
+    right: 8dp;
+    padding-right: 8dp;
     overflow: hidden auto;
 }
-.page .content.under { top: 104px; }
+.page .content.under { top: 104dp; }
 .page .note {
     position: absolute;
-    bottom: 54px;
-    left: 16px;
-    right: 16px;
-    height: 18px;
+    bottom: 54dp;
+    left: 16dp;
+    right: 16dp;
+    height: 18dp;
     margin: 0;
     overflow: hidden;
     white-space: nowrap;
 }
 .page .foot {
     position: absolute;
-    bottom: 14px;
-    left: 16px;
-    right: 16px;
+    bottom: 14dp;
+    left: 16dp;
+    right: 16dp;
 }
 .page .foot button {
     display: inline-block;
-    width: 120px;
-    margin: 0 8px 0 0;
+    width: 120dp;
+    margin: 0 8dp 0 0;
     text-align: center;
 }
 .panel button.main { background-color: #2f5868; border-color: #73cfca; }
 .panel button.danger { background-color: #6b2f28; border-color: #e08a78; }
 #settings h1 .when {
-    margin-left: 14px;
-    font-size: 13px;
+    margin-left: 14dp;
+    font-size: 13dp;
     font-weight: normal;
     color: #8aa0ab;
 }
 .tab, .option { display: inline-block; }
 #settings-list {
     position: absolute;
-    top: 88px;
-    bottom: 82px;
-    left: 16px;
-    right: 8px;
-    padding-right: 8px;
+    top: 88dp;
+    bottom: 82dp;
+    left: 16dp;
+    right: 8dp;
+    padding-right: 8dp;
     overflow: hidden auto;
 }
-#menu scrollbarvertical, .content scrollbarvertical, #settings-list scrollbarvertical { width: 8px; }
+#menu scrollbarvertical, .content scrollbarvertical, #settings-list scrollbarvertical { width: 8dp; }
 #menu scrollbarvertical sliderbar, .content scrollbarvertical sliderbar, #settings-list scrollbarvertical sliderbar {
-    width: 8px;
-    min-height: 24px;
+    width: 8dp;
+    min-height: 24dp;
     background-color: #426173;
-    border-radius: 3px;
+    border-radius: 3dp;
 }
 .setting {
     display: flex;
     align-items: center;
-    padding: 5px 0;
-    border-bottom: 1px #20313d;
+    padding: 5dp 0;
+    border-bottom: 1dp #20313d;
 }
 h2.heading {
     display: block;
-    margin: 16px 0 2px;
-    font-size: 14px;
+    margin: 16dp 0 2dp;
+    font-size: 14dp;
     font-weight: bold;
     color: #73cfca;
 }
 h3.heading {
     display: block;
-    margin: 10px 0 0;
-    font-size: 13px;
+    margin: 10dp 0 0;
+    font-size: 13dp;
     color: #8aa0ab;
 }
 .setting .typed { display: flex; align-items: center; }
-.setting .unit { margin-left: 8px; font-size: 13px; color: #8aa0ab; }
+.setting .unit { margin-left: 8dp; font-size: 13dp; color: #8aa0ab; }
 .setting .about { flex: 1; }
 .setting .name { margin: 0; color: #edf5f6; }
 .setting .name.changed { color: #9be3a6; }
-.setting .hint { margin: 1px 0 0; }
+.setting .hint { margin: 1dp 0 0; }
 .setting .at-once { color: #88d6ce; }
-.setting .value { width: 300px; margin-left: 16px; }
-.setting .reset { width: 74px; margin-left: 8px; }
+.setting .value { width: 300dp; margin-left: 16dp; }
+.setting .reset { width: 74dp; margin-left: 8dp; }
 .setting button {
     display: inline-block;
-    margin: 0 4px 3px 0;
-    font-size: 13px;
-    padding: 3px 9px;
+    margin: 0 4dp 3dp 0;
+    font-size: 13dp;
+    padding: 3dp 9dp;
 }
 .setting button.selected {
     background-color: #2f5868;
@@ -139,21 +139,21 @@ h3.heading {
 }
 .setting .lever { display: flex; align-items: center; }
 .setting .percent {
-    width: 62px;
+    width: 62dp;
     text-align: right;
-    font-size: 13px;
+    font-size: 13dp;
     color: #c1d5df;
 }
 .setting input.text, #save-name {
     display: block;
-    width: 230px;
-    height: 20px;
-    padding: 3px 8px;
-    font-size: 13px;
+    width: 230dp;
+    height: 20dp;
+    padding: 3dp 8dp;
+    font-size: 13dp;
     color: #edf5f6;
     background-color: #0c151c;
-    border: 1px #426173;
-    border-radius: 3px;
+    border: 1dp #426173;
+    border-radius: 3dp;
     cursor: text;
 }
 .setting input.text:focus, #save-name:focus { border-color: #73cfca; }
@@ -164,48 +164,48 @@ h3.heading {
     top: 0;
     bottom: 0;
     left: 0;
-    width: 380px;
+    width: 380dp;
     overflow: hidden auto;
 }
 #maps button.map {
     display: flex;
     align-items: center;
-    margin: 0 8px 8px 0;
-    padding: 8px;
+    margin: 0 8dp 8dp 0;
+    padding: 8dp;
     text-align: left;
 }
 #maps button.map img {
-    width: 128px;
-    height: 128px;
-    margin-right: 12px;
-    border-radius: 3px;
+    width: 128dp;
+    height: 128dp;
+    margin-right: 12dp;
+    border-radius: 3dp;
 }
 #maps .map-text { flex: 1; }
-#maps .name { margin: 0 0 4px; font-size: 19px; color: #edf5f6; }
-#maps .hint { margin: 2px 0 0; }
+#maps .name { margin: 0 0 4dp; font-size: 19dp; color: #edf5f6; }
+#maps .hint { margin: 2dp 0 0; }
 #maps button.selected .hint { color: #c1d5df; }
 button.selected { background-color: #2f5868; border-color: #73cfca; }
 #choices {
     position: absolute;
     top: 0;
     bottom: 0;
-    left: 400px;
+    left: 400dp;
     right: 0;
     overflow: hidden auto;
 }
-#choices h2 { margin: 14px 0 6px; font-size: 16px; color: #c1d5df; }
+#choices h2 { margin: 14dp 0 6dp; font-size: 16dp; color: #c1d5df; }
 #choices > h2:first-child { margin-top: 0; }
-#choices .option button { margin: 0 6px 6px 0; padding: 5px 13px; }
+#choices .option button { margin: 0 6dp 6dp 0; padding: 5dp 13dp; }
 /* The saves. */
 #save-as {
     position: absolute;
-    top: 56px;
-    left: 16px;
-    right: 16px;
+    top: 56dp;
+    left: 16dp;
+    right: 16dp;
     display: flex;
     align-items: center;
 }
-#save-as button { width: 120px; margin: 0 0 0 10px; text-align: center; }
-#save-as .hint { margin-left: 14px; }
-.setting .save-buttons { width: 300px; margin-left: 16px; text-align: right; }
+#save-as button { width: 120dp; margin: 0 0 0 10dp; text-align: center; }
+#save-as .hint { margin-left: 14dp; }
+.setting .save-buttons { width: 300dp; margin-left: 16dp; text-align: right; }
 #multiplayer .command { color: #88d6ce; }
