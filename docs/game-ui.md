@@ -79,12 +79,19 @@ package's `manifest.json` (`ae-tool pack --menu-module NAME`), or what `--menu-m
 built with `ae-ui-sdk` and its `heap` feature, exports `init()` and `update()` like the HUD, and is
 rebuilt and swapped in when its sources change. It has its own memory and its own RmlUi context (data
 models, focus, events); the two share the fonts, the glyph atlas and the render pass, the menu
-drawn over the HUD. A game without one works as before: Escape quits.
+drawn over the HUD. A menu that traps stops until its module is rebuilt: in a match the client closes it
+and gives the input back to the HUD, and at the start the screen stays empty. Until then, and in a game
+without a menu, Escape quits.
 
 **The start menu.** `ae-client --menu` opens the module as `start` over an empty screen, before any
 map or content is loaded. `Start` begins a match with the settings as they are, and the menu stays on the
 screen while the match loads. `Leave` in a match comes back to it. A match that cannot start comes back
 too, with `Failed { action: Start, target: why }`.
+
+**Another match from within a match.** `Start` in a match begins the next one with the settings as they
+are. They are read before the running match ends: settings no match can begin with (a package that is
+gone, say) are answered with `Failed { action: Start, .. }` and the match goes on. A match that fails
+later, while its content loads, comes back to the start menu, or ends a client that has none.
 
 **The menu in a match.** The HUD opens it with `Command::OpenMenu { name, pause }`; Skirmish's does on
 Escape. The name is the game's own. While the menu is open it alone gets the input (the HUD goes on
