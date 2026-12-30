@@ -62,9 +62,9 @@ pub const DECLARE_SUBGROUP_32: u32 = 1 << 9;
 /// Fragment shaders may write storage buffers and issue atomics.
 pub const DECLARE_FRAGMENT_STORES: u32 = 1 << 10;
 /// A shader may bind a storage buffer of [`LARGE_BUFFER`] bytes (every device
-/// binds half as much).
+/// binds a quarter as much).
 pub const DECLARE_LARGE_BUFFERS: u32 = 1 << 11;
-pub const LARGE_BUFFER: u64 = 256 << 20;
+pub const LARGE_BUFFER: u64 = 512 << 20;
 /// Fragment shaders may use quad subgroup operations on full quads
 /// (`GL_KHR_shader_subgroup_quad`, `GL_EXT_shader_quad_control` and
 /// `GL_EXT_maximal_reconvergence`).

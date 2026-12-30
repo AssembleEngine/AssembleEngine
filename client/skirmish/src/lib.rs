@@ -622,7 +622,7 @@ impl SceneModule for Scene {
             let most = if env.has(DECLARE_LARGE_BUFFERS) {
                 LARGE_BUFFER
             } else {
-                LARGE_BUFFER / 2
+                LARGE_BUFFER / 4
             };
             particles.as_mut().and_then(|p| p.capture_effects(g, most))
         } else {

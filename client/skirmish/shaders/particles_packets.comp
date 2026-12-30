@@ -172,7 +172,7 @@ bool effectBefore(uint a, uint b) {
         uint y = fxWords[b + i];
         if (x != y) return x < y;
     }
-    uint x = fxWords[a] >> 24, y = fxWords[b] >> 24;
+    uint x = fxWords[a] >> EFFECT_LINK_BITS, y = fxWords[b] >> EFFECT_LINK_BITS;
     if (x != y) return x < y;
     return a < b;
 }
@@ -313,7 +313,7 @@ void splitBins(Pixel p) {
         float z = uintBitsToFloat(fxWords[i + 1u]);
         if (z < from || (z == from && !effectBefore(last, i))) continue;
         uint b = uint(clamp((z - from) * scale, 0.0, float(EFFECT_BINS - 1u)));
-        fxWords[i] = (fxWords[i] & 0xff000000u) | NEAR(b);
+        fxWords[i] = (fxWords[i] & ~EFFECT_LINK) | NEAR(b);
         NEAR(b) = (i - base) / 4u + 1u;
     }
 }
@@ -383,7 +383,7 @@ void blendEffects(inout Pixel p, float depth) {
         if (p.ordered < EFFECTS_ORDERED) {
             uint i = p.node;
             uvec4 v = fxRecord(i);
-            c = vec4(unpackLight(v.z), float(v.x >> 24) / 255.0);
+            c = vec4(unpackLight(v.z), effectAlpha(v.x, v.y));
             g = unpackLight(v.w);
             clear = 1.0 - c.a;
         } else {

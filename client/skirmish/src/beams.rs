@@ -474,6 +474,17 @@ impl Fires {
 /// A fragment's in a [`Capture`].
 const NODE_BYTES: u64 = 16;
 
+/// How many the pool holds for each of the picture's pixels, on average. In
+/// the fight of 400 a side the most asked for was 4.0 close up (30 m) and 6.6
+/// as the camera dived among the beams (about 20 m), and from one frame to the
+/// next it grows faster than the cut follows (effects_budget.comp): what finds
+/// the pool full flashes.
+const NODES_PER_PIXEL: u64 = 8;
+
+/// The bits of a node's link (`EFFECT_LINK_BITS` in effects_oit.glsl): nodes
+/// count from one.
+const LINK_BITS: u32 = 25;
+
 /// Sparse lists shared by the effect draws and full-resolution packet walk.
 /// Two counters, the cut, a fragment count per tile, a head per pixel, then a pool
 /// of four-word nodes shared across the screen (effects_oit.glsl).
@@ -495,7 +506,9 @@ impl Capture {
         let header_bytes = (tile_bytes + 4 * pixels).next_multiple_of(16);
         // At very large extents even the header may not fit, so use the
         // overlay.
-        let nodes = (3 * pixels).min(most.saturating_sub(header_bytes) / NODE_BYTES);
+        let nodes = (NODES_PER_PIXEL * pixels)
+            .min(most.saturating_sub(header_bytes) / NODE_BYTES)
+            .min((1 << LINK_BITS) - 1);
         if nodes == 0 {
             return None;
         }
