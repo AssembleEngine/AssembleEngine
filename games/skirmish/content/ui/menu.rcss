@@ -9,15 +9,21 @@
     background-color: #060b10a0;
     pointer-events: auto;
 }
-#menu-back.start { background-color: #0a1219; }
+/* Behind the start menu: the logo's pieces. Their places, sizes and colours
+   are client/skirmish_menu/src/art.rs's, in px; it has this ground too. */
+#menu-back.start { background-color: #0b1015; overflow: hidden; }
+.piece, .joint, .line, #logo-name { position: absolute; }
+.joint { background-color: #0b1015; }
+#logo-name { margin-bottom: -76dp; }
+#menu-front { position: absolute; }
 #menu {
     top: 16%;
     left: 50%;
-    width: 354dp;
+    width: 352dp;
     max-height: 80%;
     box-sizing: border-box;
     overflow: hidden auto;
-    margin-left: -177dp;
+    margin-left: -176dp;
     padding: 26dp 16dp 22dp;
     text-align: center;
     background-color: #101b24;
@@ -36,11 +42,21 @@
 .page {
     top: 8%;
     left: 50%;
-    width: 820dp;
-    height: 76%;
+    width: 832dp;
+    height: 79%;
     max-height: none;
-    margin-left: -427dp;
+    box-sizing: border-box;
+    margin-left: -416dp;
     background-color: #101b24;
+}
+#menu-front.start .panel {
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    box-sizing: border-box;
+    margin: 0;
 }
 .page .content {
     position: absolute;

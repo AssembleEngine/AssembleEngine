@@ -12,10 +12,11 @@
 //! The settings page knows no setting by name: its tabs, headings, names,
 //! levers and choices are what the client lists, its own settings and those
 //! of `client/skirmish/src/options.rs` alike. One is this module's too: the
-//! panels' size ([`scale`]).
+//! panels' size ([`scale`]). What is behind the start menu is [`art`].
 
 #![cfg(target_arch = "wasm32")]
 
+mod art;
 mod game;
 mod saves;
 #[path = "../../skirmish/src/scale.rs"]
@@ -34,6 +35,9 @@ const DOCUMENT: &str = "ui/menu.rml";
 /// A number of more steps than this (of one, if it says none) is typed, not
 /// slid.
 const MOST_STEPS: f64 = 200.0;
+/// The start menu's panels, in pieces of the field behind them ([`art`]).
+const MAIN_COLUMNS: i32 = 3;
+const PAGE_COLUMNS: i32 = 7;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Page {
@@ -82,6 +86,10 @@ struct State {
     group: String,
     /// What is typed in a field and not given yet.
     drafts: BTreeMap<String, String>,
+    /// The window's size, pixels.
+    window: [u32; 2],
+    /// What the art behind the start menu was laid out for last.
+    art: Option<art::Room>,
     /// The model as the document has it.
     shown: BTreeMap<&'static str, Value>,
 }
@@ -121,6 +129,7 @@ fn init() -> Declaration {
         ("rows", Type::list(row)),
     ];
     let fields = fields.into_iter().chain(game::fields()).chain(saves::fields());
+    let fields = fields.chain(art::fields());
     let events = [
         "go", "begin", "restart", "resume", "leave", "quit", "group", "toggle", "choose", "lever", "typed", "enter",
         "reset", "map", "kind", "side", "units", "save", "pick", "load", "delete",
@@ -412,7 +421,24 @@ impl State {
             ("groups", json!(tabs)),
             ("rows", json!(rows)),
         ];
-        for (field, value) in now.into_iter().chain(self.game.values()).chain(self.saves.values()) {
+        let room = self.start.then(|| {
+            let (columns, rows) = match self.page {
+                Page::Main if self.loading => (MAIN_COLUMNS, Some(2)),
+                // (What went wrong may take some lines.)
+                Page::Main => (MAIN_COLUMNS, Some(if note.is_empty() { 3 } else { 4 })),
+                _ => (PAGE_COLUMNS, None),
+            };
+            art::Room {
+                window: self.window,
+                pixels: scale::pixels(),
+                columns,
+                rows,
+            }
+        });
+        let art = (room != self.art).then(|| art::values(room));
+        self.art = room;
+        let now = now.into_iter().chain(self.game.values()).chain(self.saves.values());
+        for (field, value) in now.chain(art.into_iter().flatten()) {
             if self.shown.get(field) != Some(&value) {
                 commands.push(Command::set(MODEL, field, value.clone()));
                 self.shown.insert(field, value);
@@ -427,6 +453,7 @@ fn update(events: Vec<Event>) -> Vec<Command> {
         let mut commands = Vec::new();
         for event in events {
             match event {
+                Event::Viewport { width, height, .. } => state.window = [width, height],
                 Event::Settings { settings } => {
                     state.settings = settings;
                     // (The game's own may come late: what is being chosen for

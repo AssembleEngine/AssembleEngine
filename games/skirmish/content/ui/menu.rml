@@ -5,8 +5,17 @@
     <link type="text/rcss" href="menu.rcss"/>
 </head>
 <body data-model="menu">
-    <!-- Over a match it dims what is behind; the start menu has nothing there. -->
-    <div id="menu-back" data-class-start="start"></div>
+    <!-- Over a match it dims what is behind; the start menu has the logo's
+         pieces there (client/skirmish_menu/src/art.rs), and no match no list. -->
+    <div id="menu-back" data-class-start="start">
+        <div data-for="p : pieces"><div class="piece" data-style-width="piece_side + 'px'" data-style-height="piece_side + 'px'" data-style-left="p.x + 'px'" data-style-bottom="p.y + 'px'" data-style-background-color="p.css"/></div>
+        <div data-for="p : joints"><div class="joint" data-style-width="joint_side + 'px'" data-style-height="joint_side + 'px'" data-style-left="p.x + 'px'" data-style-bottom="p.y + 'px'"/></div>
+        <div data-for="p : lines"><div class="line" data-style-left="p.x + 'px'" data-style-bottom="p.y + 'px'" data-style-width="p.w + 'px'" data-style-height="p.h + 'px'" data-style-background-color="p.css"/></div>
+        <div data-if="logo"><img id="logo-name" src="images/assemble-engine.png" data-style-width="logo_wide + 'px'" data-style-left="logo_x + 'px'" data-style-bottom="logo_y + 'px'"/></div>
+    </div>
+    <!-- The start menu's panel is in the place of whole pieces; a match's is
+         where menu.rcss has it. -->
+    <div id="menu-front" data-class-start="start" data-style-left="start ? panel_x + 'px' : '0px'" data-style-bottom="start ? panel_y + 'px' : '0px'" data-style-width="start ? panel_wide + 'px' : '100%'" data-style-height="start ? panel_high + 'px' : '100%'">
     <div class="panel" id="menu" data-if="page == 'main'">
         <h1><img class="emblem" src="images/emblem.png"/>{{title}}</h1>
         <p data-if="text != ''">{{text}}</p>
@@ -117,6 +126,7 @@
         </div>
         <p class="note" id="settings-note">{{note}}</p>
         <div class="foot"><button id="settings-back" data-event-click="go('main')">Back</button></div>
+    </div>
     </div>
 </body>
 </rml>

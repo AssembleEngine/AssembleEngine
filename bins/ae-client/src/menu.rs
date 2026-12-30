@@ -555,6 +555,32 @@ mod tests {
                 .filter(|r| !matches!(r, Request::Cursor(_)))
                 .collect::<Vec<_>>()
         };
+        // The logo behind the menu is at the window's lower left whatever its
+        // size, on the panel's grid, and gives way to a panel that leaves it
+        // no room.
+        let logo = |step: &mut StartMenu, size: [u32; 2]| {
+            let mut drawn = None;
+            for _ in 0..3 {
+                drawn = step.step(&mut ModuleUi::new(None, 0), size).or(drawn);
+            }
+            // (A hidden element keeps its box.)
+            drawn?.images.iter().find(|image| image.size == [464, 92])?;
+            let [x, y, w, h] = step.menu.hud.rect("ui/menu.rml", "logo-name")?;
+            Some([x, size[1] as f32 - y - h, w])
+        };
+        assert_eq!(logo(&mut step, [1920, 1080]), Some([64.0, 108.0, 232.0]));
+        // Three pieces of 112 with 8 between them, six columns further.
+        let panel = step.menu.hud.rect("ui/menu.rml", "menu");
+        assert_eq!(panel, Some([64.0 + 6.0 * 120.0, 184.0, 352.0, 352.0]));
+        assert_eq!(logo(&mut step, [3840, 2160]), Some([128.0, 216.0, 464.0]));
+        assert_eq!(logo(&mut step, [2592, 1080]), Some([40.0, 108.0, 232.0]));
+        assert_eq!(logo(&mut step, [1280, 720]), Some([104.0, 108.0, 232.0]));
+        // (A press is at a place of the 1600x900 window.)
+        assert!(logo(&mut step, [1600, 900]).is_some());
+        press(&mut step, "menu-play");
+        assert_eq!(logo(&mut step, [1280, 720]), None);
+        assert!(logo(&mut step, [1600, 900]).is_some());
+        press(&mut step, "game-back");
         let given = || settings.given().expect("they are read");
         assert_eq!(press(&mut step, "menu-play"), []);
         for id in ["map-skirmish-mesas", "side-1", "units-50"] {
