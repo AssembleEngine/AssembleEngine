@@ -642,8 +642,8 @@ Slices 1 and 2 replace the widget sandbox (2026-11-26):
     redraw every frame.
   - A click is a press whose pointer never got 6 window units from where it went down, so a
     shaky press is still a click and a drag that returns to its start is not.
-  - A focused text field or text area takes keys and text: toggles, Escape-to-quit and the held
-    movement keys are off, and SDL text input (and an IME) is on only then. Escape leaves the
+  - A focused text field or text area takes keys and text: toggles and the held movement keys are
+    off, and SDL text input (and an IME) is on only then. Escape leaves the
     field; a press on the world, or hiding or closing its document, takes focus from it.
   - Focus loss releases every held button in RmlUi and forgets the world's presses.
 - **Reload, slice 5 (2026-11-26).** The windowed client checks the module and every file under
@@ -750,7 +750,7 @@ logged two document reloads, with 2,139 frames in 16 s and zero validation messa
     coalesce into the last. At most 512 input events go in one batch; more are dropped and
     reported.
   - The module observes this input; the world still gets the same clicks, drags, wheel and keys
-    (Escape still quits). Letting the module capture the pointer or claim input is the
+    (Escape quit then; since 2026-12-30 it does not). Letting the module capture the pointer or claim input is the
     interaction design's later slices.
   - `VERSION` is 3 and a module of another version is refused, because a version 2 module drops
     every batch with an event it does not know.
@@ -17794,6 +17794,28 @@ gave. Tried in X11 windows of 1280x720 on a desktop at 125%, before the setting 
 match with `ui.scale=0.75`. The change within a match is tested without a window
 (`the_menu_is_scaled_with_the_desktop_and_the_setting`). Not tried: a desktop scale that changes while the
 client runs, and the HUD in a Wayland window.
+
+## One Vulkan device for the whole run (2026-12-30)
+
+In fullscreen, leaving a match, loading one and quitting each took 12 to 19 s. The time was in `vkDestroyDevice`
+(NVIDIA 620.85.02, RTX 3060 Ti, KWin on Wayland): the render thread spun in the driver, every other thread slept.
+Runs of 6 units, one each, by the time to close the match's device:
+
+- the start menu, then a match: 12.9 s; a match with no start menu before it: 0.18 s; so the slow device is the
+  second one that presented to the same fullscreen window. Maximized: 0.4 s.
+- a new Vulkan instance for the match: 0.05 s; one device for both: 0.07 s.
+- No help: validation (0 messages), destroying the surface first, leaving fullscreen before, `--hdr off`, the driver's
+  shader profiling on, no explicit sync, less GPU memory. On X11 `vkDestroySwapchainKHR` took 22 s more.
+
+Why the driver waits is not known. `WindowGpu` (`ae_render::thread`) now keeps the device from one render thread to the
+next (`docs/architecture.md` § From match to match). In a cycle of three matches each peaked at 2.2 GB of GPU memory and
+left about 0.4 GB in the start menu, and `put_back` reports allocations that outlive their render thread: none. After a
+lost device the next match's is a second one, so its end may be slow again; a real loss was not tried.
+
+What is left of a load (2.7 s) is mostly the scene's inputs, made anew each time (0.8 to 1 s), and the save, restored
+after the first frame (0.8 s). `[startup]` lines time the ends and the loads too.
+
+Escape no longer quits the client: it did whenever no menu could take it, so also while a match loaded.
 
 ## TODO (open, not a priority now)
 

@@ -113,6 +113,16 @@ module's compiled code is kept in `~/.cache/assemble-engine/wasm/` by wasmtime's
 (`ae_render::module::keep_compiled_on_disk`); the sim's module is compiled at every start. Tests
 use no files.
 
+**From match to match.** The window, its Vulkan instance and one Vulkan device last for the whole
+run (`ae_render::thread::WindowGpu`). The start menu and each match have a render thread of their
+own, which makes its swapchain, pipelines and scene anew: it takes the device, and puts it back
+when it ended well. After an error, a lost device or a hang the next one makes a new device. One
+device is kept because destroying a second one was slow: with NVIDIA 620.85.02 on an RTX 3060 Ti,
+`vkDestroyDevice` of the second device that presented to a fullscreen window took 12 to 16 s, and
+leaving, loading and quitting a match each waited for it. With one device (fullscreen, 6 units,
+one run), leaving took 0.6 to 0.8 s until the start menu showed, loading 2.7 s until the save was
+restored, and quitting 0.6 s. The ends of a match print `[startup]` lines too (`end: …`).
+
 Nothing in the render path can stall a tick: the renderer reads the last published capture and
 interpolates unit positions and rotations between the two ticks. Position uses linear
 interpolation. Whole-unit rotation and bone rotations between tick poses use shortest-arc

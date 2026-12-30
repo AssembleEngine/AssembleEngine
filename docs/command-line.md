@@ -158,7 +158,7 @@ engine's letter keys take Ctrl (plain letters are the game's orders): Ctrl+T wir
 colour by LOD depth, Ctrl+G fog, Ctrl+C freeze the LOD, Ctrl+P print the camera (as `--camera`, at
 the distance the zoom glides to), Ctrl+V v-sync, Ctrl+N render module flag 0, Ctrl+M tileset,
 Ctrl+B blend weights, Ctrl+O water, Ctrl+H shadows, Ctrl+Z bloom, Ctrl+X explosion under the mouse,
-**Ctrl+U HDR/SDR**, **F11 or Alt+Enter fullscreen** (in a text field too), **F8 GPU profiling**, Esc opens the game's menu, or quits a game that has none (while a UI text field has focus it leaves
+**Ctrl+U HDR/SDR**, **F11 or Alt+Enter fullscreen** (in a text field too), **F8 GPU profiling**, Esc opens the game's menu and never quits the client (while a UI text field has focus it leaves
 it). The fog of war's look is set at the start: `--set fog.look=today`, `a`, `b`, `c` or `d` (the
 default).
 

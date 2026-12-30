@@ -80,8 +80,9 @@ built with `ae-ui-sdk` and its `heap` feature, exports `init()` and `update()` l
 rebuilt and swapped in when its sources change. It has its own memory and its own RmlUi context (data
 models, focus, events); the two share the fonts, the glyph atlas and the render pass, the menu
 drawn over the HUD. A menu that traps stops until its module is rebuilt: in a match the client closes it
-and gives the input back to the HUD, and at the start the screen stays empty. Until then, and in a game
-without a menu, Escape quits.
+and gives the input back to the HUD, and at the start the screen stays empty. The client binds nothing
+to Escape itself: while a match or its menu loads, after a trap, and in a game without a menu the key
+does nothing, and the window's close button (or the desktop's shortcut for it) ends the client.
 
 **The start menu.** `ae-client --menu` opens the module as `start` over an empty screen, before any
 map or content is loaded. `Start` begins a match with the settings as they are, and the menu stays on the
