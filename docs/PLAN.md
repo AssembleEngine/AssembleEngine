@@ -17563,6 +17563,90 @@ TODO:
   at all: with them off 3.3 of the picture's 3.7 million pixels change, 2.2 million of them by 8 levels of 255 or
   more. The water surface's walk costs the most (1.53 ms) and shows in the fewest pixels (above).
 
+## The lights' slices fitted to the lights, and a shorter beam light (2026-12-30, branch `lights-fit`)
+
+Built:
+
+- **The slices fit the lights in view.** `lights_fit.comp` is a new first step of the `lights` pass (one workgroup).
+  It counts, in quarter octaves of view depth, where the depth spans of the lights that can show begin and end,
+  spreads the 48 slices over those depths less the nearest and the farthest sixteenth, and starts no nearer than
+  half an octave before the level plane through the camera's focus (`lights::plane_near`, on the CPU). The slicing
+  moved from the frame's block to the head of the clusters buffer (`lightSlicing`), because only the GPU has the
+  ground's heights and the units' model lights. `--set lights.fit=0` spreads the slices over the map's depths as
+  before. A plain nearest-to-farthest fit does not work: about 64 of the fight's 414 lights reach the near plane in
+  depth.
+- **The picture does not depend on the slicing.** The first slice starts at the near plane and the last has no far
+  end, so every point is listed every light whose reach holds it. In the fight below the fitted picture differs
+  from the unfitted one in 1 to 9 bytes. A light that the cull's cutoff ends before its authored range does gives
+  under one code past its reach, at points that move with the slicing (the scene test
+  `lights_slices_fit_to_the_lights_in_view` uses ranges that end its lights first and asserts no byte differs).
+- **The rays' and the bolts' lights reach 10 m**, 14 m before, at the same intensity (`effects.json`: `light.range`
+  of the beam looks `confined` and `gamma`, and of every plasma). A bolt's light moved from constants in
+  `beams.rs` to its plasma's `light` (`intensity`, candela, and `range`, metres), and a rocket's to its shot's
+  `exhaust.light` (40,000 cd and 8 m, as before). The user picked 10 m from labelled pictures of 14, 12, 10 and
+  8 m.
+- `--set lights.stats=1` shows two more counters, N and F: the slices' nearest and farthest depth in decimetres.
+
+Measured in the fight of "What the lights cost in a fight" (the shelf map's battle of `--units 400`, 3072x1208 with 4x
+MSAA, RTX 3060 Ti, offscreen, ticks 630 to 690, each run's median of 120 frames, two runs a variant and four of
+master a19d89c5, in mirrored order; pictures and counts at tick 660). The variants are scratch builds of this branch
+with the range as a setting; the tree as committed (10 m in the content) was not timed again.
+
+| variant (ms) | all passes | saves | `water` | `terrain` | `units` | `lights` (the lists) |
+|---|---|---|---|---|---|---|
+| master | 17.27 | | 2.84 | 1.24 | 0.76 | 0.50 |
+| fitted, 14 m | 16.91 | 0.36 | 2.60 | 1.08 | 0.63 | 0.67 |
+| fitted, 12 m | 16.54 | 0.73 | 2.42 | 1.01 | 0.61 | 0.65 |
+| fitted, 10 m (as built) | 16.21 | 1.06 | 2.22 | 0.89 | 0.54 | 0.63 |
+| fitted, 8 m | 15.89 | 1.38 | 2.07 | 0.79 | 0.51 | 0.63 |
+| fitted, 14 m, 80 x 48 tiles | 18.65 | -1.38 | 2.53 | 1.06 | 0.59 | 2.52 |
+| fitted, 10 m, 80 x 48 tiles | 17.86 | -0.59 | 2.17 | 0.86 | 0.52 | 2.36 |
+
+Master's four runs span 0.22 ms on all passes, 0.03 on `water`, 0.07 on `terrain` and 0.03 on `units`.
+
+- **The slices**: the fight's camera had them from 0.5 to 1,233 m (the eye is inside the map's height band plus
+  80 m), so a slice was 18% of its depth and about 9 of 48 covered the fight. Fitted they run from 26.9 to 215.3 m
+  (from 6.7 to 181.0 m for a low close camera). The index list grows from 96,602 to 250,689 entries and nothing is
+  cut.
+- **The lists at a pixel** (lights listed, and of them inside their range): the water's surface 15 to 17 unfitted;
+  fitted 12.5 and 9.1 at 14 m, 10.7 and 7.6 at 12 m, 9.1 and 6.2 at 10 m, 7.5 and 4.8 at 8 m. The ground 11.3 and
+  8.1 at 14 m, 8.1 and 5.4 at 10 m; the units 13.6 and 7.6, then 11.0 and 5.7.
+- **The look at 10 m** against 14 m, the fight's frame: 53% of the pixels change by 2 levels of 255 or more and 14%
+  by 8 or more; the frame is 1.4 levels darker on average. With the intensity times 1.25 it is as bright as before
+  on average (37% change by 2 or more); the user kept the intensity.
+- **Finer screen tiles lose.** 80 x 48 tiles take 0.8 lights off a pixel's list at every range, and list building,
+  one workgroup a cluster, grows from 0.67 to 2.52 ms.
+
+Tried and dropped (scratch builds; the numbers are from the same fight, at 14 m):
+
+- **Strong and weak lights per cluster**, the weak ones skipped or sampled: no light dominates on the water and the
+  bed (85% of the screen). The largest gives about a third of a pixel's light, 90% takes 5 lights and 99% takes 8 of
+  the 9 in range. A bound of a light over its cluster's box skips under 3% of the entries (a box is about 10 x 4 x
+  11 m unfitted, against a range of 14 m). Visiting an entry is about three quarters of a walk and shading it the
+  rest, so skipping evaluations could save at most 0.85 ms of 17.43.
+- **A cap on a cluster's list** (keep the N lights that give the box's centre most): with the fit, 12 saved 1.01 ms
+  of 16.59 and 8 saved 1.57. It draws steps at the clusters' borders, where one cluster keeps a light and the next
+  drops it: 12 changes 1.7% of the pixels by 2 levels or more, 8 changes 9.9% and 6 changes 24.5%. The user saw
+  the squares in the fight and the cap was taken out.
+- **Smaller clusters for the cap**: with 80 x 48 and 160 x 96 tiles a cap of 8 still changes 9.1% and 9.0% of the
+  pixels. What the cap drops is light the pixel gets, whatever the box's size.
+- **A stand-in for the lights left out** (the kept ones scaled, or one merged diffuse term a cluster, constant or
+  interpolated from its corners): the overall error falls (cap 8: 9.9% to 3.5% with the merged term) and the steps
+  at the borders stay (of the pixels on a tile's border 3.2% jump by a level or more with the bare cap, 3.4% with
+  the merged term, 2.5% interpolated).
+- **A hierarchy of clusters** (an octree from a pool, or boxes around groups of lights): in the fight 87.5% of the
+  pixels have a list, so there is no empty screen to skip; the empty space is in depth, which the fit takes.
+
+Not built, not measured:
+
+- The water surface's walk only where its foam is saved 1.36 ms of 17.43 on master (a scratch build); the look was
+  not picked.
+- About 3 of the lights listed at a pixel are outside their range at any tile size: the walk fetches a light's 64
+  bytes before its distance test.
+- List building is 0.13 to 0.16 ms over master's with the fit (2.5 times the index entries).
+- The fit in motion: the slices move in quarter-octave steps as lights come and go. The picture does not depend on
+  the slicing, so only the passes' times can change with a step; not measured.
+
 ## TODO (open, not a priority now)
 
 - **Unit commands** (§ Unit commands):

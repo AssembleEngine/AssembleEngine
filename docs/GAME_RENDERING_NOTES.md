@@ -504,14 +504,16 @@ camera's orbit target so turning around a battle keeps both sides eligible. By d
 512 beams (`beams.lights`) and 512 flares (`bursts.lights`) can light the scene. More can be visible.
 The same selection applies to particles and surfaces in every rendering mode.
 
-Use `--set lights.stats=1` to see four GPU counters at the bottom left, in order.
+Use `--set lights.stats=1` to see six GPU counters at the bottom left, in order.
 
 - **L** counts lights on the frame list, including offscreen entries (capacity 8,192).
 - **P** shows peak demand in one cluster, after the tile candidate limit of 1,024. A cluster
   holds as many.
-- **I** counts requested indices. The shared pool holds 491,520.
+- **I** counts requested indices. The shared pool holds 1,474,560.
 - **O** counts truncated tile and cluster lists, including clusters cut short by the
   shared pool. A nonzero value appears red. Each affected list counts once.
+- **N** and **F** are the view depths the slices are spread over, the nearest and the
+  farthest, in decimetres.
 
 Compare `--bench lasers --set beams.show=529` with the same command plus
 `--set beams.converge=1` to aim every beam at the camera target. Use
@@ -534,6 +536,18 @@ texture. RG and BA store adjacent slices so a bilinear fetch and a mix interpola
 all three dimensions. This changes the fine pattern of plasma. The clustered lights
 use 48 depth slices and test beam capsules against the cluster box on its axes and
 their cross products with the beam direction. The number of lights is unchanged.
+
+The slices are spread over the view depths where the lights in view begin and end
+(`lights_fit.comp`, the first step of the `lights` pass; `--set lights.fit=0` spreads them
+over the depths the map can occupy, as before). The GPU takes the depths: the module has no
+CPU heights, and the units' model lights are made on the GPU. The fit counts where the
+lights' depth spans begin and end in quarter octaves, leaves out the nearest and the farthest
+sixteenth, and starts no nearer than half an octave before the level plane through the
+camera's focus. The first slice still starts at the near plane and the last has no far end,
+so a point gets every light whose reach holds it under any slicing: thinner slices only
+shorten the lists. The rays' and the bolts' lights reach 10 m (`effects.json`: a beam
+look's and a plasma's `light.range`; a plasma's `light` is the bolt's light, candela and
+metres, and a shot's `exhaust.light` a rocket's).
 
 Full-resolution packets also composite beams, bolts, rockets, flares, sparks and sweeps when the
 device exposes `DECLARE_FRAGMENT_STORES`. Use `--set particles.effect_oit=0` to compare
