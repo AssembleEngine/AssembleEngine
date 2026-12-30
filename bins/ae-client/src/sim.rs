@@ -188,6 +188,8 @@ pub const MIN_SPEED: f32 = 0.25;
 pub struct SimSpeed {
     speed: Arc<AtomicU32>,
     paused: Arc<AtomicBool>,
+    /// A menu holds it ([`Self::hold`]), whatever the player's pause.
+    held: Arc<AtomicBool>,
     /// A network game's: the relay sets the pace, for every player.
     fixed: bool,
 }
@@ -197,6 +199,7 @@ impl Default for SimSpeed {
         Self {
             speed: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             paused: Arc::new(AtomicBool::new(false)),
+            held: Arc::new(AtomicBool::new(false)),
             fixed: false,
         }
     }
@@ -219,7 +222,9 @@ impl SimSpeed {
         self.fixed
     }
 
-    fn set(&self, speed: f32) -> f32 {
+    /// Run at `speed`, at least [`MIN_SPEED`]; returns the speed there is.
+    pub fn set(&self, speed: f32) -> f32 {
+        let speed = speed.max(MIN_SPEED);
         if self.fixed {
             return self.current();
         }
@@ -227,13 +232,27 @@ impl SimSpeed {
         speed
     }
 
+    /// It stands still: the player's pause, or a menu's.
     pub fn paused(&self) -> bool {
+        self.player_paused() || self.held.load(Ordering::Relaxed)
+    }
+
+    pub fn player_paused(&self) -> bool {
         self.paused.load(Ordering::Relaxed)
     }
 
-    /// Pause if running, resume if paused; returns the new state.
+    /// A menu stops the sim, or lets it go on as the player had it. Returns
+    /// whether the menu holds it (never a network game's).
+    pub fn hold(&self, on: bool) -> bool {
+        let held = on && !self.fixed;
+        self.held.store(held, Ordering::Relaxed);
+        held
+    }
+
+    /// The player's pause: pause if running, resume if paused; returns the
+    /// new state.
     pub fn toggle_pause(&self) -> bool {
-        let paused = !self.paused() && !self.fixed;
+        let paused = !self.player_paused() && !self.fixed;
         self.paused.store(paused, Ordering::Relaxed);
         paused
     }
@@ -246,13 +265,13 @@ impl SimSpeed {
     /// Start at `speed` (`--sim-speed`; at least [`MIN_SPEED`]).
     pub fn starting_at(speed: f32) -> Self {
         let s = Self::default();
-        s.set(speed.max(MIN_SPEED));
+        s.set(speed);
         s
     }
 
     /// Half as fast (clamped at [`MIN_SPEED`]).
     pub fn slower(&self) -> f32 {
-        self.set((self.current() * 0.5).max(MIN_SPEED))
+        self.set(self.current() * 0.5)
     }
 
     /// For the title bar: `0.5x`, `1x`, `16x`, `32x`, `64x`.
@@ -1602,6 +1621,19 @@ impl ParWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A menu's hold and the player's pause are two: either stops the sim,
+    /// and the end of one leaves the other. A network game has neither.
+    #[test]
+    fn a_menu_holds_the_sim_beside_the_players_pause() {
+        let speed = SimSpeed::default();
+        assert!(speed.hold(true) && speed.paused() && !speed.player_paused());
+        assert!(speed.toggle_pause() && !speed.hold(false));
+        assert!(speed.paused(), "the player's");
+        assert!(!speed.toggle_pause() && !speed.paused());
+        let network = SimSpeed::fixed();
+        assert!(!network.hold(true) && !network.paused());
+    }
 
     #[test]
     fn speed_doubles_without_a_ceiling() {

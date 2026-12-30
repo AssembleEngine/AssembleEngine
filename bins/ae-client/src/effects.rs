@@ -26,8 +26,10 @@
 //! from, and this one with them. `--time T` stops it `T` seconds after it starts: with `--capture
 //! FILE.ppm`, the frame that is written.
 
+use crate::session::run;
+use crate::settings::Args;
 use crate::sim::{SPECTATOR, UiView};
-use crate::{Options, exit, parse, run, sim_options_for, units_setup};
+use crate::{Options, exit, sim_options_for, units_setup};
 use ae_render::scene::game::GameInputs;
 use ae_render::terrain::view::TerrainSource;
 use ae_sdk::anim::{Layer, Layers, model_id};
@@ -354,7 +356,7 @@ pub(crate) fn beat(n: u64) -> UiView {
 
 /// The editor: its options from the command line, then its run.
 pub fn editor() -> ExitCode {
-    exit(options(std::env::args().skip(1)).and_then(run))
+    exit(options(std::env::args().skip(1)).and_then(|o| run(o, Args::default())))
 }
 
 /// The client's options for the editor's `args`.
@@ -414,8 +416,11 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Options> {
             }
         }
     }
-    let mut o = parse(client.into_iter())?;
-    ensure!(o.units == 0 && o.bench.is_none(), "the editor plays no match\n{USAGE}");
+    let mut o = Args::read(client)?.options()?;
+    ensure!(
+        o.units == 0 && o.bench.is_none() && !o.menu,
+        "the editor plays no match\n{USAGE}"
+    );
     if let Some(name) = &effect {
         settings += &format!("stage.effect={name}\n");
     }

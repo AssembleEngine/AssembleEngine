@@ -6,7 +6,7 @@
 //! ae-tool bench-diff <base> <head> [--time-tolerance PCT] [--all]
 //! ae-tool navbench [--scaling ...]   # runs ae_nav's navbench binary
 //! ae-tool catalog-fmt FILE...          # rewrite catalogue files in canonical form
-//! ae-tool pack DIR OUT [--module GAME] [--client-module NAME|FILE.wasm] [--with DIR]...  # a package directory as a deterministic zip
+//! ae-tool pack DIR OUT [--module GAME] [--client-module NAME|FILE.wasm] [--menu-module NAME|FILE.wasm] [--with DIR]...  # a package directory as a deterministic zip
 //! ae-tool map-export land|water|coast CELLS DIR [NAME]  # a generated map as a map package
 //! ae-tool unpack-list FILE             # an archive's files and content hash
 //! ae-tool model convert [--rotation-deg 3 --linear-pct 1 --linear-floor 1e-4 --min-spacing 0.0167] IN.gltf|IN.glb OUT.aemodel  # glTF 2.0 to the engine model (M11)
@@ -47,7 +47,7 @@ const USAGE: &str = "usage:
   ae-tool bench-diff <base> <head> [--time-tolerance PCT] [--all]
   ae-tool navbench [navbench arguments, e.g. --scaling]
   ae-tool catalog-fmt FILE...
-  ae-tool pack DIR OUT [--module GAME] [--client-module NAME|FILE.wasm] [--with DIR]...
+  ae-tool pack DIR OUT [--module GAME] [--client-module NAME|FILE.wasm] [--menu-module NAME|FILE.wasm] [--with DIR]...
   ae-tool map-export land|water|coast CELLS DIR [NAME]
   ae-tool unpack-list FILE
   ae-tool model convert [--rotation-deg D] [--linear-pct P] [--linear-floor F] [--min-spacing S] IN.gltf|IN.glb OUT.aemodel
@@ -629,28 +629,34 @@ fn bench_diff(args: &[String]) -> Result<ExitCode> {
     })
 }
 
-/// `ae-tool pack DIR OUT [--module GAME] [--client-module NAME|FILE.wasm] [--with DIR]...`: DIR (a
+/// `ae-tool pack DIR OUT [--module GAME] [--client-module NAME|FILE.wasm] [--menu-module NAME|FILE.wasm] [--with DIR]...`: DIR (a
 /// package: it needs a valid `manifest.json`) as a deterministic zip
 /// archive at OUT; with `--module`, game GAME (`games/GAME`, or a `.wasm`
 /// file) built and added as `module.wasm`. With `--client-module`, the
 /// game's client module (its HUD and scene; an in-repo `client/NAME`,
 /// built, or a `.wasm` file) declared and added; the HUD's documents come
-/// from DIR's `ui/`. Use `--with` to include another package's
+/// from DIR's `ui/`; `--menu-module` does the same with the game's menu.
+/// Use `--with` to include another package's
 /// content, such as a map, in the same archive. A package with a module is
 /// marked with this engine's version, the only one that runs it.
 fn pack(args: &[String]) -> Result<()> {
     let [dir, out, rest @ ..] = args else {
-        anyhow::bail!("usage: ae-tool pack DIR OUT [--module GAME] [--client-module NAME|FILE.wasm] [--with DIR]...")
+        anyhow::bail!(
+            "usage: ae-tool pack DIR OUT [--module GAME] [--client-module NAME|FILE.wasm] [--menu-module NAME|FILE.wasm] [--with DIR]..."
+        )
     };
-    let (mut module, mut client_module, mut with) = (None, None, Vec::new());
+    let (mut module, mut client_module, mut menu_module, mut with) = (None, None, None, Vec::new());
     let mut it = rest.iter();
     while let Some(flag) = it.next() {
         let v = it.next().with_context(|| format!("{flag} needs a value"))?;
         match flag.as_str() {
             "--module" => module = Some(v),
             "--client-module" => client_module = Some(v),
+            "--menu-module" => menu_module = Some(v),
             "--with" => with.push(v),
-            f => anyhow::bail!("unknown pack option {f} (--module GAME, --client-module NAME|FILE.wasm, --with DIR)"),
+            f => anyhow::bail!(
+                "unknown pack option {f} (--module GAME, --client-module NAME|FILE.wasm, --menu-module NAME|FILE.wasm, --with DIR)"
+            ),
         }
     }
     let mut p = ae_vfs::Package::open(dir)?;
@@ -670,28 +676,41 @@ fn pack(args: &[String]) -> Result<()> {
         anyhow::ensure!(!files.contains_key("module.wasm"), "{dir} already has a module.wasm");
         files.insert("module.wasm".into(), ae_sim::build::game(game)?);
     }
-    // The game's client module: an in-repo one (`client/<NAME>`, built) or a
-    // `.wasm` file, under the manifest's `client_module` path.
-    if let Some(name) = client_module {
-        anyhow::ensure!(p.manifest.kind == "game", "--client-module requires a game package");
-        let entry = p
-            .manifest
-            .client_module
-            .get_or_insert_with(|| ae_vfs::DEFAULT_CLIENT_MODULE.into());
-        anyhow::ensure!(!files.contains_key(entry), "{dir} already provides {entry}");
-        files.insert(entry.clone(), ae_render::module::build(name)?);
-    }
-    if let Some(entry) = &p.manifest.client_module {
-        let bytes = files
-            .get(entry)
-            .with_context(|| format!("{dir} declares a missing client module {entry}"))?;
-        anyhow::ensure!(
-            bytes.starts_with(b"\0asm\x01\0\0\0"),
-            "{entry} must be a WebAssembly module"
-        );
+    // The game's client and menu modules: in-repo ones (`client/<NAME>`,
+    // built) or `.wasm` files, under the manifest's paths.
+    let game = p.manifest.kind == "game";
+    for (name, entry, default, what) in [
+        (
+            client_module,
+            &mut p.manifest.client_module,
+            ae_vfs::DEFAULT_CLIENT_MODULE,
+            "client",
+        ),
+        (
+            menu_module,
+            &mut p.manifest.menu_module,
+            ae_vfs::DEFAULT_MENU_MODULE,
+            "menu",
+        ),
+    ] {
+        if let Some(name) = name {
+            anyhow::ensure!(game, "--{what}-module requires a game package");
+            let entry = entry.get_or_insert_with(|| default.into());
+            anyhow::ensure!(!files.contains_key(entry), "{dir} already provides {entry}");
+            files.insert(entry.clone(), ae_render::module::build(name)?);
+        }
+        if let Some(entry) = entry {
+            let bytes = files
+                .get(entry)
+                .with_context(|| format!("{dir} declares a missing {what} module {entry}"))?;
+            anyhow::ensure!(
+                bytes.starts_with(b"\0asm\x01\0\0\0"),
+                "{entry} must be a WebAssembly module"
+            );
+        }
     }
     // A package with modules runs only on the engine version it was made for.
-    if p.manifest.client_module.is_some() || files.contains_key("module.wasm") {
+    if p.manifest.client_module.is_some() || p.manifest.menu_module.is_some() || files.contains_key("module.wasm") {
         p.manifest.engine = Some(ae_vfs::ENGINE_VERSION.into());
         files.insert(
             ae_vfs::MANIFEST.into(),
@@ -759,6 +778,7 @@ fn map_export(args: &[String]) -> Result<()> {
         kind: "map".into(),
         depends: Vec::new(),
         client_module: None,
+        menu_module: None,
         engine: None,
     };
     files.insert(

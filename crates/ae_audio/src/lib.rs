@@ -136,6 +136,11 @@ impl Audio {
     pub fn set_volume(&self, bus: u32, volume: f32) {
         self.hub.set_volume(bus, volume);
     }
+
+    /// The user's volume of `bus` (1 for one that is not there).
+    pub fn volume(&self, bus: u32) -> f32 {
+        self.hub.volume(bus)
+    }
 }
 
 /// One module instance's side: its sounds by path, its commands to the

@@ -95,6 +95,18 @@ impl EngineInputs for NoInputs {
     }
 }
 
+impl EngineSide for NoInputs {
+    fn prepare(
+        &mut self,
+        _: &Arc<GpuDevice>,
+        _: &mut Bindless,
+        _: usize,
+        _: vk::Extent2D,
+    ) -> Result<ae_render_abi::module::FrameData> {
+        anyhow::bail!("no scene, no frame data")
+    }
+}
+
 /// The inputs a module names, undescribed: each keeps the module's
 /// placeholder ([`ModuleScene::describe`] without a GPU).
 pub struct Placeholders;

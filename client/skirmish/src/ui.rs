@@ -22,7 +22,7 @@ use crate::{View, ViewRow, icons};
 use ae_render_sdk::audio;
 use ae_skirmish_components::command as sc;
 use ae_ui_sdk::{
-    Command, Connection, Cursor, Declaration, Event, Model, MouseButton, Player, Seat, Type, json, key, mods,
+    Command, Connection, Cursor, Declaration, Event, Model, MouseButton, Pause, Player, Seat, Type, json, key, mods,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -415,6 +415,21 @@ fn update(events: Vec<Event>) -> Vec<Command> {
                     mods: held,
                 } if Some(pressed) == key::letter('i') && held & (mods::CTRL | mods::ALT | mods::META) == 0 => {
                     toggle_intel(state, &mut commands);
+                }
+                // Escape drops the armed command; with none it opens the menu
+                // (`client/skirmish_menu`). A network game goes on behind it,
+                // and is seen to.
+                Event::Key {
+                    key: key::ESCAPE,
+                    down: true,
+                    repeat: false,
+                    ..
+                } => {
+                    let armed = command::with(|i| i.armed.take()).is_some();
+                    if !armed {
+                        let pause = if state.online { Pause::NONE } else { Pause::ALL };
+                        commands.push(Command::open_menu("pause", pause));
+                    }
                 }
                 // The order keys (`crate::command::Intent::key`).
                 Event::Key {

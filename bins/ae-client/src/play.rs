@@ -9,13 +9,20 @@
 //! toggles flip. The orders are the module's: it sends the game's command
 //! records itself, and the step hands them to the sim. Then the UI's documents
 //! are drawn for the tail when they changed.
+//!
+//! The game's menu ([`crate::menu`]) opens over the match when a module asks
+//! for it. While it is open the input is all its own, the HUD's documents
+//! stay below its, and the sim and the scene stand still if it says so.
 
-use crate::hud::{Camera, Hud, Source};
+use crate::hud::{Ask, Camera, Hud, Source};
 use crate::input::Router;
+use crate::menu::{Code, Host, Menu};
 use crate::sim::{self, PlayersFeed, SimSpeed, UiInput, UiQueue, UiViewFeed};
 use ae_render::scene::{ClientStep, ModuleUi};
+use ae_render::swapchain::HdrRequest;
 use ae_render::terrain::view::{TerrainSource, TerrainView};
-use ae_render::window::{CursorSheet, HeldKeys, WindowEvents, keys};
+use ae_render::window::{self, CursorSheet, HeldKeys, WindowEvents, keys};
+use ae_ui_sdk::{Action, Event, Pause};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -34,6 +41,13 @@ pub struct Input {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     Quit,
+    /// Leave the match: back to the start menu the client began with, else as
+    /// [`Self::Quit`].
+    Leave,
+    /// Begin a match with the settings as they are.
+    Start,
+    Vsync(bool),
+    Hdr(HdrRequest),
     /// Ctrl+U: HDR on or off.
     ToggleHdr,
     /// Ctrl+V: vsync on or off.
@@ -75,6 +89,14 @@ pub struct Play {
     inputs: Receiver<Input>,
     requests: Sender<Request>,
     hud: Option<Hud>,
+    menu: Option<Menu>,
+    host: Host,
+    /// The menu opened: the HUD has yet to let go of the pointer and keys.
+    hush: bool,
+    /// The menu was in the last frame.
+    menu_shown: bool,
+    /// Counts the pictures of the scene that a still one is taken anew for.
+    picture: u64,
     router: Router,
     world: World,
     held: HeldKeys,
@@ -94,6 +116,8 @@ impl Play {
         inputs: Receiver<Input>,
         requests: Sender<Request>,
         hud: Option<(Source, bool)>,
+        menu: Option<&Code>,
+        host: Host,
         mut world: World,
     ) -> anyhow::Result<Self> {
         let mut hud = hud.map(|(source, watch)| Hud::new(&source, watch)).transpose()?;
@@ -104,6 +128,11 @@ impl Play {
             inputs,
             requests,
             hud,
+            menu: menu.map(Menu::new).transpose()?,
+            host,
+            hush: false,
+            menu_shown: false,
+            picture: 0,
             router: Router::default(),
             held: HeldKeys::default(),
             zoom: crate::Zoom {
@@ -134,36 +163,189 @@ impl Play {
         // The window is gone when the receiver is: nothing to ask.
         let _ = self.requests.send(request);
     }
+
+    /// What stands still, in the sim and in the terrain's clocks.
+    fn sync_pause(&self) -> bool {
+        let paused = self.world.sim_speed.paused();
+        self.world.terrain.lock().unwrap_or_else(|p| p.into_inner()).paused = paused;
+        paused
+    }
+
+    fn open_menu(&mut self, name: String, pause: Pause) -> anyhow::Result<()> {
+        use anyhow::Context;
+        let menu = self.menu.as_mut().context("the game has no menu")?;
+        let hud = &self.hud;
+        let pause = Pause {
+            sim: self.world.sim_speed.hold(pause.sim),
+            ..pause
+        };
+        let opened = menu.open(name, pause, || {
+            hud.as_ref().context("a menu opens beside the HUD")?.beside()
+        });
+        if opened.is_err() {
+            self.world.sim_speed.hold(false);
+        }
+        self.hush = true;
+        self.sync_pause();
+        opened
+    }
+
+    fn close_menu(&mut self) {
+        if let Some(menu) = self.menu.as_mut().filter(|m| m.is_open()) {
+            menu.close();
+            self.world.sim_speed.hold(false);
+            self.sync_pause();
+        }
+    }
+
+    /// Do what the HUD (or `by_menu` the menu) asked for.
+    fn answer(&mut self, asks: Vec<Ask>, by_menu: bool) {
+        for ask in asks {
+            let refused = match ask {
+                Ask::OpenMenu { name, pause } => {
+                    let failed = self.open_menu(name.clone(), pause).err();
+                    failed.map(|error| {
+                        eprintln!("menu {name:?} is not opened: {error:#}");
+                        Event::Failed {
+                            action: Action::OpenMenu,
+                            target: name,
+                        }
+                    })
+                }
+                Ask::CloseMenu => {
+                    self.close_menu();
+                    None
+                }
+                Ask::Configure { setting, value } => {
+                    self.picture += 1;
+                    if let Some(asker) = asker(&mut self.hud, &mut self.menu, by_menu) {
+                        self.host.configure(asker, setting, &value);
+                    }
+                    None
+                }
+                Ask::Start => {
+                    self.request(Request::Start);
+                    None
+                }
+                Ask::Quit => {
+                    self.request(Request::Quit);
+                    None
+                }
+            };
+            if let Some(event) = refused
+                && let Some(asker) = asker(&mut self.hud, &mut self.menu, by_menu)
+            {
+                asker.tell(event);
+            }
+        }
+    }
+
+    /// The HUD's frame, with the menu's over it while it is open, when either
+    /// changed.
+    fn compose(&mut self) -> Option<Arc<ae_ui::Frame>> {
+        let mut new = self.hud.as_mut().and_then(Hud::take_frame).is_some();
+        let open = self.menu.as_ref().is_some_and(Menu::is_open);
+        let mut over = self.menu.as_mut().filter(|_| open).and_then(Menu::hud);
+        new |= over.as_mut().and_then(|menu| menu.take_frame()).is_some();
+        if !new && open == self.menu_shown {
+            return None;
+        }
+        self.menu_shown = open;
+        // Drawing one may start the glyphs over under the other: until both
+        // are laid out for the same ones.
+        for _ in 0..3 {
+            let below = self.hud.as_mut().and_then(Hud::picture);
+            let above = over.as_mut().and_then(|menu| menu.picture());
+            match (below, above) {
+                (Some(below), Some(above)) if below.glyphs == above.glyphs => {
+                    return Some(Arc::new(below.under(&above)));
+                }
+                (Some(_), Some(_)) => {}
+                (below, above) => return above.or(below),
+            }
+        }
+        over.and_then(|menu| menu.picture())
+    }
+}
+
+fn asker<'a>(hud: &'a mut Option<Hud>, menu: &'a mut Option<Menu>, by_menu: bool) -> Option<&'a mut Hud> {
+    match by_menu {
+        true => menu.as_mut()?.hud(),
+        false => hud.as_mut(),
+    }
+}
+
+/// The keys that work whatever has the input: the display's and the
+/// profile's.
+const HOTKEYS: u32 = keys::U | keys::V | keys::F8 | keys::P;
+
+/// The requests of the window's own keys in `events`.
+pub fn hotkeys(events: &WindowEvents, requests: &Sender<Request>) {
+    for (key, request) in [
+        (keys::U, Request::ToggleHdr),
+        (keys::V, Request::ToggleVsync),
+        (keys::F8, Request::ToggleProfile),
+        // (After `steer` printed the camera line.)
+        (keys::P, Request::PrintProfile),
+    ] {
+        if events.pressed & key != 0 {
+            let _ = requests.send(request);
+        }
+    }
 }
 
 impl ClientStep for Play {
     fn step(&mut self, module: &mut ModuleUi<'_>, extent: [u32; 2]) -> Option<Arc<ae_ui::Frame>> {
         let mut events = self.take_input();
         let size = (extent[0], extent[1]);
+        // An open menu has the input; the HUD and the world get none.
+        let mut menu_events = WindowEvents::default();
+        if self.menu.as_ref().is_some_and(Menu::is_open) {
+            menu_events.inputs = std::mem::take(&mut events.inputs);
+            if std::mem::take(&mut self.hush) {
+                events.inputs = vec![window::Input::FocusLost, window::Input::Left];
+            }
+        }
+        let view = (self.world.view.as_ref()).and_then(|feed| *feed.lock().unwrap_or_else(|p| p.into_inner()));
+        let camera = self.hud.as_ref().map(|_| {
+            let terrain = *self.world.terrain.lock().unwrap_or_else(|p| p.into_inner());
+            crate::hud_camera(&terrain, &self.world.source, size)
+        });
         // The game UI takes its share of the input first; `events` keeps the world's.
         match &mut self.hud {
             Some(hud) => {
-                let view = self
-                    .world
-                    .view
-                    .as_ref()
-                    .and_then(|feed| *feed.lock().unwrap_or_else(|p| p.into_inner()));
-                let camera = {
-                    let terrain = *self.world.terrain.lock().unwrap_or_else(|p| p.into_inner());
-                    Some(crate::hud_camera(&terrain, &self.world.source, size))
-                };
                 if let Some(feed) = &self.world.players {
                     let players = feed.lock().unwrap_or_else(|p| p.into_inner()).clone();
                     hud.set_players(&players);
                 }
-                hud.update(module, extent, view, camera);
+                hud.update(module, extent, view, camera.clone());
                 hud.input(module, &mut self.router, &mut events);
             }
             None => self.router.route(&mut events, &mut ()),
         }
+        // With a menu, Escape is the HUD's (it opens the menu): without, or
+        // when the HUD does not run, it leaves.
+        let mut quit = events.quit && (self.menu.is_none() || !self.hud.as_ref().is_some_and(Hud::running));
+        let asks = self.hud.as_mut().map(Hud::take_asks).unwrap_or_default();
+        self.answer(asks, false);
+        if let Some(menu) = self.menu.as_mut().filter(|m| m.is_open()) {
+            let stepped = menu.step(&self.host, true, extent, view, camera, &mut menu_events);
+            let asks = menu.hud().map(Hud::take_asks).unwrap_or_default();
+            self.answer(asks, true);
+            if let Err(error) = stepped {
+                eprintln!("the menu closes: {error:#}");
+                self.close_menu();
+                quit |= menu_events.quit;
+            }
+            events.pressed |= menu_events.pressed & HOTKEYS;
+            events.typing = menu_events.typing && self.menu.as_ref().is_some_and(Menu::is_open);
+        }
+        let open = self.menu.as_ref().is_some_and(Menu::is_open);
+        let mut over = self.menu.as_mut().and_then(Menu::hud);
         // The orders the client module sent (it owns the buttons that give
-        // them), for the sim with the observer epoch they were made in.
-        if let Some(hud) = &mut self.hud {
+        // them), and a menu's, for the sim with the observer epoch they were
+        // made in.
+        for hud in self.hud.iter_mut().chain(over.as_deref_mut()) {
             let sent = hud.take_sent();
             if !sent.is_empty() {
                 let mut ui = self.world.ui.lock().unwrap_or_else(|p| p.into_inner());
@@ -173,31 +355,40 @@ impl ClientStep for Play {
                 );
             }
         }
-        if let Some(cursor) = self.hud.as_mut().and_then(Hud::take_cursor) {
-            self.request(Request::Cursor(cursor));
+        // The pointer is whose the input is.
+        let (mut below, mut above) = (self.hud.as_mut(), over.as_deref_mut());
+        let new = [below.as_mut(), above.as_mut()].map(|hud| hud.and_then(|h| h.take_cursor()).is_some());
+        if new[open as usize] || open != self.menu_shown {
+            let whose = if open { above } else { below };
+            let cursor = whose.and_then(|hud| hud.cursor());
+            if new[open as usize] || self.hud.as_ref().is_some_and(|hud| hud.cursor().is_some()) {
+                let _ = self.requests.send(Request::Cursor(cursor));
+            }
+        }
+        let mut leaves = false;
+        let mut rematch = false;
+        for hud in self.hud.iter_mut().chain(over) {
+            leaves |= hud.take_leave();
+            rematch |= hud.take_rematch();
         }
         if events.typing != self.typing {
             self.typing = events.typing;
             self.request(Request::TextInput(self.typing));
         }
-        if events.quit || self.hud.as_mut().is_some_and(Hud::take_leave) {
+        if quit {
             self.request(Request::Quit);
         }
-        if events.pressed & keys::U != 0 {
-            self.request(Request::ToggleHdr);
+        if leaves {
+            self.request(Request::Leave);
         }
-        if events.pressed & keys::V != 0 {
-            self.request(Request::ToggleVsync);
-        }
-        let rematch = self.hud.as_mut().is_some_and(Hud::take_rematch);
         if rematch {
             let mut ui = self.world.ui.lock().unwrap_or_else(|p| p.into_inner());
             ui.push(UiInput::Rematch);
         }
         // A new match does not begin paused.
-        if events.pressed & keys::PAUSE != 0 || rematch && self.world.sim_speed.paused() {
-            let paused = self.world.sim_speed.toggle_pause();
-            self.world.terrain.lock().unwrap_or_else(|p| p.into_inner()).paused = paused;
+        if events.pressed & keys::PAUSE != 0 || rematch && self.world.sim_speed.player_paused() {
+            self.world.sim_speed.toggle_pause();
+            let paused = self.sync_pause();
             println!(
                 "simulation {}",
                 match paused {
@@ -217,7 +408,7 @@ impl ClientStep for Play {
                 }
                 self.zoom.glide(view.camera.distance, distance);
             }
-            let held = match events.typing {
+            let held = match events.typing || open {
                 true => HeldKeys::default(),
                 false => crate::edge_pan(self.held, self.cursor, size),
             };
@@ -250,13 +441,7 @@ impl ClientStep for Play {
                 self.last_boom = Instant::now();
             }
         }
-        if events.pressed & keys::F8 != 0 {
-            self.request(Request::ToggleProfile);
-        }
-        // After `steer` printed the camera line.
-        if events.pressed & keys::P != 0 {
-            self.request(Request::PrintProfile);
-        }
+        hotkeys(&events, &self.requests);
         if self.world.observer && events.pressed & keys::Y != 0 {
             self.world
                 .ui
@@ -264,7 +449,12 @@ impl ClientStep for Play {
                 .unwrap_or_else(|p| p.into_inner())
                 .push(sim::UiInput::NextObserver);
         }
-        self.hud.as_mut().and_then(Hud::take_frame)
+        self.compose()
+    }
+
+    fn still(&self) -> Option<u64> {
+        let still = self.menu.as_ref().is_some_and(|menu| menu.pause().scene);
+        still.then_some(self.picture)
     }
 }
 
@@ -317,6 +507,7 @@ impl ClientStep for Capture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::menu::{Live, Settings};
     use crate::sim::UiView;
     use ae_render::module::SceneWasm;
     use ae_render::window::{Click, Input, ui_keys};
@@ -342,6 +533,10 @@ mod tests {
 
     impl Rig {
         fn new(hud: Option<Source>) -> anyhow::Result<Self> {
+            Self::with_menu(hud, None)
+        }
+
+        fn with_menu(hud: Option<Source>, menu: Option<Code>) -> anyhow::Result<Self> {
             let source = source();
             let mut terrain = TerrainView::new(&source);
             let (w, h) = source.info.extent();
@@ -373,7 +568,25 @@ mod tests {
                 None => None,
             };
             Ok(Self {
-                play: Play::new(received, asked, hud.map(|source| (source, false)), world)?,
+                play: Play::new(
+                    received,
+                    asked.clone(),
+                    hud.map(|source| (source, false)),
+                    menu.as_ref(),
+                    Host {
+                        settings: Settings::default(),
+                        live: Live {
+                            terrain: Some(terrain.clone()),
+                            sound: None,
+                            sim_speed: Some(speed.clone()),
+                            shadows: true,
+                            water: false,
+                        },
+                        requests: asked,
+                        online: false,
+                    },
+                    world,
+                )?,
                 terrain,
                 source,
                 cursor: None,
@@ -386,8 +599,8 @@ mod tests {
             })
         }
 
-        /// One batch of input, then one step.
-        fn step(&mut self, inputs: Vec<Input>) {
+        /// One batch of input, then one step: its new frame.
+        fn step(&mut self, inputs: Vec<Input>) -> Option<Arc<ae_ui::Frame>> {
             self.inputs
                 .send(super::Input {
                     events: WindowEvents {
@@ -399,7 +612,7 @@ mod tests {
                 })
                 .unwrap();
             let mut module = ModuleUi::new(self.wasm.as_mut(), 0);
-            self.play.step(&mut module, [1600, 900]);
+            self.play.step(&mut module, [1600, 900])
         }
 
         fn orders(&self) -> Vec<UiInput> {
@@ -620,6 +833,106 @@ mod tests {
         assert!(sheet.png == png && sheet.frames > 1);
         rig.step(click(Click::LEFT, (0.3, 0.6)).into());
         assert_eq!(rig.requests.try_iter().collect::<Vec<_>>(), [Request::Cursor(None)]);
+        Ok(())
+    }
+
+    /// Escape opens Skirmish's menu over the match: the sim and the scene
+    /// stand still, the menu has the input, its settings reach the match, and
+    /// closing it gives all of it back.
+    #[test]
+    #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
+    fn escape_opens_the_menu_over_the_match_and_closes_it() -> anyhow::Result<()> {
+        const MENU: &str = "ui/menu.rml";
+        let _turn = crate::hud::tests::RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        let source = Source::from_source_game("skirmish").expect("Skirmish's UI");
+        let code = Code {
+            bytes: ae_render::module::build("skirmish_menu")?,
+            reload: Default::default(),
+        };
+        let mut rig = Rig::with_menu(Some(source), Some(code))?;
+        let page = |rig: &mut Rig| {
+            let menu = rig.play.menu.as_mut().unwrap();
+            menu.hud().and_then(|hud| hud.value("menu", "page"))
+        };
+        let press = |rig: &mut Rig, id: &str| {
+            let hud = rig.play.menu.as_mut().unwrap().hud().unwrap();
+            let at = hud
+                .middle(MENU, id)
+                .unwrap_or_else(|| panic!("{id} is not on the page"));
+            rig.step(click(Click::LEFT, at).into())
+        };
+        let escape = || Vec::from(key(ui_keys::ESCAPE, 0));
+
+        let alone = rig.step(Vec::new()).expect("the HUD's first frame");
+        assert_eq!(rig.play.still(), None);
+        let both = rig.step(escape()).expect("the menu's first frame");
+        assert!(both.draws.len() > alone.draws.len(), "the HUD stays below the menu");
+        assert_eq!(page(&mut rig), Some("pause".into()));
+        assert!(rig.speed.paused() && !rig.speed.player_paused());
+        assert!(rig.terrain.lock().unwrap().paused);
+        let still = rig.play.still().expect("the scene stands still");
+
+        // The world gets none of the input, the window's keys work.
+        rig.step([key(0, keys::PAUSE), key(0, keys::V), key(0, keys::Y)].concat());
+        assert!(!rig.speed.player_paused() && rig.orders().is_empty());
+        assert_eq!(rig.requests.try_iter().collect::<Vec<_>>(), [Request::ToggleVsync]);
+
+        // A setting of the running match, and one of the next.
+        press(&mut rig, "pause-settings");
+        assert_eq!(page(&mut rig), Some("settings".into()));
+        let menu = rig.play.menu.as_mut().unwrap().hud().unwrap();
+        for (setting, value) in [("shadows", "false"), ("msaa", "4"), ("msaa", "3")] {
+            rig.play.host.configure(menu, setting.into(), value);
+        }
+        assert!(!rig.terrain.lock().unwrap().shadows);
+        rig.step(Vec::new());
+        let menu = rig.play.menu.as_mut().unwrap().hud().unwrap();
+        let note = menu.value("menu", "note").unwrap().to_string();
+        assert!(
+            note.contains("--msaa 3") && note.contains("expected 1, 2, 4, 8"),
+            "{note}"
+        );
+        assert_eq!(rig.play.host.settings.lock().unwrap().value("msaa"), "4");
+        rig.play.answer(
+            vec![Ask::Configure {
+                setting: "shadows".into(),
+                value: String::new(),
+            }],
+            true,
+        );
+        assert!(rig.terrain.lock().unwrap().shadows, "its default");
+        assert_ne!(rig.play.still(), Some(still), "the scene's picture is taken anew");
+
+        // Back, and out: the HUD alone again.
+        rig.step(escape());
+        assert_eq!(page(&mut rig), Some("pause".into()));
+        let closed = rig.step(escape()).expect("the HUD's frame without the menu's");
+        assert_eq!(closed.draws.len(), alone.draws.len());
+        assert!(!rig.speed.paused() && rig.play.still().is_none());
+        assert!(!rig.terrain.lock().unwrap().paused);
+        rig.step(key(0, keys::PAUSE).into());
+        assert!(rig.speed.paused(), "the player's own pause");
+        rig.requests.try_iter().for_each(drop);
+
+        // The buttons that end the match; the player's pause outlives a menu.
+        rig.step(escape());
+        for (id, asks) in [
+            ("restart", Request::Start),
+            ("pause-leave", Request::Leave),
+            ("pause-quit", Request::Quit),
+        ] {
+            press(&mut rig, id);
+            let asked: Vec<_> = rig.requests.try_iter().collect();
+            assert_eq!(asked, [asks], "{id}");
+            if id == "restart" {
+                // It waits for the match, which here never comes.
+                assert_eq!(page(&mut rig), Some("loading".into()));
+                rig.play.close_menu();
+                rig.step(escape());
+            }
+        }
+        rig.play.close_menu();
+        assert!(rig.speed.paused());
         Ok(())
     }
 }

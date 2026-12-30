@@ -50,7 +50,7 @@ fn declaration() -> Declaration {
     }
 }
 
-/// RmlUi allows one context per process; tests take turns.
+/// RmlUi runs once per process; tests take turns.
 static RUNTIME: Mutex<()> = Mutex::new(());
 
 fn context(requested: Arc<Mutex<Vec<String>>>) -> Result<Context> {
@@ -323,6 +323,60 @@ fn images_and_rounded_clips_reach_the_frame() -> Result<()> {
     let reloaded = ui.render([240, 100])?;
     assert_eq!(reloaded.images.len(), 1);
     assert!(!Arc::ptr_eq(&frame.images[0], &reloaded.images[0]));
+    Ok(())
+}
+
+/// Two contexts beside each other: documents and models of their own, one
+/// set of glyphs, and their frames stack into one.
+#[test]
+fn two_contexts_draw_into_one_frame() -> Result<()> {
+    let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    let icon = |red| png(2, 2, move |_, _| [red, 0, 0, 255]);
+    let page = |icon: &str| {
+        format!("<rml><head></head><body data-model=\"hud\" style=\"font-family: sans-serif\"><p>{{{{title}}}}</p><img src=\"{icon}\"/></body></rml>").into_bytes()
+    };
+    let files = [
+        ("ui/below.rml", page("a.png")),
+        ("ui/above.rml", page("b.png")),
+        ("ui/a.png", icon(10)),
+        ("ui/b.png", icon(20)),
+    ];
+    let mut below = serve(files.into(), Arc::default())?;
+    let mut above = below.beside()?;
+    let mut frames = Vec::new();
+    for (ui, document, title) in [
+        (&mut below, "ui/below.rml", "Below"),
+        (&mut above, "ui/above.rml", "Above it"),
+    ] {
+        ui.declare(&declaration())?;
+        ui.apply(&Command::open(document))?;
+        ui.apply(&Command::set("hud", "title", title))?;
+        frames.push(ui.render([200, 100])?);
+    }
+    assert_eq!(below.get("hud", "title"), Some(json!("Below")), "its own model");
+    let both = frames[0].under(&frames[1]);
+    assert_eq!(both.draws.len(), frames[0].draws.len() + frames[1].draws.len());
+    assert_eq!(both.images.iter().map(|i| i.rgba[0]).collect::<Vec<_>>(), [10, 20]);
+    // The upper one's draws come last, with vertices and images of its own.
+    let (last, own) = (both.draws.last().unwrap(), frames[1].draws.last().unwrap());
+    let of = |frame: &Frame, draw: &ae_ui::Draw| -> Vec<[f32; 4]> {
+        frame.vertices[draw.vertices.start as usize..draw.vertices.end as usize]
+            .iter()
+            .map(|v| v.position)
+            .collect()
+    };
+    assert_eq!(of(&both, last), of(&frames[1], own));
+    assert!(painted(&both, Fill::Image(1)).count() > 0);
+    // Without its neighbour the first goes on.
+    drop(above);
+    below.apply(&Command::set("hud", "title", "Alone"))?;
+    assert!(!below.render([200, 100])?.draws.is_empty());
+    // Other glyphs: only the upper one can be drawn with its atlas.
+    let was = below.glyphs();
+    below.reset_atlas()?;
+    assert_ne!(below.glyphs(), was);
+    let fresh = below.render([200, 100])?;
+    assert_eq!(frames[0].under(&fresh).draws.len(), fresh.draws.len());
     Ok(())
 }
 

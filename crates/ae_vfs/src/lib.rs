@@ -51,6 +51,9 @@ pub const PARTICLES_PREFIX: &str = "particles/";
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Path used by the packer when adding a game's client module.
 pub const DEFAULT_CLIENT_MODULE: &str = "client/module.wasm";
+/// Where `ae-tool pack` puts a game's menu module, unless its manifest names
+/// another path.
+pub const DEFAULT_MENU_MODULE: &str = "client/menu.wasm";
 
 #[derive(Clone, Debug)]
 enum Mount {
@@ -149,7 +152,7 @@ pub fn check_audio_path(path: &str) -> Result<()> {
     Ok(())
 }
 
-/// Validate a package-relative path to a game's client module
+/// Validate a package-relative path to a game's client or menu module
 /// (`client/*.wasm`).
 pub fn check_client_module_path(path: &str) -> Result<()> {
     check_path(path)?;
@@ -341,6 +344,11 @@ pub struct Manifest {
     /// (`--client-module` overrides it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_module: Option<String>,
+    /// The game's menu module, a `client/*.wasm` path: its start menu and
+    /// the menus over a match, a UI and no scene (`--menu-module` overrides
+    /// it). None: the game has no menu.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub menu_module: Option<String>,
     /// The engine version ([`ENGINE_VERSION`]) the package's WASM modules
     /// were built for, written by `ae-tool pack`. The interfaces between a
     /// module and the engine change between versions, so only that version
@@ -371,10 +379,16 @@ impl Manifest {
             m.name,
             m.kind
         );
-        if let Some(entry) = &m.client_module {
-            ensure!(m.kind == "game", "only game packages may declare a client module");
-            check_client_module_path(entry)?;
+        for (entry, what) in [(&m.client_module, "client"), (&m.menu_module, "menu")] {
+            if let Some(entry) = entry {
+                ensure!(m.kind == "game", "only game packages may declare a {what} module");
+                check_client_module_path(entry)?;
+            }
         }
+        ensure!(
+            m.menu_module.is_none() || m.menu_module != m.client_module,
+            "the menu module is one of its own"
+        );
         for d in &m.depends {
             let (n, v) = d.split_once('@').unwrap_or((d, "x"));
             ensure!(ok(n) && ok(v), "package {} depends on {d:?}", m.name);
@@ -672,6 +686,15 @@ mod tests {
             manifest.replace("client/scene.wasm", "ui/scene.wasm"),
         ] {
             assert!(Manifest::parse(&wrong).is_err(), "{wrong}");
+        }
+        // The menu module is one more, under the same rules.
+        let with = |menu: &str| manifest.replace("}", &format!(r#","menu_module":"{menu}"}}"#));
+        assert_eq!(
+            Manifest::parse(&with("client/menu.wasm"))?.menu_module.as_deref(),
+            Some("client/menu.wasm")
+        );
+        for wrong in ["menu.wasm", "client/scene.wasm"] {
+            assert!(Manifest::parse(&with(wrong)).is_err(), "{wrong}");
         }
         std::fs::remove_dir_all(base)?;
         Ok(())

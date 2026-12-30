@@ -10,7 +10,6 @@ use ae_audio::timing::{Count, Timing};
 use ae_audio::{Audio, Device, Instance, MISSING, Reader, Stats};
 use ae_render::module::{AudioOut, AudioSink};
 use ae_render_abi::module::audio::{BUS_MUSIC, BUS_UI, BUS_WORLD, Command, MASTER, Playlist};
-use anyhow::Context;
 use std::sync::Arc;
 
 /// The user's volumes (`--volume`, `--volume-world`, `--volume-ui`,
@@ -32,14 +31,6 @@ impl Default for Volumes {
             music: 1.0,
         }
     }
-}
-
-/// A `--volume*` flag's value: a number from 0 to 1.
-pub fn volume(flag: &str, text: &str) -> anyhow::Result<f32> {
-    text.parse()
-        .ok()
-        .filter(|v: &f32| (0.0..=1.0).contains(v))
-        .with_context(|| format!("{flag} takes a number from 0 to 1, not {text:?}"))
 }
 
 /// A window's frames (`AE_AUDIO_STATS=S`): their times against the 10.67 ms
@@ -84,14 +75,12 @@ impl Sound {
     pub fn open(reader: Reader, speakers: bool, volumes: Volumes) -> anyhow::Result<Self> {
         let (audio, mixer) = Audio::new(reader);
         audio.set_speakers(speakers);
-        audio.set_volume(MASTER, volumes.master);
-        audio.set_volume(BUS_WORLD, volumes.world);
-        audio.set_volume(BUS_UI, volumes.ui);
-        audio.set_volume(BUS_MUSIC, volumes.music);
+        let out = Output(audio);
+        out.set_volumes(volumes);
         let device = Device::open(mixer)?;
         Ok(Self {
             _device: device,
-            out: Arc::new(Output(audio)),
+            out: Arc::new(out),
         })
     }
 }
@@ -99,6 +88,23 @@ impl Sound {
 pub struct Output(Audio);
 
 impl Output {
+    /// The volumes as they are now.
+    pub fn volumes(&self) -> Volumes {
+        Volumes {
+            master: self.0.volume(MASTER),
+            world: self.0.volume(BUS_WORLD),
+            ui: self.0.volume(BUS_UI),
+            music: self.0.volume(BUS_MUSIC),
+        }
+    }
+
+    pub fn set_volumes(&self, volumes: Volumes) {
+        self.0.set_volume(MASTER, volumes.master);
+        self.0.set_volume(BUS_WORLD, volumes.world);
+        self.0.set_volume(BUS_UI, volumes.ui);
+        self.0.set_volume(BUS_MUSIC, volumes.music);
+    }
+
     /// The mixer's counters.
     pub fn stats(&self) -> Stats {
         self.0.stats()
@@ -178,17 +184,6 @@ mod tests {
     use super::*;
     use ae_render_abi::module::audio::{FLAT, Play};
     use std::time::{Duration, Instant};
-
-    #[test]
-    fn a_volume_is_a_number_from_0_to_1() {
-        assert_eq!(volume("--volume", "0.25").unwrap(), 0.25);
-        assert_eq!(volume("--volume", "0").unwrap(), 0.0);
-        assert_eq!(volume("--volume", "1").unwrap(), 1.0);
-        for bad in ["1.5", "-0.1", "loud", "NaN", "inf"] {
-            let e = volume("--volume-ui", bad).unwrap_err().to_string();
-            assert!(e.contains("--volume-ui"), "{e}");
-        }
-    }
 
     /// Skirmish's explosion from its content, 100 at once around the
     /// listener through the client's sink: the sum clips without the

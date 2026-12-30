@@ -1,0 +1,21 @@
+[package]
+name = "ae_client_skirmish_menu"
+description = "Skirmish's menu module: its start menu, the pause menu over a match and the settings, a UI (ae-ui-sdk) and no scene."
+version = "0.0.1"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ae-ui-sdk = { path = "../../sdk/ae-ui-sdk", features = ["heap"] }
+
+[profile.release]
+opt-level = 3
+panic = "abort"
+codegen-units = 1
+lto = true
+
+[workspace]

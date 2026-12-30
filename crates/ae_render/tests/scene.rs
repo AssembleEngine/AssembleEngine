@@ -55,16 +55,19 @@ impl EngineSide for Inputs {
 
 const EXTENT: vk::Extent2D = vk::Extent2D { width: 64, height: 32 };
 
-fn app(settings: &str) -> SceneApp {
-    let spec = OutputSpec {
+fn spec() -> OutputSpec {
+    OutputSpec {
         encoding: OutputEncoding::Sdr,
         levels: DisplayLevels::FLAT,
         working: WorkingSpace::Bt709,
         gamut: Gamut::Bt709,
-    };
+    }
+}
+
+fn app(settings: &str) -> SceneApp {
     SceneApp::new(
         module(),
-        Tail::new(Output::Readback, spec),
+        Tail::new(Output::Readback, spec()),
         Box::new(Inputs(settings.into())),
         Box::new(NoAssets),
     )
@@ -118,6 +121,72 @@ fn a_scene_module_keeps_state_reads_uploads_and_skips_idle_passes() {
         (0, 0),
         "validation messages (see stderr)"
     );
+}
+
+/// A client step that says what the test does.
+struct Still(Arc<std::sync::Mutex<Option<u64>>>);
+
+impl ae_render::scene::ClientStep for Still {
+    fn step(&mut self, _: &mut ae_render::scene::ModuleUi<'_>, _: [u32; 2]) -> Option<Arc<ae_ui::Frame>> {
+        None
+    }
+    fn still(&self) -> Option<u64> {
+        *self.0.lock().unwrap()
+    }
+}
+
+/// Standing still, the scene's last picture is shown and its module does not
+/// run; then it goes on from the state it had.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn a_still_scene_keeps_its_picture_and_its_state() {
+    let gpu = gpu();
+    let still = Arc::new(std::sync::Mutex::new(None));
+    let said = still.clone();
+    // Green from the counter's 8th frame.
+    let mut app = app("threshold=8").with_client(Box::new(move || Ok(Box::new(Still(said)) as _)));
+    let mut h = headless(&gpu, &mut app);
+    let run = |h: &mut Headless<_>, app: &mut SceneApp, frames| {
+        h.frames(app, frames).unwrap();
+        h.wait().unwrap();
+        pixel(&app.readback().unwrap(), 10, 10)
+    };
+    let (red, yellow) = ([255, 0, 0, 255], [255, 255, 0, 255]);
+    assert_eq!(run(&mut h, &mut app, 2), red);
+    // Two more of the scene (the one that hears of it and the one kept), then
+    // none.
+    *still.lock().unwrap() = Some(1);
+    assert_eq!(run(&mut h, &mut app, 12), red, "the module does not run");
+    // Another picture: the one that hears of it is still, one is drawn.
+    *still.lock().unwrap() = Some(2);
+    assert_eq!(run(&mut h, &mut app, 12), red);
+    // Five frames so far. On again (one still frame hears of it).
+    *still.lock().unwrap() = None;
+    assert_eq!(run(&mut h, &mut app, 2), red);
+    assert_eq!(run(&mut h, &mut app, 3), yellow, "the counter went on");
+    // And the kept picture is the yellow one now.
+    *still.lock().unwrap() = Some(3);
+    assert_eq!(run(&mut h, &mut app, 6), yellow);
+    drop(h);
+    RenderApp::destroy(&mut app, &gpu);
+    let counters = &gpu.instance.counters;
+    assert_eq!((counters.errors(), counters.warnings()), (0, 0), "validation messages");
+}
+
+/// A start menu's app: no scene module, black under the UI.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn an_app_without_a_scene_is_black() {
+    let gpu = gpu();
+    let mut app = SceneApp::ui_only(Tail::new(Output::Readback, spec()));
+    let mut h = headless(&gpu, &mut app);
+    h.frames(&mut app, 3).unwrap();
+    h.wait().unwrap();
+    assert_eq!(pixel(&app.readback().unwrap(), 10, 10), [0, 0, 0, 255]);
+    drop(h);
+    RenderApp::destroy(&mut app, &gpu);
+    let counters = &gpu.instance.counters;
+    assert_eq!((counters.errors(), counters.warnings()), (0, 0), "validation messages");
 }
 
 /// Not a GPU test: the module reads the render world the host attached, in

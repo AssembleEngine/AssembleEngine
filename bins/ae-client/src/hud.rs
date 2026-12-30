@@ -10,7 +10,7 @@ use ae_render::scene::ModuleUi;
 use ae_render::window::{Click, CursorSheet, WindowEvents};
 use ae_ui::module::{Grounder, Projector};
 use ae_ui::{Button, Command, Context, Event, Frame, MAX_FILE_BYTES, MouseButton};
-use ae_ui_sdk::{Action, Cursor, Player};
+use ae_ui_sdk::{Action, Cursor, Pause, Player};
 use anyhow::{Context as _, Result, ensure};
 use std::collections::HashMap;
 use std::fs::File;
@@ -189,6 +189,16 @@ fn stamp_tree(dir: &Path, hash: &mut DefaultHasher) {
 /// Writes a content file's text: the file's path in the content, the text.
 pub type Saver = Box<dyn Fn(&str, &str) -> Result<()> + Send>;
 
+/// What a module asked of the client's menu and settings.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ask {
+    OpenMenu { name: String, pause: Pause },
+    CloseMenu,
+    Configure { setting: String, value: String },
+    Start,
+    Quit,
+}
+
 pub struct Hud {
     source: Source,
     /// The module load the UI was started for, while its UI runs (a call
@@ -232,8 +242,13 @@ pub struct Hud {
     /// Selections the module made, in order (for tests).
     #[cfg(test)]
     choices: Vec<(u64, Arc<[u64]>)>,
-    /// A new frame for the tail.
+    asks: Vec<Ask>,
+    /// Its context has another beside it ([`Hud::beside`]), whose glyphs a
+    /// start keeps.
+    beside: bool,
+    /// The frame drawn last, and whether it is new for the tail.
     frame: Option<Arc<Frame>>,
+    fresh: bool,
 }
 
 /// The camera of this frame: world to clip space, and the ground height at
@@ -261,7 +276,20 @@ impl Hud {
     pub fn new(source: &Source, watch: bool) -> Result<Self> {
         let files = source.clone();
         let context = Context::new(Box::new(move |path| files.read(path, MAX_FILE_BYTES)))?;
-        Ok(Self {
+        Ok(Self::over(source, context, watch))
+    }
+
+    /// Another module's UI in the same frame, from the same package's `ui/`:
+    /// documents and data models of its own.
+    pub fn beside(&self) -> Result<Self> {
+        let mut hud = Self::over(&self.source, self.context.beside()?, self.watch.is_some());
+        hud.beside = true;
+        hud.fonts_hash = self.fonts_hash;
+        Ok(hud)
+    }
+
+    fn over(source: &Source, context: Context, watch: bool) -> Self {
+        Self {
             source: source.clone(),
             started: None,
             tried: None,
@@ -289,8 +317,54 @@ impl Hud {
             saver: None,
             #[cfg(test)]
             choices: Vec::new(),
+            asks: Vec::new(),
+            beside: false,
             frame: None,
-        })
+            fresh: false,
+        }
+    }
+
+    /// Its module's UI runs: it started, and no call to it failed since.
+    pub fn running(&self) -> bool {
+        self.started.is_some()
+    }
+
+    /// An event for the module, with its next update.
+    pub fn tell(&mut self, event: Event) {
+        self.pending.push(event);
+    }
+
+    /// Give the module what waits for it now, and draw what it changed.
+    pub fn deliver(&mut self, module: &mut ModuleUi<'_>) {
+        self.pump(module);
+        if self.dirty && !self.extent.contains(&0) {
+            self.redraw();
+        }
+    }
+
+    /// The middle of an element, as fractions of the window, and a model's
+    /// value.
+    #[cfg(test)]
+    pub fn middle(&mut self, document: &str, id: &str) -> Option<(f32, f32)> {
+        let [x, y, w, h] = self.context.element_rect(document, id)?;
+        let [width, height] = self.extent.map(|n| n as f32);
+        Some(((x + 0.5 * w) / width, (y + 0.5 * h) / height))
+    }
+
+    #[cfg(test)]
+    pub fn value(&self, model: &str, field: &str) -> Option<ae_ui_sdk::Value> {
+        self.context.get(model, field)
+    }
+
+    /// What the module asked of the menu and the settings since the last
+    /// call, in order.
+    pub fn take_asks(&mut self) -> Vec<Ask> {
+        std::mem::take(&mut self.asks)
+    }
+
+    /// The pointer's image now (`None`: the system's).
+    pub fn cursor(&self) -> Option<Arc<CursorSheet>> {
+        self.cursor.as_ref().and_then(|c| self.cursors.get(c).cloned())
     }
 
     /// The module's selection and the observer epoch it was made in.
@@ -361,7 +435,15 @@ impl Hud {
 
     /// A frame drawn since the last call.
     pub fn take_frame(&mut self) -> Option<Arc<Frame>> {
-        self.frame.take()
+        std::mem::take(&mut self.fresh).then(|| self.frame.clone()).flatten()
+    }
+
+    /// The frame as it is, drawn again if the glyphs started over since.
+    pub fn picture(&mut self) -> Option<Arc<Frame>> {
+        if self.frame.as_ref()?.glyphs != self.context.glyphs() {
+            self.redraw();
+        }
+        self.frame.clone()
     }
 
     /// Start the UI from the module's declaration: a module with no UI, or
@@ -373,7 +455,9 @@ impl Hud {
             return Ok(());
         };
         ae_ui::validate(&declaration)?;
-        self.context.reset_atlas()?;
+        if !self.beside {
+            self.context.reset_atlas()?;
+        }
         self.sync_fonts();
         self.context.declare(&declaration)?;
         self.started = Some(module.generation());
@@ -452,6 +536,7 @@ impl Hud {
     }
 
     fn stop(&mut self) {
+        self.asks.clear();
         self.context.reset();
         self.started = None;
         if self.cursor.is_some() {
@@ -639,6 +724,26 @@ impl Hud {
                         self.rematch = true;
                         continue;
                     }
+                    Command::OpenMenu { name, pause } => {
+                        self.asks.push(Ask::OpenMenu { name, pause });
+                        continue;
+                    }
+                    Command::CloseMenu => {
+                        self.asks.push(Ask::CloseMenu);
+                        continue;
+                    }
+                    Command::Configure { setting, value } => {
+                        self.asks.push(Ask::Configure { setting, value });
+                        continue;
+                    }
+                    Command::Start => {
+                        self.asks.push(Ask::Start);
+                        continue;
+                    }
+                    Command::Quit => {
+                        self.asks.push(Ask::Quit);
+                        continue;
+                    }
                     Command::Zoom { distance, at } => {
                         let at = at.filter(|at| at.iter().all(|v| v.is_finite()));
                         self.zoom = Some((distance, at)).filter(|z| z.0.is_finite() && z.0 > 0.0);
@@ -676,7 +781,12 @@ impl Hud {
                         | Command::Leave
                         | Command::Rematch
                         | Command::Zoom { .. }
-                        | Command::Save { .. } => {
+                        | Command::Save { .. }
+                        | Command::OpenMenu { .. }
+                        | Command::CloseMenu
+                        | Command::Configure { .. }
+                        | Command::Start
+                        | Command::Quit => {
                             unreachable!("applied above")
                         }
                     };
@@ -690,7 +800,10 @@ impl Hud {
     fn redraw(&mut self) {
         self.dirty = false;
         match self.context.render(self.extent) {
-            Ok(frame) => self.frame = Some(Arc::new(frame)),
+            Ok(frame) => {
+                self.frame = Some(Arc::new(frame));
+                self.fresh = true;
+            }
             Err(error) => report("Game UI render failed", &error),
         }
     }
@@ -1002,7 +1115,7 @@ pub(crate) mod tests {
     const SELECT: &str = "ui/select.rml";
     const PLAYERS: &str = "ui/players.rml";
     const END: &str = "ui/end.rml";
-    /// RmlUi allows one context per process; tests take turns (the play
+    /// RmlUi runs once per process; tests take turns (the play
     /// tests' with a HUD too).
     pub(crate) static RUNTIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 

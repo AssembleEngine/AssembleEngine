@@ -51,7 +51,7 @@ WINDOWS_RUNTIME = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"]
 
 # The SDK archive: the crates a game builds against, and Skirmish.
 SDK_CRATES = ["crates/ae_abi", "crates/ae_math", "crates/ae_model", "crates/ae_render_abi"]
-SDK_PATHS = ["sdk", *SDK_CRATES, "games/skirmish", "client/skirmish", "games/clippy.toml", "rust-toolchain.toml"]
+SDK_PATHS = ["sdk", *SDK_CRATES, "games/skirmish", "client/skirmish", "client/skirmish_menu", "games/clippy.toml", "rust-toolchain.toml"]
 
 
 def version():
@@ -147,6 +147,7 @@ def notices(out):
         ("Cargo.toml", PROGRAMS, ("--features", "ae-client/bundled-sdl")),
         ("games/skirmish/Cargo.toml", ["ae_game_skirmish"], ()),
         ("client/skirmish/Cargo.toml", ["ae_client_skirmish"], ()),
+        ("client/skirmish_menu/Cargo.toml", ["ae_client_skirmish_menu"], ()),
     ]:
         for p in shipped_crates(ROOT / manifest, roots, features):
             crates[(p["name"], p["version"])] = p

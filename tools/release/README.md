@@ -17,6 +17,8 @@ Run one of the scripts (`.sh` on Linux, `.bat` on Windows):
 | `battle` | Two bots, 2,000 units a side, on open ground |
 | `battle2` | The same over a causeway across a river |
 
+To begin with the start menu, add `--menu` after a script's name: `./play.sh --menu`.
+
 For a larger or smaller battle, change `UNITS` in the script or add `--units 500` after it.
 
 - **Windows** may warn that the publisher is unknown, because the programs are not signed.
@@ -36,7 +38,7 @@ For a larger or smaller battle, change `UNITS` in the script or add `--units 500
 | Shift with an order, Space with an order | Queue it last, put it first |
 | Arrows or the screen's edge, wheel, middle-drag | Move, zoom and turn the camera |
 | Pause, `+`, `-` | Pause the game, or change its speed |
-| Esc | Quit |
+| Esc | Drop the armed command, or open the menu: settings, restart, leave, quit |
 
 ## What is here
 

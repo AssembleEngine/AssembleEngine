@@ -59,6 +59,29 @@ pub enum TailPass {
     },
     HostRead,
     Present,
+    /// A whole image copied to another of its size (the display to the kept
+    /// one, and back).
+    CopyImage {
+        src: ResourceId,
+        dst: ResourceId,
+    },
+    /// The display with no scene, black.
+    Blank,
+}
+
+/// The kept display's name in a graph.
+const KEPT_NAME: &str = "display.kept";
+
+/// A picture of the scene's display, before any UI, that outlives the frame
+/// it was drawn in ([`Tail::keep`]).
+struct Kept {
+    image: OwnedImage,
+    extent: vk::Extent2D,
+    /// Its own among the external images', never used again: the executor
+    /// keeps an image's layout by it.
+    identity: u64,
+    /// Its resource in the graph declared last.
+    id: Option<ResourceId>,
 }
 
 /// Where the frame goes.
@@ -102,12 +125,17 @@ pub struct Tail {
     offscreen: Option<Offscreen>,
     image_id: Option<ResourceId>,
     buffer_id: Option<ResourceId>,
+    kept: Option<Kept>,
+    keeps: u64,
+    /// The next graph appended to copies its display to `kept`.
+    keeping: bool,
 }
 
 /// Identities of the tail's external bindings (the executor keys their
 /// access states by them).
 const ID_TARGET: u64 = (0xAE7 << 40) | 10;
 const ID_READBACK: u64 = (0xAE7 << 40) | 11;
+const ID_KEPT: u64 = 0xAE8 << 40;
 
 impl Tail {
     pub fn new(output: Output, spec: OutputSpec) -> Self {
@@ -125,6 +153,9 @@ impl Tail {
             offscreen: None,
             image_id: None,
             buffer_id: None,
+            kept: None,
+            keeps: 0,
+            keeping: false,
         }
     }
 
@@ -231,6 +262,83 @@ impl Tail {
         Ok(())
     }
 
+    /// Have the next graph appended to ([`Self::append`]) copy its display,
+    /// for an output of `extent`, to an image that stays, for
+    /// [`Self::still`]. The device is idle.
+    pub fn keep(&mut self, gpu: &GpuDevice, extent: vk::Extent2D) -> Result<()> {
+        let extent = self.internal_extent(extent);
+        if self.kept.as_ref().is_none_or(|k| k.extent != extent) {
+            self.drop_kept(gpu);
+            let image = OwnedImage::new(gpu, kept_desc(extent), KEPT_NAME)?;
+            self.keeps += 1;
+            self.kept = Some(Kept {
+                image,
+                extent,
+                identity: ID_KEPT | self.keeps,
+                id: None,
+            });
+        }
+        self.keeping = true;
+        Ok(())
+    }
+
+    /// Let the kept picture go. The device is idle.
+    pub fn drop_kept(&mut self, gpu: &GpuDevice) {
+        if let Some(mut kept) = self.kept.take() {
+            kept.image.destroy(gpu);
+        }
+        self.keeping = false;
+    }
+
+    /// Whether [`Self::keep`]'s image is there for an output of `extent`.
+    pub fn has_kept(&self, extent: vk::Extent2D) -> bool {
+        self.kept
+            .as_ref()
+            .is_some_and(|k| k.extent == self.internal_extent(extent))
+    }
+
+    /// A graph with no scene: the kept picture, if there is one, or black,
+    /// then the tail as after any scene.
+    pub fn still<R>(
+        &mut self,
+        extent: vk::Extent2D,
+        wrap: impl Fn(TailPass) -> R,
+    ) -> Result<(FrameGraph<R>, Option<ResourceId>)> {
+        let mut graph = FrameGraph::new();
+        let internal = self.internal_extent(extent);
+        let mut usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::COLOR_ATTACHMENT;
+        let kept = self.has_kept(extent);
+        if kept {
+            usage |= vk::ImageUsageFlags::TRANSFER_DST;
+        }
+        let desc = ImageDesc::color_2d(crate::encode::DISPLAY_FORMAT, internal.width, internal.height, usage);
+        let display = graph.image(crate::encode::DISPLAY_NAME, desc, ResourceClass::Transient);
+        let mut kept_id = None;
+        if kept {
+            // A copy: an HDR output draws its UI on the display.
+            let src = graph.image(KEPT_NAME, kept_desc(internal), ResourceClass::External);
+            kept_id = Some(src);
+            graph
+                .pass(
+                    "still",
+                    PassKind::Transfer,
+                    wrap(TailPass::CopyImage { src, dst: display }),
+                )
+                .access(src, Role::TransferSrc)
+                .discard(display, Role::TransferDst);
+        } else {
+            graph
+                .pass("blank", PassKind::Graphics, wrap(TailPass::Blank))
+                .color(display, LoadOp::Clear);
+        }
+        self.keeping = false;
+        let backbuffer = self.append(&mut graph, display, extent, wrap)?;
+        if let Some(k) = self.kept.as_mut() {
+            k.id = kept_id;
+        }
+        Ok((graph, backbuffer))
+    }
+
     /// Append the tail to a graph that writes `display` (at
     /// [`Self::internal_extent`] of `extent`); returns the backbuffer
     /// resource when presenting.
@@ -241,6 +349,26 @@ impl Tail {
         extent: vk::Extent2D,
         wrap: impl Fn(TailPass) -> R,
     ) -> Result<Option<ResourceId>> {
+        let keeping = std::mem::take(&mut self.keeping);
+        if let Some(kept) = self.kept.as_mut() {
+            kept.id = None;
+        }
+        if keeping && let Some(kept) = self.kept.as_mut() {
+            if let ResourceDesc::Image(image) = &mut graph.resources[display.index()].desc {
+                image.usage |= vk::ImageUsageFlags::TRANSFER_SRC;
+            }
+            let dst = graph.image(KEPT_NAME, kept_desc(kept.extent), ResourceClass::External);
+            kept.id = Some(dst);
+            graph
+                .pass(
+                    "keep",
+                    PassKind::Transfer,
+                    wrap(TailPass::CopyImage { src: display, dst }),
+                )
+                .access(display, Role::TransferSrc)
+                .discard(dst, Role::TransferDst)
+                .root();
+        }
         // The display at the output's size, written whole by a compute pass
         // and then drawn on (the HDR UI) and sampled (the encode).
         let output_display = |graph: &mut FrameGraph<R>, name: &str| {
@@ -377,8 +505,22 @@ impl Tail {
         }
     }
 
-    /// The tail's external bindings (the offscreen target and buffer).
+    /// The tail's external bindings (the kept display, the offscreen target
+    /// and buffer).
     pub fn external(&self, resource: ResourceId) -> Option<Binding> {
+        if let Some(k) = self.kept.as_ref().filter(|k| k.id == Some(resource)) {
+            return Some(Binding::Image(ImageBinding {
+                initial: vk::ImageLayout::UNDEFINED,
+                image: k.image.image,
+                view: k.image.view,
+                format: crate::encode::DISPLAY_FORMAT,
+                extent: k.extent,
+                range: k.image.range(),
+                identity: k.identity,
+                sampled: None,
+                storage: None,
+            }));
+        }
         let o = self.offscreen.as_ref()?;
         if Some(resource) == self.image_id {
             return Some(Binding::Image(ImageBinding {
@@ -502,6 +644,35 @@ impl Tail {
                     .size(src.size.min(dst.size));
                 unsafe { ctx.device.cmd_copy_buffer(ctx.cmd, src.buffer, dst.buffer, &[region]) };
             }
+            TailPass::CopyImage { src, dst } => {
+                let (src, dst) = (ctx.image(src)?, ctx.image(dst)?);
+                let layers = vk::ImageSubresourceLayers {
+                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                    mip_level: 0,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                };
+                let region = vk::ImageCopy::default()
+                    .src_subresource(layers)
+                    .dst_subresource(layers)
+                    .extent(vk::Extent3D {
+                        width: src.extent.width.min(dst.extent.width),
+                        height: src.extent.height.min(dst.extent.height),
+                        depth: 1,
+                    });
+                unsafe {
+                    ctx.device.cmd_copy_image(
+                        ctx.cmd,
+                        src.image,
+                        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                        dst.image,
+                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                        &[region],
+                    )
+                };
+            }
+            // Its pass's clear is all of it.
+            TailPass::Blank => {}
             TailPass::HostRead | TailPass::Present => {}
         }
         Ok(())
@@ -551,6 +722,7 @@ impl Tail {
         }
         self.ui = None;
         self.mask = None;
+        self.drop_kept(gpu);
         if let Some(mut o) = self.offscreen.take() {
             o.image.destroy(gpu);
             o.buffer.destroy(gpu);
@@ -560,10 +732,21 @@ impl Tail {
     /// The tail's names: a scene graph may not declare them.
     pub fn reserved(name: &str) -> bool {
         matches!(name, "backbuffer" | "readback.target" | "readback.buffer")
+            || name == KEPT_NAME
             || name == crate::ui::MASK_NAME
             || name == crate::scaling::SCALED_NAME
             || name == crate::scaling::SHARPENED_NAME
     }
+}
+
+fn kept_desc(extent: vk::Extent2D) -> ImageDesc {
+    ImageDesc::color_2d(
+        crate::encode::DISPLAY_FORMAT,
+        extent.width,
+        extent.height,
+        // (Sampled by nothing: an image with a view needs such a usage.)
+        vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED,
+    )
 }
 
 /// The display a scene graph ends with, checked: an RGBA16F image of the

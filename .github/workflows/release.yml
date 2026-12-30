@@ -91,7 +91,7 @@ jobs:
           export GLSLC="$PWD/glslc/glslc"
           "$GLSLC" --version
           out/bins/ae-tool pack games/skirmish/content out/game/skirmish.aegame \
-            --module skirmish --client-module skirmish
+            --module skirmish --client-module skirmish --menu-module skirmish_menu
           out/bins/ae-tool pack games/skirmish/maps/mesas out/game/mesas.aemap
       - name: The SDK and the third-party notices
         run: |
@@ -328,7 +328,7 @@ jobs:
           cd "$RUNNER_TEMP/sdk"
           rustup toolchain install
           "$RUNNER_TEMP/programs/ae-tool" pack games/skirmish/content mygame.aegame \
-            --module skirmish --client-module skirmish
+            --module skirmish --client-module skirmish --menu-module skirmish_menu
           "$RUNNER_TEMP/programs/ae-headless" --package mygame.aegame \
             --package "$RUNNER_TEMP/programs/mesas.aemap" --ticks 300 --workers 2 --digest | tee log.txt
           mkdir "$GITHUB_WORKSPACE/digest"

@@ -1,0 +1,65 @@
+<rml>
+<head>
+    <title>Menu</title>
+    <link type="text/rcss" href="skirmish.rcss"/>
+    <link type="text/rcss" href="menu.rcss"/>
+</head>
+<!-- Skirmish's menu (client/skirmish_menu): one page at a time, over a
+     curtain that keeps the pointer from what is below. -->
+<body data-model="menu">
+<div id="curtain" data-if="open" data-class-start="!in_match">
+    <div class="menu" id="start-page" data-if="page == 'start'">
+        <h1>Skirmish</h1>
+        <button id="new-game" data-event-click="new_game()">New game</button>
+        <button id="start-settings" data-event-click="settings()">Settings</button>
+        <button id="start-quit" data-event-click="quit()">Quit</button>
+        <p class="note" data-if="note != ''">{{note}}</p>
+    </div>
+    <div class="menu" id="new-page" data-if="page == 'new'">
+        <h1>New game</h1>
+        <h2>UNITS A SIDE</h2>
+        <div class="picks"><button data-for="a : armies" data-class-selected="a.on" data-event-click="army(a.value)">{{a.label}}</button></div>
+        <h2>WHO PLAYS</h2>
+        <div class="picks"><button data-for="s : sides" data-class-selected="s.on" data-event-click="side(s.value)">{{s.label}}</button></div>
+        <p class="note" data-if="note != ''">{{note}}</p>
+        <button id="new-start" class="main" data-event-click="start()">Start</button>
+        <button id="new-back" data-event-click="back()">Back</button>
+    </div>
+    <div class="menu" id="loading-page" data-if="page == 'loading'">
+        <h1>Loading</h1>
+        <p>The map and its armies are on their way.</p>
+    </div>
+    <div class="menu" id="pause-page" data-if="page == 'pause'">
+        <h1>Skirmish</h1>
+        <p id="pause-status">{{status}}</p>
+        <button id="resume" class="main" data-event-click="resume()">Resume</button>
+        <button id="pause-settings" data-event-click="settings()">Settings</button>
+        <button id="restart" data-if="!online" data-event-click="start()">Restart</button>
+        <button id="pause-leave" data-event-click="leave()">Leave the match</button>
+        <button id="pause-quit" data-event-click="quit()">Quit</button>
+        <p class="note" data-if="note != ''">{{note}}</p>
+    </div>
+    <div class="menu" id="settings-page" data-if="page == 'settings'">
+        <h1>Settings</h1>
+        <div class="tabs"><button data-for="g : groups" data-class-selected="g.on" data-event-click="group(g.value)">{{g.label}}</button></div>
+        <div id="rows">
+            <div class="setting" data-for="r : rows">
+                <div class="what"><span class="name">{{r.label}}</span><span class="later" data-if="in_match &amp;&amp; r.later">next match</span><p>{{r.help}}</p></div>
+                <div class="value">
+                    <div class="turn" data-if="r.kind == 'turn'"><button class="less" data-event-click="turn(r.name, -1)">&lt;</button><span data-attr-id="'value-' + r.name">{{r.value}}</span><button class="more" data-attr-id="'more-' + r.name" data-event-click="turn(r.name, 1)">&gt;</button></div>
+                    <div class="slide" data-if="r.kind == 'slide'"><input type="range" data-attr-id="'slide-' + r.name" data-attr-min="r.min" data-attr-max="r.max" data-attr-step="r.step" data-attr-value="r.at" data-event-change="slide(r.name, ev.value)"/><span>{{r.value}}</span></div>
+                    <input type="text" data-if="r.kind == 'text'" data-attr-id="'text-' + r.name" data-attr-value="r.value" data-event-change="typed(r.name, ev.value, ev.linebreak)" data-event-blur="entered()"/>
+                    <div class="list" data-if="r.kind == 'list'">{{r.value == '' ? 'None' : r.value}}</div>
+                </div>
+                <button class="reset" data-class-none="!r.changed" data-event-click="reset(r.name)">Reset</button>
+            </div>
+        </div>
+        <p class="note" data-if="note != ''">{{note}}</p>
+        <div class="row">
+            <button id="settings-back" class="main" data-event-click="back()">Back</button>
+            <button id="settings-restart" data-if="waits &amp;&amp; !online" data-event-click="start()">Restart with these</button>
+        </div>
+    </div>
+</div>
+</body>
+</rml>

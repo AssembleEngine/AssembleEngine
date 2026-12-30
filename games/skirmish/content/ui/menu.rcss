@@ -1,0 +1,143 @@
+/* Skirmish's menu (menu.rml), over skirmish.rcss. */
+#curtain {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background-color: #060b10a6;
+    pointer-events: auto;
+}
+/* Nothing is behind the start menu. */
+#curtain.start { background-color: #0b141b; }
+.menu {
+    position: absolute;
+    top: 22%;
+    left: 50%;
+    width: 320px;
+    margin-left: -180px;
+    padding: 24px 20px 22px;
+    background-color: #101b24;
+    border-top: 2px #73cfca;
+    border-radius: 5px;
+}
+.menu h1 {
+    font-size: 34px;
+    margin: 0 0 14px;
+}
+.menu > button {
+    font-size: 17px;
+    margin-top: 8px;
+    padding: 8px 14px;
+}
+.menu button.main { border-color: #73cfca; }
+.menu .note { color: #f0a08f; margin: 12px 0 0; word-break: break-word; }
+.picks button { font-size: 15px; }
+.picks button.selected {
+    background-color: #2f5868;
+    border-color: #73cfca;
+}
+#new-start { margin-top: 18px; }
+#settings-page {
+    top: 7%;
+    width: 720px;
+    margin-left: -380px;
+}
+#rows {
+    height: 58vh;
+    margin: 10px 0;
+    overflow: hidden auto;
+}
+#rows scrollbarvertical { width: 8px; }
+#rows scrollbarvertical sliderbar {
+    width: 8px;
+    min-height: 20px;
+    background-color: #426173;
+    border-radius: 3px;
+}
+.setting {
+    display: flex;
+    align-items: center;
+    padding: 7px 10px 7px 0;
+    border-bottom: 1px #213747;
+}
+.setting .what { flex: 1; }
+.setting .what p {
+    font-size: 12px;
+    margin: 1px 0 0;
+    color: #8aa0ab;
+}
+.setting .later {
+    margin-left: 8px;
+    font-size: 11px;
+    color: #f0c04a;
+}
+.setting .value {
+    width: 220px;
+    margin-left: 14px;
+}
+.setting .turn, .setting .slide {
+    display: flex;
+    align-items: center;
+}
+.setting .turn span {
+    flex: 1;
+    text-align: center;
+}
+.setting .slide span {
+    width: 52px;
+    text-align: right;
+    color: #c1d5df;
+}
+.setting .slide input {
+    display: block;
+    flex: 1;
+    height: 14px;
+}
+.setting .slide slidertrack {
+    height: 4px;
+    margin: 5px 0;
+    background-color: #263c49;
+    border-radius: 2px;
+}
+.setting .slide sliderprogress {
+    height: 4px;
+    background-color: #73cfca;
+    border-radius: 2px;
+}
+.setting .slide sliderbar {
+    width: 10px;
+    height: 14px;
+    background-color: #c1d5df;
+    border-radius: 3px;
+}
+.setting .slide sliderarrowdec, .setting .slide sliderarrowinc {
+    width: 0;
+    height: 0;
+}
+.setting button {
+    margin: 0;
+    padding: 2px 9px;
+}
+.setting input.text {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    height: 27px;
+    padding: 4px 7px;
+    background-color: #0b141b;
+    border: 1px #426173;
+    border-radius: 3px;
+    cursor: text;
+}
+.setting input.text:focus { border-color: #73cfca; }
+.setting .list {
+    font-size: 13px;
+    color: #c1d5df;
+    white-space: pre-wrap;
+}
+.setting .reset {
+    margin-left: 12px;
+    font-size: 12px;
+}
+.setting .reset.none { visibility: hidden; }
