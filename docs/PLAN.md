@@ -17773,11 +17773,33 @@ cut (`a_clip_mask_is_not_cut_by_the_scissor`).
 
 Not measured: what an open menu costs a frame, and what a scene that stands still saves.
 
+## The size of the UI (2026-12-30, branch `ui-scale`)
+
+The HUD and the menus were laid out in pixels, so they shrank on a larger screen. How it works now is in
+`docs/game-ui.md` § Size on the screen. What was decided, and why:
+
+- **RmlUi's own unit, not a transform of the finished picture.** A `dp` is a number of pixels that a context may change at
+  any time; the layout is redone and glyphs are drawn at their real size.
+- **The rule is the game's.** The engine says the drawable's size and the desktop's scale, and applies the scale
+  the module asks for; without one a `dp` is a pixel. `scale_for` is a function of the SDK that a game may call.
+- **The larger of the window's share and the desktop's scale**, not their product: a 4K screen at 200% would get the UI at
+  four times its size. The player's factor multiplies that, and what fits the window limits it all.
+- **The client does not ask for the display's own pixels** (`SDL_WINDOW_HIGH_PIXEL_DENSITY`). On a Wayland desktop
+  at 125% the compositor enlarges the window's picture; with the flag the UI would be sharper, and the scene would have
+  56% more pixels to draw.
+- **A declared setting may take effect at once** (`at_once`). `ui.scale` is the only one so far.
+
+At a scale of 1 the HUD (1280x720 and 1920x1080) and the menu's 15 pages were byte for byte what the sheets in pixels
+gave. Tried in X11 windows of 1280x720 on a desktop at 125%, before the setting took effect at once: the start menu, and a
+match with `ui.scale=0.75`. The change within a match is tested without a window
+(`the_menu_is_scaled_with_the_desktop_and_the_setting`). Not tried: a desktop scale that changes while the
+client runs, and the HUD in a Wayland window.
+
 ## TODO (open, not a priority now)
 
 - **The menu** (§ The start menu, a match's menu and the settings):
   - Settings are not kept from one run to the next.
-  - The game's own settings take effect with the next match, not at once.
+  - The game's own settings take effect with the next match, not at once, but for `ui.scale`.
   - The sim's module declares no settings: what a match is made of (`--units`, `--battle`, `--param`) is the
     client's table, though `--battle` and `--battle2` are Skirmish's setups.
   - Multiplayer is a page of text: no hosting, joining or lobby from the menu.

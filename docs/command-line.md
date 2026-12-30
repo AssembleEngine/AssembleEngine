@@ -99,6 +99,7 @@ cargo run --release -p ae-client -- --battle --set icons.spacing=2 --set icons.d
 cargo run --release -p ae-client -- --battle --units 10000 --set icons.crowd=0   # every icon is moved off those of its side's other roles it overlaps (default 8: one with more than 8 of them around it stays in place; icons.few=1000: none stays with no more icons than that)
 cargo run --release -p ae-client -- --battle --units 10000 --prepare-early never   # every frame waits for its slot before it prepares, and the swapchain has an image fewer (default tick: a frame that takes a new sim tick prepares first; always: every frame)
 cargo run --release -p ae-client -- --battle --set icons=0               # no icons: every unit drawn at every distance
+cargo run --release -p ae-client -- --battle --set ui.scale=1.25         # a larger UI: a factor of the size that follows the window and the desktop's scale (default 1; 0.75, 0.9, 1.1, 1.25, 1.5 or 2)
 cargo run --release -p ae-client -- --battle --ticks 0 --capture-seconds 8 --capture-zoom 3000,zoom --capture zoom.ppm   # every frame of a zoom out to 3 km and back, into zoom/ (3000,zoom,90: and a turn of 90 degrees)
 cargo run --release -p ae-client -- --battle --units 300 --ticks 2300 --camera 3140,2084,120,0.6,0.35 --capture-seconds 2 --capture mechs.ppm   # the mechs running, aiming their arms and firing, close up
 AE_CHANNEL_STATS=10 cargo run --release -p ae-client -- --battle --seconds 120   # also each channel's turns every 10 s: waits, holds, buffer bytes (PLAN.md § Events and effects redesign)

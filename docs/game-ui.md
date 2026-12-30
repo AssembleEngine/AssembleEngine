@@ -176,7 +176,10 @@ page is made from this list alone: its tabs, headings, levers and choices.
   There are `switch`, `number`, `whole` and `choice`. The declarations are a section of the module's WASM
   (`ae.settings`), which the client reads without running it: the start menu has them before there is a match, a moment
   after it opens where the module has to be built. `--set icons.size=22` gives one on the command line. A match does not
-  begin with a value a setting does not have. They take effect with the next match.
+  begin with a value a setting does not have. They take effect with the next match, but for one declared
+  `at_once`: `pub UI_SCALE = choice("ui.scale", ...) at_once;`. When the menu gives that another value, the HUD hears it
+  as `Configured { setting, value }`, and again if its module restarts. The scene is still declared with what the
+  match began with, so the value heard goes before that one (`client/skirmish/src/scale.rs`).
 
 A key the scene reads with `env.setting` and does not declare is a developer's: it is in no menu, and goes
 through `--set`, or the **Render settings** line of the advanced tab.
@@ -216,6 +219,41 @@ Add `--mixed SANS_BOLD.ttf SERIF_REGULAR.ttf SERIF_ITALIC.ttf` after the regular
 to measure two 4K mixed-style scenes. The renderer shares each MSDF tile across sizes of
 a face and variation instance. It draws OpenType outlines. The retired renderer designs and three-way results are
 recorded in [Text rendering comparison](text-rendering-comparison.txt).
+
+## Size on the screen
+
+RmlUi's own unit for this is the `dp`: a length in `dp` is that many pixels times one ratio of the
+context, which can change at any time; a `px` stays one pixel of the drawable. `vw`, `vh` and media
+queries (`min-width`, `resolution`) work too. The engine picks no ratio:
+
+- `Viewport { width, height, desktop }` tells the module the drawable's size and the desktop's scale
+  setting (`SDL_GetWindowDisplayScale`), at the start and whenever either changes.
+- `Command::Scale { scale }` sets the pixels of a `dp`. A module starts with 1.
+- `ae_ui_sdk::scale_for` works a scale out from the two, the screen the layout is made for, the
+  smallest one it fits, and the player's own factor.
+
+The desktop's scale is 1 where the desktop enlarges the window's picture itself. That is the case on
+Wayland, as the client does not ask for the display's own pixels: on a KDE desktop at 125%, SDL 3.4
+says 1.0 for its window, and 1.25 through X11.
+
+Skirmish ([`scale.rs`](../client/skirmish/src/scale.rs)) writes its style sheets in `dp` for 1920x1080
+and fits 1152x640. The UI keeps its share of a larger window, is never smaller than the desktop's
+scale asks for, and shrinks when the window is too small. The player's factor is the setting `ui.scale`
+(**Interface**, 75% to 200%). The menu's module has the same file, so its panels are as large as the
+HUD's. Both take another factor at once.
+
+| Drawable | Desktop | Pixels of a dp |
+| --- | --- | --- |
+| 1280x720 | 1 | 1 |
+| 1920x1080 | 1 | 1 |
+| 1920x1080 | 1.25 | 1.25 |
+| 3072x1208 | 1 | 1.12 |
+| 3840x2160 | 1 or 2 | 2 |
+| 640x360 | 1 | 0.56 |
+
+Pointer positions are in pixels, so a module divides them by its scale before it compares them with
+its layout, and writes `px` for what follows the pointer (the drag box). RmlUi cuts a font's size to
+whole pixels, so at a scale such as 1.12 text grows in steps, slightly behind its box.
 
 ## Text
 
