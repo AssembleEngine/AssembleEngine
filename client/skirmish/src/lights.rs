@@ -18,8 +18,16 @@
 //!
 //! The view is cut into [`TILES_X`] × [`TILES_Y`] tiles and [`SLICES`]
 //! slices. The `lights` pass copies the staged list into the frame's list,
-//! lifts the ground lights, bounds each light, lists each tile's lights,
-//! then each cluster's.
+//! lifts the ground lights, fits the slices, bounds each light, lists each
+//! tile's lights, then each cluster's.
+//!
+//! The slices are spread over the view depths where the lights in view
+//! begin and end (`lights_fit.comp`: the module has no CPU heights and the
+//! units' lights are made on the GPU, so the GPU takes the depths), inside
+//! the depths the map can occupy ([`depth_range`]) and from where the
+//! ground starts ([`plane_near`]); `lights.fit=0` spreads them over the
+//! map's. Either way a point gets every light whose reach holds it: thinner
+//! slices only shorten the lists.
 
 use crate::frame::{frustum_planes, mat};
 use crate::program::{bytes_of, slice_bytes};
@@ -41,6 +49,8 @@ pub const PER_TILE: u32 = 1024;
 pub const INDEX_CAPACITY: u32 = CLUSTERS * 32;
 pub const MAX_LIGHTS: usize = 8192;
 pub const LAST_SLICE: f32 = 8000.0;
+/// The clusters buffer's head (lights.glsl `lightSlicing`).
+const SLICING_BYTES: u64 = 16;
 const HEADER_BYTES: u64 = 16;
 
 pub const POINT: u32 = 1;
@@ -308,14 +318,33 @@ fn points(env: &Env) -> Vec<Light> {
         .collect()
 }
 
+/// The view's four corner rays from the eye (unit).
+fn corner_rays(view_proj: Mat4, cam_pos: Vec3, near: f32) -> [Vec3; 4] {
+    let inv = view_proj.inverse();
+    [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].map(|(x, y)| {
+        let p = inv * glam::Vec4::new(x, y, near / 100.0, 1.0);
+        (p.truncate() / p.w - cam_pos).normalize_or_zero()
+    })
+}
+
+/// The nearest view depth at which the view's corners meet the level plane
+/// at `height` from above (0: none does). The slices' fit starts from it
+/// (`lights_fit.comp`): with the camera's focus on the ground, little that
+/// lights can show is much nearer.
+pub fn plane_near(view_proj: Mat4, cam_pos: Vec3, forward: Vec3, near: f32, height: f32) -> f32 {
+    let hits = corner_rays(view_proj, cam_pos, near).into_iter().filter_map(|d| {
+        let t = (height - cam_pos.y) / d.y;
+        (d.y < -1e-6 && t > 0.0).then(|| t * d.dot(forward))
+    });
+    let nearest = hits.fold(f32::INFINITY, f32::min);
+    if nearest.is_finite() { nearest } else { 0.0 }
+}
+
 /// The view depths the map can occupy (master's `lights::depth_range`).
 pub fn depth_range(view_proj: Mat4, cam_pos: Vec3, forward: Vec3, near: f32, y_lo: f32, y_hi: f32) -> (f32, f32) {
-    let inv = view_proj.inverse();
     let (mut lo, mut hi) = (f32::INFINITY, 0.0f32);
     let inside = cam_pos.y >= y_lo && cam_pos.y <= y_hi;
-    for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-        let p = inv * glam::Vec4::new(x, y, near / 100.0, 1.0);
-        let d = (p.truncate() / p.w - cam_pos).normalize_or_zero();
+    for d in corner_rays(view_proj, cam_pos, near) {
         let depth_at = |plane: f32| {
             let t = (plane - cam_pos.y) / d.y;
             (d.y.abs() > 1e-6 && t > 0.0).then(|| t * d.dot(forward))
@@ -395,6 +424,9 @@ pub struct Lights {
     store: BufferId,
     patches: BufferId,
     table: BufferId,
+    fit: PipelineId,
+    /// `lights.fit`.
+    fitted: bool,
     bounds: PipelineId,
     tiles: PipelineId,
     cull: PipelineId,
@@ -493,7 +525,7 @@ impl Lights {
         );
         let clusters = g.buffer(
             "lights.clusters",
-            CLUSTERS as u64 * 8 + words * 4,
+            SLICING_BYTES + CLUSTERS as u64 * 8 + words * 4,
             storage | vk::BUFFER_TRANSFER_DST,
             Class::Transient,
         );
@@ -511,6 +543,7 @@ impl Lights {
                 spec: Vec::new(),
             })
         };
+        let fit = compute(g, "lights fit", spirv!("lights_fit.comp"));
         let bounds = compute(g, "lights bounds", spirv!("lights_bounds.comp"));
         let tiles = compute(g, "lights tiles", spirv!("lights_tiles.comp"));
         let shader: &[u8] = if env.setting_or("lights.stats", 0u8) != 0 {
@@ -530,6 +563,8 @@ impl Lights {
             store,
             patches,
             table,
+            fit,
+            fitted: env.setting_or("lights.fit", 1u8) != 0,
             bounds,
             tiles,
             cull,
@@ -591,8 +626,8 @@ impl Lights {
     }
 
     /// The `lights` pass: the ground lights lifted, the units' model
-    /// lights appended (their reads added by the caller), the bounds, the
-    /// tiles, the clusters.
+    /// lights appended (their reads added by the caller), the slices
+    /// fitted, the bounds, the tiles, the clusters.
     pub fn pass<M>(&self) -> Pass<M> {
         let b = self.buffers;
         Pass::compute("lights")
@@ -617,6 +652,7 @@ impl Lights {
             c.ground.height_offset + c.ground.height_scale + 80.0,
         );
         let depths = depth_range(view_proj, eye, axes[2], near, lo, hi);
+        let ground_near = plane_near(view_proj, eye, axes[2], near, f.focus[1]);
         let ev100 = if c.auto_exposure {
             crate::lighting::MIN_EV100
         } else {
@@ -700,8 +736,13 @@ impl Lights {
                 f.width.max(1) as f32,
                 f.height.max(1) as f32,
             ],
-            model: [count as u32, if self.on { self.unit_rows } else { 0 }, 0, 0],
-            photometry: [cutoff, 0.0, 0.0, 0.0],
+            model: [
+                count as u32,
+                if self.on { self.unit_rows } else { 0 },
+                0,
+                u32::from(self.fitted),
+            ],
+            photometry: [cutoff, ground_near, 0.0, 0.0],
             planes: frustum_planes(view_proj),
         };
         up.write(self.buffers.frame, 0, bytes_of(&ubo));
@@ -723,8 +764,11 @@ impl Lights {
         r.barrier(Barrier::compute());
         let mut push = Push::default();
         push.table(r.uniform(self.table));
-        r.bind(self.bounds);
+        r.bind(self.fit);
         r.push(&push);
+        r.dispatch(1, 1, 1);
+        r.barrier(Barrier::compute());
+        r.bind(self.bounds);
         let listed = self.stored + self.framed;
         let groups = if self.unit_lights > 0 {
             (MAX_LIGHTS as u32).div_ceil(64)
@@ -780,6 +824,28 @@ mod tests {
         assert_eq!(set.take_runs(), vec![(1, 2), (4, 1)]);
         set.all = true;
         assert_eq!(set.take_runs(), vec![(0, 6)]);
+    }
+
+    #[test]
+    fn the_ground_plane_starts_where_the_views_lower_edge_meets_it() {
+        // 100 m up, looking 45 degrees down along -z, 90 degrees of view
+        // top to bottom: the lower edge looks straight down.
+        let eye = Vec3::new(0.0, 100.0, 0.0);
+        let forward = Vec3::new(0.0, -1.0, -1.0).normalize();
+        let view = Mat4::look_to_rh(eye, forward, Vec3::Y);
+        let proj = Mat4::perspective_infinite_reverse_rh(std::f32::consts::FRAC_PI_2, 1.0, 0.25);
+        let near = plane_near(proj * view, eye, forward, 0.25, 0.0);
+        // Straight down 100 m is 100 cos 45 along the view; the corners are
+        // off to the sides, at the same depth.
+        assert!((near - 100.0 * std::f32::consts::FRAC_1_SQRT_2).abs() < 0.01, "{near}");
+        // A plane 50 m up is half as far; one above the eye is not met from above.
+        let half = plane_near(proj * view, eye, forward, 0.25, 50.0);
+        assert!((half - 50.0 * std::f32::consts::FRAC_1_SQRT_2).abs() < 0.01, "{half}");
+        assert_eq!(plane_near(proj * view, eye, forward, 0.25, 150.0), 0.0);
+        // Looking up, no corner meets the ground.
+        let up = Vec3::new(0.0, 1.0, -0.1).normalize();
+        let view = Mat4::look_to_rh(eye, up, Vec3::Z);
+        assert_eq!(plane_near(proj * view, eye, up, 0.25, 0.0), 0.0);
     }
 
     #[test]

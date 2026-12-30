@@ -26,6 +26,33 @@ vec3 toViewDir(vec3 d) {
     return vec3(dot(d, lf.camRight.xyz), dot(d, lf.camUp.xyz), dot(d, lf.camForward.xyz));
 }
 
+// A light's bounding sphere's radius.
+float lightRadius(Light l) {
+    return lightReach(l) + (l.kind == LIGHT_BEAM ? l.halfLength : 0.0);
+}
+
+// Whether a light can show: it has a reach and a colour (an empty slot of
+// the store has neither), and its bounding sphere is inside every plane of
+// the view and not wholly behind the near plane.
+bool lightShows(Light l, float radius) {
+    bool inside = radius > 0.0 && any(notEqual(l.color, vec3(0.0)));
+    for (uint k = 0u; k < 6u; ++k) {
+        inside = inside && dot(lf.planes[k].xyz, l.position) + lf.planes[k].w >= -radius;
+    }
+    return inside && toView(l.position).z + radius > lf.camPos.w;
+}
+
+// The view depths a light's bounds span (a beam's by its capsule, which
+// is less than its bounding sphere's), from the near plane on.
+vec2 lightDepths(Light l) {
+    float z = toView(l.position).z;
+    float r = lightReach(l);
+    if (l.kind == LIGHT_BEAM) {
+        r += l.halfLength * abs(dot(l.direction, lf.camForward.xyz));
+    }
+    return vec2(max(z - r, lf.camPos.w), z + r);
+}
+
 // The world point at viewport pixel px and view depth z.
 vec3 unproject(vec2 px, float z) {
     vec2 ndc = px / lf.slicing.zw * 2.0 - 1.0;

@@ -5,10 +5,12 @@
 // including this; the cull (lights_cluster.comp) defines LIGHTS_WRITE.
 //
 // The view is cut into LIGHT_TILES_X x LIGHT_TILES_Y screen tiles and
-// LIGHT_SLICES slices of view depth, spaced exponentially from
-// lf.slicing.x; a tile lists the lights whose bounding spheres reach its
-// frustum (lights_tiles.comp), and a cluster those of its tile whose
-// bounds reach its box (lights_cluster.comp), both in light order. Kinds:
+// LIGHT_SLICES slices of view depth, spaced exponentially over the depths
+// where the lights in view begin and end (lightSlicing, lights_fit.comp;
+// without the fit, over the map's: lf.slicing); a tile lists the lights whose bounding
+// spheres reach its frustum (lights_tiles.comp), and a cluster those of
+// its tile whose bounds reach its box (lights_cluster.comp), both in light
+// order. Kinds:
 // point, cone (between two cosines about its axis), beam (a capsule along
 // a segment). A light gives illuminance in lux (src/lighting.rs): intensity
 // (profile.w, candela) times the glTF quartic range window over the squared
@@ -59,9 +61,9 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Light
     vec4 camUp;
     vec4 camForward;
     uvec4 grid;       // tiles x, y, slices; w: 1 when the lights are on this frame, 2 on and unculled (every light at every pixel: the reference)
-    vec4 slicing;     // x: first slice's far depth; y: slices per log unit of depth; z, w: viewport size (px)
-    uvec4 model;      // x: the host's lights (where the units' model lights append at); y: the units' rows; z, w: unused
-    vec4 photometry;  // x: the cull cutoff (lux): bounds = sqrt(intensity / x)
+    vec4 slicing;     // x, y: the map's slicing (lightSlicing, which the frame uses, is it or the fit inside it): first slice's far depth, slices per log unit of depth; z, w: viewport size (px)
+    uvec4 model;      // x: the host's lights (where the units' model lights append at); y: the units' rows; w: 1: the slices are fitted to the lights in view
+    vec4 photometry;  // x: the cull cutoff (lux): bounds = sqrt(intensity / x); y: the nearest view depth of the level plane through the camera's focus (0: the view does not meet it), for the slices' fit
     vec4 planes[6];   // the view's planes (xyz . p + w >= 0 inside): the bounds drop a light outside one
 } ae_LightFrame[];
 #define lf ae_LightFrame[AE_BUF(AE_LIGHT_BASE)]
@@ -88,12 +90,15 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) LIGHTS_ACCESS buffer
 #define peakCluster AE_LIGHT_LIST.peakCluster
 #define lights AE_LIGHT_LIST.lights
 
-// Per cluster (offset, count) into lightIndex; per light its tiles and
+// The frame's slicing (lights_fit.comp: x the first slice's far depth, y
+// the slices per log unit of depth; z, w unused); per cluster (offset,
+// count) into lightIndex; per light its tiles and
 // slices (lights_bounds.comp: x the tile rectangle, x0 y0 x1 y1 a byte
 // each, inclusive; y the slices, first and last a byte each; 0: off
 // screen); per screen tile the lights that reach it (the clusters'
 // candidates).
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) LIGHTS_ACCESS buffer LightClusters {
+    vec4 slicing;
     uvec2 clusterRange[LIGHT_CLUSTERS];
     uvec2 lightBounds[LIGHT_MAX];
     uint tileCount[LIGHT_TILES];
@@ -101,6 +106,7 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) LIGHTS_ACCESS buffer
     uint lightIndex[];
 } ae_LightClusters[];
 #define AE_LIGHT_CLUSTERS ae_LightClusters[AE_BUF(AE_LIGHT_BASE + 2)]
+#define lightSlicing AE_LIGHT_CLUSTERS.slicing
 #define clusterRange AE_LIGHT_CLUSTERS.clusterRange
 #define lightBounds AE_LIGHT_CLUSTERS.lightBounds
 #define tileCount AE_LIGHT_CLUSTERS.tileCount
@@ -113,7 +119,8 @@ bool lightsOn() {
 
 // The slice of view depth z.
 uint lightSlice(float z) {
-    float s = z > lf.slicing.x ? 1.0 + log(z / lf.slicing.x) * lf.slicing.y : 0.0;
+    vec2 by = lightSlicing.xy;
+    float s = z > by.x ? 1.0 + log(z / by.x) * by.y : 0.0;
     return min(uint(s), lf.grid.z - 1u);
 }
 

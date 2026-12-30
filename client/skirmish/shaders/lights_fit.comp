@@ -1,0 +1,78 @@
+#version 460
+// lights.cluster, first step (src/lights.rs): one workgroup, the frame's
+// slicing (lights.glsl lightSlicing). With lf.model.w the slices are
+// fitted to the lights that can show (lightShows), inside the map's
+// (lf.slicing). A slice shortens a list only where a light's view depths
+// (lightDepths) begin or end, so the fit counts those ends in quarter
+// octaves of depth and spans the slices over them, less the nearest and
+// the farthest sixteenth: a few lights apart from the rest, or with a
+// long reach, do not stretch the slices, and the slices hold still while
+// the lights move a little. Many lights reach the near plane from far
+// away, where nothing is to light: the slices start no nearer than half
+// an octave before the ground does (lf.photometry.y, the nearest depth of
+// the level plane through the camera's focus; 0: unknown).
+//
+// Any slicing lists at a point every light whose reach (lightReach) holds
+// it: the first slice starts at the near plane and the last has no far end
+// (lights_cluster.comp). A fit only makes the clusters between thinner and
+// their lists shorter; what is nearer or farther than it shares the first
+// or the last slice. (A light that the cull's cutoff ends before its
+// authored range does still gives a little past its reach, under one code
+// of the picture, at the points whose cluster it reaches: those points
+// change with any slicing, as they do with the view.) Without the fit, or
+// with no light in view, the slicing is the map's.
+#include "lights_cull.glsl"
+
+// The quarter octaves from 0.25 m to 16 km.
+#define FIT_BINS 64
+#define FIT_FIRST -8
+
+shared int ends[FIT_BINS];
+
+int fitBin(float z) {
+    return clamp(int(floor(log2(z) * 4.0)) - FIT_FIRST, 0, FIT_BINS - 1);
+}
+
+float fitDepth(int bin) {
+    return exp2(float(bin + FIT_FIRST) * 0.25);
+}
+
+void main() {
+    uint lane = gl_LocalInvocationIndex;
+    ends[lane] = 0;
+    barrier();
+    if (lf.model.w != 0u) {
+        for (uint i = lane; i < lightCount; i += 64u) {
+            Light l = lights[i];
+            if (lightShows(l, lightRadius(l))) {
+                vec2 depths = lightDepths(l);
+                atomicAdd(ends[fitBin(depths.x)], 1);
+                atomicAdd(ends[fitBin(depths.y)], 1);
+            }
+        }
+    }
+    barrier();
+    if (lane != 0u) {
+        return;
+    }
+    int total = 0;
+    for (int b = 0; b < FIT_BINS; ++b) {
+        total += ends[b];
+    }
+    vec2 slicing = lf.slicing.xy;
+    if (total > 0) {
+        int trim = total / 16;
+        int first = 0, last = FIT_BINS - 1;
+        for (int below = ends[first]; below <= trim; below += ends[first]) ++first;
+        for (int above = ends[last]; above <= trim; above += ends[last]) --last;
+        if (lf.photometry.y > 0.0) {
+            first = max(first, fitBin(lf.photometry.y) - 2);
+        }
+        float slices = float(lf.grid.z - 1u);
+        float mapFar = slicing.x * exp(slices / slicing.y);
+        float lo = max(fitDepth(first), slicing.x);
+        float hi = max(min(fitDepth(last + 1), mapFar), lo * 1.5);
+        slicing = vec2(lo, slices / log(hi / lo));
+    }
+    lightSlicing = vec4(slicing, 0.0, 0.0);
+}

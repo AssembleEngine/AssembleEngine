@@ -9477,6 +9477,123 @@ fn lights_specular_on_the_ground() {
     assert_clean(&gpu);
 }
 
+/// The lights' slices fitted to the lights in view (`lights.fit`). Twelve
+/// strong lights and twenty weak ones, a tenth as bright each, ring one
+/// point of the ground, the sun off. The fit leaves the picture as it is:
+/// thinner slices only shorten the lists.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn lights_slices_fit_to_the_lights_in_view() {
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::Heightmap;
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::{TerrainSource, lod_view};
+    use ae_render::thread::{TargetInfo, run_headless};
+    use glam::{Vec2, Vec3, Vec4};
+
+    let gpu = gpu();
+    let n = 129;
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: vec![0.8; n * n],
+    };
+    let info = TerrainInfo::new(&heightmap, 8.0, 100.0, 0.0, None);
+    let source = Arc::new(TerrainSource::corners(heightmap, info));
+    let extent = vk::Extent2D {
+        width: 320,
+        height: 240,
+    };
+    let camera = Camera {
+        target: Vec2::new(512.0, 512.0),
+        ground: 0.0,
+        distance: 200.0,
+        yaw: 0.0,
+        pitch: 0.6,
+        fov_y: 0.8,
+    };
+    let ground = Vec3::new(512.0, 80.0, 512.0);
+    let ring = |count: usize, turn: f32, intensity: f32| -> Vec<Light> {
+        (0..count)
+            .map(|k| {
+                let a = turn + k as f32 / count as f32 * std::f32::consts::TAU;
+                let at = ground + Vec3::new(10.0 * a.cos(), 6.0, 10.0 * a.sin());
+                // The range ends the weak lights before the cull's
+                // cutoff does (at 32 m, where one gives under one code
+                // of the picture), so no list ends a light where it
+                // still shows. With a range of 60 m the fit moves 1,053
+                // of the picture's bytes by one level.
+                Light::point(at, Vec3::ONE, intensity, 30.0, 1.0)
+            })
+            .collect()
+    };
+    let all: Vec<Light> = ring(12, 0.0, 400_000.0)
+        .into_iter()
+        .chain(ring(20, 0.1, 40_000.0))
+        .collect();
+
+    let render = |lights: &[Light], settings: &str| -> Vec<u8> {
+        let mut app = App::new(source.clone())
+            .with_tone(ae_render::scene::game::ToneParams {
+                sun_illuminance: 0.0,
+                ..Default::default()
+            })
+            .with_lights(lights.to_vec());
+        app.settings += settings;
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera = camera;
+            view.fog = false;
+        }
+        let target = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        let config = ExecutorConfig {
+            frames_in_flight: 2,
+            profile: false,
+            bake: BakeOptions::default(),
+            record_threads: 1,
+        };
+        run_headless(&gpu, &mut app, target, 8, config).unwrap();
+        let pixels = app.readback().unwrap();
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let reference = render(&all, "lights.fit=0\n");
+    let fitted = render(&all, "");
+
+    let clip = lod_view(&source, &camera, extent.width, extent.height).view_proj
+        * Vec4::new(ground.x, ground.y, ground.z, 1.0);
+    let (cu, cv) = (
+        (clip.x / clip.w * 0.5 + 0.5) * extent.width as f32,
+        (clip.y / clip.w * 0.5 + 0.5) * extent.height as f32,
+    );
+    assert!(
+        cu > 10.0 && cv > 10.0 && cu < extent.width as f32 - 10.0 && cv < extent.height as f32 - 10.0,
+        "the ground point projects into the view at ({cu}, {cv})"
+    );
+    let luma = |p: &[u8]| -> f32 {
+        let i = ((cv as i32 * extent.width as i32 + cu as i32) * 4) as usize;
+        0.3 * p[i] as f32 + 0.59 * p[i + 1] as f32 + 0.11 * p[i + 2] as f32
+    };
+    let differing = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(x, y)| x != y).count();
+    println!(
+        "ring centre: unfitted {:.1}, fitted {:.1}; bytes differing: {}",
+        luma(&reference),
+        luma(&fitted),
+        differing(&reference, &fitted)
+    );
+    assert!(
+        luma(&reference) > 60.0 && luma(&reference) < 250.0,
+        "the ring lights the ground below white"
+    );
+    assert_eq!(differing(&reference, &fitted), 0, "the fit leaves the picture as it is");
+    assert_clean(&gpu);
+}
+
 /// The UI pass on the global set: a rounded `overflow: hidden` box clips
 /// its child through the stencil clip mask (a scissor alone would paint the
 /// corner), a package image with half alpha composites in linear light, and

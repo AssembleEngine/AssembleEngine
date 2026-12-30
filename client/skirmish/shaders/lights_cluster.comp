@@ -20,7 +20,7 @@ shared uint fitted;
 
 float sliceDepth(uint s) {
     // Slice 0 reaches from the near plane to slicing.x.
-    return s == 0u ? lf.camPos.w : lf.slicing.x * exp(float(s - 1u) / lf.slicing.y);
+    return s == 0u ? lf.camPos.w : lightSlicing.x * exp(float(s - 1u) / lightSlicing.y);
 }
 
 float boxDistance2(vec3 p) {

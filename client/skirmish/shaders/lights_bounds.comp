@@ -2,10 +2,9 @@
 // lights.cluster, first step (src/lights.rs): one invocation per light,
 // its tiles and slices (lights.glsl lightBounds). The tiles bound the
 // corners of its bounding sphere's box as projected (all of them when the
-// box reaches behind the eye); the slices its sphere's view depths. A
-// light with no range or colour (an empty slot of the store), with its
-// sphere outside a plane of the view, or wholly behind the near plane or
-// off the screen, gets 0 and lights nothing.
+// box reaches behind the eye); the slices its view depths (lightDepths). A
+// light that cannot show (lightShows), or off the screen, gets 0 and
+// lights nothing.
 #include "lights_cull.glsl"
 
 void main() {
@@ -14,19 +13,10 @@ void main() {
         return;
     }
     Light l = lights[i];
-    float radius = lightReach(l);
-    if (l.kind == LIGHT_BEAM) {
-        radius += l.halfLength;
-    }
+    float radius = lightRadius(l);
     uvec2 bounds = uvec2(0u);
-    float z = toView(l.position).z;
     float near = lf.camPos.w;
-    bool inside = true;
-    for (uint k = 0u; k < 6u; ++k) {
-        vec4 q = lf.planes[k];
-        inside = inside && q.x * l.position.x + q.y * l.position.y + q.z * l.position.z + q.w >= -radius;
-    }
-    if (inside && radius > 0.0 && any(notEqual(l.color, vec3(0.0))) && z + radius > near) {
+    if (lightShows(l, radius)) {
         vec2 size = lf.slicing.zw;
         vec2 lo = vec2(0.0), hi = size;
         bool behind = false;
@@ -46,7 +36,8 @@ void main() {
         if (all(greaterThanEqual(hi, vec2(0.0))) && all(lessThanEqual(lo, size))) {
             uvec2 t0 = lightTile(lo), t1 = lightTile(hi);
             bounds.x = t0.x | (t0.y << 8) | (t1.x << 16) | (t1.y << 24);
-            bounds.y = lightSlice(max(z - radius, near)) | (lightSlice(z + radius) << 8) | (1u << 16);
+            vec2 depths = lightDepths(l);
+            bounds.y = lightSlice(depths.x) | (lightSlice(depths.y) << 8) | (1u << 16);
         }
     }
     lightBounds[i] = bounds;

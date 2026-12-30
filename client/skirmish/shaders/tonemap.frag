@@ -19,27 +19,33 @@
 #define AE_LIGHT_BASE 3
 #include "lights.glsl"
 
-// Four seven-digit fields along the bottom. Each glyph is a 3x5 bitmap.
+// Six seven-digit fields along the bottom. Each glyph is a 3x5 bitmap.
 vec3 lightStats(ivec2 px) {
     const uint glyph[10] = uint[](0x7b6fu, 0x2492u, 0x73e7u, 0x73cfu, 0x5bc9u,
                                   0x79cfu, 0x79efu, 0x7249u, 0x7befu, 0x7bcfu);
     ivec2 cell = px / 3;
     int field = cell.x / 32;
-    // L (list), P (peak), I (indices), O (overflows).
-    const uint labels[4] = uint[](0x4927u, 0x7be4u, 0x7497u, 0x2b6au);
+    // L (list), P (peak), I (indices), O (overflows), N and F (the view
+    // depths the slices are spread over, nearest and farthest, in
+    // decimetres).
+    const uint labels[6] = uint[](0x4927u, 0x7be4u, 0x7497u, 0x2b6au, 0x7b6du, 0x79a4u);
     int x = cell.x % 32;
     vec3 bg = vec3(0.01);
     if (x % 4 == 3) return bg;
     uint bit = uint(14 - cell.y * 3 - x % 4);
     if (x < 4) return (labels[field] & (1u << bit)) != 0u ? vec3(0.2, 0.8, 1.0) : bg;
     x -= 4;
-    uvec4 data = uvec4(0u);
-    if (lightsOn()) data = uvec4(lightCount, peakCluster, indexCount, overflow);
+    uint data[6] = uint[](0u, 0u, 0u, 0u, 0u, 0u);
+    if (lightsOn()) {
+        vec2 by = lightSlicing.xy;
+        float far = by.x * exp(float(lf.grid.z - 1u) / by.y);
+        data = uint[](lightCount, peakCluster, indexCount, overflow, uint(by.x * 10.0 + 0.5), uint(far * 10.0 + 0.5));
+    }
     uint v = data[field];
     for (int i = x / 4; i < 6; ++i) v /= 10u;
     if (v == 0u && x < 24) return bg;
     if ((glyph[v % 10u] & (1u << bit)) == 0u) return bg;
-    return field == 3 && data.w != 0u ? vec3(1.0, 0.1, 0.1) : vec3(1.0);
+    return field == 3 && data[3] != 0u ? vec3(1.0, 0.1, 0.1) : vec3(1.0);
 }
 #endif
 
@@ -95,7 +101,7 @@ void main() {
     }
 #ifdef LIGHT_STATS
     ivec2 px = ivec2(gl_FragCoord.xy) - ivec2(12, int(lf.slicing.w) - 30);
-    if (all(greaterThanEqual(px, ivec2(0))) && all(lessThan(px, ivec2(384, 15)))) c = lightStats(px);
+    if (all(greaterThanEqual(px, ivec2(0))) && all(lessThan(px, ivec2(576, 15)))) c = lightStats(px);
 #endif
     color = vec4(c, 1.0);
 }
