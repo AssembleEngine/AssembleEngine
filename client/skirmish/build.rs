@@ -89,6 +89,28 @@ fn main() {
         "water_mesh_rich_full.frag",
         "WATER_MESH,REFRACT,REFLECT,RICH",
     );
+    // Each water surface again with its lights walked once a quad
+    // (`water.lights.quad`), for devices with quad operations in fragments.
+    for (name, defines) in [
+        ("water", ""),
+        ("water_reflect", "REFLECT,"),
+        ("water_refract", "REFRACT,"),
+        ("water_full", "REFRACT,REFLECT,"),
+        ("water_rich_refract", "REFRACT,RICH,"),
+        ("water_rich_full", "REFRACT,REFLECT,RICH,"),
+        ("water_mesh", "WATER_MESH,"),
+        ("water_mesh_reflect", "WATER_MESH,REFLECT,"),
+        ("water_mesh_refract", "WATER_MESH,REFRACT,"),
+        ("water_mesh_full", "WATER_MESH,REFRACT,REFLECT,"),
+        ("water_mesh_rich_refract", "WATER_MESH,REFRACT,RICH,"),
+        ("water_mesh_rich_full", "WATER_MESH,REFRACT,REFLECT,RICH,"),
+    ] {
+        s = s.variant(
+            "water.frag",
+            &format!("{name}_quad.frag"),
+            &format!("{defines}LIGHTS_QUAD"),
+        );
+    }
     s = s.variant("cbt_prepare.comp", "cbt_prepare_water.comp", "WATER_MESH");
     s = s.variant("cbt_reduce.comp", "cbt_reduce_water.comp", "WATER_MESH");
     s = s.variant("cbt_update.comp", "water_lod_error.comp", "WATER_MESH");

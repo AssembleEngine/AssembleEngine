@@ -120,6 +120,10 @@ pub struct Config {
     pub tiers: crate::water::Tiers,
     /// The reflection's divisor (2: half resolution).
     pub reflection_scale: u32,
+    /// The water surface's lights are walked once a quad, a quarter of the
+    /// list by each of its pixels (`water.lights.quad`, on by default where
+    /// the device can); 0: by every pixel, the shaders without quad operations.
+    pub water_lights_quad: bool,
     pub water_params: crate::params::WaterParams,
     /// The depth prepass's samples a pixel (`msaa`, default 1: none): the
     /// terrain's and the units' edges are antialiased (`visibility.rs`).
@@ -225,6 +229,7 @@ impl Config {
                 volume: env.has(m::DECLARE_WATER_VOLUME),
             },
             reflection_scale: env.setting_or("water.reflection_scale", 2),
+            water_lights_quad: env.has(m::DECLARE_FRAGMENT_QUADS) && env.setting_or("water.lights.quad", 1u8) != 0,
             water_params: crate::params::WaterParams::new(env),
             msaa: msaa(env),
             fog_look: env.setting("fog.look").map_or(Default::default(), |v| {

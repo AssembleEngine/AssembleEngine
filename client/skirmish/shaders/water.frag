@@ -19,6 +19,12 @@
 //   along it, broken up by noise.
 // * The waterline fades over the first half metre of depth, where the
 //   terrain mesh and the plane meet.
+#ifdef LIGHTS_QUAD
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_quad : require
+#extension GL_EXT_shader_quad_control : require
+#extension GL_EXT_maximal_reconvergence : require
+#endif
 #define GRAPHICS
 #ifdef RICH
 #define UNDERWATER
@@ -84,6 +90,47 @@ float unitSunMaskAt(vec3 P, float depth, out vec3 tint) {
     return mix(1.0, uintBitsToFloat(texelFetch(AE_US2D(10, 0), pixel, 0).x), known);
 }
 
+#ifdef LIGHTS_QUAD
+// The four pixels of a quad share the walk of their lights
+// (`water.lights.quad`). All four run to the end, those outside the triangle
+// too, and meet again after the walk, whose length is each one's own.
+layout(full_quads) in;
+
+vec3 quadSum(vec3 v) {
+    v += subgroupQuadSwapHorizontal(v);
+    return v + subgroupQuadSwapVertical(v);
+}
+
+// `lightsSpecularDiffuse` in quarters: each pixel of the quad takes every
+// fourth light of one list (the first pixel's cluster's) at its own point and
+// normal, and all four get the sum. No light is left out; a light's glint is
+// the one of the pixel that took it, so the glints are 2x2 blocks. Every
+// pixel of the quad has to get here, helpers included.
+vec3 lightsSpecularDiffuseQuad(uint cluster, vec3 p, vec3 n, vec3 v, SurfaceBRDF s, bool diffuse, out vec3 lit) {
+    bool unculled;
+    uvec2 range = lightRange(subgroupQuadBroadcast(cluster, 0u), unculled);
+    bool any = quadSum(vec3(diffuse ? 1.0 : 0.0)).x > 0.0;
+    uvec2 at = uvec2(gl_FragCoord.xy) & 1u;
+    vec3 sum = vec3(0.0);
+    lit = vec3(0.0);
+    for (uint k = at.x + 2u * at.y; k < range.y; k += 4u) {
+        Light l = lights[unculled ? k : lightIndex[range.x + k]];
+        vec3 L;
+        vec3 E = lightIlluminance(l, p, L) * max(dot(n, L), 0.0);
+        if (max(E.r, max(E.g, E.b)) <= 0.0) {
+            continue;
+        }
+        sum += brdfSpecular(s, n, v, L) * E;
+        if (any) {
+            lit += E;
+        }
+    }
+    sum = quadSum(sum);
+    lit = quadSum(lit);
+    return sum;
+}
+#endif
+
 layout(location = 0) in vec3 inWorld;
 layout(location = 0) out vec4 outColor;
 layout(location = 1) out vec4 outGlow;
@@ -126,7 +173,11 @@ vec2 waveSlope(vec2 p, float t, float pix, out float lost) {
 // The most the clustered lights light the foam, in the full light of sun and sky.
 const float FOAM_LIT = 0.75;
 
-void main() {
+void main()
+#ifdef LIGHTS_QUAD
+    [[maximally_reconverges]]
+#endif
+{
 #ifndef RICH
     // Uniform per draw: no surface seen from below.
     if (u.camPos.y < u.water.x) {
@@ -135,13 +186,23 @@ void main() {
 #endif
     bool wide = u.photometry.y > 0.5;
     vec3 P = inWorld;
+#ifdef LIGHTS_QUAD
+    bool hidden = false;
+#endif
     if (edgeLook() != EDGE_LOOK_NONE) {
         // Hidden behind the shapes off the map.
         vec3 toP = P - u.camPos.xyz;
         float l = length(toP);
         float th;
         vec3 nn;
+#ifdef LIGHTS_QUAD
+        // A quad's pixels share their lights: one leaves at once only with
+        // the other three, and at the end otherwise.
+        hidden = edgeHit(u.camPos.xyz, toP / l, l - 0.5, th, nn) != EDGE_NONE;
+        if (quadSum(vec3(hidden ? 0.0 : 1.0)).x == 0.0) discard;
+#else
         if (edgeHit(u.camPos.xyz, toP / l, l - 0.5, th, nn) != EDGE_NONE) discard;
+#endif
     }
     float t = u.water.w;
     vec3 toEye = u.camPos.xyz - P;
@@ -233,7 +294,11 @@ void main() {
     const bool white = true;
 #endif
     if (lightsOn()) {
+#ifdef LIGHTS_QUAD
+        spec += lightsSpecularDiffuseQuad(lightClusterFrag(gl_FragCoord), P, N, E, s, white, lit);
+#else
         spec += lightsSpecularDiffuse(lightClusterFrag(gl_FragCoord), P, N, E, s, white, lit);
+#endif
     }
     vec3 glint = spec * WATER_SPECULAR_GAIN;
     // The bloom's light sources on the water: only the crisp glints (RA3's
@@ -390,5 +455,8 @@ void main() {
     outColor *= rimShare;
     outGlow.rgb *= rimShare;
     if (center.a >= 0.999) outColor += vec4(center.rgb, 1.0) * ((1.0 - rimShare) * waterline);
+#endif
+#ifdef LIGHTS_QUAD
+    if (hidden) discard;
 #endif
 }

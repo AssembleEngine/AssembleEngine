@@ -295,6 +295,9 @@ pub struct GpuDevice {
     /// operations), as the tile-binned particle blend needs
     /// ([`crate::pipeline::compute_pipeline_subgroup32`]).
     pub compute_subgroups_32: bool,
+    /// Fragment shaders have the basic and quad subgroup operations, and
+    /// `shaderQuadControl` and `shaderMaximalReconvergence` are enabled.
+    pub fragment_quads: bool,
     /// `multiDrawIndirect`, `shaderDrawParameters` and
     /// `descriptorBindingPartiallyBound` are enabled: the units' models
     /// (one multi-draw per pipeline, per-draw records by `gl_DrawID`, a
@@ -479,6 +482,28 @@ impl GpuDevice {
                 .iter()
                 .any(|ext| ext.extension_name_as_c_str().ok() == Some(name))
         };
+        // Quad operations in fragment shaders (the water's lights), on quads
+        // whose four invocations all run and meet again after a loop. The
+        // features are asked for only where the extensions are.
+        let fragment_quads = has_extension(ash::khr::shader_quad_control::NAME)
+            && has_extension(ash::khr::shader_maximal_reconvergence::NAME)
+            && {
+                let mut quads = vk::PhysicalDeviceShaderQuadControlFeaturesKHR::default();
+                let mut converges = vk::PhysicalDeviceShaderMaximalReconvergenceFeaturesKHR::default();
+                let mut features = vk::PhysicalDeviceFeatures2::default()
+                    .push_next(&mut quads)
+                    .push_next(&mut converges);
+                unsafe { vk_instance.get_physical_device_features2(physical, &mut features) };
+                let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
+                let mut properties2 = vk::PhysicalDeviceProperties2::default().push_next(&mut subgroup);
+                unsafe { vk_instance.get_physical_device_properties2(physical, &mut properties2) };
+                quads.shader_quad_control == vk::TRUE
+                    && converges.shader_maximal_reconvergence == vk::TRUE
+                    && subgroup.supported_stages.contains(vk::ShaderStageFlags::FRAGMENT)
+                    && subgroup
+                        .supported_operations
+                        .contains(vk::SubgroupFeatureFlags::BASIC | vk::SubgroupFeatureFlags::QUAD)
+            };
         let has_hdr_metadata = has_extension(ash::ext::hdr_metadata::NAME);
         // Checkpoints (NVIDIA): the executor marks each pass's start, and
         // after a device loss the queue tells the last marker each stage
@@ -508,6 +533,10 @@ impl GpuDevice {
         }
         if has_checkpoints {
             extensions.push(ash::nv::device_diagnostic_checkpoints::NAME.as_ptr());
+        }
+        if fragment_quads {
+            extensions.push(ash::khr::shader_quad_control::NAME.as_ptr());
+            extensions.push(ash::khr::shader_maximal_reconvergence::NAME.as_ptr());
         }
         // `discard` compiles to OpDemoteToHelperInvocation for Vulkan 1.3
         // targets (a required 1.3 feature, but it must be enabled).
@@ -544,13 +573,19 @@ impl GpuDevice {
             .shader_storage_buffer_array_dynamic_indexing(true)
             .shader_storage_image_array_dynamic_indexing(true)
             .shader_uniform_buffer_array_dynamic_indexing(true);
-        let create_info = vk::DeviceCreateInfo::default()
+        let mut quads = vk::PhysicalDeviceShaderQuadControlFeaturesKHR::default().shader_quad_control(true);
+        let mut converges =
+            vk::PhysicalDeviceShaderMaximalReconvergenceFeaturesKHR::default().shader_maximal_reconvergence(true);
+        let mut create_info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queue_info)
             .enabled_extension_names(&extensions)
             .enabled_features(&base_features)
             .push_next(&mut features11)
             .push_next(&mut features12)
             .push_next(&mut features13);
+        if fragment_quads {
+            create_info = create_info.push_next(&mut quads).push_next(&mut converges);
+        }
         let device = unsafe { vk_instance.create_device(physical, &create_info, None) }.context("vkCreateDevice")?;
         let queue = unsafe { device.get_device_queue(queue_family, 0) };
         let allocator = Allocator::new(&AllocatorCreateDesc {
@@ -602,6 +637,7 @@ impl GpuDevice {
             texture_compression_bc,
             pipeline_statistics,
             compute_subgroups_32,
+            fragment_quads,
             gpu_driven,
             hung: AtomicBool::new(false),
         })

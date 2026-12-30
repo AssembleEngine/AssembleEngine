@@ -65,6 +65,10 @@ pub const DECLARE_FRAGMENT_STORES: u32 = 1 << 10;
 /// binds half as much).
 pub const DECLARE_LARGE_BUFFERS: u32 = 1 << 11;
 pub const LARGE_BUFFER: u64 = 256 << 20;
+/// Fragment shaders may use quad subgroup operations on full quads
+/// (`GL_KHR_shader_subgroup_quad`, `GL_EXT_shader_quad_control` and
+/// `GL_EXT_maximal_reconvergence`).
+pub const DECLARE_FRAGMENT_QUADS: u32 = 1 << 12;
 
 /// How the output image encodes the display's light ([`DeclareInput::encoding`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

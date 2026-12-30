@@ -9375,6 +9375,118 @@ fn lights_glint_on_water() {
     assert_clean(&gpu);
 }
 
+/// The water's lights walked once a quad (`water.lights.quad`): each of its
+/// four pixels takes a quarter of the list and all get the sum. Seven lights,
+/// so the quarters are uneven, over still, deep water, the sun off, at an odd
+/// size, so quads hang over the picture's edges: no light is lost or counted
+/// twice, or the picture's brightness would change; only glints move, within
+/// their quad. A device without quad operations in fragments draws every
+/// pixel's own walk, whatever is asked.
+#[test]
+#[ignore = "needs a Vulkan GPU"]
+fn a_quads_pixels_share_the_waters_lights() {
+    use ae_render::terrain::camera::Camera;
+    use ae_render::terrain::heightmap::Heightmap;
+    use ae_render::terrain::info::TerrainInfo;
+    use ae_render::terrain::view::TerrainSource;
+    use ae_render::thread::{TargetInfo, run_headless};
+    use glam::{Vec2, Vec3};
+
+    let gpu = gpu();
+    let n = 129;
+    let heightmap = Heightmap {
+        width: n,
+        height: n,
+        data: vec![0.2; n * n],
+    };
+    let info = TerrainInfo::new(&heightmap, 8.0, 100.0, 0.0, Some(60.0));
+    let source = Arc::new(TerrainSource::corners(heightmap, info));
+    let extent = vk::Extent2D {
+        width: 321,
+        height: 241,
+    };
+    let lights: Vec<Light> = (0..7)
+        .map(|k| {
+            let a = k as f32 / 7.0 * std::f32::consts::TAU;
+            let at = Vec3::new(512.0 + 25.0 * a.cos(), 72.0, 512.0 + 25.0 * a.sin());
+            Light::point(at, Vec3::ONE, 60_000_000.0, 60.0, 1.0)
+        })
+        .collect();
+    let render = |lights: &[Light], settings: &str| -> Vec<u8> {
+        let mut app = App::new(source.clone())
+            .with_water()
+            .with_tone(ae_render::scene::game::ToneParams {
+                sun_illuminance: 0.0,
+                ..Default::default()
+            })
+            .with_lights(lights.to_vec());
+        app.settings += settings;
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.camera = Camera {
+                target: Vec2::new(512.0, 512.0),
+                ground: 0.0,
+                distance: 120.0,
+                yaw: 0.0,
+                pitch: 0.6,
+                fov_y: 0.8,
+            };
+            view.fog = false;
+            view.water = true;
+            view.time = Some(1.0);
+        }
+        let target = TargetInfo {
+            extent,
+            format: vk::Format::R8G8B8A8_SRGB,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        };
+        let config = ExecutorConfig {
+            frames_in_flight: 2,
+            profile: false,
+            bake: BakeOptions::default(),
+            record_threads: 1,
+        };
+        run_headless(&gpu, &mut app, target, 8, config).unwrap();
+        let pixels = app.readback().unwrap();
+        ae_render::thread::RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let mean = |p: &[u8]| {
+        p.chunks(4)
+            .map(|c| c[..3].iter().map(|&v| f64::from(v)).sum::<f64>())
+            .sum::<f64>()
+            / (p.len() / 4 * 3) as f64
+    };
+    let dark = render(&[], "");
+    let own = render(&lights, "water.lights.quad=0\n");
+    let shared = render(&lights, "");
+    capture("water-lights-own", &own, extent.width, extent.height);
+    capture("water-lights-shared", &shared, extent.width, extent.height);
+    let differing = own.iter().zip(&shared).filter(|(a, b)| a != b).count();
+    println!(
+        "mean level: no lights {:.2}, own walk {:.2}, shared {:.2}; bytes differing {differing}",
+        mean(&dark),
+        mean(&own),
+        mean(&shared)
+    );
+    let lit = mean(&own) - mean(&dark);
+    assert!(lit > 3.0, "the lights show on the water: {lit:.2}");
+    if gpu.fragment_quads {
+        assert!(differing > 0, "the walks are two shaders");
+        // One light of the seven is a seventh of it.
+        assert!(
+            (mean(&shared) - mean(&own)).abs() < 0.03 * lit,
+            "a light is lost or counted twice: {:.2} vs {:.2}",
+            mean(&shared),
+            mean(&own)
+        );
+    } else {
+        assert_eq!(differing, 0, "without quad operations the setting changes nothing");
+    }
+    assert_clean(&gpu);
+}
+
 /// A clustered light's specular on the terrain (M12 step 3): a grazing
 /// view raises the dielectric's Fresnel, so a light at the view's mirror
 /// brightens the ground's specular and the same light at the opposite

@@ -601,6 +601,7 @@ impl SceneModule for Scene {
                 received,
                 sun,
                 lights.buffers,
+                c.water_lights_quad,
                 reflection.as_ref().map(|r| r.color),
                 refraction,
                 c.tiers.volume,

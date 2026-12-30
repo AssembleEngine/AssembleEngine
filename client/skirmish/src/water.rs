@@ -32,6 +32,18 @@ pub struct Tiers {
     pub volume: bool,
 }
 
+/// The surface's fragment shader `$name` (`water.frag`'s variants): each pixel
+/// walks its cluster's lights, or with `$quad` a quad's four share one walk.
+macro_rules! lit {
+    ($quad:expr, $name:literal) => {
+        if $quad {
+            spirv!(concat!($name, "_quad.frag"))
+        } else {
+            spirv!(concat!($name, ".frag"))
+        }
+    };
+}
+
 /// A surface pipeline: premultiplied over the scene, the glow replaced,
 /// depth tested and kept.
 pub fn surface_pipeline<M>(g: &mut Graph<M>, name: &str, vertex: &'static [u8], fragment: &'static [u8]) -> PipelineId {
@@ -263,6 +275,7 @@ impl Water {
         received: Received,
         sun: Option<crate::sun_mask::SunMask>,
         lights: LightBuffers,
+        quad: bool,
         reflection: Option<ImageId>,
         refraction: Option<Refraction>,
         volume: bool,
@@ -272,24 +285,22 @@ impl Water {
         let vertex = spirv!("water.vert");
         let mesh = spirv!("water_mesh.vert");
         let surface = match (waves.is_some(), reflection.is_some(), refraction.is_some(), volume) {
-            (true, false, false, _) => surface_pipeline(g, "water mesh", mesh, spirv!("water_mesh.frag")),
-            (true, true, false, _) => {
-                surface_pipeline(g, "water mesh reflect", mesh, spirv!("water_mesh_reflect.frag"))
-            }
+            (true, false, false, _) => surface_pipeline(g, "water mesh", mesh, lit!(quad, "water_mesh")),
+            (true, true, false, _) => surface_pipeline(g, "water mesh reflect", mesh, lit!(quad, "water_mesh_reflect")),
             (true, false, true, false) => {
-                surface_pipeline(g, "water mesh refract", mesh, spirv!("water_mesh_refract.frag"))
+                surface_pipeline(g, "water mesh refract", mesh, lit!(quad, "water_mesh_refract"))
             }
-            (true, true, true, false) => surface_pipeline(g, "water mesh full", mesh, spirv!("water_mesh_full.frag")),
+            (true, true, true, false) => surface_pipeline(g, "water mesh full", mesh, lit!(quad, "water_mesh_full")),
             (true, false, true, true) => surface_pipeline(
                 g,
                 "water mesh rich refract",
                 mesh,
-                spirv!("water_mesh_rich_refract.frag"),
+                lit!(quad, "water_mesh_rich_refract"),
             ),
             (true, true, true, true) => {
-                surface_pipeline(g, "water mesh rich full", mesh, spirv!("water_mesh_rich_full.frag"))
+                surface_pipeline(g, "water mesh rich full", mesh, lit!(quad, "water_mesh_rich_full"))
             }
-            (false, ..) => Self::flat_surface(g, vertex, reflection.is_some(), refraction.is_some(), volume),
+            (false, ..) => Self::flat_surface(g, vertex, reflection.is_some(), refraction.is_some(), volume, quad),
         };
         // Without the refraction the terrain tints its own bed.
         let wall = refraction.map(|_| match waves {
@@ -384,14 +395,15 @@ impl Water {
         reflect: bool,
         refract: bool,
         volume: bool,
+        quad: bool,
     ) -> PipelineId {
         match (reflect, refract, volume) {
-            (false, false, _) => surface_pipeline(g, "water", vertex, spirv!("water.frag")),
-            (true, false, _) => surface_pipeline(g, "water reflect", vertex, spirv!("water_reflect.frag")),
-            (false, true, false) => surface_pipeline(g, "water refract", vertex, spirv!("water_refract.frag")),
-            (true, true, false) => surface_pipeline(g, "water full", vertex, spirv!("water_full.frag")),
-            (false, true, true) => surface_pipeline(g, "water rich refract", vertex, spirv!("water_rich_refract.frag")),
-            (true, true, true) => surface_pipeline(g, "water rich full", vertex, spirv!("water_rich_full.frag")),
+            (false, false, _) => surface_pipeline(g, "water", vertex, lit!(quad, "water")),
+            (true, false, _) => surface_pipeline(g, "water reflect", vertex, lit!(quad, "water_reflect")),
+            (false, true, false) => surface_pipeline(g, "water refract", vertex, lit!(quad, "water_refract")),
+            (true, true, false) => surface_pipeline(g, "water full", vertex, lit!(quad, "water_full")),
+            (false, true, true) => surface_pipeline(g, "water rich refract", vertex, lit!(quad, "water_rich_refract")),
+            (true, true, true) => surface_pipeline(g, "water rich full", vertex, lit!(quad, "water_rich_full")),
         }
     }
 
