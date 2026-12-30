@@ -17691,8 +17691,9 @@ Not built:
 
 ## The ground layers' own shadows (2026-12-30, branch `terrain-relief`)
 
-Built: a layer of a tileset has a `height` in metres, and with the decals' RCSM (F6) its relief shades itself from the
-sun (`docs/tilesets.md` § The layers' own shadows has how, and the heights of `mars`).
+Built: a layer of a tileset has a `height` in metres, and its relief shades itself from the sun (`docs/tilesets.md`
+§ The layers' own shadows has how, and the heights of `mars`). On by default; `--set terrain.relief=0` leaves it out.
+The trials were tied to the decals' relief key (F6), and so was the first commit; the user had that undone.
 
 The way there, by the user's decisions:
 

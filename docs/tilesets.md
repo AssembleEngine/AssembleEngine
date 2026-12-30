@@ -197,15 +197,14 @@ tint, fog and the LOD/wireframe overlays then apply as before.
 ### The layers' own shadows
 
 A layer with a `height` shades itself from the sun: cracks, ledges and ripples get the shadow their relief
-throws (`terrain_relief.glsl`). It is on while the decals' relief is RCSM (**F6** or `--decal-relief rcsm`;
-normal mapping is the default), and `--set terrain.relief=0` leaves it out. In the other modes the shader has no
-trace of it.
+throws (`terrain_relief.glsl`). It is on by default; `--set terrain.relief=0` compiles the ground's shader without
+it.
 
 - **The march.** From the pixel 5 to 12 steps toward the sun through the height map, closer together near the
   pixel, each on the mip its length asks for. It ends at the layer's top. The height is the albedo's alpha, so
   there is no further texture.
 - **What it changes.** Sunlight only. The layers, their blend, the sky's light, the lights and the decals stay as they
-  are. There is one exception: while it is on, ground that is nearly flat never turns to cliff, or the steep sides of ripples
+  are. There is one exception: with it, ground that is nearly flat never turns to cliff, or the steep sides of ripples
   would show dots of rock in their shadow.
 - **Where it runs.** In sunlight, on the layer that shows most, if that is more than half of the pixel. It fades out where
   the longest shadow is under three pixels, where the sun grazes the surface, and under water. The water's mirror

@@ -10,7 +10,6 @@
 **F9** cycles the RCSM overlap policy. **F7** cycles the debug views. Each key prints its new
 setting to the terminal.
 Switching modes keeps the same decal instances, textures, lifetimes and lighting.
-With RCSM the ground's layers also shade themselves ([tilesets.md](tilesets.md) § The layers' own shadows).
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
