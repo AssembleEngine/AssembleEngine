@@ -234,7 +234,12 @@
     "rocket": {
       "model": "rocket",
       "length": 2.65,
-      "exhaust": {"flame": "rocket_flame", "smoke": "rocket_smoke", "color": [1.0, 0.28, 0.035]}
+      "exhaust": {
+        "flame": "rocket_flame",
+        "smoke": "rocket_smoke",
+        "color": [1.0, 0.28, 0.035],
+        "light": {"intensity": 40000.0, "range": 8.0}
+      }
     }
   },
   "plasmas": {
@@ -282,7 +287,8 @@
         "pitch": 0.23,
         "spin": 9.0,
         "breakup": 0.8
-      }
+      },
+      "light": {"intensity": 70000.0, "range": 10.0}
     },
     "slug": {
       "core": {"color": [1, 0.93, 0.82], "nits": 200000, "falloff": 60, "tail": 0.35, "nose": 20},
@@ -297,7 +303,8 @@
       "cover": 0.4,
       "bloom": 1.6,
       "turbulence": {"amount": 0.25, "along": 0.17, "across": 2.2, "warp": 0.5, "flow": 30},
-      "filaments": {"count": 0, "color": [1, 0.15, 0.04], "nits": 20000, "radius": 0.52, "width": 0.065, "pitch": 0.23, "spin": 9, "breakup": 0.8}
+      "filaments": {"count": 0, "color": [1, 0.15, 0.04], "nits": 20000, "radius": 0.52, "width": 0.065, "pitch": 0.23, "spin": 9, "breakup": 0.8},
+      "light": {"intensity": 70000.0, "range": 10.0}
     },
     "rail": {
       "core": {"color": [0.82, 1, 0.92], "nits": 230000, "falloff": 16, "tail": 0.3, "nose": 20},
@@ -312,7 +319,8 @@
       "cover": 0.35,
       "bloom": 1.4,
       "turbulence": {"amount": 0.1, "along": 0.17, "across": 2.2, "warp": 0.5, "flow": 30},
-      "filaments": {"count": 0, "color": [1, 0.15, 0.04], "nits": 20000, "radius": 0.52, "width": 0.065, "pitch": 0.23, "spin": 9, "breakup": 0.8}
+      "filaments": {"count": 0, "color": [1, 0.15, 0.04], "nits": 20000, "radius": 0.52, "width": 0.065, "pitch": 0.23, "spin": 9, "breakup": 0.8},
+      "light": {"intensity": 70000.0, "range": 10.0}
     },
     "torpedo": {
       "core": {"color": [0.82, 1, 0.92], "nits": 240000, "falloff": 11, "tail": 0.2, "nose": 5},
@@ -327,7 +335,8 @@
       "cover": 0.4,
       "bloom": 2,
       "turbulence": {"amount": 0.7, "along": 0.17, "across": 2.2, "warp": 0.5, "flow": 30},
-      "filaments": {"count": 0, "color": [1, 0.15, 0.04], "nits": 20000, "radius": 0.52, "width": 0.065, "pitch": 0.23, "spin": 9, "breakup": 0.8}
+      "filaments": {"count": 0, "color": [1, 0.15, 0.04], "nits": 20000, "radius": 0.52, "width": 0.065, "pitch": 0.23, "spin": 9, "breakup": 0.8},
+      "light": {"intensity": 70000.0, "range": 10.0}
     }
   },
   "steady": {
@@ -512,7 +521,7 @@
       "bloom": 0.5,
       "life": {"ignite": 0.04, "flash": 1.0, "settle": 0.07, "shutdown": 0.09, "residual": 0.13},
       "sweep": {"exposure": 0.05, "extent": 12.0, "blur": 0.0, "trail": 0.0, "trail_bright": 0.0},
-      "light": {"intensity": 360000.0, "range": 14.0, "stir": 0.2}
+      "light": {"intensity": 360000.0, "range": 10.0, "stir": 0.2}
     },
     "laser": {
       "like": "confined",
@@ -581,7 +590,7 @@
       "corona": {"color": [0.25, 0.035, 1], "nits": 12000, "radius": 0.8, "torn": 0.3},
       "halo": {"color": [0.25, 0.035, 1], "nits": 5000, "radius": 1.7},
       "life": {"ignite": 0.03, "flash": 1.3, "settle": 0.3, "shutdown": 0.08, "residual": 0.13},
-      "light": {"intensity": 190000, "range": 14, "stir": 0.2}
+      "light": {"intensity": 190000, "range": 10, "stir": 0.2}
     }
   },
   "effects": [

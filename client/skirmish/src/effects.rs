@@ -452,6 +452,15 @@ pub struct Filaments {
     pub breakup: f32,
 }
 
+/// The light a shot casts along it on what is round it: candela, and how
+/// far it reaches, metres.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShotLight {
+    pub intensity: f32,
+    pub range: f32,
+}
+
 /// A bolt of plasma, as `bolts.frag` draws it.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -475,6 +484,7 @@ pub struct Plasma {
     pub bloom: f32,
     pub turbulence: Turbulence,
     pub filaments: Filaments,
+    pub light: ShotLight,
 }
 
 /// The most plasmas the catalogue names.
@@ -492,6 +502,9 @@ impl Plasma {
         }
         if self.head_length <= 0.0 || self.wake < 0.0 {
             return Err("`head_length` is above 0 and `wake` not below it");
+        }
+        if !(self.light.intensity >= 0.0 && self.light.range > 0.0) {
+            return Err("its `light`'s `intensity` is not below 0 and its `range` is above it");
         }
         Ok(())
     }
@@ -1101,6 +1114,7 @@ pub struct Exhaust {
     pub smoke: u32,
     /// Its light's colour, BT.709.
     pub color: [f32; 3],
+    pub light: ShotLight,
 }
 
 /// What an effect's name starts with that is a piece of the file.
@@ -1223,6 +1237,7 @@ struct ExhaustSpec {
     flame: String,
     smoke: String,
     color: [f32; 3],
+    light: ShotLight,
 }
 
 #[derive(Deserialize)]
@@ -1849,11 +1864,17 @@ impl Catalogue {
         }
         let kind = |k: &String| self.kind(k).ok_or_else(|| format!("no particles `{k}`"));
         let exhaust = match &s.exhaust {
-            Some(e) => Some(Exhaust {
-                flame: kind(&e.flame)?,
-                smoke: kind(&e.smoke)?,
-                color: e.color,
-            }),
+            Some(e) => {
+                if !(e.light.intensity >= 0.0 && above(e.light.range)) {
+                    return Err("its exhaust's `light`: `intensity` is not below 0 and `range` is above it".into());
+                }
+                Some(Exhaust {
+                    flame: kind(&e.flame)?,
+                    smoke: kind(&e.smoke)?,
+                    color: e.color,
+                    light: e.light,
+                })
+            }
             None => None,
         };
         Ok(ShotModel {

@@ -9,7 +9,7 @@
 //! observer sees (the sim's `view_beams`). A frame draws both ends between
 //! the two, as it draws units.
 
-use crate::effects::{BeamLook, Glow, MOST_BURSTS, MOST_LOOKS, MOST_PLASMAS, MOST_SPARKS, Plasma};
+use crate::effects::{BeamLook, Catalogue, Glow, MOST_BURSTS, MOST_LOOKS, MOST_PLASMAS, MOST_SPARKS, Plasma};
 use crate::feed::Feed;
 use crate::flares::{self, FlareUbo, Flares, MOST_FLARES, MOST_SPRAYS, Shot, SparkUbo};
 use crate::frame::mat;
@@ -45,12 +45,10 @@ pub const WIDTH: f32 = 0.6;
 #[cfg(test)]
 pub use crate::effects::LINE_COLOR as HALO;
 const HALO_NITS: f32 = 14_000.0;
-/// The light along it: candela, how far it reaches and its radius, metres.
-const LIGHT: f32 = 200_000.0;
-const LIGHT_RANGE: f32 = 14.0;
+/// The source radius of a light along a ribbon, metres. Its intensity and
+/// its reach are its look's (`effects.json`: a beam's and a plasma's `light`,
+/// a shot's exhaust's).
 const LIGHT_RADIUS: f32 = 1.0;
-/// A bolt's, of a beam's.
-const BOLT_LIGHT: f32 = 0.35;
 
 /// What a [`Ribbon`] is, `look[2]`; in the order they are drawn.
 pub const SHEET: u32 = 0;
@@ -81,7 +79,8 @@ pub struct Ribbon {
     /// whole length, how much of it is past `to` and how much room is behind
     /// `from` (metres).
     pub flight: [f32; 4],
-    /// Its plasma or its look, from 1 (0: none), its seed, and what it is.
+    /// Its plasma or its look, from 1 (0: none), its seed, what it is, and
+    /// a rocket's shot of the catalogue, from 1.
     pub look: [u32; 4],
     /// A beam's direction across it, and how spread its sheath is; where a
     /// sheet's old edge is from.
@@ -113,9 +112,16 @@ impl Ribbon {
         self
     }
 
+    /// A rocket, the catalogue's shot `shot`: the shader's own, and its
+    /// exhaust's light.
+    pub fn rocket(mut self, shot: u32) -> Self {
+        self.look = [0, 0, ROCKET, shot + 1];
+        self
+    }
+
     /// The exhaust's light alone of a rocket that is drawn as a model.
     pub fn unseen(mut self) -> Self {
-        self.look = [1, 0, ROCKET, 0];
+        self.look[0] = 1;
         self
     }
 
@@ -366,7 +372,7 @@ fn nearest(all: &[Ribbon], eye: [f32; 3]) -> Vec<u32> {
 fn lights<'a>(
     ribbons: impl Iterator<Item = &'a Ribbon>,
     focus: Vec3,
-    looks: &[BeamLook],
+    cat: &Catalogue,
     t: &Tuning,
     tint: impl Fn([f32; 3]) -> [f32; 3],
 ) -> Vec<Light> {
@@ -377,11 +383,17 @@ fn lights<'a>(
         let (from, to) = (Vec3::from_slice(&r.from), Vec3::from_slice(&r.to));
         let dir = (to - from).try_normalize()?;
         let (power, range) = match r.look[2] {
-            ROCKET => (LIGHT * 0.2, 8.0),
-            BOLT => (LIGHT * BOLT_LIGHT, LIGHT_RANGE),
+            ROCKET => {
+                let e = cat.shots.get((r.look[3] as usize).checked_sub(1)?)?.exhaust?;
+                (e.light.intensity, e.light.range)
+            }
+            BOLT => {
+                let p = cat.plasmas.get((r.look[0] as usize).checked_sub(1)?)?;
+                (p.light.intensity, p.light.range)
+            }
             RAY => {
                 // Its core's, its flash's and a slow swell's; none of its noise.
-                let l = looks.get(r.look[0] as usize - 1)?;
+                let l = cat.looks.get(r.look[0] as usize - 1)?;
                 let on = 0.6 * r.life[0] + 0.4 * r.life[1] + 0.5 * r.flight[1];
                 let swell = (r.flight[0] * l.waves.speed / l.waves.length * std::f32::consts::TAU).sin();
                 let k = on * (1.0 + l.light.stir * swell);
@@ -901,7 +913,7 @@ impl Beams {
         let mut order = nearest(&ribbons, [f.eye[0], f.eye[1], f.eye[2]]);
         let near = order.iter().map(|&k| &ribbons[k as usize]);
         let focus = Vec3::from_slice(&f.focus);
-        lit.extend(lights(near, focus, &cat.looks, &t, |glow| c.working.unit_tint(glow)));
+        lit.extend(lights(near, focus, cat, &t, |glow| c.working.unit_tint(glow)));
         order.retain(|&k| !ribbons[k as usize].is_unseen());
         // The farthest first, as they cover each other; but the nearest where
         // they are captured and sorted later: what finds the pool full is
@@ -1138,9 +1150,10 @@ mod tests {
 
     #[test]
     fn the_nearest_light_what_is_round_them() {
-        let (looks, t) = (&crate::fx::tests::cat().looks, Tuning::default());
+        let (cat, t) = (crate::fx::tests::cat(), Tuning::default());
+        let (looks, plasmas) = (&cat.looks, &cat.plasmas);
         let long = |z: f32, to: f32| Ribbon::new([0.0, 2.0, z], [to, 2.0, z], 1.0, 1.0, HALO);
-        let lit = |r: &[Ribbon], t: &Tuning| -> Vec<Light> { lights(r.iter(), Vec3::ZERO, looks, t, |_| [1.0; 3]) };
+        let lit = |r: &[Ribbon], t: &Tuning| -> Vec<Light> { lights(r.iter(), Vec3::ZERO, cat, t, |_| [1.0; 3]) };
         let ribbons: Vec<Ribbon> = (0..MOST_LIGHTS + 1)
             .map(|k| long(k as f32, 40.0).plasma(0, 1, 0.0, 9.0, 0.0, 0.0))
             .collect();
@@ -1157,14 +1170,25 @@ mod tests {
         for eye in [[0.0; 3], [0.0, 0.0, 100.0]] {
             let order = nearest(&field, eye);
             let near = order.iter().map(|&k| &field[k as usize]);
-            let selected = lights(near, focus, looks, &limited, |_| [1.0; 3]);
+            let selected = lights(near, focus, cat, &limited, |_| [1.0; 3]);
             let mut depths: Vec<_> = selected.iter().map(|l| l.position[2] as i32).collect();
             depths.sort_unstable();
             assert_eq!(depths, [49, 50]);
         }
         // What a beam swept gives none; nor does one of no length.
         let bolt = long(0.0, 9.0).plasma(0, 1, 0.0, 9.0, 0.0, 0.0);
-        assert_eq!(lit(&[bolt], &t)[0].intensity(), LIGHT * BOLT_LIGHT);
+        assert_eq!(lit(&[bolt], &t)[0].intensity(), plasmas[0].light.intensity);
+        assert_eq!(lit(&[bolt], &t)[0].range, plasmas[0].light.range);
+        // A rocket's is its exhaust's, seen or not; none with no shot of the catalogue.
+        let exhaust = cat.shots[0].exhaust.expect("the first shot burns");
+        for rocket in [long(0.0, 9.0).rocket(0), long(0.0, 9.0).rocket(0).unseen()] {
+            let light = lit(&[rocket], &t)[0];
+            assert_eq!(
+                (light.intensity(), light.range),
+                (exhaust.light.intensity, exhaust.light.range)
+            );
+        }
+        assert!(lit(&[long(0.0, 9.0).rocket(99)], &t).is_empty());
         assert!(
             lit(
                 &[

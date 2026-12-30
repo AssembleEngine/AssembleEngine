@@ -14,7 +14,7 @@
 //! streak's particles are born at fixed moments of that time
 //! ([`PER_TICK`]), not once a frame, so it looks the same at any frame rate.
 
-use crate::beams::{ROCKET, Ribbon};
+use crate::beams::Ribbon;
 use crate::effects::{Catalogue, Exhaust, Flies, ShotModel};
 use crate::particles::Burst;
 use ae_sdk::Component;
@@ -184,13 +184,12 @@ impl Shells {
             let tip = s.tip(alpha);
             match s.looks {
                 Looks::Streak => {}
-                Looks::Model(..) => {
+                Looks::Model(of, _) => {
                     let Some((model, way, tail)) = s.model(cat, alpha) else {
                         continue;
                     };
                     let color = model.exhaust.map_or([0.0; 3], |e| e.color);
-                    let mut lit = Ribbon::new(tail.into(), tip.into(), 1.0, 1.0, color);
-                    lit.look[2] = ROCKET;
+                    let lit = Ribbon::new(tail.into(), tip.into(), 1.0, 1.0, color).rocket(of);
                     match class(model.model) {
                         Some(class) => {
                             rows.push(row(model, class, tip, way));
@@ -281,6 +280,7 @@ impl Shells {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::beams::ROCKET;
 
     const TRAILS: Trails = Trails { shell: 9 };
 
@@ -303,6 +303,10 @@ mod tests {
         flame: 10,
         smoke: 11,
         color: [1.0, 0.5, 0.25],
+        light: crate::effects::ShotLight {
+            intensity: 40_000.0,
+            range: 8.0,
+        },
     };
 
     /// A shell that has gone 3 m along x each tick: at `3 t` at time `t`.
@@ -378,8 +382,8 @@ mod tests {
         // Its light alone among the lines, from the tail to the nose.
         let light = lines[0];
         assert_eq!(
-            (light.look[0], light.look[2], &light.glow[..3]),
-            (1, ROCKET, &EXHAUST.color[..])
+            (light.look[0], light.look[2], light.look[3], &light.glow[..3]),
+            (1, ROCKET, 1, &EXHAUST.color[..])
         );
         let axis = Vec3::from_slice(&light.to) - Vec3::from_slice(&light.from);
         assert!((axis - way * 3.0).length() < 1e-5);
