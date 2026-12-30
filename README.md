@@ -54,7 +54,7 @@ pipelines, which took about 10 s on an RTX 3060 Ti; later starts read them from 
 | `S`, `H` | Stop, hold position |
 | Shift with an order, Space with an order | Queue it last, put it first |
 | Arrows or screen edge, wheel, middle drag | Pan, zoom, turn the camera |
-| Pause, `+`, `-`, Esc | Pause, change the speed, quit |
+| Pause, `+`, `-`, Esc | Pause, change the speed, open the menu |
 
 [docs/command-line.md](docs/command-line.md) has every control and command, and
 [docs/building.md](docs/building.md) the requirements in full.
@@ -67,7 +67,7 @@ Pack the game and the map, so that every player has the same files, and start th
 cargo build --release -p ae-tool -p ae-relay -p ae-client
 export PATH="$PWD/target/release:$PATH"
 
-ae-tool pack games/skirmish/content skirmish.aegame --module skirmish --client-module skirmish
+ae-tool pack games/skirmish/content skirmish.aegame --module skirmish --client-module skirmish --menu-module skirmish_menu
 ae-tool pack games/skirmish/maps/mesas mesas.aemap
 ae-relay --players 2 --spectators 1 --bind 0.0.0.0:7600     # prints an invite for each seat
 ```

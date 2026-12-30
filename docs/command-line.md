@@ -72,6 +72,9 @@ cargo run --release -p ae-client -- --package path/to/map                # Skirm
 cargo run --release -p ae-client -- --capture mesas.ppm                  # 300 sim ticks, then an offscreen frame + GPU ms per pass
 cargo run --release -p ae-client -- --units 0 --camera 7036,1196,22,0.1,-1,28.5 # look up from underwater
 cargo run --release -p ae-client -- --units 0                            # terrain only
+cargo run --release -p ae-client -- --menu                               # begin with Skirmish's start menu; the other options are the settings it begins with (docs/game-ui.md § The menu)
+cargo run --release -p ae-client -- --menu --menu-module skirmish_menu   # another menu module: a name under client/, or a .wasm file
+AE_INPUT='3:0.5,0.42;20:escape' cargo run --release -p ae-client -- --menu --units 200 --seconds 30   # a run nobody sits at: a left press there (the window's fractions) at 3 s, Escape at 20 s
 cargo run --release -p ae-client -- --client-module skirmish             # the client module (HUD and scene), rebuilt and swapped in while running when its sources change
 cargo run --release -p ae-client -- --tileset NAME                       # the map drawn with another set of the content's tilesets/ (none: plain colours; M: the same, B: blend weights)
 cargo run --release -p ae-client -- --units 0 --camera 4096,4096,450,0.6,0.45   # the river and its causeway: waves, glints, foam (O: water)
@@ -123,6 +126,10 @@ cargo test --release -p ae_services --test ground_feed                   # publi
 AE_VK_VALIDATION=1 cargo run --release -p ae-client -- --seconds 8 --exercise   # resize/minimize cycle
 ```
 
+Every option that says how to play is also a setting of the game's menu, by the option's name without
+its dashes (`--no-shadows` is `shadows`, `--fifo` and `--mailbox` are `vsync`, `--no-audio` is `sound`).
+The ones that have the client do something else (captures, benchmarks, `--menu` itself) are not.
+
 `AE_HANG_SECONDS` is how long one call into the game's sim module may take before the process says which
 system hangs and aborts, in every program that runs the sim (10 by default; 0: no limit).
 
@@ -144,7 +151,7 @@ engine's letter keys take Ctrl (plain letters are the game's orders): Ctrl+T wir
 colour by LOD depth, Ctrl+G fog, Ctrl+C freeze the LOD, Ctrl+P print the camera (as `--camera`, at
 the distance the zoom glides to), Ctrl+V v-sync, Ctrl+N render module flag 0, Ctrl+M tileset,
 Ctrl+B blend weights, Ctrl+O water, Ctrl+H shadows, Ctrl+Z bloom, Ctrl+X explosion under the mouse,
-**Ctrl+U HDR/SDR**, **F8 GPU profiling**, Esc quits (or, while a UI text field has focus, leaves
+**Ctrl+U HDR/SDR**, **F8 GPU profiling**, Esc opens the game's menu, or quits a game that has none (while a UI text field has focus it leaves
 it). The fog of war's look is set at the start: `--set fog.look=today`, `a`, `b`, `c` or `d` (the
 default).
 

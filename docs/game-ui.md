@@ -71,6 +71,50 @@ For a distributable game, pack the documents with the built module:
 `ae-tool pack games/skirmish/content OUT --module skirmish --client-module skirmish` adds it as
 `client/module.wasm` and declares `client_module`.
 
+## The menu
+
+A game may have a menu: a second WASM module that is a UI and no scene, over the same documents under
+`ui/`. It is `client/<game>_menu` in the source tree, `"menu_module": "client/menu.wasm"` in a
+package's `manifest.json` (`ae-tool pack --menu-module NAME`), or what `--menu-module` names. It is
+built with `ae-ui-sdk` and its `heap` feature, exports `init()` and `update()` like the HUD, and is
+rebuilt and swapped in when its sources change. It has its own memory and its own RmlUi context (data
+models, focus, events); the two share the fonts, the glyph atlas and the render pass, the menu
+drawn over the HUD. A game without one works as before: Escape quits.
+
+**The start menu.** `ae-client --menu` opens the module as `start` over an empty screen, before any
+map or content is loaded. `Start` begins a match with the settings as they are, and the menu stays on the
+screen while the match loads. `Leave` in a match comes back to it. A match that cannot start comes back
+too, with `Failed { action: Start, target: why }`.
+
+**The menu in a match.** The HUD opens it with `Command::OpenMenu { name, pause }`; Skirmish's does on
+Escape. The name is the game's own. While the menu is open it alone gets the input (the HUD goes on
+under it), and `CloseMenu` closes it.
+
+**What stands still is the game's decision.** `pause` has two parts, `sim` and `scene`, and every
+`OpenMenu` says both: the client has no default. `SetPause` changes them while the menu is open.
+
+- `sim`: no tick runs, and every animation clock stands. A pause of the player's own (the Pause key)
+  outlasts the menu.
+- `scene`: the last picture stays behind the UI and the scene module does not run. A resize or a
+  change of the display's levels draws it once more.
+
+One client cannot stop a network game, so its sim goes on whatever is asked; `Menu` and `Paused`
+say what does stand still. Skirmish stops both under its menu, lets the scene go on under its settings,
+and stops nothing in a network game.
+
+**The settings** are the client's command line. `Settings` lists every option that says how to play:
+its name, its group, a line of help, its kind (a switch, a number with its range, a choice, text or a list), its
+value, its default, and whether it takes effect at once or with the next match. `Configure { setting,
+value }` gives one another value, checked as the option would be, and an empty value its default. The
+answer is `Configured` or `Failed` with the reason. The HUD may use it too. At once: the volumes,
+`vsync`, `hdr`, `paper-white`, `peak`, `maximized` and `sim-speed`. The keys that change one of these change
+the setting. The table is in [`settings.rs`](../bins/ae-client/src/settings.rs), and a test holds it
+against the option parser.
+
+Not built yet: settings kept from one run to the next, sounds in the menu, and a menu in the effect editor.
+
+## Limits
+
 The client module is trusted game code. Wasmtime caps its linear memory at 1 GiB and stops a call
 that runs 2 seconds (an epoch deadline, which unlike fuel costs the frame path almost nothing), so a
 runaway loop stops the module rather than freezing the client. The UI half also gets the input no panel took (pointer, buttons, wheel, keys while

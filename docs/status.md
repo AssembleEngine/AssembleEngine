@@ -15,7 +15,7 @@ short version; [PLAN.md](PLAN.md) has the design, the measurements and what is p
 | M5 Lockstep and replays | Runs over QUIC, encrypted, with an invite per player, in the window too; a player who is cut off or restarts comes back |
 | M6 Content and the Skirmish game | Runs: bases, factories, weapons, bots |
 | M7 Water, shadows, particles, decals | Runs |
-| M8 Game UI (RmlUi) | Runs: Skirmish's HUD and intelligence panel |
+| M8 Game UI (RmlUi) | Runs: Skirmish's HUD and intelligence panel, its start menu, pause menu and settings |
 | M11 glTF models and skinning, M12 lights and the HDR scene target | Done |
 | M13 HDR output | Done |
 | M14 Unit scripts | Done |

@@ -768,7 +768,8 @@ rows below.
  GUESTS (not workspace members; built for wasm by the tools)
    sdk/ae-sdk + ae-sdk-macros      sim modules
    sdk/ae-render-sdk               render modules
-   games/skirmish  games/sandbox  games/alloc  games/coro   client/skirmish
+   games/skirmish  games/sandbox  games/alloc  games/coro
+   client/skirmish  client/skirmish_menu
 ```
 
 Four rules keep this from tangling:
@@ -852,6 +853,7 @@ Four rules keep this from tangling:
 | what is hashed / saved | `crates/ae_sim/src/digest.rs`, `schema.rs` |
 | what an observer may see | `games/skirmish/src/view.rs` (its stream system), `crates/ae_services/src/sensors.rs` |
 | a game's UI documents, its client module's UI half, or the RmlUi backend | `games/skirmish/content/ui/`, `sdk/ae-ui-sdk/src/lib.rs`, `client/skirmish/src/ui.rs`, `bins/ae-client/src/{hud,input,play}.rs`, `crates/ae_ui/src/{lib,model,module}.rs`, `crates/ae_ui/native/bridge.cpp`, `crates/ae_render/src/ui.rs` and `shaders/ui*` (the UI pass) |
+| a game's menu (the start menu, a match's, what stands still under it) and the settings | the game's side in `client/skirmish_menu/`, `games/skirmish/content/ui/menu.rml` and the HUD's Escape (`client/skirmish/src/ui.rs`); the client's in `bins/ae-client/src/{menu,settings,play}.rs`, and `lib.rs` (`Screen`, `play_match`) |
 | a scene pass (terrain, units, shadows, water, particles, decals, lights, post) | `client/skirmish/src/*.rs` and `shaders/`; the engine side of the contract in `crates/ae_render/src/scene/` (`mod.rs`, `replay.rs`, `pipelines.rs`), `executor.rs` |
 | an engine input the module reads (`engine.*`) | `crates/ae_render/src/scene/{ground,units,decals,game}.rs` |
 | the engine's tail (UI, encode, present, readback) | `crates/ae_render/src/scene/tail.rs`, `encode.rs`, `ui.rs` |

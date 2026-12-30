@@ -17728,8 +17728,40 @@ Not built:
 - The shadows baked: the sun does not move, so a map of the horizon in a few directions could replace the march. At
   these times it is not worth its memory.
 
+## The start menu, a match's menu and the settings (2026-12-30, branch `start-menu`)
+
+A game may have a menu module: a UI with no scene, beside the client module. How a game uses it is in
+`docs/game-ui.md` § The menu. What was decided, and why:
+
+- **A module of its own**, not a page of the HUD: the start menu runs before a match, when there is no scene, no sim
+  and no content. In a match it is a second instance beside the client module, on the render thread, with its own
+  memory. Loaded in the background, so opening it does not wait for a compile.
+- **One RmlUi runtime, several contexts** (`ae_ui::Context::beside`). They share the glyph atlas; a frame says which
+  start-over of the atlas it was drawn with, and one from an older start is drawn again before the two are stacked.
+- **The game decides what stands still.** `OpenMenu` carries the pause and `SetPause` changes it; neither the engine
+  nor the client has a default. The client only refuses what it cannot do: a network game's sim goes on.
+- **A scene that stands still** (`ClientStep::still`) is drawn once more into a kept image, and a graph of a copy, the
+  UI and the present follows. The module's frame does not run. The sim cannot wait for it: the render world's
+  writer never waits for its reader, and the `fx` channel's records expire by tick.
+- **The settings are the command line.** `settings.rs` has a table of what each option is called, what it takes and
+  how it reads back; the parser stays the only thing that decides what a value means. A change replaces the option in the
+  line, and each match reads the line anew.
+- **The window outlives a match** (`Screen`): one window, one Vulkan instance, one swapchain at a time. The start
+  menu's render thread presents until the match's takes over.
+
+Found on the way: a clip mask was drawn through the scissor of the row that set it. RmlUi sets a mask once for all
+the boxes it holds for, so what followed a scrolled list in a rounded panel was not drawn. Masks are no longer
+cut (`a_clip_mask_is_not_cut_by_the_scissor`).
+
+Not measured: what an open menu costs a frame, and what a scene that stands still saves.
+
 ## TODO (open, not a priority now)
 
+- **The menu** (§ The start menu, a match's menu and the settings):
+  - Settings are not kept from one run to the next.
+  - The menu has no sounds: its module gets no audio imports.
+  - With vsync off a scene that stands still is presented as often as the GPU can.
+  - The window is not pumped while a match loads (as at the client's start), so the start menu takes no input then.
 - **Unit commands** (§ Unit commands):
   - Wait, speed matching (nav has no per-unit wanted speed), kiting by units with no orders.
   - Each step back asks nav for a route, though most units walk straight there: 45 a tick more than it

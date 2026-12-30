@@ -36,8 +36,8 @@ responding, lost or gone, the ping, how busy the sim thread is, and how far the 
 Skirmish shows it as a panel with a light per player: green keeps up, yellow is behind, red is not
 there or has an error. Pointing at one opens the details.
 
-When the match ends, Skirmish shows who won, with buttons to leave and for a rematch. Leaving closes the
-client: there is no menu to go back to. A rematch begins when every player has asked for one; the relay
+When the match ends, Skirmish shows who won, with buttons to leave and for a rematch. Leaving goes back to
+the start menu when the client began with it (`--menu`), and otherwise closes the client. A rematch begins when every player has asked for one; the relay
 then starts a new game with the same invites, and spectators come along. `ae-headless --rematch TICK` asks
 for one at that tick of each game, and `--record FILE.aerep` writes the second game to `FILE-2.aerep`.
 
