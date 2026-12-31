@@ -695,6 +695,10 @@ impl RenderApp for SceneApp {
         s.encoding.uses_display().then_some((s.levels, s.gamut))
     }
 
+    fn internal_extent(&self, output: vk::Extent2D) -> vk::Extent2D {
+        self.tail.internal_extent(output)
+    }
+
     fn on_rebake(&mut self, indices: &BTreeMap<String, [Option<u32>; 3]>) -> Result<()> {
         // (A still graph's are not the module's: its next graph brings its
         // own.)

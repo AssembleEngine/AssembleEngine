@@ -81,6 +81,12 @@ pub trait RenderApp: Send + 'static {
         None
     }
 
+    /// The size the app renders at for an output of `output`, before it
+    /// scales the picture to the output's.
+    fn internal_extent(&self, output: vk::Extent2D) -> vk::Extent2D {
+        output
+    }
+
     /// Declarations for this frame plus the backbuffer resource (`None`
     /// for offscreen-only graphs). Equal declarations keep the baked plan.
     /// The registry is here because a declaration may build a program's
@@ -531,6 +537,8 @@ fn render_main<A: RenderApp>(
     // started again.
     let mut stopped = false;
     let mut last_report = Instant::now();
+    // The output and internal sizes logged last.
+    let mut logged = None;
     let trace = std::env::var("AE_RENDER_TRACE").is_ok_and(|raw| raw.trim() == "1");
     let result = (|| -> Result<()> {
         while !control.stop.load(Ordering::Acquire) {
@@ -612,6 +620,11 @@ fn render_main<A: RenderApp>(
             }
             last_frame = Instant::now();
             stopped = false;
+            let sizes = (target.extent, app.internal_extent(target.extent));
+            if logged != Some(sizes) {
+                logged = Some(sizes);
+                println!("[render] {}", sizes_line(sizes.0, sizes.1));
+            }
 
             let wanted = control.profile.load(Ordering::Acquire);
             if wanted != profiling {
@@ -824,6 +837,21 @@ fn render_main<A: RenderApp>(
     result
 }
 
+/// The output's size and the size the scene renders at, for the log.
+fn sizes_line(output: vk::Extent2D, internal: vk::Extent2D) -> String {
+    let scale = if internal == output {
+        "native".to_owned()
+    } else {
+        let scale = f64::from(internal.width) / f64::from(output.width.max(1));
+        let how = if scale < 1.0 { "upscaled" } else { "downscaled" };
+        format!("{scale:.2}x, {how}")
+    };
+    format!(
+        "output {}x{}, internal {}x{} ({scale})",
+        output.width, output.height, internal.width, internal.height
+    )
+}
+
 /// [`GpuRenderStats::output`] for `target` and the app's HDR metadata.
 fn output_label(
     target: TargetInfo,
@@ -1021,6 +1049,21 @@ fn dump_plan<R>(executor: &Executor<R>, times_ms: &[f32], print: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_log_names_the_output_and_internal_sizes() {
+        let size = |width, height| vk::Extent2D { width, height };
+        let line = |internal| sizes_line(size(3072, 1208), internal);
+        assert_eq!(line(size(3072, 1208)), "output 3072x1208, internal 3072x1208 (native)");
+        assert_eq!(
+            line(size(2058, 809)),
+            "output 3072x1208, internal 2058x809 (0.67x, upscaled)"
+        );
+        assert_eq!(
+            line(size(6144, 2416)),
+            "output 3072x1208, internal 6144x2416 (2.00x, downscaled)"
+        );
+    }
 
     /// The names are the command line's, and the frames that take a tick
     /// are the default.
