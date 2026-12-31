@@ -123,6 +123,7 @@ galleon that fires broadsides, a shark and a crab with rockets and torpedoes. Sh
 only depth charges and torpedoes reach what is under it. The map for it is the Straits
 (`ae-client --map skirmish-straits`, also in the start menu's list): two coasts, a strait 20 m deep between them, and
 two bars in it that armies can wade over. The Mesas' river is too shallow, so there is no navy there.
+What is sunk floods, goes down to the bed in a trail of bubbles, and lies there as a wreck.
 A side is beaten when both its factory and its yard are gone. A bot's navy leaves at the start, for the enemy's yard and then its base.
 
 `ae-client --battle` starts 10,000 a side on one bank of the Mesas' river, 3.1 km apart;

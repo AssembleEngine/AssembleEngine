@@ -23,7 +23,7 @@ cargo run -p ae_wreck --example sheet -- MODEL.aemodel SHEET.ppm    # a model an
 - `bins/ae-tool/src/wreck.rs`: the command. It adds the levels of detail
   (`ae_gltf::lod::generate_debris`) and writes the file.
 
-- `tools/wrecks/make.sh`: makes the game's 36 wrecks (see "The game's wrecks").
+- `tools/wrecks/make.sh`: makes the game's 40 wrecks (see "The game's wrecks").
 
 ## What comes out
 
@@ -40,6 +40,10 @@ cargo run -p ae_wreck --example sheet -- MODEL.aemodel SHEET.ppm    # a model an
   footprints over the arc its flight needs) while it tumbles a whole turn about an axis of its own on
   top of the turn it lies by, and the body jolts up 0.12 footprints and comes down; 12 keys a
   track. At most `max_pieces` pieces get a bone; the smallest past that ride the body's.
+  `break_throw` (1) scales how far the pieces fly; under 0.5 the clip is a gentle one, for what comes apart in
+  water: the pieces ease to where they lie, and none tumbles. With `afloat` the clip starts with the pose's
+  lowest point on the ground instead of its origin, for a body that died with part of it under its origin: a hull,
+  whose origin is at the waterline. The tool prints how far under its origin the pose reaches, in footprints.
   `--centre` moves the feet and the clip's keys with them.
 - The source's textures, without those no material uses any more (a dead machine's emission map).
 - The same model, recipe and seed give the same bytes.
@@ -311,13 +315,15 @@ Three more flags are for a game's content:
 ## The game's wrecks
 
 The content's five creature corpses were made before the monsters had a team-coloured part; made again
-they break into other pieces.
+they break into other pieces. Made again, the orc's heap comes out with a bone at no place (NaN) and the tool
+refuses to load it, so a run of the whole script stops there: make the later ones by name.
 
-`tools/wrecks/make.sh` makes all 42 from the content's models, in about a minute, the same files each time, as they
+`tools/wrecks/make.sh` makes all 46 from the content's models, in about a minute, the same files each time, as they
 leave their textures to the living models. How the game uses them is in `docs/PLAN.md` § Wrecks by degrees. Those
 of units and buildings have a bone per piece (`bones=pieces`). The first wrecks of the machines and the
-buildings (leela, stan, george, crawler, mike, station, altar, shipyard, wharf) have a 1.8 s `Break` clip, which Skirmish plays as
-they cook off (`docs/PLAN.md` § Wrecks cook off); the creatures' corpses, the aircraft and the heaps have none.
+buildings (leela, stan, george, crawler, mike, station, altar) have a 1.8 s `Break` clip, which Skirmish plays as
+they cook off (`docs/PLAN.md` § Wrecks cook off); the creatures' corpses, the aircraft and the heaps have none. The hulls' and the
+yards' is a gentle one of 1.5 s, `afloat` (`docs/PLAN.md` § Navies).
 
 Rebuilt on 2026-12-20 with the machines' fall and the bones. The creatures' and the buildings'
 triangles stayed as in the table. The mechs' are now leela 3,989, stan 3,223, george 3,328, mike
@@ -330,6 +336,8 @@ dying body.
 | leela, stan, george | `robot` 0.5: 3,884, 3,235, 3,149 triangles | goes |
 | crawler | `robot` 0.5: 3,432 | goes |
 | crab | `creature` 0.5: 2,717 | goes |
+| battleship, galleon, submarine | `robot` 0.5: 8,582, 7,474, 2,516 | goes |
+| shark | `creature` 0.5: 1,476 | goes |
 | mike | `robot` 0.5: 2,770 | `robot` 1 from it: 4,302 |
 | alien, demon, frog | `creature` 0.5: 5,755, 5,031, 3,758 | goes |
 | orc | `creature` 0.5: 5,505 | `creature` 1 from the living: 5,506 |

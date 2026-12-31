@@ -18172,7 +18172,23 @@ system moves the systems' numbers), so the pinned digest has to be renewed at th
   fight 33 of 42 splashes of the ships' shells had been hits. On land a blast still shows on each unit it hurts as well.
 - **The crawler and the crab leave wrecks**, on land and on the bed (`tools/wrecks/make.sh`; the crawler's cooks off, under water as a burst of
   bubbles with no fire). They lie for a minute, with 110 health. An obstacle has no height, so a wreck that lies where a ship floats (3 m of
-  water) is in nobody's way, or one on the bed would stop the ships over it (`wrecks::under_ships`): crawlers drive through those.
+  water) is in nobody's way, or one on the bed would stop the ships over it (`Kind::stops`): crawlers drive through those.
+- **What dies on or in the water sinks to the bed** (`sink_wrecks`, after `depths`). Ships, submarines, the shark and the yards leave
+  wrecks too, which start where the body was, their lowest point at the body's (`keel` in `wrecks.json`, printed by the wreck tool).
+  `Sinking` has a wreck's height and speed for as long as it falls. Each tick adds up its weight, the lift of the part that is in the water, and the
+  water's drag. A hull starts with as much air in it as keeps it up; the air goes (`FLOODS`, 1.8 s), and it then weighs 8% more than
+  the water it takes the place of. A wreck that starts over the water falls into it by the same sum (17 m/s at the water from 15 m up); only the test drops one so far. It never comes up again. In 16.8 m of
+  water a battleship is down in 10 s, a submarine from its 8 m in 6 s, a yard in 6 s.
+  - It breaks up when it cooks off or strikes the bed (`STRIKES`), slowly (the gentle `Break` clip), and lifts mud there.
+  - Bubbles come up from it all the way down, spread over the water above it, with froth at the surface; on the bed it leaks
+    fewer and fewer for 25 s more. The crawler's and the crab's wrecks leak too. They are effects without a sound.
+  - A wreck is in the ships' way only once it lies, and only where less than 3 m of water is left over it. One on
+    its way down is in nobody's.
+  - The bed's height comes from `ground_fixed`, which slopes; the first tick of a wreck, which has no row there yet, takes it from the
+    map as it starts (`bed_at`), so over a fresh crater, or where a map's slope
+    changes sharply (0.2 m in the test), a wreck may be drawn off its height for that one tick.
+  - The shark's clip from Quaternius turns back to its first pose in its last two frames, so it flipped upright as it died, and
+    its wreck was made upright: `naval.py` leaves those frames off.
 - **No rockets from the bed.** Crabs under water shot their rockets at ships, and all of them burst under the surface: only a weapon
   with a phase in the water was asked where its muzzle is. Every weapon with phases is now (`fire`).
 - **Models**: four from Quaternius (CC0) and two under CC BY 3.0 (`content/models/naval.LICENSE.md`), painted and
@@ -18195,7 +18211,8 @@ system moves the systems' numbers), so the pinned digest has to be renewed at th
   submarine and a crawler shaded the surface over them, to their sunward side, and a ship's own shading showed as a second
   ship on the water behind it. The sun mask now marks both and the surface leaves them out (`docs/water.md` § Surface). What it costs the
   `sun mask` pass is not measured.
-- **Checked**: `navies_start_in_deep_water_and_fight`, `the_bots_navies_leave_for_the_enemys_yard` and `depth_charges_hurt_a_submarine` (`ae_services`, the same digest at 1
+- **Checked**: `navies_start_in_deep_water_and_fight`, `what_dives_and_the_yards_sink_as_well`, `a_wreck_in_shallow_water_is_in_the_ships_way` (one worker
+  count), `the_bots_navies_leave_for_the_enemys_yard` and `depth_charges_hurt_a_submarine` (`ae_services`, the same digest at 1
   and 4 workers). A match of the bots with 6 units a side, seen at 11 and at 25 minutes: the fleets fight in the strait, the
   armies go round by the bars, and neither side had won. No validation message in any capture.
 - **Not measured**: what a navy costs a tick or a frame, and what nav's two more classes cost on a map without one.
@@ -18206,7 +18223,6 @@ Not built yet, or known:
 - Ships do not slow down to turn, so they slide a little sideways.
 - Ships and submarines stand in each other's way, though they are at different depths.
 - Everyone sees a submarine as they see a ship: no sonar.
-- A dead ship or submarine sinks and is gone: it leaves no wreck (the crawler and the crab do).
 - A submarine keeps to one depth (`Dive.target` exists, nothing changes it).
 
 ## TODO (open, not a priority now)
