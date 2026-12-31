@@ -15,7 +15,8 @@
 //   fine ripples over all the water;
 // * foam: the swell's crests breaking on the shore, timed by the shore
 //   field's travel time; the simulated waves breaking in the shallows; an
-//   impact's whitewater, breaking into lace as it thins.
+//   impact's whitewater: a cloud of bubbles in the water's own colour, and
+//   froth on it in drifts that shrink as it thins.
 //
 // The water draw binds (renderer.rs record_wave_surface): image 2 the shore
 // field, 3 the churn, 4 the ripple loop, 5 the static map, 9 the foam; the
@@ -300,14 +301,32 @@ vec2 swellShadeGrad(Swell s, vec2 p, float t, float pix, out float lost) {
     return grad;
 }
 
+// What a blast or a wake leaves on the water at `p`, `white` how much of it:
+// x the bubbles under the surface, y the foam on it, both with torn edges.
+vec2 whitewater(vec2 p, vec2 dpx, vec2 dpy, float white, float t) {
+    vec3 big = valueNoise3(p * 0.11 + vec2(0.011, -0.007) * t), mid = valueNoise3(p * 0.31 - vec2(0.02, 0.013) * t),
+         small = valueNoise3(p * 0.9 + vec2(0.03, 0.02) * t);
+    float billow = big.x * 0.45 + mid.x * 0.35 + small.x * 0.2;
+    float cloud = smoothstep(0.0, 1.0, white * 1.5) * smoothstep(0.1, 0.75, billow + 0.45 * white);
+    float left = clamp(white * 1.4 - 0.7 * big.y, 0.0, 1.0);
+    // The froth's own grain.
+    float grain = textureGrad(foamTex, p / 9.0 + small.yz * 0.02, dpx / 9.0, dpy / 9.0).r
+        + textureGrad(foamTex, p.yx / 5.3, dpx.yx / 5.3, dpy.yx / 5.3).r;
+    // In drifts, which shrink as it thins.
+    float foam = smoothstep(0.0, 0.4, mid.y * 0.5 + small.x * 0.5 - mix(0.9, 0.3, left));
+    foam *= smoothstep(0.2, 1.0, grain * 0.65 + foam * 0.45) * smoothstep(0.0, 0.3, left);
+    return vec2(cloud, foam * 0.72);
+}
+
 struct Ocean {
     vec3 N;        // world normal
     float rough;   // 0..1: unresolved and churned detail widening the highlight
     vec2 ripples;  // the wind ripples' tilt (breaks up the reflection)
     vec2 churnN;   // the churn's and fine ripples' slope
     float churn;   // 0..1
-    float bubbles; // 0..1: the young churn's bubbles, lightening its facets
     float foam;    // 0..0.95
+    float cloud;   // 0..1: a blast's or a wake's bubbles under the surface
+    float dull;    // 0..1: how much of the glints fresh churn takes
 };
 
 // The surface at P (displaced), with `water` metres of water under it.
@@ -371,10 +390,6 @@ Ocean oceanSurface(vec3 P, float t, float water, float waveWeight) {
     o.ripples = ripples;
     o.churnN = churnN;
     o.churn = churn;
-    // Fresh churn is full of bubbles; they rise out within seconds, and
-    // older churn shows only its broken surface. Lightening all of it laid
-    // a flat pale sheet over a convoy's overlapping wakes.
-    o.bubbles = churn * exp(-churnAge / 2.5);
 
     // Foam: the shore, the simulated waves breaking, whitewater.
     float ca2 = cos(1.1), sa2 = sin(1.1);
@@ -389,22 +404,14 @@ Ocean oceanSurface(vec3 P, float t, float water, float waveWeight) {
     float shoreFoam = clamp(max(surfFoam, max(simBreak, simEdge) * waveWeight)
         * (0.3 + foamTexel * 0.6), 0.0, 0.92);
     float white = smoothstep(0.0, 1.0, churnSample.b);
-    // As it thins it breaks up into lace: what is left is where the foam's
-    // pattern is densest.
     float impactFoam = 0.0;
+    o.cloud = 0.0;
+    // Its broken facets each throw the sun about: seen from above a sheen, no sparks.
+    o.dull = churn * exp(-churnAge / 8.0);
     if (white > 0.002) {
-        float fine = textureGrad(foamTex, P.xz / 3.7 + nudge, dpx / 3.7, dpy / 3.7).r;
-        float finer = textureGrad(foamTex, P.zx / 1.6 - nudge, dpx.yx / 1.6, dpy.yx / 1.6).r;
-        // Threads of bubbles with water between them, and a thin froth.
-        // (From afar the small tiles would show as a grid of dots: there the two large
-        // ones, turned from each other, have it alone.)
-        float afar = smoothstep(0.03, 0.12, max(length(dpx), length(dpy)));
-        float lace = 0.2 * foamTexel + mix(0.4 * fine + 0.4 * finer, 0.4 * foamTexel, afar);
-        // However many blasts and wakes lie over one another, it never closes, and
-        // where it is thick it is in drifts: from afar the threads are too fine to see.
-        float drifts = texture(foamTex, P.zx / 41.0 - nudge).r;
-        float bare = max(0.8 - 0.9 * white, 0.27 - 0.6 * (drifts - 0.4));
-        impactFoam = smoothstep(bare, bare + 0.35, lace) * smoothstep(0.0, 0.3, white) * 0.95 + 0.12 * white;
+        vec2 left = whitewater(P.xz, dpx, dpy, white, t);
+        o.cloud = left.x;
+        impactFoam = left.y;
     }
     o.foam = clamp(max(shoreFoam, impactFoam), 0.0, 0.95);
     return o;

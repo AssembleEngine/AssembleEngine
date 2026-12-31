@@ -267,7 +267,8 @@ pub const MOVERS: [MovementClass; 7] = [
         crush: 400,
     },
 ];
-/// The class of what dives, in [`MOVERS`].
+/// The classes of ships and of what dives, in [`MOVERS`].
+pub const SHIP: usize = 2;
 pub const SUBMARINE: usize = 5;
 ae_sdk::movement_classes![
     MOVERS[0], MOVERS[1], MOVERS[2], MOVERS[3], MOVERS[4], MOVERS[5], MOVERS[6]
@@ -398,7 +399,7 @@ pub const FACTIONS: [Faction; ALLIES as usize] = [
         aircraft: ["jet", "gunship", "drone"],
         shipyard: "shipyard",
         navy: ["battleship", "submarine", "crawler", "crawler"],
-        navy_classes: [2, SUBMARINE, 6, 6],
+        navy_classes: [SHIP, SUBMARINE, 6, 6],
     },
     Faction {
         factory: "den",
@@ -407,7 +408,7 @@ pub const FACTIONS: [Faction; ALLIES as usize] = [
         aircraft: ["dragon", "drake", "imp"],
         shipyard: "wharf",
         navy: ["galleon", "shark", "crab", "crab"],
-        navy_classes: [2, SUBMARINE, 6, 6],
+        navy_classes: [SHIP, SUBMARINE, 6, 6],
     },
 ];
 
@@ -917,7 +918,7 @@ fn mount(run: &Run) {
 /// Each armed unit's [`Engage`], from its hooks
 /// ([`UnitHooks::engage`](ae_sdk::weapons::UnitHooks::engage)), for
 /// `orders`. An aircraft's stays empty: its pilot decides.
-#[system(read(Arms), write(Engage), without(Dying, Aloft))]
+#[system(read(Arms), write(Engage), get(NavAgent), without(Dying, Aloft))]
 fn engage(run: &Run) {
     let (arms, engages, ids) = (run.read::<Arms>(), run.write::<Engage>(), run.entities());
     let hooks = hooks();
@@ -2323,7 +2324,7 @@ fn fire(run: &Run) {
                 end: x.point,
                 avoid: w.avoid,
                 line: w.line(),
-                medium: w.phases.first().filter(|_| w.dives()).map(|p| p.medium),
+                medium: w.phases.first().map(|p| p.medium),
                 flight: flight.filter(|_| physical),
                 high: flight.is_some_and(|f| takes_high(f, a.arc[s])),
                 launch: None,
@@ -2780,14 +2781,14 @@ pub fn beam_shows(n: u32, every: f32) -> bool {
 /// Emit `x`, with the medium it goes off in, from its point and what it met.
 fn go_off(run: &Run, x: &mut Explosion) {
     let at = site(run, x);
-    // A hit on a unit takes the medium the unit stands in (at its ground: a
-    // ship on the surface, a walker on the bed), not the height of its chest;
-    // one on a shot, where that was.
-    let y = match run.get_of::<Position>(x.direct) {
-        Some(_) if x.hit != HIT_COVER && !air::flies(run, x.direct) => at.ground,
-        _ => x.point[1],
-    };
+    // A hit on a unit takes the medium the unit stands in (at its ground), not
+    // the height of its chest; one on a shot or an aircraft, where that was.
+    let stands = |e: Entity| run.get_of::<Position>(e).is_some() && !air::flies(run, e);
+    let on_unit = x.hit != HIT_COVER && stands(x.direct);
+    let y = if on_unit { at.ground } else { x.point[1] };
     x.medium = match x.hit {
+        // What strikes a hull or a wader over the water splashes nothing.
+        _ if on_unit && at.surface.is_some_and(|s| x.point[1] > s) => medium::AIR,
         // The ground and the water a ray met are the map's as they stand, not
         // `site`'s: what it hit says where it went off.
         HIT_WATER => medium::WATER,
@@ -2967,8 +2968,8 @@ struct Firing {
     avoid: u32,
     /// Its [`data::WeaponDef::line`].
     line: u32,
-    /// For a weapon whose shots enter or leave the water: where its muzzle
-    /// must be.
+    /// For a weapon whose shots fly in phases: where its muzzle must be, out of
+    /// the water or in it.
     medium: Option<data::Medium>,
     /// The point it is fired at, as it is now (`x.point` is where a flying
     /// shot meets it).

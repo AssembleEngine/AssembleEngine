@@ -294,7 +294,7 @@ void main()
     // What they light the foam and the bubbles with, asked for where there are any.
     vec3 lit = vec3(0.0);
 #ifdef WATER_MESH
-    bool white = ocean.foam > 0.0 || ocean.bubbles > 0.0;
+    bool white = ocean.foam > 0.0 || ocean.cloud > 0.0;
 #else
     const bool white = true;
 #endif
@@ -306,6 +306,9 @@ void main()
 #endif
     }
     vec3 glint = spec * WATER_SPECULAR_GAIN;
+#ifdef WATER_MESH
+    glint *= 1.0 - 0.9 * ocean.dull;
+#endif
 #ifdef REFRACT
     // Over a unit under the water the surface's own light thins, for it to
     // be seen (the copy's alpha is 2 there, deepWater.w how much stays).
@@ -382,11 +385,18 @@ void main()
         foamColor += foamTint * lit / (1.0 + max(lit.r, max(lit.g, lit.b)) / most) / AE_PI;
     }
 #ifdef WATER_MESH
-    // Churned water is full of bubbles just under its facets: the facets
-    // turned to the sun lighten (what shows the churn from above, where the
-    // reflection hardly changes).
+    // The bubbles under a blast's or a wake's foam: the water's own colour,
+    // lighter, on the facets turned to the sun most.
     float facing = clamp(dot(N, L) * 0.5 + 0.5, 0.0, 1.0);
-    rgb += foamColor * (ocean.bubbles * 0.13 * facing * facing * facing);
+    float bubbly = 0.42 * ocean.cloud * (0.75 + 0.25 * facing);
+#ifdef REFRACT
+    vec3 shallow = u.shallowWater.rgb / max(max(u.shallowWater.r, u.shallowWater.g), max(u.shallowWater.b, 1e-3));
+#else
+    // (No map's colour in this tier: the default's, params.rs.)
+    vec3 shallow = aeToWorking(vec3(0.38, 0.9, 1.0), wide);
+#endif
+    rgb = rgb * (1.0 - bubbly) + foamColor * shallow * (0.6 * bubbly);
+    alpha = alpha * (1.0 - bubbly) + bubbly;
 #endif
     rgb = rgb * (1.0 - foam) + foamColor * foam;
     alpha = alpha * (1.0 - foam) + foam;

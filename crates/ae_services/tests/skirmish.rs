@@ -6768,8 +6768,9 @@ fn with_a_lake(mut game: Game) -> Game {
 /// A side by deep water has its navy: each builds it in a yard on the water,
 /// ships are on the surface, submarines at their depth, crawlers on the bed.
 /// Told to attack, the fleets meet, and every weapon of theirs does harm:
-/// shells, depth charges, torpedoes; some of them sink. The same at 1 and 4
-/// workers.
+/// shells, depth charges, torpedoes; some of them sink. No ship and no
+/// submarine backs off, stern first, from what it outranges. The same at 1 and
+/// 4 workers.
 #[test]
 fn navies_start_in_deep_water_and_fight() -> Result<()> {
     let _turn = turn();
@@ -6781,7 +6782,8 @@ fn navies_start_in_deep_water_and_fight() -> Result<()> {
             parallel_min_rows: 1,
             ..RuntimeConfig::default()
         };
-        let mut rt = game.runtime(cfg, None)?;
+        let fx = FxTap::new(&game.vfs)?;
+        let mut rt = game.runtime(cfg, Some(&fx))?;
         let mut world = rt.world_for(EXTENT << 24 | UNITS << 40, workers)?;
         for _ in 0..40 {
             rt.tick(&mut world, workers)?;
@@ -6833,8 +6835,32 @@ fn navies_start_in_deep_water_and_fight() -> Result<()> {
         let mut shots: BTreeMap<(&str, usize), u32> = BTreeMap::new();
         let mut last: BTreeMap<u64, u32> = BTreeMap::new();
         let mut log = Vec::new();
+        // The ticks each backs off in, facing what it outranges.
+        let mut backs: BTreeMap<&str, u32> = BTreeMap::new();
+        // What the blasts showed: on a unit, in the air (over the water), else.
+        let mut blasts: BTreeMap<(&str, &str), u32> = BTreeMap::new();
         for _ in 0..2400 {
             rt.tick(&mut world, workers)?;
+            for r in fx.channel.take_sent() {
+                let word = |at: usize| decode::<u32>(&r[at..]);
+                let name = fx.names[word(80) as usize].as_str();
+                if ["_hit", "_splash"].iter().any(|e| name.ends_with(e)) && name != "laser_hit" {
+                    let place = match word(88) {
+                        f if f & 2 != 0 => "on a unit",
+                        f if f & 256 != 0 => "over the water",
+                        _ => "in the water",
+                    };
+                    *blasts.entry((name, place)).or_default() += 1;
+                }
+            }
+            for (e, q) in rt.rows(&world, "Queue")? {
+                // (kind[32], x[32], y[32], units[32], len, state.)
+                if let Some(&(name, _)) = navy.get(&e)
+                    && decode::<u32>(&q[644..]) == 8
+                {
+                    *backs.entry(name).or_default() += 1;
+                }
+            }
             let health: BTreeMap<u64, u32> = (rt.rows(&world, "Health")?.into_iter())
                 .map(|(e, b)| (e, decode(&b)))
                 .collect();
@@ -6855,7 +6881,27 @@ fn navies_start_in_deep_water_and_fight() -> Result<()> {
             }
         }
         let left: Vec<_> = navy.iter().map(|(e, v)| (v.0, last[e])).collect();
-        println!("{workers}: shots {shots:?}\nleft {left:?}\nhurt {log:?}");
+        println!("{workers}: shots {shots:?}\nleft {left:?}\nhurt {log:?}\nback {backs:?}\nblasts {blasts:?}");
+        // A shell bursts on the ship it strikes, or splashes: never both.
+        ensure!(blasts.keys().all(|k| k.1 != "on a unit"), "shown twice: {blasts:?}");
+        for shows in [
+            ("ship_shell_hit", "over the water"),
+            ("ship_shell_splash", "in the water"),
+        ] {
+            ensure!(blasts.contains_key(&shows), "no {shows:?}: {blasts:?}");
+        }
+        ensure!(
+            !blasts.contains_key(&("ship_shell_splash", "over the water")),
+            "{blasts:?}"
+        );
+        // (They went up from the bed and burst at the surface.)
+        ensure!(
+            !blasts.contains_key(&("amphibian_splash", "in the water")),
+            "a crab on the bed shot its rockets: {blasts:?}"
+        );
+        for hull in ["battleship", "galleon", "submarine", "shark"] {
+            ensure!(!backs.contains_key(hull), "a {hull} went astern: {backs:?}");
+        }
         let fired = |n: &str, s: usize| shots.get(&(n, s)).copied().unwrap_or(0) > 0;
         for (n, s) in [
             ("battleship", 0),

@@ -55,6 +55,9 @@ pub const FAR_STRETCH_RADII: f32 = 4.0 * STRETCH_RADII;
 const SILT_LIFE: f32 = 11.0;
 /// Slower than this (m/s), a unit lays no wake.
 const LEAST_SPEED: f32 = 0.6;
+/// A wake goes on over ticks that no frame saw (the sim runs faster than the frames
+/// come), up to this many seconds of them.
+const LONGEST_GAP: f32 = 2.0;
 /// A turn this far (its cosine) ends a stretch early.
 const TURN: f32 = 0.94;
 /// The same for the long ones: the cosine of 40 degrees. (Units in a crowd sway.)
@@ -321,25 +324,41 @@ impl Sources {
         self.heads_new = false;
         if feed.tick != 0 && self.last.map(|l| l.1) != Some(feed.tick) {
             let known = self.last.filter(|l| l.0 == feed.observer);
-            // (A stream missed: the units went on for that long.)
-            let missed = known.is_none_or(|l| feed.tick != l.1 + 1);
             if known.is_none() {
                 self.points.clear();
                 self.rings.clear();
                 self.segments.clear();
             }
-            if missed {
-                self.tracks.clear();
+            // Several ticks since the last frame: the units went on for that long.
+            let gap = known.and_then(|l| feed.tick.checked_sub(l.1)).map(|n| n as f32 * dt);
+            match gap {
+                Some(gap) if gap <= LONGEST_GAP => {}
+                // What they had laid stays.
+                Some(_) => {
+                    let share = self.segments.share();
+                    for t in std::mem::take(&mut self.tracks) {
+                        self.close(t, share);
+                    }
+                }
+                None => self.tracks.clear(),
             }
             self.last = Some((feed.observer, feed.tick));
-            self.lay(feed, hulls, level, stretch, time - alpha * dt, dt);
+            self.lay(feed, hulls, level, stretch, (time - alpha * dt, dt, gap.unwrap_or(dt)));
         }
         self.points.expire(time);
         self.rings.expire(time);
         self.segments.expire(time);
     }
 
-    fn lay(&mut self, feed: &Feed, hulls: &[Hull], level: f32, stretch: impl Fn(Vec2) -> f32, start: f32, dt: f32) {
+    /// The tick that starts at `start` and lasts `dt`, `gap` seconds after the last one laid.
+    fn lay(
+        &mut self,
+        feed: &Feed,
+        hulls: &[Hull],
+        level: f32,
+        stretch: impl Fn(Vec2) -> f32,
+        (start, dt, gap): (f32, f32, f32),
+    ) {
         self.heads.clear();
         self.heads_new = true;
         self.next.clear();
@@ -384,18 +403,22 @@ impl Sources {
                 self.close(self.tracks[old], share);
                 old += 1;
             }
-            let mut from = match self.tracks.get(old).filter(|t| t.entity == entity) {
-                Some(t) => {
-                    old += 1;
-                    t.from
-                }
+            let known = self.tracks.get(old).copied().filter(|t| t.entity == entity);
+            old += usize::from(known.is_some());
+            // (Further than it can have gone: it was carried, and its wake ends where it was.)
+            let went_on = |t: &Track| now.distance(t.end.at) <= 2.0 * speed.max(t.end.speed) * gap;
+            let mut from = match known {
+                Some(t) if went_on(&t) => t.from,
                 // (It comes into the water, or into sight: from nothing.)
-                None => Mark {
+                _ => Mark {
                     wave: 0.0,
                     silt: 0.0,
                     ..mark(was, start)
                 },
             };
+            if let Some(t) = known.filter(|t| !went_on(t)) {
+                self.close(t, share);
+            }
             let seed = hash01(entity as u32, 5);
             let long = from.at.distance(end.at) >= longest * radius;
             let track = Track {
@@ -584,12 +607,54 @@ mod tests {
     }
 
     #[test]
-    fn a_missed_tick_or_another_observer_joins_no_wakes() {
+    fn a_sim_faster_than_the_frames_lays_the_same_wake() {
+        // One frame in every `every` ticks, for 20 s.
+        let lays = |every: u64| {
+            let mut s = Sources::default();
+            for k in (every..=600).step_by(every as usize) {
+                walk(&mut s, k, 1, 6.0, 9.0);
+            }
+            s
+        };
+        let slow = lays(1);
+        for every in [2, 4, 8, 30] {
+            let fast = lays(every);
+            // Stretches that meet, from where it was first seen to where it is.
+            let live = &fast.segments.words[..fast.segments.head as usize];
+            assert!(live.len() >= 10, "{every}: {} stretches", live.len());
+            for w in live.windows(2) {
+                assert_eq!((w[0][2], w[0][9]), (w[1][0], w[1][8]), "every {every}");
+            }
+            let last = |s: &Sources| {
+                s.heads
+                    .first()
+                    .copied()
+                    .unwrap_or(s.segments.words[s.segments.head as usize - 1])
+            };
+            assert_eq!((last(&fast)[2], last(&fast)[9]), (last(&slow)[2], last(&slow)[9]));
+        }
+    }
+
+    #[test]
+    fn a_long_gap_a_carried_unit_or_another_observer_joins_no_wakes() {
         let mut s = Sources::default();
         walk(&mut s, 1, 10, 6.0, 9.0);
-        // Ticks 11 to 29 never came: no stretch from there to here.
-        walk(&mut s, 30, 1, 6.0, 9.0);
+        // Ticks 11 to 99 never came: no stretch from there to here, and the one
+        // it was laying stays.
+        walk(&mut s, 100, 1, 6.0, 9.0);
         assert!((s.heads[0][2] - s.heads[0][0]).abs() < 0.3, "{:?}", s.heads[0]);
+        assert_eq!(s.segments.len(), 1);
+        // Two ticks later it is 50 m away.
+        let carried = walks(102, [70.0, 0.0], [70.2, 0.0], 9.0);
+        s.update(
+            &carried,
+            &[Hull::default()],
+            10.0,
+            |_| STRETCH_RADII,
+            (102.0 * DT, 0.0, DT),
+        );
+        assert!((s.heads[0][2] - s.heads[0][0]).abs() < 0.3, "{:?}", s.heads[0]);
+        s = Sources::default();
         walk(&mut s, 31, 60, 6.0, 9.0);
         assert!(s.segments.len() > 1);
         let mut other = walks(91, [0.0, 0.0], [0.2, 0.0], 9.0);

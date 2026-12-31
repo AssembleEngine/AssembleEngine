@@ -906,7 +906,7 @@
       "life": 0.0,
       "sounds": "impact",
       "layers": [
-        {"piece": "torpedo_blast", "sized_for": 6, "on": ["ground", "water"]},
+        {"piece": "torpedo_blast", "sized_for": 6, "on": ["ground", "water", "air"]},
         {"piece": "water_burst", "sized_for": 7, "on": ["water"]},
         {"piece": "deep_blast", "sized_for": 6, "on": ["underwater"]},
         {"piece": "water_burst", "sized_for": 6, "on": ["underwater"]}
