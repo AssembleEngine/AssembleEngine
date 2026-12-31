@@ -302,18 +302,20 @@ pub struct SdlWindow {
 }
 
 impl SdlWindow {
-    pub fn new(title: &str, width: u32, height: u32) -> Result<Self> {
+    /// `native_resolution`: draw with the display's own pixels where the
+    /// desktop would else enlarge the window's picture (Wayland with a scale
+    /// above 100%). It is the window's for as long as it lives.
+    pub fn new(title: &str, width: u32, height: u32, native_resolution: bool) -> Result<Self> {
         unsafe {
             if !sdl::SDL_Init(sdl::SDL_INIT_VIDEO) {
                 bail!("SDL_Init failed: {}", sdl_error());
             }
             let title = CString::new(title)?;
-            let window = sdl::SDL_CreateWindow(
-                title.as_ptr(),
-                width as i32,
-                height as i32,
-                sdl::SDL_WINDOW_VULKAN | sdl::SDL_WINDOW_RESIZABLE,
-            );
+            let mut flags = sdl::SDL_WINDOW_VULKAN | sdl::SDL_WINDOW_RESIZABLE;
+            if native_resolution {
+                flags |= sdl::SDL_WINDOW_HIGH_PIXEL_DENSITY;
+            }
+            let window = sdl::SDL_CreateWindow(title.as_ptr(), width as i32, height as i32, flags);
             if window.is_null() {
                 let error = sdl_error();
                 sdl::SDL_Quit();
@@ -346,13 +348,27 @@ impl SdlWindow {
 
     /// How many of the drawable's pixels the desktop's scale setting makes
     /// of one at 100%: 1.5 for 150%. 1 where the desktop enlarges the
-    /// window's picture itself (Wayland, for a window that does not ask for
-    /// the display's own pixels, as this one).
+    /// window's picture itself ([`Self::enlarged`]).
     pub fn desktop_scale(&self) -> f32 {
         // (0: SDL cannot tell.)
         match unsafe { sdl::SDL_GetWindowDisplayScale(self.window) } {
             scale if scale > 0.0 => scale,
             _ => 1.0,
+        }
+    }
+
+    /// How many times larger than drawn the desktop shows the window's
+    /// picture: 1.25 on a Wayland desktop at 125%, for a window without
+    /// `native_resolution`. 1 where the drawable has the display's pixels.
+    pub fn enlarged(&self) -> f32 {
+        let mode = unsafe { sdl::SDL_GetDesktopDisplayMode(sdl::SDL_GetDisplayForWindow(self.window)) };
+        // (Null, 0: SDL cannot tell.)
+        let display = unsafe { mode.as_ref() }.map_or(1.0, |mode| mode.pixel_density);
+        let window = unsafe { sdl::SDL_GetWindowPixelDensity(self.window) };
+        if display > 0.0 && window > 0.0 {
+            (display / window).max(1.0)
+        } else {
+            1.0
         }
     }
 

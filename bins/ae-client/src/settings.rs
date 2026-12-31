@@ -430,10 +430,10 @@ const TABLE: &[Def] = &[
     def(
         "Display/Window",
         "maximized",
-        "Fill the desktop",
+        "Maximized",
         on("--maximized"),
         |g| switch(g.o.maximized),
-        "The window fills the desktop",
+        "The window takes all the room the desktop leaves it, and keeps its title bar",
     )
     .now(),
     def(
@@ -922,6 +922,8 @@ const TABLE: &[Def] = &[
 /// The options no menu sees, and whether each takes a value.
 const TOOLS: &[(&str, bool)] = &[
     ("--menu", false),
+    // (The window's from its start to the run's end: no menu could change it.)
+    ("--native-resolution", false),
     ("--load", true),
     ("--saves", true),
     ("--help", false),

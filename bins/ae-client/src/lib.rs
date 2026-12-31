@@ -1,7 +1,7 @@
 //! Windowed client.
 //!
 //! ```text
-//! ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--mailbox] [--maximized] [--fullscreen]
+//! ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--mailbox] [--maximized] [--fullscreen] [--native-resolution]
 //!           [--frames-in-flight N] [--prepare-early never|tick|always] [--units N] [--workers N] [--ticks N]
 //!           [--menu] [--client-module NAME|FILE.wasm] [--menu-module NAME|FILE.wasm] [--capture FILE.ppm]
 //! ```
@@ -101,7 +101,8 @@
 //! Ctrl (plain letters, the left and right buttons are the game's): Ctrl+T wireframe, Ctrl+L
 //! colour by LOD depth, Ctrl+G fog, Ctrl+C freeze the LOD, Ctrl+P print the camera (as `--camera`,
 //! at the distance the zoom settles at), Ctrl+V v-sync (on by default; `--mailbox` starts it off;
-//! `--maximized` opens the window maximized, `--fullscreen` over the whole screen),
+//! `--maximized` opens the window maximized, `--fullscreen` over the whole screen,
+//! `--native-resolution` draws with the display's own pixels on a scaled Wayland desktop),
 //! F11 or Alt+Enter fullscreen, Ctrl+N toggle render module flag bit 0, Ctrl+M tileset, Ctrl+B blend weights, Ctrl+O water surface, Ctrl+H shadows, Ctrl+Z bloom, Ctrl+X
 //! explosion, Ctrl+U HDR/SDR, Ctrl+Y the next observer. Skirmish's client module has I
 //! (intelligence) and its commands (`docs/COMMANDS.md`). How its beams and the ends of its
@@ -311,6 +312,9 @@ struct Options {
     maximized: bool,
     /// `--fullscreen`: the window covers the whole screen, without borders.
     fullscreen: bool,
+    /// `--native-resolution`: draw with the display's own pixels where the
+    /// desktop would else enlarge the picture (Wayland, scaled above 100%).
+    native_resolution: bool,
     frames_in_flight: usize,
     /// `--prepare-early`: which frames do their slot-free work before the
     /// wait for a frame slot.
@@ -514,6 +518,7 @@ impl Default for Options {
             present: PresentPolicy::Fifo,
             maximized: false,
             fullscreen: false,
+            native_resolution: false,
             frames_in_flight: 2,
             early: ae_render::thread::Early::default(),
             capture: None,
@@ -607,7 +612,7 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 1.0;
 
-const USAGE: &str = "ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--music DIR|off] [--mailbox] [--maximized] [--fullscreen] [--frames-in-flight N] [--prepare-early never|tick|always] [--units N] [--workers N] [--ticks N] [--menu] [--client-module NAME|FILE.wasm] [--menu-module NAME|FILE.wasm] [--quake TICK] [--tileset NAME|none] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure|--no-auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE [--trust-images]] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--map NAME|PATH] [--load NAME|FILE] [--saves DIR] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--music DIR|off] [--mailbox] [--maximized] [--fullscreen] [--native-resolution] [--frames-in-flight N] [--prepare-early never|tick|always] [--units N] [--workers N] [--ticks N] [--menu] [--client-module NAME|FILE.wasm] [--menu-module NAME|FILE.wasm] [--quake TICK] [--tileset NAME|none] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure|--no-auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE [--trust-images]] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--map NAME|PATH] [--load NAME|FILE] [--saves DIR] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full] [--bench-shadow-pages] [--bench-vision]";
 
 /// What a command line says, before anything it names is loaded.
@@ -1065,6 +1070,7 @@ fn read_args(mut args: impl Iterator<Item = String>) -> Result<Given> {
             "--mailbox" => o.present = PresentPolicy::Mailbox,
             "--maximized" => o.maximized = true,
             "--fullscreen" => o.fullscreen = true,
+            "--native-resolution" => o.native_resolution = true,
             "--frames-in-flight" => {
                 o.frames_in_flight = value("--frames-in-flight", &mut args)?
                     .parse()
@@ -2766,7 +2772,7 @@ fn run(mut o: Options, settings: Option<Settings>) -> Result<ExitCode> {
     if o.probe_display {
         // A window is needed for a surface, and on Wayland the compositor
         // describes it only once it is mapped; nothing is rendered.
-        let mut window = SdlWindow::new("AssembleEngine display probe", 320, 200)?;
+        let mut window = SdlWindow::new("AssembleEngine display probe", 320, 200, false)?;
         ae_render::display::probe(&mut window)?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -2901,6 +2907,9 @@ struct Screen {
     hdr_settle: Option<Instant>,
     /// The desktop's scale, as the UI last heard it.
     desktop: f32,
+    /// The drawable's size and how much the desktop enlarges it, as logged
+    /// last.
+    enlarged: ((u32, u32), f32),
     vsync: bool,
     maximized: bool,
     fullscreen: bool,
@@ -2951,7 +2960,7 @@ impl Screen {
     fn open(o: &Options, settings: Option<Settings>) -> Result<Self> {
         let since = Instant::now();
         let (width, height) = o.stage.as_ref().map_or((1280, 720), |_| effects::WINDOW);
-        let mut window = SdlWindow::new("AssembleEngine", width, height)?;
+        let mut window = SdlWindow::new("AssembleEngine", width, height, o.native_resolution)?;
         if o.maximized {
             window.maximize();
         }
@@ -3001,6 +3010,7 @@ impl Screen {
             })),
             hdr_settle: None,
             desktop: 1.0,
+            enlarged: ((0, 0), 1.0),
             vsync: o.present == PresentPolicy::Fifo,
             maximized: o.maximized,
             fullscreen: o.fullscreen,
@@ -3060,7 +3070,27 @@ impl Screen {
             self.tell(input, events);
         }
         self.settle_hdr(thread);
+        self.log_enlarged();
         quit
+    }
+
+    /// What becomes of the render thread's `output` on the screen, where that
+    /// is not its own size.
+    fn log_enlarged(&mut self) {
+        let now = (self.window.pixel_size(), self.window.enlarged());
+        if now == self.enlarged {
+            return;
+        }
+        let ((width, height), by) = now;
+        if by > 1.0 || self.enlarged.1 > 1.0 {
+            let shown = |pixels: u32| (pixels as f32 * by).round();
+            println!(
+                "[window] the desktop shows {width}x{height} at {}x{} ({by:.2}x)",
+                shown(width),
+                shown(height)
+            );
+        }
+        self.enlarged = now;
     }
 
     /// A batch of input for the client step. A new UI's first says how the

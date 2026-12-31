@@ -840,7 +840,7 @@ fn render_main<A: RenderApp>(
 /// The output's size and the size the scene renders at, for the log.
 fn sizes_line(output: vk::Extent2D, internal: vk::Extent2D) -> String {
     let scale = if internal == output {
-        "native".to_owned()
+        "1.00x".to_owned()
     } else {
         let scale = f64::from(internal.width) / f64::from(output.width.max(1));
         let how = if scale < 1.0 { "upscaled" } else { "downscaled" };
@@ -1054,7 +1054,7 @@ mod tests {
     fn the_log_names_the_output_and_internal_sizes() {
         let size = |width, height| vk::Extent2D { width, height };
         let line = |internal| sizes_line(size(3072, 1208), internal);
-        assert_eq!(line(size(3072, 1208)), "output 3072x1208, internal 3072x1208 (native)");
+        assert_eq!(line(size(3072, 1208)), "output 3072x1208, internal 3072x1208 (1.00x)");
         assert_eq!(
             line(size(2058, 809)),
             "output 3072x1208, internal 2058x809 (0.67x, upscaled)"
