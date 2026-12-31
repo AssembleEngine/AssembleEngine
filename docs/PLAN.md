@@ -14483,13 +14483,13 @@ weapons physical and re-pins.
   - The golden match keeps its course (no bot gives the order); only `Queue`'s digest part changed, with
     its layout.
 - **Phases** (`phases` in `weapons.json`; the format is described at the top of
-  `games/skirmish/src/data.rs`): each with a medium, `speed`, `accel`, `gravity`, `drag`, `turn_rate`
-  with `fuel`, `height`, `fuse` and `time`. One ends by its time or at the water's surface. `impacts` puts
+  `games/skirmish/src/data.rs`): each with a medium, `speed`, `accel`, `gravity`, `drag`, `turn_rate`,
+  `height`, `fuse` and `time`. How long a shot steers is worked out from the weapon's `range` (§ Navies). One ends by its time or at the water's surface. `impacts` puts
   a shot into its next phase in place, or turns it into its explosion.
 - **Guidance.** `guide` (before `host(shots)`) turns each steering shot toward where it will meet its
   target, by at most its turn rate. With a `height` it cruises above the ground (or under the surface) and
   comes down at the end. With `retarget`, one whose target is gone takes the nearest enemy near that place;
-  without, it comes down there. Out of fuel it falls.
+  without, it comes down there. Once it has gone its range it falls.
 - **Interception.** A weapon's `health` makes its shots targets; a weapon that `targets` `projectile`
   takes them before units: the nearest in the open that its shots can meet. A shot along rays always hits
   one; a flying one must come within 0.5 m, or its fuse. Such a turn at a shot stops the clock of a block
@@ -18159,6 +18159,19 @@ system moves the systems' numbers), so the pinned digest has to be renewed at th
 - **What reaches what** is the weapon's `targets`: shells hit the ground and the surface, depth charges only what is
   under water, torpedoes both the surface and under it. The depth charge's range is under the torpedo's, so a
   submarine shoots first and a ship has to close in.
+- **A weapon says its range, never how long its shots fly.** A torpedo had 11 s of `fuel` at 18 m/s, 198 m, and a range of 280 m. A submarine
+  stops at 0.9 of its range, so a submarine and a shark stood 250 m apart and shot for good: no torpedo got there, and nothing told them, as
+  a line of fire was all that could be in a shot's way. In a match of 9,000 ticks on the Straits 183 of the 210 torpedoes fired from
+  200 m or more ran out. `fuel` is gone from the format. A shot has the middle and the size of its slot's range (`Shot::from`, `reach`),
+  and as it begins to steer, or to fly straight, `flight::enter` works out the time to get out of that range along the way it
+  is fired (`ae_sdk::shots::way_out`), by the phase's speeds, with what the height it keeps and one turn may add. The range stands
+  upright in the world, whichever way the unit leans: a cylinder at units, which are picked by their distance along the ground
+  (it has no top there; for the time it is as high as it is wide), and a sphere at shots. `way_out` knows ellipsoids too, but no weapon
+  can have a shape or a height of its own yet (§ Weapons, `range_up`, `range_down`, `shape`). It goes by the range and not by the distance to
+  the target, which moves; one further off, as after a `retarget`, is flown to all the same. The last phase's `time` is
+  left as a fuse for what falls or sinks. In the same match none of 206 torpedoes runs out, and 6 sharks and 7 submarines are
+  lost, where it was 3 and none. A submarine that meets a shark sinks it from 246 m.
+  The Amphibians' rockets flew up to 480 m for a range of 240 m, so this moves the golden match: the same side wins, at tick 14,410 and not 14,207.
 - **Three rigs.** `Walker` (arms, as before), `Turret` (a `Turret` bone; more of them follow the first, and its muzzles fire by turns) and
   `Hull` (the whole body aims: a shark its nose, the galleon its nearer side). `Helm` says how fast a unit turns and what
   it turns to its target.
@@ -18211,7 +18224,8 @@ system moves the systems' numbers), so the pinned digest has to be renewed at th
   submarine and a crawler shaded the surface over them, to their sunward side, and a ship's own shading showed as a second
   ship on the water behind it. The sun mask now marks both and the surface leaves them out (`docs/water.md` § Surface). What it costs the
   `sun mask` pass is not measured.
-- **Checked**: `navies_start_in_deep_water_and_fight`, `what_dives_and_the_yards_sink_as_well`, `a_wreck_in_shallow_water_is_in_the_ships_way` (one worker
+- **Checked**: `torpedoes_reach_as_far_as_their_range`, `rockets_reach_as_far_as_their_range`, `rockets_fall_past_their_range`,
+  `navies_start_in_deep_water_and_fight`, `what_dives_and_the_yards_sink_as_well`, `a_wreck_in_shallow_water_is_in_the_ships_way` (one worker
   count), `the_bots_navies_leave_for_the_enemys_yard` and `depth_charges_hurt_a_submarine` (`ae_services`, the same digest at 1
   and 4 workers). A match of the bots with 6 units a side, seen at 11 and at 25 minutes: the fleets fight in the strait, the
   armies go round by the bars, and neither side had won. No validation message in any capture.
@@ -18343,7 +18357,6 @@ Not built yet, or known:
   - The render thread could also skip effects off the screen, and look burns up by place.
   - Lasers, not built: refraction about beams and flares; flares from painted flipbooks (there are none); heat on
     units; shadows from their light.
-  - Multi-phase weapons use their declared range; nothing checks that their fuel lasts for it.
   - A Hover unit (ships and submarines: § Navies).
   - A shot that meets a shot is looked up by its target alone: no shot hits another by chance.
   - Shots cruise over the ground as the map starts, not over what craters have made of it.
