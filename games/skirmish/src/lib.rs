@@ -2660,9 +2660,12 @@ fn fire(run: &Run) {
                 handled: x.handled,
                 health: w.health,
                 aim: f.seen,
+                // The range is about where the unit is, not its muzzle.
+                from: [positions[i].x, pos[1], positions[i].y],
+                reach: f.range,
                 ..Shot::default()
             };
-            flight::enter(&mut shot, w, 0, tick, pos, l.vel[1]);
+            flight::enter(&mut shot, w, 0, tick, pos, l.vel);
             let first = &w.phases[0];
             if w.phases.len() == 1 && first.turn_rate == 0.0 && first.time == 0 {
                 shot.ends = match flight.gravity > 0.0 {

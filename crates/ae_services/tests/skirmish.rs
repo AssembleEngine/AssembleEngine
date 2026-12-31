@@ -3728,8 +3728,8 @@ fn rockets_follow_a_target_that_turns() -> Result<()> {
     for turn in [3.0, 0.0] {
         let game = Game::with_weapons(if turn > 0.0 { "rockets" } else { "rockets_blind" }, |w| {
             let second = match turn > 0.0 {
-                true => serde_json::json!({"speed": 60.0, "accel": 80.0, "turn_rate": turn, "fuel": 6.0}),
-                false => serde_json::json!({"speed": 60.0, "time": 6.0}),
+                true => serde_json::json!({"speed": 60.0, "accel": 80.0, "turn_rate": turn}),
+                false => serde_json::json!({"speed": 60.0}),
             };
             rockets(
                 w,
@@ -3774,7 +3774,7 @@ fn rockets_climb_over_a_hill() -> Result<()> {
         Game::with_weapons("rockets_over", |w| {
             rockets(
                 w,
-                serde_json::json!([{"speed": 40.0, "accel": 40.0, "turn_rate": 2.5, "fuel": 10.0, "height": 15.0, "gravity": 20.0}]),
+                serde_json::json!([{"speed": 40.0, "accel": 40.0, "turn_rate": 2.5, "height": 15.0, "gravity": 20.0}]),
                 serde_json::json!({"damage": 30}),
             )
         })
@@ -3805,7 +3805,7 @@ fn rockets_take_another_target() -> Result<()> {
             |w| {
                 rockets(
                     w,
-                    serde_json::json!([{"speed": 40.0, "turn_rate": 2.0, "fuel": 10.0}]),
+                    serde_json::json!([{"speed": 40.0, "turn_rate": 2.0}]),
                     // Two kill; four or five fly at once, out of reach of any
                     // but the first.
                     serde_json::json!({"damage": 120, "reload": 0.6, "range": 130.0, "retarget": retarget}),
@@ -3850,7 +3850,7 @@ fn torpedoes_and_depth_charges_reach_a_target_under_water() -> Result<()> {
     let torpedo = |height: f32| {
         serde_json::json!([
             {"speed": 30.0, "gravity": 15.0},
-            {"medium": "water", "speed": 25.0, "accel": 20.0, "turn_rate": 2.0, "fuel": 12.0, "height": height, "fuse": 2.0}
+            {"medium": "water", "speed": 25.0, "accel": 20.0, "turn_rate": 2.0, "height": height, "fuse": 2.0}
         ])
     };
     let charge = serde_json::json!([
@@ -3901,33 +3901,74 @@ fn torpedoes_and_depth_charges_reach_a_target_under_water() -> Result<()> {
     Ok(())
 }
 
-/// Out of fuel a rocket falls short of a target it would else reach.
+/// How long a rocket steers follows from its weapon's range: one of any speed,
+/// that gathers it slowly or climbs first, gets to a target near the end of it.
 #[test]
-fn rockets_fall_when_their_fuel_is_out() -> Result<()> {
-    for fuel in [0.5, 10.0] {
-        let game = Game::with_weapons(&format!("rockets_fuel_{}", fuel as u32), |w| {
+fn rockets_reach_as_far_as_their_range() -> Result<()> {
+    for (k, phases) in [
+        serde_json::json!([{"speed": 15.0, "turn_rate": 2.0}]),
+        serde_json::json!([{"speed": 120.0, "turn_rate": 2.0}]),
+        serde_json::json!([{"speed": 5.0, "time": 0.5}, {"speed": 40.0, "accel": 8.0, "turn_rate": 2.0}]),
+        serde_json::json!([{"speed": 10.0, "time": 0.5}, {"speed": 60.0, "accel": 20.0, "turn_rate": 2.0}]),
+        serde_json::json!([{"speed": 25.0, "turn_rate": 2.0, "height": 25.0}]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let game = Game::with_weapons(&format!("rockets_far_{k}"), |w| {
             rockets(
                 w,
-                serde_json::json!([{"speed": 60.0, "turn_rate": 2.0, "fuel": fuel, "gravity": 20.0}]),
-                serde_json::json!({"damage": 20}),
+                phases.clone(),
+                serde_json::json!({"damage": 10, "range": 180.0, "reload": 2.0}),
             )
         })?;
         let who = [
-            Fighter::new("heavy_gun", 0, (-80.0, 0.0)).rooted(),
-            Fighter::new("gunner_gun", 1, (90.0, 0.0)).passive(),
+            Fighter::new("heavy_gun", 0, (-88.0, 0.0)).rooted(),
+            Fighter::new("gunner_gun", 1, (88.0, 0.0)).passive(),
         ];
-        let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 240)?;
-        let far: Vec<f32> = f.flights().iter().map(|f| f.1[0] - f.0[0]).collect();
-        println!("fuel {fuel}: hurt at {:?}, flew {far:?}", f.hurts(1));
-        ensure!(far.len() >= 3, "{far:?}");
-        match fuel < 1.0 {
-            true => ensure!(
-                f.hurts(1).is_empty() && far.iter().all(|x| (30.0..110.0).contains(x)),
-                "{far:?}"
-            ),
-            false => ensure!(!f.hurts(1).is_empty(), "{far:?}"),
-        }
+        let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 900)?;
+        let (over, hurts) = (f.flights().len(), f.hurts(1).len());
+        println!("{phases}: {over} flew, {hurts} hit");
+        ensure!(hurts >= 3 && hurts + 1 >= over, "{phases}: {over} flew, {hurts} hit");
     }
+    Ok(())
+}
+
+/// A target that runs from a slow rocket gets away: the rocket goes no further
+/// than its weapon reaches, and falls.
+#[test]
+fn rockets_fall_past_their_range() -> Result<()> {
+    let game = Game::with_weapons("rockets_outrun", |w| {
+        rockets(
+            w,
+            serde_json::json!([{"speed": 22.0, "turn_rate": 2.0, "gravity": 20.0}]),
+            serde_json::json!({"damage": 20, "range": 100.0}),
+        )
+    })?;
+    let who = [
+        Fighter::new("heavy_gun", 0, (-120.0, 0.0)).rooted().passive(),
+        Fighter::new("gunner_gun", 1, (-80.0, 0.0)).passive(),
+    ];
+    let f = fight_with(
+        game,
+        Spot::Level(0.0, 0.0),
+        &who,
+        false,
+        450,
+        &mut |seen| match seen.ticks.len() {
+            0 => vec![Order::Move(1, (140.0, 0.0))],
+            15 => vec![Order::Stance(0, Stance::AT_WILL, Stance::HOLD_POSITION)],
+            _ => Vec::new(),
+        },
+    )?;
+    let far: Vec<f32> = f.flights().iter().map(|f| f.1[0] - f.0[0]).collect();
+    println!("hurt at {:?}, flew {far:?}", f.hurts(1));
+    // Its range, what it has over for a turn it need not make, and its fall.
+    ensure!(
+        !far.is_empty() && f.hurts(1).is_empty() && far.iter().all(|x| (100.0..145.0).contains(x)),
+        "{far:?}, hurt at {:?}",
+        f.hurts(1)
+    );
     Ok(())
 }
 
@@ -4872,7 +4913,7 @@ fn an_ordered_target_is_left_only_to_certain_death() -> Result<()> {
             match rocket {
                 true => rockets(
                     w,
-                    serde_json::json!([{"speed": 60.0, "turn_rate": 3.0, "fuel": 10.0}]),
+                    serde_json::json!([{"speed": 60.0, "turn_rate": 3.0}]),
                     serde_json::json!({"health": health}),
                 ),
                 false => shells(w),
@@ -4919,7 +4960,7 @@ fn rockets_are_shot_down() -> Result<()> {
         let game = Game::with_weapons(&format!("intercept_{by}"), |w| {
             rockets(
                 w,
-                serde_json::json!([{"speed": 50.0, "turn_rate": 2.0, "fuel": 10.0}]),
+                serde_json::json!([{"speed": 50.0, "turn_rate": 2.0}]),
                 serde_json::json!({"damage": 30, "health": 20}),
             );
             let guard = &mut w["weapons"]["amphibian_gun"];
@@ -4937,7 +4978,7 @@ fn rockets_are_shot_down() -> Result<()> {
                     guard["family"] = serde_json::json!("projectile");
                     guard["damage"] = serde_json::json!(20);
                     guard["reload"] = serde_json::json!(0.5);
-                    guard["phases"] = serde_json::json!([{"speed": 90.0, "turn_rate": 6.0, "fuel": 4.0, "fuse": 3.0}]);
+                    guard["phases"] = serde_json::json!([{"speed": 90.0, "turn_rate": 6.0, "fuse": 3.0}]);
                     guard["explosion"]["radius"] = serde_json::json!(3.0);
                     guard["explosion"]["edge"] = serde_json::json!(1.0);
                 }
@@ -5832,7 +5873,7 @@ fn bad_weapon_files_stop_the_first_tick() -> Result<()> {
     let flies = |name: &str, phases: serde_json::Value, more: serde_json::Value| {
         first_tick(name, &|w| rockets(w, phases.clone(), more.clone()))
     };
-    let steers = serde_json::json!({"speed": 60.0, "turn_rate": 2.0, "fuel": 5.0});
+    let steers = serde_json::json!({"speed": 60.0, "turn_rate": 2.0});
     let none = serde_json::json!({});
     flies(
         "good_rocket",
@@ -5844,14 +5885,27 @@ fn bad_weapon_files_stop_the_first_tick() -> Result<()> {
         "good_sample",
         serde_json::json!([
             { "speed": 25.0, "time": 0.4 },
-            { "speed": 80.0, "accel": 60.0, "turn_rate": 2.0, "fuel": 5.0, "height": 25.0, "gravity": 20.0 }
+            { "speed": 80.0, "accel": 60.0, "turn_rate": 2.0, "height": 25.0, "gravity": 20.0 }
         ]),
         serde_json::json!({ "range": 260.0, "health": 20, "retarget": 60.0 }),
     )?;
     for (k, (phases, more)) in [
         (serde_json::json!([]), none.clone()),
         (serde_json::json!([steers]), serde_json::json!({"speed": 5.0})),
-        (serde_json::json!([{"speed": 20.0, "turn_rate": 2.0}]), none.clone()),
+        // How long it flies is the range's to say.
+        (
+            serde_json::json!([{"speed": 20.0, "turn_rate": 2.0, "fuel": 5.0}]),
+            none.clone(),
+        ),
+        (
+            serde_json::json!([{"speed": 20.0, "turn_rate": 2.0, "time": 5.0}]),
+            none.clone(),
+        ),
+        (serde_json::json!([{"speed": 20.0, "time": 5.0}]), none.clone()),
+        (
+            serde_json::json!([{"speed": 20.0, "turn_rate": 2.0, "drag": 0.5}]),
+            none.clone(),
+        ),
         (serde_json::json!([{"speed": 20.0, "height": 5.0}]), none.clone()),
         (serde_json::json!([{"speed": 20.0, "drag": 0.5}]), none.clone()),
         (serde_json::json!([{"speed": 20.0, "fuse": 7.0}]), none.clone()),
@@ -5865,7 +5919,7 @@ fn bad_weapon_files_stop_the_first_tick() -> Result<()> {
         (serde_json::json!([steers]), serde_json::json!({"retarget": -1.0})),
         // It would swim under its target for good.
         (
-            serde_json::json!([{"speed": 20.0}, {"medium": "water", "speed": 20.0, "turn_rate": 2.0, "fuel": 5.0}]),
+            serde_json::json!([{"speed": 20.0}, {"medium": "water", "speed": 20.0, "turn_rate": 2.0}]),
             serde_json::json!({"targets": ["surface"]}),
         ),
     ]
@@ -6767,7 +6821,7 @@ fn with_a_lake(mut game: Game) -> Game {
 
 /// A side by deep water has its navy: each builds it in a yard on the water,
 /// ships are on the surface, submarines at their depth, crawlers on the bed.
-/// Told to attack, the fleets meet, and every weapon of theirs does harm:
+/// Told to attack, the fleets meet, and every weapon of theirs is fired:
 /// shells, depth charges, torpedoes; some of them sink. No ship and no
 /// submarine backs off, stern first, from what it outranges. The same at 1 and
 /// 4 workers.
@@ -7202,6 +7256,78 @@ fn the_bots_navies_leave_for_the_enemys_yard() -> Result<()> {
             now < was - 40.0,
             "unit {e} of {ally}: {was} m from the yard, then {now}"
         );
+    }
+    Ok(())
+}
+
+/// Torpedoes get as far as their range says: those of a submarine and of a crawler
+/// on the bed hurt a shark near the end of it, each of them.
+#[test]
+fn torpedoes_reach_as_far_as_their_range() -> Result<()> {
+    let _turn = turn();
+    let game = with_a_lake(Game::new()?);
+    for (name, off) in [("submarine", 270.0), ("crawler", 210.0)] {
+        let mut rt = game.runtime(RuntimeConfig::default(), None)?;
+        let mut world = rt.world_for(EXTENT << 24 | UNITS << 40, 1)?;
+        for _ in 0..40 {
+            rt.tick(&mut world, 1)?;
+        }
+        let find = |rt: &Runtime, w: &World, def: &str| -> Result<u64> {
+            let rows = rt.rows(w, "Def")?;
+            Ok(rows
+                .into_iter()
+                .find(|r| decode::<u64>(&r.1) == def_id(def))
+                .context("a unit")?
+                .0)
+        };
+        let (boat, shark) = (find(&rt, &world, name)?, find(&rt, &world, "shark")?);
+        let stream = rt.schema.components.iter().find(|c| c.name == "Order").unwrap().id;
+        let mid = 0.5 * EXTENT as f32;
+        let tell = |rt: &mut Runtime, w: &mut World, commands: Vec<_>| -> Result<()> {
+            let mut bundle = TickBundle::new(w.tick);
+            bundle.commands.extend(commands);
+            rt.tick_with(w, 1, &bundle).map(drop)
+        };
+        tell(
+            &mut rt,
+            &mut world,
+            vec![
+                ae_bot::stance_command(1, stream, shark, Stance::HOLD, 0),
+                ae_bot::stance_command(0, stream, boat, Stance::HOLD, 0),
+                ae_bot::unit_command(0, stream, boat, ae_bot::MOVE, false, mid - 0.5 * off, mid),
+                ae_bot::unit_command(1, stream, shark, ae_bot::MOVE, false, mid + 0.5 * off, mid),
+            ],
+        )?;
+        for _ in 0..1800 {
+            rt.tick(&mut world, 1)?;
+        }
+        let row = |rt: &Runtime, w: &World, of: &str, e: u64| -> Result<Option<Vec<u8>>> {
+            Ok(rt.rows(w, of)?.into_iter().find(|r| r.0 == e).map(|r| r.1))
+        };
+        let at = |e: u64| -> Result<[f32; 2]> { Ok(decode(&row(&rt, &world, "Position", e)?.context("alive")?)) };
+        let apart = apart(at(boat)?, at(shark)?);
+        ensure!((apart - off).abs() < 10.0, "the {name} is {apart} m off");
+        let go = ae_bot::stance_command(0, stream, boat, Stance::AT_WILL, Stance::HOLD_POSITION);
+        tell(&mut rt, &mut world, vec![go])?;
+        // Those in the water, those that were, and what they did.
+        let (mut wet, mut over, mut hurt, mut was) = (BTreeSet::new(), 0, 0, 700u32);
+        for _ in 0..1000 {
+            rt.tick(&mut world, 1)?;
+            let now: BTreeSet<u64> = rt.rows(&world, "Shot")?.into_iter().map(|r| r.0).collect();
+            over += wet.difference(&now).count();
+            wet = now;
+            let Some(b) = row(&rt, &world, "Health", shark)? else {
+                break;
+            };
+            let hp: u32 = decode(&b);
+            hurt += usize::from(hp < was);
+            was = hp;
+            if hp == 0 {
+                break;
+            }
+        }
+        println!("{name} at {apart} m: {over} torpedoes over, {hurt} hit, {was} health left");
+        ensure!(over >= 3 && hurt == over, "{name}: {over} torpedoes over, {hurt} hit");
     }
     Ok(())
 }

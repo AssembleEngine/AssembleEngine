@@ -307,7 +307,7 @@ pub fn drop_bombs(run: &Run) {
                 aim: at.map_or(pos, |(to, _, ground, _)| [to[0], ground, to[1]]),
                 ..Shot::default()
             };
-            flight::enter(&mut shot, w, 0, tick, pos, vel[1]);
+            flight::enter(&mut shot, w, 0, tick, pos, vel);
             Spawn::new()
                 .with(&shot)
                 .with(&ShotMotion { pos, vel })

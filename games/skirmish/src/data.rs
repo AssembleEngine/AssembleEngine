@@ -49,21 +49,24 @@
 //! "family": "projectile", "range": 260.0, "health": 20, "retarget": 60.0,
 //! "phases": [
 //!   { "speed": 25.0, "time": 0.4 },
-//!   { "speed": 80.0, "accel": 60.0, "turn_rate": 2.0, "fuel": 5.0, "height": 25.0, "gravity": 20.0 }
+//!   { "speed": 80.0, "accel": 60.0, "turn_rate": 2.0, "height": 25.0, "gravity": 20.0 }
 //! ]
 //! ```
 //!
 //! One ends, and the next begins, after its `time` (seconds) or where the
 //! shot crosses the water's surface into the next one's `medium` (`air`, the
-//! default, or `water`). The last one's `time` sets the shot off; leaving the
+//! default, or `water`). The last one's `time` sets the shot off, a fuse
+//! for what falls or sinks; for how long a shot steers or flies straight there
+//! is no field: long enough for the `range`, by its speeds, worked out as it
+//! is fired (`flight::enter`). Leaving the
 //! water for no phase in the air loses it. A phase has: `speed`, metres a second (the first's: at the muzzle;
 //! later 0, the default, keeps what it has), reached by `accel` (0: at once,
 //! else metres a second squared, only while it steers); `gravity`; `drag`,
 //! the share of its speed lost a second (not in a first phase that does not
 //! steer: the gun could not aim by it; one that falls limits the `range` as
 //! above, unless the weapon has a `throw`); `turn_rate`, radians a second, by
-//! which it steers at its target for `fuel` seconds (its `gravity` takes it
-//! only after those); `height`: while it steers it flies this high above the
+//! which it steers at its target until it has gone as far as the weapon's
+//! `range` may ask of it (its `gravity` takes it only after that); `height`: while it steers it flies this high above the
 //! ground ahead of it and comes down on its target at the end, or, in water,
 //! swims this deep (0: straight at it); `fuse`: it goes off this near a unit
 //! it may hit, metres (at most its explosion's `radius`); one that steers in
@@ -223,9 +226,8 @@ pub struct Phase {
     pub accel: f32,
     pub gravity: f32,
     pub drag: f32,
-    /// Radians a second (0: it does not steer), for `fuel` ticks.
+    /// Radians a second (0: it does not steer).
     pub turn_rate: f32,
-    pub fuel: u64,
     pub height: f32,
     pub fuse: f32,
     /// Ticks (0: no end of its own).
@@ -453,7 +455,6 @@ fn intercept(i: &InterceptSpec) -> Result<(Flight, Phase), &'static str> {
         gravity: 0.0,
         drag: 0.0,
         turn_rate: 0.0,
-        fuel: 0,
         height: 0.0,
         fuse: i.near,
         time: 0,
@@ -470,7 +471,6 @@ struct PhaseSpec {
     gravity: f32,
     drag: f32,
     turn_rate: f32,
-    fuel: f32,
     height: f32,
     fuse: f32,
     time: f32,
@@ -500,16 +500,19 @@ fn flight(w: &WeaponSpec, collide: u32) -> Result<(Flight, Vec<Phase>), &'static
         if !((0.0..=10_000.0).contains(&p.accel)
             && (0.0..=100.0).contains(&p.drag)
             && (0.0..=20.0).contains(&p.turn_rate)
-            && (0.0..=600.0).contains(&p.fuel)
             && (0.0..=1000.0).contains(&p.height)
             && (0.0..=600.0).contains(&p.time))
         {
             return Err(
-                "a phase's `accel` is 0 to 10,000, its `drag` 0 to 100, its `turn_rate` 0 to 20, its `fuel` and `time` 0 to 600 s, its `height` 0 to 1,000 m",
+                "a phase's `accel` is 0 to 10,000, its `drag` 0 to 100, its `turn_rate` 0 to 20, its `time` 0 to 600 s, its `height` 0 to 1,000 m",
             );
         }
-        if (p.turn_rate > 0.0) != (p.fuel > 0.0) {
-            return Err("a phase steers with both a `turn_rate` and `fuel`");
+        if p.turn_rate > 0.0 && p.drag > 0.0 {
+            return Err("a phase that steers keeps its speed: no `drag`");
+        }
+        // How long one flies follows from the `range` (`flight::enter`).
+        if k + 1 == specs.len() && p.time > 0.0 && (p.turn_rate > 0.0 || p.gravity == 0.0) {
+            return Err("the last phase's `time` is a fuse for what falls or sinks: others fly as far as the `range`");
         }
         if p.turn_rate == 0.0 && (p.height > 0.0 || p.accel > 0.0) {
             return Err("`height` and `accel` are a steering phase's");
@@ -556,7 +559,6 @@ fn flight(w: &WeaponSpec, collide: u32) -> Result<(Flight, Vec<Phase>), &'static
             gravity: p.gravity,
             drag: p.drag,
             turn_rate: p.turn_rate,
-            fuel: ticks(p.fuel),
             height: p.height,
             fuse: p.fuse,
             time: if p.time > 0.0 { ticks(p.time).max(1) } else { 0 },

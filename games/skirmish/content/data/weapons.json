@@ -91,7 +91,6 @@
         {
           "speed": 35.0,
           "turn_rate": 2.5,
-          "fuel": 0.5,
           "height": 15.0,
           "time": 0.4
         },
@@ -99,7 +98,6 @@
           "speed": 80.0,
           "accel": 60.0,
           "turn_rate": 2.5,
-          "fuel": 6.0,
           "height": 15.0,
           "gravity": 20.0
         }
@@ -151,7 +149,6 @@
           "speed": 170.0,
           "accel": 60.0,
           "turn_rate": 1.4,
-          "fuel": 4.0,
           "gravity": 10.0,
           "fuse": 6.0
         }
@@ -252,7 +249,6 @@
         {
           "speed": 120.0,
           "turn_rate": 0.5,
-          "fuel": 2.5,
           "gravity": 10.0
         }
       ],
@@ -384,7 +380,6 @@
           "speed": 18.0,
           "accel": 22.0,
           "turn_rate": 1.4,
-          "fuel": 11.0,
           "height": 4.0,
           "fuse": 2.0
         }
@@ -445,7 +440,6 @@
           "speed": 18.0,
           "accel": 22.0,
           "turn_rate": 1.8,
-          "fuel": 8.0,
           "height": 4.0,
           "fuse": 2.0
         }

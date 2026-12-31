@@ -73,6 +73,10 @@ pub struct Shot {
     pub aim: [f32; 3],
     /// The last tick it steers in (0: it does not).
     pub fuel: u64,
+    /// The middle of its weapon's range as it was fired, and that range,
+    /// metres (the game's: how long it flies follows from them, [`way_out`]).
+    pub from: [f32; 3],
+    pub reach: f32,
 }
 
 /// The longest fuse, metres.
@@ -228,6 +232,58 @@ pub fn lead(d: [f32; 3], drift: [f32; 3], speed: f32, gravity: f32, high: bool) 
     Some((p, solve(p, speed, gravity, high)?))
 }
 
+/// The shape of a weapon's range about where it is fired from. It stands
+/// upright in the world, however the unit that fires turns or leans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RangeShape {
+    Cylinder,
+    /// As high as it is wide: a sphere.
+    Ellipsoid,
+}
+
+/// How far a shot at `at` (from the shape's middle) that flies along `dir` (any
+/// length) goes until it leaves a range of this `shape`, `radius` along the
+/// ground and `height` up and down, metres. 0 for one that is out of it and not
+/// on its way in, for no `dir` and for no range.
+pub fn way_out(shape: RangeShape, radius: f32, height: f32, at: [f32; 3], dir: [f32; 3]) -> f32 {
+    let long = sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+    if long < 1e-6 || radius <= 0.0 || height <= 0.0 {
+        return 0.0;
+    }
+    let d = dir.map(|c| c / long);
+    // Where |p + u t|² = radius², the later one: a t² + 2 b t + c = 0.
+    let out = |a: f32, b: f32, c: f32| {
+        let disc = b * b - a * c;
+        if disc < 0.0 { 0.0 } else { (sqrt(disc) - b) / a }
+    };
+    let way = match shape {
+        RangeShape::Cylinder => {
+            let side = match d[0] * d[0] + d[2] * d[2] {
+                a if a > 1e-9 => out(
+                    a,
+                    at[0] * d[0] + at[2] * d[2],
+                    at[0] * at[0] + at[2] * at[2] - radius * radius,
+                ),
+                _ => f32::MAX,
+            };
+            let end = match d[1] {
+                up if up > 1e-6 => (height - at[1]) / up,
+                up if up < -1e-6 => (-height - at[1]) / up,
+                _ => f32::MAX,
+            };
+            side.min(end)
+        }
+        // Drawn out to a sphere.
+        RangeShape::Ellipsoid => {
+            let k = radius / height;
+            let (p, u) = ([at[0], at[1] * k, at[2]], [d[0], d[1] * k, d[2]]);
+            let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            out(dot(u, u), dot(p, u), dot(p, p) - radius * radius)
+        }
+    };
+    way.max(0.0)
+}
+
 /// The seconds a shot that leaves with the upward velocity `up` takes to
 /// fall `drop` metres below where it left, under `gravity` (above 0).
 pub fn fall_time(up: f32, gravity: f32, drop: f32) -> f32 {
@@ -279,6 +335,47 @@ mod tests {
     use super::*;
 
     const H: f32 = 1.0 / 30.0;
+
+    /// Every way out of a range, from its middle and beside it, level, steep
+    /// and straight up, ends on its edge; one that starts outside and flies off
+    /// has none left.
+    #[test]
+    fn a_shot_leaves_its_range_at_the_edge() {
+        let inside = |shape, r: f32, h: f32, p: [f32; 3]| {
+            let flat = (p[0] * p[0] + p[2] * p[2]) / (r * r);
+            match shape {
+                RangeShape::Cylinder => flat <= 1.0 && p[1].abs() <= h,
+                RangeShape::Ellipsoid => flat + p[1] * p[1] / (h * h) <= 1.0,
+            }
+        };
+        let mut n = 0;
+        for shape in [RangeShape::Cylinder, RangeShape::Ellipsoid] {
+            for (r, h) in [(240.0f32, 240.0f32), (240.0, 60.0), (100.0, 400.0)] {
+                for at in [[0.0, 0.0, 0.0], [12.0, 5.0, -8.0], [-60.0, -30.0, 40.0]] {
+                    for dir in points() {
+                        let way = way_out(shape, r, h, at, dir);
+                        let long = apart(dir, [0.0; 3]);
+                        let on = |t: f32| [0, 1, 2].map(|k| at[k] + dir[k] / long * t);
+                        assert!(
+                            inside(shape, r, h, on(way * 0.999)) && !inside(shape, r, h, on(way * 1.001)),
+                            "{shape:?} {r} by {h}, from {at:?} along {dir:?}: {way}"
+                        );
+                        n += 1;
+                    }
+                }
+                assert_eq!(way_out(shape, r, h, [2.0 * r, 0.0, 0.0], [1.0, 0.0, 0.0]), 0.0);
+                assert_eq!(way_out(shape, r, h, [0.0, 2.0 * h, 0.0], [0.0, 1.0, 0.0]), 0.0);
+            }
+            assert_eq!(way_out(shape, 0.0, 0.0, [0.0; 3], [1.0, 0.0, 0.0]), 0.0);
+            assert_eq!(way_out(shape, 9.0, 9.0, [0.0; 3], [0.0; 3]), 0.0);
+        }
+        assert!(n > 800);
+        // Level a range is the same in either; up a slope of 45 degrees a
+        // cylinder as high as it is wide goes on to its rim.
+        let up = [1.0, 1.0, 0.0];
+        let [c, e] = [RangeShape::Cylinder, RangeShape::Ellipsoid].map(|s| way_out(s, 100.0, 100.0, [0.0; 3], up));
+        assert!((c - 141.42).abs() < 0.01 && (e - 100.0).abs() < 0.01, "{c} {e}");
+    }
 
     fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
         sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]))
