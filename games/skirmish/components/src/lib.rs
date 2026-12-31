@@ -545,6 +545,24 @@ pub struct Wreck {
     pub lean: f32,
 }
 
+/// A [`Wreck`] on its way down to the ground under it, through the air and the
+/// water (the game's `sink_wrecks`): it has this for as long as it falls.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[component(view = "los")]
+pub struct Sinking {
+    /// The height of its lowest point.
+    pub y: f32,
+    /// Metres that is over the ground there, which slopes, and may have a crater
+    /// since the last tick.
+    pub over: f32,
+    /// How far it came down in the last tick, metres: a frame `t` of the way
+    /// through the tick draws it `(1 - t) * fell` higher.
+    pub fell: f32,
+    /// What the air still in it lifts, of its weight (all of it under water).
+    pub air: f32,
+}
+
 /// A factory with its own economy. Only its owner sees it: what it builds
 /// is content, which every player knows from its `Def`.
 #[repr(C)]

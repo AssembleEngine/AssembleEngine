@@ -6839,21 +6839,11 @@ fn navies_start_in_deep_water_and_fight() -> Result<()> {
         let mut backs: BTreeMap<&str, u32> = BTreeMap::new();
         // What the blasts showed: on a unit, in the air (over the water), else.
         let mut blasts: BTreeMap<(&str, &str), u32> = BTreeMap::new();
-        // The wrecks there were, and how deep each lay.
-        let mut wrecks: BTreeMap<u64, (&str, f32)> = BTreeMap::new();
-        for _ in 0..2400 {
+        // The wrecks there were: how deep each was, a tick each.
+        let mut wrecks: BTreeMap<u64, (&str, Vec<f32>)> = BTreeMap::new();
+        for _ in 0..3600 {
             rt.tick(&mut world, workers)?;
-            let lies = rt.rows(&world, "Wreck")?;
-            if !lies.is_empty() {
-                let grounds: BTreeMap<u64, Vec<u8>> = rt.rows(&world, "Ground")?.into_iter().collect();
-                let solid: BTreeSet<u64> = rt.rows(&world, "Obstacle")?.into_iter().map(|r| r.0).collect();
-                for (e, b) in lies {
-                    let model = decode::<Wreck>(&b).model;
-                    let name = ["crawler", "crab"].into_iter().find(|n| name_id(n) == model);
-                    wrecks.insert(e, (name.unwrap_or("another"), surface - decode::<f32>(&grounds[&e])));
-                    ensure!(!solid.contains(&e), "a wreck on the bed is in the ships' way");
-                }
-            }
+            wreck_depths(&rt, &world, &names, surface, &mut wrecks)?;
             for r in fx.channel.take_sent() {
                 let word = |at: usize| decode::<u32>(&r[at..]);
                 let name = fx.names[word(80) as usize].as_str();
@@ -6895,17 +6885,29 @@ fn navies_start_in_deep_water_and_fight() -> Result<()> {
         }
         let left: Vec<_> = navy.iter().map(|(e, v)| (v.0, last[e])).collect();
         println!("{workers}: shots {shots:?}\nleft {left:?}\nhurt {log:?}\nback {backs:?}\nblasts {blasts:?}");
-        println!("wrecks {wrecks:?}");
-        // What walks the bed leaves its wreck there, the others none.
-        for name in ["crawler", "crab"] {
+        // What dies leaves its wreck: it starts where the body was, goes down
+        // and never up, not at once, and lies on the bed.
+        for name in names {
             let sunk = left.iter().filter(|l| *l == &(name, 0)).count();
-            let lie: Vec<f32> = wrecks.values().filter(|w| w.0 == name).map(|w| w.1).collect();
+            let lie: Vec<_> = wrecks.values().filter(|w| w.0 == name).map(|w| &w.1).collect();
+            // (The last to die may be on their way still.)
             ensure!(
-                sunk > 0 && lie.len() == sunk && lie.iter().all(|d| (d - deep).abs() < 0.5),
-                "{sunk} of {name}: {wrecks:?}"
+                lie.len() <= sunk && sunk - lie.len() <= 1,
+                "{sunk} of {name}, {} wrecks",
+                lie.len()
             );
+            for depths in lie {
+                goes_down(name, depths, deep)?;
+            }
         }
-        ensure!(wrecks.values().all(|w| w.0 != "another"), "{wrecks:?}");
+        ensure!(
+            wrecks.values().all(|w| w.0 != "another"),
+            "{:?}",
+            wrecks.values().map(|w| w.0)
+        );
+        for name in ["battleship", "crawler", "crab"] {
+            ensure!(wrecks.values().any(|w| w.0 == name), "no wreck of a {name}");
+        }
         // A shell bursts on the ship it strikes, or splashes: never both.
         ensure!(blasts.keys().all(|k| k.1 != "on a unit"), "shown twice: {blasts:?}");
         for shows in [
@@ -6944,6 +6946,213 @@ fn navies_start_in_deep_water_and_fight() -> Result<()> {
     };
     ensure!(run(1)? == run(4)?, "1 and 4 workers differ");
     Ok(())
+}
+
+/// Adds how deep each wreck lies now to `wrecks`, by the names of what left them.
+fn wreck_depths<'a>(
+    rt: &Runtime,
+    world: &World,
+    names: &[&'a str],
+    surface: f32,
+    wrecks: &mut BTreeMap<u64, (&'a str, Vec<f32>)>,
+) -> Result<()> {
+    let lies = rt.rows(world, "Wreck")?;
+    if lies.is_empty() {
+        return Ok(());
+    }
+    let grounds: BTreeMap<u64, Vec<u8>> = rt.rows(world, "Ground")?.into_iter().collect();
+    let solid: BTreeSet<u64> = rt.rows(world, "Obstacle")?.into_iter().map(|r| r.0).collect();
+    for (e, b) in lies {
+        let model = decode::<Wreck>(&b).model;
+        let Some(name) = names.iter().find(|n| name_id(n) == model) else {
+            continue;
+        };
+        let of = wrecks.entry(e).or_insert((name, Vec::new()));
+        of.1.push(surface - decode::<f32>(&grounds[&e]));
+        ensure!(!solid.contains(&e), "a wreck is in the ships' way");
+    }
+    Ok(())
+}
+
+/// Checks a wreck's `depths`, a tick each, in water `deep` m deep: it starts where
+/// the body was, its lowest point at the body's; it goes down and never up, not
+/// at once, and comes to lie on the bed.
+fn goes_down(name: &str, depths: &[f32], deep: f32) -> Result<()> {
+    let (first, last) = (depths[0], depths[depths.len() - 1]);
+    let down = depths.iter().position(|d| (d - last).abs() < 0.1).unwrap();
+    println!(
+        "{name}: from {first} m down to {last} m of {deep} in {down} ticks of {}",
+        depths.len()
+    );
+    // (Its depth, and `keel` in `wrecks.json` of its radius.)
+    let start = match name {
+        "battleship" => 0.64 * 10.0,
+        "galleon" => 0.75 * 10.0,
+        "submarine" => 8.0 + 0.58 * 8.0,
+        "shark" => 8.0 + 1.0 * 4.5,
+        "crawler" | "crab" => deep,
+        _ => first.min(6.0),
+    };
+    ensure!(
+        (first - start).abs() < 0.5,
+        "a {name} started {first} m down, not {start}"
+    );
+    // (A crater beside it lifts the bed under it a little.)
+    let rose = depths.windows(2).map(|d| d[0] - d[1]).fold(0.0, f32::max);
+    ensure!(rose < 0.2, "a {name} rose by {rose} m");
+    let fastest = depths.windows(2).map(|d| 30.0 * (d[1] - d[0])).fold(0.0, f32::max);
+    // (The larger, the faster: a yard is 20 m in radius.)
+    ensure!(fastest < 4.0, "a {name} fell at {fastest} m/s through the water");
+    ensure!(
+        depths.len() < 900 || (last - deep).abs() < 0.5,
+        "a {name} hangs {last} m down"
+    );
+    Ok(())
+}
+
+/// Checks the `depths` of a wreck that fell from 15 m over the water: fast through
+/// the air, held back by the water, onto the bed.
+fn falls_in(name: &str, depths: &[f32], deep: f32) -> Result<()> {
+    let speeds: Vec<f32> = depths.windows(2).map(|d| 30.0 * (d[1] - d[0])).collect();
+    let fastest = speeds.iter().copied().fold(0.0, f32::max);
+    let end = depths
+        .iter()
+        .position(|d| (d - depths[depths.len() - 1]).abs() < 0.1)
+        .unwrap();
+    let slow = speeds[end.saturating_sub(5)..end].iter().copied().fold(0.0, f32::max);
+    let last = depths[depths.len() - 1];
+    println!(
+        "{name}: from {} m, {fastest} m/s in the air, {slow} at the bed, {end} ticks",
+        depths[0]
+    );
+    ensure!(
+        depths[0] < -14.0 && (last - deep).abs() < 0.5,
+        "a {name} from {} to {last}",
+        depths[0]
+    );
+    // (17.1 m/s at the water; a yard, 16 m high, gains a little more as it goes in.)
+    ensure!((14.0..19.0).contains(&fastest), "a {name} fell at {fastest} m/s");
+    ensure!(slow < 0.6 * fastest, "the water did not hold a {name}: {slow} m/s");
+    Ok(())
+}
+
+/// What a submarine, a shark and the yards on the water leave goes down to the bed
+/// as the ships' wrecks do. The same at 1 and 4 workers.
+#[test]
+fn what_dives_and_the_yards_sink_as_well() -> Result<()> {
+    let _turn = turn();
+    let game = with_a_lake(Game::new()?);
+    let (ships, victims) = (["battleship", "galleon"], ["submarine", "shark", "shipyard", "wharf"]);
+    let run = |workers: usize, dropped: bool| -> Result<u128> {
+        let mut rt = game.runtime(match_config(), None)?;
+        let mut world = rt.world_for(EXTENT << 24 | UNITS << 40, workers)?;
+        for _ in 0..40 {
+            rt.tick(&mut world, workers)?;
+        }
+        let ground = &game.nav.start_terrain().ground;
+        let (surface, deep) = (ground.water_level as f32 / 10.0, ground.depth(128, 128) as f32 / 10.0);
+        // Those that die, nearly dead, in the middle, and the ships round them.
+        let mid = 0.5 * EXTENT as f32;
+        for (e, b) in rt.rows(&world, "Def")? {
+            let def = decode::<u64>(&b);
+            let place = |of: &[&str]| of.iter().position(|n| def_id(n) == def);
+            let (x, y) = match (place(&victims), place(&ships)) {
+                (Some(k), _) => (mid, mid + 70.0 * (k as f32 - 1.5)),
+                (_, Some(k)) => (mid + 90.0 * (2 * k as i32 - 1) as f32, mid),
+                _ => continue,
+            };
+            rt.poke(&mut world, e, "Position", "x", x.to_bits())?;
+            rt.poke(&mut world, e, "Position", "y", y.to_bits())?;
+            if place(&victims).is_some() {
+                rt.poke(&mut world, e, "Health", "hp", 5)?;
+            }
+        }
+        let mut wrecks = BTreeMap::new();
+        let mut up = BTreeSet::new();
+        for _ in 0..2400 {
+            rt.tick(&mut world, workers)?;
+            wreck_depths(&rt, &world, &victims, surface, &mut wrecks)?;
+            for &e in wrecks.keys().filter(|_| dropped) {
+                if up.insert(e) {
+                    let y = surface + 15.0;
+                    ensure!(rt.poke(&mut world, e, "Sinking", "y", y.to_bits())?, "it sinks");
+                }
+            }
+        }
+        for name in victims {
+            let mut of = wrecks.values().filter(|w| w.0 == name).peekable();
+            ensure!(of.peek().is_some(), "no wreck of a {name}");
+            for (_, depths) in of {
+                if dropped {
+                    falls_in(name, &depths[1..], deep)?;
+                    continue;
+                }
+                goes_down(name, depths, deep)?;
+            }
+        }
+        Ok(rt.digest(&world)?.total)
+    };
+    ensure!(run(1, false)? == run(4, false)?, "1 and 4 workers differ");
+    // From the air it falls into the water.
+    run(2, true)?;
+    Ok(())
+}
+
+/// A ship sunk where others cannot pass over it is in their way once it lies on
+/// the bed, not before.
+#[test]
+fn a_wreck_in_shallow_water_is_in_the_ships_way() -> Result<()> {
+    let _turn = turn();
+    let game = with_a_lake(Game::new()?);
+    let mut rt = game.runtime(match_config(), None)?;
+    let mut world = rt.world_for(EXTENT << 24 | UNITS << 40, 2)?;
+    for _ in 0..40 {
+        rt.tick(&mut world, 2)?;
+    }
+    // By the shore, 9 m deep, one that dies at the first hit.
+    let ground = &game.nav.start_terrain().ground;
+    let (x, y) = (1604.0f32, 0.5 * EXTENT as f32);
+    let (surface, deep) = (ground.water_level as f32 / 10.0, ground.depth(200, 128) as f32 / 10.0);
+    ensure!(deep == 9.0, "{deep} m deep");
+    for (e, b) in rt.rows(&world, "Def")? {
+        let def = decode::<u64>(&b);
+        let x = match () {
+            _ if def == def_id("battleship") => x,
+            _ if def == def_id("galleon") => x - 120.0,
+            _ => continue,
+        };
+        rt.poke(&mut world, e, "Position", "x", x.to_bits())?;
+        rt.poke(&mut world, e, "Position", "y", y.to_bits())?;
+        if def == def_id("battleship") {
+            rt.poke(&mut world, e, "Health", "hp", 5)?;
+        }
+    }
+    let (mut depths, mut beds, mut start) = (Vec::new(), Vec::new(), 0.0);
+    for _ in 0..900 {
+        rt.tick(&mut world, 2)?;
+        let wreck = (rt.rows(&world, "Wreck")?.into_iter())
+            .find(|(_, b)| decode::<Wreck>(b).model == name_id("battleship"))
+            .map(|r| r.0);
+        let Some(e) = wreck else { continue };
+        let of = |name: &str| -> Result<Option<Vec<u8>>> {
+            Ok(rt.rows(&world, name)?.into_iter().find(|r| r.0 == e).map(|r| r.1))
+        };
+        depths.push(surface - decode::<f32>(&of("Ground")?.expect("its height")));
+        // (Its height, the metres over the bed, ..)
+        let (sinks, solid) = (of("Sinking")?, of("Obstacle")?.is_some());
+        let over = sinks.map_or(0.0, |s| decode::<[f32; 4]>(&s)[1]);
+        if beds.is_empty() {
+            let at = decode::<[f32; 2]>(&of("Position")?.expect("its place"));
+            start = surface - ae_ground::sample::height(ground, 8.0, at[0], at[1]);
+        }
+        beds.push(depths[depths.len() - 1] + over);
+        ensure!(solid == (over <= 0.0), "{over} m over the bed, in the way: {solid}");
+    }
+    ensure!(!depths.is_empty(), "it was not sunk");
+    // (Its first tick has the bed from the map as it starts; the shells that sank
+    // it have dug there since.)
+    ensure!((beds[0] - start).abs() < 0.3, "the bed at {} m, not {start}", beds[0]);
+    goes_down("battleship", &depths, deep)
 }
 
 /// Both bots send their navies off at the start, though neither army is a wave

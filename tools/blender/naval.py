@@ -184,27 +184,30 @@ def clip(a, label, keys):
     keep(a, act)
 
 
-def keep(a, act):
-    """The action on a track of its own: the exporter writes each as a clip."""
+def keep(a, act, cut=0):
+    """The action, less its last `cut` frames, on a track of its own: the
+    exporter writes each as a clip."""
     a.animation_data.action = None
     t = a.animation_data.nla_tracks.new()
     t.name = act.name
-    t.strips.new(act.name, int(act.frame_range[0]), act).name = act.name
+    s = t.strips.new(act.name, int(act.frame_range[0]), act)
+    s.name = act.name
+    s.action_frame_end -= cut
 
 
 O = (0, 0, 0)
 
 
 def ship_clips(a, size, turrets=(), recoil=0.0, aft=()):
-    """A hull that rocks, and one that goes down: it lists, then slides under
-    by the stern."""
+    """A hull that rocks, and one that dies: it lists and is down by the stern,
+    still afloat. Its wreck floods and sinks from there (`sink_wrecks`)."""
     back = {t: [(0, (0, 0, 180), O), (2, (0, 0, 180), O)] for t in aft}
     rock = {"Hull": [(0, (0, 0, 0), O), (1, (0.5, 1.2, 0), O), (2, (0, 0, 0), O), (3, (-0.5, -1.2, 0), O), (4, (0, 0, 0), O)]}
     clip(a, "Idle", rock | back)
     clip(a, "Run", {"Hull": [(0, (-1.5, 0, 0), O), (1, (-2.2, 0.8, 0), O), (2, (-1.5, 0, 0), O), (3, (-0.9, -0.8, 0), O), (4, (-1.5, 0, 0), O)]} | back)
     kick = {b: [(0, O, O), (0.06, O, (0, recoil, 0)), (0.5, O, O)] for b in turrets}
     clip(a, "Shoot", kick or {"Hull": [(0, O, O), (0.1, (1.5, 0, 0), O), (0.6, O, O)]})
-    clip(a, "Death", {"Hull": [(0, O, O), (1.2, (4, 14, 0), (0, 0, -0.1 * size)), (3.0, (16, 30, 0), (0, 0, -0.35 * size)), (5.0, (32, 38, 0), (0, 0, -1.3 * size))]} | back)
+    clip(a, "Death", {"Hull": [(0, O, O), (1.2, (4, 14, 0), (0, 0, -0.1 * size)), (3.0, (9, 24, 0), (0, 0, -0.2 * size))]} | back)
 
 
 # ---- the models ----------------------------------------------------------------
@@ -315,7 +318,7 @@ def submarine(meshes):
     clip(a, "Idle", {"Hull": [(0, O, O), (2, (0.6, 0, 0), (0, 0, 0.02)), (4, O, O)]})
     clip(a, "Run", {"Screw": spin})
     clip(a, "Shoot", {"Hull": [(0, O, O), (0.1, O, (0, 0.04, 0)), (0.6, O, O)]})
-    clip(a, "Death", {"Hull": [(0, O, O), (1, (-6, 12, 0), (0, 0, -0.1)), (4, (-24, 40, 0), (0, 0, -1.6))]})
+    clip(a, "Death", {"Hull": [(0, O, O), (1, (-4, 9, 0), (0, 0, -0.05)), (2.5, (-10, 20, 0), (0, 0, -0.15))]})
 
 
 def crawler(meshes):
@@ -383,9 +386,10 @@ def galleon(meshes):
     ship_clips(a, 0.6)
 
 
-def beast(meshes, core, muzzle, clips, parts, turned=0):
+def beast(meshes, core, muzzle, clips, parts, turned=0, cut=None):
     """A rigged creature: its own bones and clips, with a `Core` and a
-    `Muzzle` on the bone `core[0]`."""
+    `Muzzle` on the bone `core[0]`. `cut` has the frames to leave off at the
+    end of a clip."""
     (o,) = meshes
     a = o.find_armature()
     a.animation_data_clear()
@@ -410,7 +414,7 @@ def beast(meshes, core, muzzle, clips, parts, turned=0):
         for k in want:
             copy = act.copy()
             copy.name = k
-            keep(a, copy)
+            keep(a, copy, (cut or {}).get(k, 0))
         bpy.data.actions.remove(act)
     parts(o)
 
@@ -420,7 +424,8 @@ def shark(meshes):
         repaint(o, [team(0.0, 0.4), "GoblinShark_Dark", "GoblinShark_Light", "Eyes"],
                 lambda p, old: {"GoblinShark_Main": 0, "GoblinShark_Dark": 1, "GoblinShark_Light": 2, "Eyes": 3}[old])
 
-    beast(meshes, ("Main2", (0, 0, 0.1)), (0, -2.2, 0.2), {"Idle": "Swimming_Normal", "Run": "Swimming_Fast", "Shoot": "Attack", "Death": "Death"}, parts)
+    # (It dies belly up; the clip's last two frames turn it back to its first pose.)
+    beast(meshes, ("Main2", (0, 0, 0.1)), (0, -2.2, 0.2), {"Idle": "Swimming_Normal", "Run": "Swimming_Fast", "Shoot": "Attack", "Death": "Death"}, parts, cut={"Death": 2})
 
 
 def crab(meshes):

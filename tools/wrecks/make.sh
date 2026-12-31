@@ -49,12 +49,20 @@ wreck mike robot 1 wrecks/mike wrecks/mike_heap $(living mike) $pieces
 # A creature's corpse does not burst (data/wrecks.json: its script is "still").
 # Its team-coloured part is skin like the rest, which blood can stain.
 skin="--set team_colour=false"
-for m in alien frog demon orc crab; do wreck $m creature 0.5 $m wrecks/$m --centre $pieces $skin; done
+for m in alien frog demon orc crab shark; do wreck $m creature 0.5 $m wrecks/$m --centre $pieces $skin; done
 wreck orc creature 1 orc wrecks/orc_heap --centre $pieces $skin
 
 # The aircraft: what hits the ground is scrap already, and lies as it came down.
 for m in jet gunship drone; do wreck $m robot 0.8 $m wrecks/$m --centre $pieces; done
 for m in dragon drake imp; do wreck $m creature 0.6 $m wrecks/$m --centre $pieces $skin; done
+
+# The hulls, listing and still afloat as their deaths end: they come apart
+# slowly, in the water, and less of them is crushed than of what fell on land.
+hull="$pieces --set break_seconds=1.5 --set break_throw=0.2 --set afloat=true --set deform=0.3 --set mangle=0.45
+    --set crumple=0.015 --set char=0.6 --set sag=0.04"
+wreck battleship robot 0.5 battleship wrecks/battleship --centre $hull
+wreck galleon robot 0.5 galleon wrecks/galleon --centre $hull
+wreck submarine robot 0.5 submarine wrecks/submarine --centre $hull --seed 2
 
 # The factories: burnt out, then a heap.
 wreck station metal_building 0.5 station wrecks/station $pieces $breaks
@@ -64,7 +72,7 @@ wreck altar stone_building 1 wrecks/altar wrecks/altar_heap $(living altar) $pie
 
 # The yards, which go down where they float.
 for m in shipyard wharf; do
-    wreck $m metal_building 0.5 $m wrecks/$m $pieces $breaks
+    wreck $m metal_building 0.5 $m wrecks/$m $pieces --set break_seconds=1.5 --set break_throw=0.2 --set afloat=true
     wreck $m metal_building 1 wrecks/$m wrecks/${m}_heap $(living $m) $pieces
 done
 

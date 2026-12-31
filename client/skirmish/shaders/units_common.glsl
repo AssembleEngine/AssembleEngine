@@ -290,6 +290,13 @@ float unitMirrorY;
 // tilted by 1 - its uprightness onto the full tier's waves, and lifted
 // onto them.
 void rideWaves(inout Unit unit, uint i, vec2 p, float ground, float radius) {
+    // A wreck that goes down from the surface moves with the waves over it, less
+    // the deeper it is.
+    if (isStill(i) && i - u.wrecks.x < u.wrecks.y && u.height.w > 0.5 && unit.pos.y > ground + 0.01) {
+        float under = max(u.height.z - unit.pos.y, 0.0);
+        unit.pos.y = max(ground, unit.pos.y + waterWave(p).z * patchWeight(patchUV(p)) * exp(-0.4 * under));
+        return;
+    }
     if (!isStill(i) && eligible(i) && u.height.w > 0.5 && ground < u.height.z && attrf(ATTR_WATER, i) <= 0.0
         && (uint(u.classes[unit.cls].w) & 1u) != 0u) {
         vec4 wave = waterWave(p);

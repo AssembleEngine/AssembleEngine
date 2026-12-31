@@ -327,7 +327,7 @@ use view::{
     view_beams, view_bones, view_fx, view_fx_lasting, view_props, view_rows, view_shots, view_singles, view_wrecks,
 };
 use wreck_scripts::{crushed_wrecks, thin_wrecks, wreck_scripts};
-use wrecks::{on_hit_wrecks, settle_wrecks, trodden};
+use wrecks::{on_hit_wrecks, settle_wrecks, sink_wrecks, trodden};
 
 // `Look`: only content sets it; no system names it. Its record goes in this
 // crate so it is in the module's schema.
@@ -3556,6 +3556,7 @@ schedule!(
     host(ground_fixed),
     fly,
     depths,
+    sink_wrecks,
     host(cover),
     host(spatial),
     settle,

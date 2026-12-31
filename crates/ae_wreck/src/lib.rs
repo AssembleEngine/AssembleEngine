@@ -98,6 +98,8 @@ pub struct Report {
     /// What the wreck had before it was simplified.
     pub unsimplified: u32,
     pub bones: u32,
+    /// How far under its origin the body reaches in the pose, in footprints.
+    pub keel: f32,
 }
 
 /// The largest share of the surface a bone may carry, with all below it,
@@ -481,8 +483,16 @@ const BREAK_JOLT: f32 = 0.12;
 /// needs) while the piece tumbles a whole turn about its own axis on top of
 /// the turn it lies by; the body jolts up and comes down. `places`: a bone,
 /// its piece's placement, centre and foot (where the bone rests,
-/// [`foot_bone`]); `size` the model's footprint.
-fn break_clip(model: &mut Model, places: &[(u32, Placement, Vec3, Vec3)], seconds: f32, size: f32) {
+/// [`foot_bone`]); `size` the model's footprint. A gentle one (`throw` under a
+/// half, [`Recipe::break_throw`]) slows down as it lands, and no piece
+/// tumbles. It starts `lift` over the pose.
+fn break_clip(
+    model: &mut Model,
+    places: &[(u32, Placement, Vec3, Vec3)],
+    (seconds, hard, lift): (f32, f32, f32),
+    size: f32,
+) {
+    let gentle = hard < 0.5;
     let mut tracks = Vec::new();
     for &(bone, at, centre, foot) in places {
         // The piece's vertices are the pose's; its bone's is the foot's.
@@ -495,15 +505,20 @@ fn break_clip(model: &mut Model, places: &[(u32, Placement, Vec3, Vec3)], second
         // Each piece its own throw and axis, from its bone.
         let share = ((bone as f32 * 0.618_034).fract() + 0.5).fract();
         let (arc, tumbles) = if bone == 1 {
-            (BREAK_JOLT * size, false)
+            (BREAK_JOLT * hard * size, false)
         } else {
             let throw = BREAK_THROW[0] + (BREAK_THROW[1] - BREAK_THROW[0]) * share;
-            (0.5 * flight + throw * size, true)
+            ((0.5 * flight + throw * size) * hard, !gentle)
         };
         let angle = bone as f32 * 2.399_963;
         let axis = Vec3::new(libm::cosf(angle), 0.35, libm::sinf(angle)).normalize();
         for k in 0..BREAK_KEYS {
-            let s = k as f32 / (BREAK_KEYS - 1) as f32;
+            let at_time = k as f32 / (BREAK_KEYS - 1) as f32;
+            let s = if gentle {
+                1.0 - (1.0 - at_time) * (1.0 - at_time)
+            } else {
+                at_time
+            };
             // A whole turn: it ends where it lies.
             let spin = if tumbles {
                 Quat::from_axis_angle(axis, std::f32::consts::TAU * s)
@@ -511,12 +526,12 @@ fn break_clip(model: &mut Model, places: &[(u32, Placement, Vec3, Vec3)], second
                 Quat::IDENTITY
             };
             let rotation = Quat::IDENTITY.slerp(turn, s) * spin;
-            let flown = centre.lerp(lands, s) + Vec3::Y * (arc * 4.0 * s * (1.0 - s));
+            let flown = centre.lerp(lands, s) + Vec3::Y * (arc * 4.0 * s * (1.0 - s) + lift * (1.0 - s));
             let moved = Mat4::from_rotation_translation(rotation, flown - rotation * centre) * from_bone;
             let (_, rotation, position) = moved.to_scale_rotation_translation();
             model.keys.push(Key {
                 position: position.to_array(),
-                time: seconds * s,
+                time: seconds * at_time,
                 rotation: rotation.normalize().to_array(),
                 scale: [1.0; 3],
                 flags: 0,
@@ -590,7 +605,9 @@ fn emit(
             places.push((index, *at, centres[p], foot));
         }
         if recipe.break_seconds > 0.0 {
-            break_clip(&mut model, &places, recipe.break_seconds, source.footprint());
+            let lift = if recipe.afloat { keel(mesh) } else { 0.0 };
+            let how = (recipe.break_seconds, recipe.break_throw, lift);
+            break_clip(&mut model, &places, how, source.footprint());
         }
     }
 
@@ -689,6 +706,12 @@ fn lowest(mesh: &Mesh, placements: &[Placement]) -> Vec<f32> {
         }
     }
     low
+}
+
+/// How far under its origin the body reaches in the pose, in the model's units.
+fn keel(mesh: &Mesh) -> f32 {
+    let low = mesh.tris.iter().flat_map(|t| mesh.corners(t)).map(|p| p.y);
+    (-low.fold(0.0, f32::min)).max(0.0)
 }
 
 /// Moves a wreck so that its surface's middle is over the origin, and says where
@@ -1041,6 +1064,7 @@ pub fn wreck(source: &Model, recipe: &Recipe) -> Result<(Model, Report)> {
     model.validate()?;
     report.triangles.1 = (model.indices.len() / 3) as u32;
     report.bones = model.bones.len() as u32;
+    report.keel = keel(&mesh) / source.footprint();
     Ok((model, report))
 }
 

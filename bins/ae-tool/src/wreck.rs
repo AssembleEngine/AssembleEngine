@@ -167,6 +167,10 @@ pub fn wreck(args: &[String]) -> Result<()> {
         report.stripped
     );
     println!(
+        "  its lowest point in the pose: {:.3} footprints under its origin",
+        report.keel
+    );
+    println!(
         "  {} parts: {} deformed ({:.1}% of the surface), {} broken off ({:.1}%)",
         report.parts,
         report.deformed,

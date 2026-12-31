@@ -8,11 +8,11 @@
 //! `effects.json`): it is on for as long as the script keeps the [`Held`],
 //! so what drops the script's part (a race lost, its unit's death) ends it.
 
-use crate::data;
 use crate::{
     FX_AIR, FX_ATTACHED, FX_BONE_SHIFT, FX_CHANNEL, FX_HELD, FX_JOINT, FX_LINE, FX_MISSED, FX_SURFACE, Fx, FxRecord,
     FxSlots,
 };
+use crate::{data, flight};
 use ae_sdk::expire::Expires;
 use ae_sdk::nav::Position;
 use ae_sdk::script::{self, Unit};
@@ -70,6 +70,17 @@ impl At {
         Self {
             from: unit,
             local: Some(local),
+            ..self
+        }
+    }
+
+    /// Its ground point is at the height `y`: over water that is so far under the
+    /// surface, or on it.
+    pub fn over(self, y: f32) -> Self {
+        let depth = flight::water_at(self.pos[0], self.pos[2]).1.map(|s| s - y);
+        Self {
+            depth: depth.unwrap_or(0.0).max(0.0),
+            afloat: depth.is_some_and(|d| d <= 0.0),
             ..self
         }
     }

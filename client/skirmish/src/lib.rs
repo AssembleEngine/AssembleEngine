@@ -831,7 +831,8 @@ impl SceneModule for Scene {
                         movers = Some(std::mem::take(&mut made.movers));
                         let (whole, felled) = (std::mem::take(&mut self.fallen_whole), props::felled());
                         (self.fallen).update(&u.props, tick, observer, felled.into_iter(), whole, &mut props);
-                        self.wrecks.update(&u.props, tick, props::wrecks(), whole, &mut props);
+                        let sinking = props::sinking();
+                        (self.wrecks).update(&u.props, tick, props::wrecks(), &sinking, whole, &mut props);
                         self.wrecks.under = props::wrecks_under(water_level);
                         self.shells.set(shells::read(), tick as u32);
                         if let Some(b) = self.beams.as_mut() {
@@ -848,6 +849,7 @@ impl SceneModule for Scene {
                         made.refract = refract;
                     }
                     let alpha = frame.alpha();
+                    self.wrecks.fall(&u.props, alpha, &mut props);
                     f.units = made.feed.len() as u32;
                     f.tick = frame.tick as u32;
                     f.alpha = alpha;

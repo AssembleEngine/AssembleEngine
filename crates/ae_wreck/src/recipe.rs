@@ -208,6 +208,14 @@ pub struct Recipe {
     /// [`Bones::Pieces`]: the length of a `Break` clip from the pose to the
     /// wreck (0: no clip).
     pub break_seconds: f32,
+    /// How hard the pieces of that clip are thrown: 1 as on land. One under a
+    /// half (what breaks up in the water) comes apart slower and slower, and no
+    /// piece tumbles a whole turn.
+    pub break_throw: f32,
+    /// Whether the body died off the ground (afloat): the clip starts with its
+    /// lowest point on the ground, as it ends. How far under the body's origin that is is the
+    /// report's `keel`.
+    pub afloat: bool,
     /// How worn and dead a creature's skin is, 0 to 1: greyer, blotched, livid
     /// where the blood settled, dirty low down.
     pub wear: f32,
@@ -295,6 +303,8 @@ impl Default for Recipe {
             bones: Bones::Collapse,
             max_pieces: 32,
             break_seconds: 0.0,
+            break_throw: 1.0,
+            afloat: false,
             wear: 0.0,
             scorch: 0.0,
             crust: 0.0,
@@ -880,6 +890,7 @@ impl Recipe {
             ("scatter", self.scatter),
             ("lean", self.lean),
             ("break_seconds", self.break_seconds),
+            ("break_throw", self.break_throw),
         ];
         for (name, v) in sizes {
             ensure!(v.is_finite() && v >= 0.0, "{name} is {v}: not below 0");

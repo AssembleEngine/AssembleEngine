@@ -26,6 +26,14 @@
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer WreckBreaks { uint breaks[]; } ae_WreckBreaks[];
 #define wreckBreaks ae_WreckBreaks[AE_BUF(26)].breaks
 
+// A wreck over the ground is on its way down to it (`Wrecks::fall`: its row is
+// sunk into the ground by less than nothing): it hangs level, its pieces as
+// they come apart. Over the last of the way, a radius, each goes to its own
+// ground, as above, and none goes through it.
+//
+// In water deeper than the wreck is wide the clip plays this much slower.
+const float IN_WATER = 0.5;
+
 // The share of the clip over which the pieces go from the whole's lean to
 // their own ground.
 const float LANDS_FROM = 0.6;
@@ -115,7 +123,8 @@ void main() {
     uint base = clipWords[rowClass(row)];
     if (anchor != 0u && base != 0xffffffffu && clipWords[base + 1u] > 0u) {
         float duration = bitsF(clipWords[base + 4u + 12u * clipWords[base]]);
-        float seconds = localSeconds(anchor);
+        bool deep = u.height.w > 0.5 && u.height.z - groundAt(unit.pos.xz) > unit.size;
+        float seconds = localSeconds(anchor) * (deep ? IN_WATER : 1.0);
         if (seconds < duration) {
             pose = breakAt(mc, base, j, bone, seconds);
             landed = smoothstep(LANDS_FROM, 1.0, seconds / duration);
@@ -130,9 +139,14 @@ void main() {
     // Up or down by the ground there against the ground under the row (on
     // which the row stands), within the cull's margin.
     float reach = FIT_REACH * mc.sphere.w * unit.size;
-    float rise = clamp(groundAt(world.xz) - groundAt(unit.pos.xz), -reach, reach) / scale;
+    float over = max(-propAt(row, 0u).w, 0.0);
+    float near = 1.0 - smoothstep(0.0, unit.size, over);
+    float ground = groundAt(world.xz);
+    float rise = max((ground - groundAt(unit.pos.xz)) * near, ground - unit.pos.y);
+    rise = clamp(rise, -reach, reach) / scale;
     // The ground's slope over the foot, at least half a cell across.
     vec4 lies = slopeTilt(unit, world.xz, max(0.5 * u.map.x, 0.25 * unit.size));
+    lies = nlerp(vec4(0.0, 0.0, 0.0, 1.0), lies, near);
     if (landed >= 1.0) {
         palette[at] = compose(rest, fitAbout(foot, lies, rise));
         return;
@@ -140,6 +154,7 @@ void main() {
     // The whole leans with the ground under the row (a body's width of it),
     // about its origin; each piece goes to its own ground as it lands.
     vec4 whole = slopeTilt(unit, unit.pos.xz, max(unit.size, 0.5 * u.map.x));
+    whole = nlerp(vec4(0.0, 0.0, 0.0, 1.0), whole, near);
     vec4 tilt = nlerp(whole, lies, landed);
     palette[at] = compose(pose, fitAbout(foot * landed, tilt, rise * landed));
 }

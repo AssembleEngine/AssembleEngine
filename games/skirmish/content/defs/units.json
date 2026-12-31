@@ -120,6 +120,9 @@
           "max_speed": 14.0,
           "profile": 2
         },
+        "Remains": {
+          "wreck": "battleship"
+        },
         "Sensor": {
           "los": 480.0,
           "radar": 0.0
@@ -448,6 +451,9 @@
           "max_speed": 14.0,
           "profile": 2
         },
+        "Remains": {
+          "wreck": "galleon"
+        },
         "Sensor": {
           "los": 480.0,
           "radar": 0.0
@@ -712,6 +718,9 @@
           "max_speed": 14.0,
           "profile": 5
         },
+        "Remains": {
+          "wreck": "shark"
+        },
         "Sensor": {
           "los": 420.0,
           "radar": 0.0
@@ -812,6 +821,9 @@
         "NavAgent": {
           "max_speed": 13.0,
           "profile": 5
+        },
+        "Remains": {
+          "wreck": "submarine"
         },
         "Sensor": {
           "los": 420.0,

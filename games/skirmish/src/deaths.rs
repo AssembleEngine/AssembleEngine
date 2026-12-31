@@ -14,8 +14,8 @@
 
 use crate::wrecks::{self, How};
 use crate::{
-    APART, BLOW_BLAST, Blow, CAP_MS, Death, Factory, LIE_MS, Names, RELEASE_MS, Remains, Rig, SHOOT_LAYER, Upright,
-    WRECK_SMOKE, air_script, crossfade, data, effect, explode, flight, gait, names_of, untilted,
+    APART, BLOW_BLAST, Blow, CAP_MS, Death, Factory, LIE_MS, Names, RELEASE_MS, Remains, SHOOT_LAYER, Upright,
+    WRECK_SMOKE, air_script, crossfade, data, effect, explode, gait, names_of, untilted,
 };
 use ae_sdk::aim::Orientation;
 use ae_sdk::anim::Layers;
@@ -211,11 +211,6 @@ async fn fall(u: Unit, n: Names) -> Fate {
     // Walked over while it fell, it no longer stands in the way.
     let crushed = in_the_way(u).is_some() && u.get_of::<Obstacle>(u.entity()).is_none();
     let how = if crushed { How::Crushed } else { How::Fallen };
-    // A hull in the water has gone down in its clip: nothing is left to see.
-    let p = u.get::<Position>();
-    if n.rig != Rig::Walker && flight::water_at(p.x, p.y).1.is_some() && u.get_of::<Remains>(u.entity()).is_none() {
-        return Fate::Remove;
-    }
     if leave(u, how).is_none() {
         let on = effect::At::new(at.pos, r, u.seed()).on(u.entity(), at.local);
         effect::spawn(u.tick(), data::effect_id(WRECK_SMOKE), on);
@@ -228,7 +223,11 @@ async fn fall(u: Unit, n: Names) -> Fate {
 fn in_the_way(u: Unit) -> Option<Obstacle> {
     let left = u.get_of::<Remains>(u.entity())?;
     let turn = untilted(u.get::<Orientation>()).rot;
-    wrecks::in_the_way(&left, u.get::<Position>(), u.get::<Body>().radius, [turn[1], turn[3]])
+    let (at, y) = (
+        u.get::<Position>(),
+        u.get_of::<Ground>(u.entity()).unwrap_or_default().y,
+    );
+    wrecks::in_the_way(&left, at, y, u.get::<Body>().radius, [turn[1], turn[3]])
 }
 
 /// `u` gives way to its wreck when its def leaves one ([`Remains`]; `None`:
@@ -255,8 +254,8 @@ fn leave(u: Unit, how: How) -> Option<()> {
         turn,
         lean: 1.0 - u.get_of::<Upright>(u.entity()).map_or(1.0, |u| u.u.clamp(0.0, 1.0)),
     };
+    let smoke = effect::At::new(low, r, u.seed()).over(place.ground.y);
     wrecks::leave(u.tick(), &left, place, how);
-    let smoke = effect::At::new(low, r, u.seed());
     effect::spawn(u.tick(), data::effect_id(WRECK_SMOKE), smoke);
     Some(())
 }

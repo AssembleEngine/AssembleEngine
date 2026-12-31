@@ -10,7 +10,7 @@
 //! ([`broken`]); a system only tells its script so, by a callin.
 
 use crate::wrecks::{self, Lies, kind};
-use crate::{FxSlots, WRECK_SINKS_MS, WRECK_SMOKE, WRECKS_STAY, Wreck, data, effect};
+use crate::{FxSlots, Sinking, WRECK_SINKS_MS, WRECK_SMOKE, WRECKS_STAY, Wreck, data, effect, flight};
 use ae_sdk::nav::{Crushed, Ground, Position};
 use ae_sdk::script::{self, Callins, Script, Unit, callin, first};
 use ae_sdk::{Run, despawn, ms_ticks, system};
@@ -22,6 +22,9 @@ const CRUSHED: u32 = callin::GAME << 1;
 /// The callin of a wreck that stays, when there are too many of them.
 const MAKE_ROOM: u32 = callin::GAME << 2;
 
+/// The callin of one that struck the ground on its way down, in its body's pose.
+pub const STRIKES: u32 = callin::GAME << 4;
+
 /// How long after it came a wreck that cooks off starts to burn, and how long
 /// it burns, at least and at most: each its own, so that a battle's do not
 /// blow up together.
@@ -29,6 +32,10 @@ const COOKS_FROM_MS: u32 = 600;
 const COOKS_MS: Range<u32> = 1900..3400;
 /// How long a wreck that is destroyed takes to go into the ground.
 pub const SINKS_MS: u32 = 1800;
+/// How long a wreck leaks air once it lies under water, and how long it is
+/// between two bursts of bubbles at first; at the end they come five times as far apart.
+const LEAKS_MS: u32 = 25_000;
+const LEAKS_EVERY_MS: Range<u32> = 150..500;
 const FIRE: &str = "wreck_fire";
 const BURST: &str = "wreck_burst";
 
@@ -41,7 +48,7 @@ enum End {
 }
 
 /// Every wreck's script.
-#[system(read(Position, Ground), write(Wreck, Script, Callins, FxSlots))]
+#[system(read(Position, Ground), write(Wreck, Script, Callins, FxSlots), get(Sinking))]
 pub fn wreck_scripts(run: &Run) {
     script::resume(run, wreck);
 }
@@ -62,7 +69,7 @@ pub async fn wreck(w: Unit) {
         match end {
             End::Gone => return despawn(w.entity()),
             End::Next(name) => {
-                let next = wrecks::turn_into(w.entity(), &w.get(), name, w.tick(), w.get::<Ground>().y);
+                let next = wrecks::turn_into(w.entity(), &w.get(), name, w.tick(), (w.get(), w.get::<Ground>().y));
                 w.set(next);
             }
         }
@@ -82,16 +89,20 @@ async fn still(w: Unit) -> End {
 }
 
 /// It burns a while, then blows up and flies apart. One blown apart as it came
-/// only blows up.
+/// only blows up. A hull that goes down blows up as it strikes the bed, if
+/// it has not till then.
 async fn cook_off(w: Unit) {
     let r = w.get::<Wreck>().radius;
     if w.get::<Wreck>().breaks == u64::MAX {
-        w.sleep(COOKS_FROM_MS).await;
-        let cooks = w.random(COOKS_MS);
-        let fire = data::effect_id(FIRE);
-        // (Shot apart meanwhile, it stops burning.)
-        let _fire = effect::hold(w, fire, at(w, (0.35 * r).clamp(0.8, 2.5)), cooks);
-        w.sleep(cooks).await;
+        let burns = async {
+            w.sleep(COOKS_FROM_MS).await;
+            let cooks = w.random(COOKS_MS);
+            let fire = data::effect_id(FIRE);
+            // (Shot apart meanwhile, it stops burning.)
+            let _fire = effect::hold(w, fire, at(w, (0.35 * r).clamp(0.8, 2.5)), cooks);
+            w.sleep(cooks).await;
+        };
+        first!(w.callin(STRIKES), burns).await;
         w.update(|x: &mut Wreck| x.breaks = x.breaks.min(w.tick()));
     }
     show(w, data::effect_id(BURST), r);
@@ -101,6 +112,8 @@ async fn cook_off(w: Unit) {
 /// the ground; one of no such time stays, until there are more than
 /// [`WRECKS_STAY`] and it is the oldest.
 async fn lie(w: Unit) {
+    down(w).await;
+    leak(w).await;
     let is = w.get::<Wreck>();
     match kind(is.model).lasts_ms {
         0 => {
@@ -141,8 +154,29 @@ async fn broken(w: Unit, crushed: bool) -> End {
         return End::Next(next);
     }
     wrecks::no_longer_there(w.entity());
+    down(w).await;
     sink(w, SINKS_MS).await;
     End::Gone
+}
+
+/// The air left in it rises, less and less of it, from here and there; on dry land there is none.
+async fn leak(w: Unit) {
+    let (from, lasts) = (w.tick(), ms_ticks(LEAKS_MS));
+    let p = w.get::<Position>();
+    if flight::water_at(p.x, p.y).1.is_none() {
+        return;
+    }
+    while w.tick() < from + lasts {
+        let left = 1.0 - (w.tick() - from) as f32 / lasts as f32;
+        wrecks::bubbles(w.tick(), &w.get(), p, w.get::<Ground>().y, left, w.seed());
+        w.sleep((w.random(LEAKS_EVERY_MS) as f32 * (5.0 - 4.0 * left)) as u32)
+            .await;
+    }
+}
+
+/// Until it lies on the ground.
+async fn down(w: Unit) {
+    w.until(|| w.get_of::<Sinking>(w.entity()).is_none()).await;
 }
 
 /// It goes into the ground over `ms`, or sooner if it was about to be gone.
@@ -168,7 +202,7 @@ async fn wait_till(w: Unit, tick: u64) {
 /// Where the wreck shows an effect, low in its middle.
 fn at(w: Unit, scale: f32) -> effect::At {
     let (p, r) = (w.get::<Position>(), w.get::<Wreck>().radius);
-    effect::At::new([p.x, 0.3 * r, p.y], scale, w.seed())
+    effect::At::new([p.x, 0.3 * r, p.y], scale, w.seed()).over(w.get::<Ground>().y)
 }
 
 fn show(w: Unit, effect: u32, scale: f32) {

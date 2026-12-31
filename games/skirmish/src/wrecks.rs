@@ -18,10 +18,15 @@
 //!
 //! `radius` wide about a line of `half` ahead and behind (0), it is that high for
 //! what hits it, and in units' way unless `way` is false or ships pass over it
-//! ([`under_ships`]). Its strength
+//! ([`Kind::stops`]). Its strength
 //! there is its health: explosions take from it as from a prop's
 //! ([`on_hit_wrecks`]), and a unit whose class crushes more than is left goes
 //! through it ([`crate::wreck_scripts::crushed_wrecks`]). `cover` is the ellipsoid that stops shots.
+//!
+//! `keel` is how far below its origin the body reaches as it dies: of what floats or
+//! dives. Such a wreck starts with its lowest point there, the air still in it, and one that comes to be over
+//! deeper ground in the water starts at the body's height with none: both sink
+//! ([`sink_wrecks`]).
 //!
 //! `script` says what becomes of it ([`crate::wreck_scripts`]): `"machine"`
 //! cooks off, `"still"` (the default) does not. The scripts go by the rest:
@@ -31,11 +36,13 @@
 //! it is shot apart, after a puff of smoke (run over, it shows only the puff).
 
 use crate::props::{CoverFile, damage, off, rad};
-use crate::wreck_scripts::SINKS_MS;
-use crate::{FxSlots, Health, MOVERS, Prop, Remains, SHIP, Wreck, data};
+use crate::wreck_scripts::{SINKS_MS, STRIKES};
+use crate::{DT, FxSlots, Health, MOVERS, Prop, Remains, SHIP, Sinking, Wreck, data, effect, flight};
 use ae_sdk::abi::name_id;
 use ae_sdk::aim::Orientation;
-use ae_sdk::nav::{ANY_DEPTH, CELL_SIZE, Crushed, Ground, MovementClass, Obstacle, Position, start_water};
+use ae_sdk::nav::{
+    ANY_DEPTH, CELL_SIZE, Crushed, Ground, MovementClass, Obstacle, Position, start_ground, start_water,
+};
 use ae_sdk::script::{Callins, Script, callin};
 use ae_sdk::spatial::{Cover, VOLUME_ELLIPSOID};
 use ae_sdk::weapons::{Explosion, Reach};
@@ -50,6 +57,32 @@ const VERSION: u32 = 1;
 /// How far a wreck's foot must move with its ground, metres, for its cover to
 /// follow (the index of all cover is made anew for one).
 const SETTLES: f32 = 0.05;
+
+/// The pull of the earth, metres a second squared.
+const G: f32 = 9.8;
+/// What the water a wreck's body takes the place of weighs, of its own weight,
+/// once it is full of water: it goes down by the rest.
+const LIGHTER: f32 = 0.92;
+/// The water's drag on it, at a metre a second and a metre of height, metres a second squared: it
+/// comes to sink at 1 (a shark) to 2 m/s (a battleship).
+const DRAG: f32 = 1.5;
+/// The water it has to push aside as it speeds up, of its own weight.
+const PUSHED: f32 = 0.5;
+/// The seconds in which it loses all but 37% of its air.
+const FLOODS: f32 = 1.8;
+/// The least of its height that is in the water as it starts to flood.
+const LEAST_WET: f32 = 0.1;
+/// One nearer the ground than this lies on it, metres.
+const LIES: f32 = 0.3;
+/// A bubble or two rise from it this often, ticks.
+const BUBBLES_EVERY: u64 = 5;
+const BUBBLES: &str = "wreck_bubbles";
+const FROTH: &str = "wreck_froth";
+/// How far up the bubbles of one burst rise before they are gone, metres.
+const BUBBLES_RISE: f32 = 2.5;
+/// The share of the bursts with which some break at the surface.
+const FROTHS: f32 = 0.6;
+const LANDS: &str = "wreck_lands";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,6 +103,8 @@ struct KindFile {
     #[serde(default)]
     half: f32,
     height: f32,
+    #[serde(default)]
+    keel: f32,
     #[serde(default = "yes")]
     way: bool,
     cover: Option<CoverFile>,
@@ -101,6 +136,7 @@ pub struct Kind {
     radius: f32,
     half: f32,
     height: f32,
+    keel: f32,
     way: bool,
     cover: Option<CoverFile>,
     pub next: Option<u64>,
@@ -118,8 +154,8 @@ pub fn parse(file: &[u8], effect: impl Fn(&str) -> Option<u32>) -> Result<BTreeM
         ));
     }
     let one = |(name, k): (&String, &KindFile)| {
-        let sizes = k.radius > 0.0 && k.half >= 0.0 && k.height > 0.0;
-        let finite = [k.radius, k.half, k.height, k.at[0], k.at[1]]
+        let sizes = k.radius > 0.0 && k.half >= 0.0 && k.height > 0.0 && k.keel >= 0.0;
+        let finite = [k.radius, k.half, k.height, k.keel, k.at[0], k.at[1]]
             .iter()
             .all(|v| v.is_finite());
         if !(k.health > 0 && sizes && finite && k.cover.is_none_or(|c| c.ok())) {
@@ -139,6 +175,7 @@ pub fn parse(file: &[u8], effect: impl Fn(&str) -> Option<u32>) -> Result<BTreeM
             radius: k.radius,
             half: k.half,
             height: k.height,
+            keel: k.keel,
             way: k.way,
             cover: k.cover,
             next: k.next.as_deref().map(name_id),
@@ -176,8 +213,63 @@ impl Kind {
             dx: ahead[0],
             dy: ahead[2],
             strength: self.health,
-            lets_out: 0,
+            // (One that came down on a unit does not hold it.)
+            lets_out: self.floats() as u32,
         }
+    }
+
+    /// Whether it is of what floats or dives.
+    fn floats(&self) -> bool {
+        self.keel > 0.0
+    }
+
+    /// Whether it stops units where it lies at `p`, `r` the radius of the body
+    /// that left it: an obstacle has no height, so one that ships float over is
+    /// in nobody's way.
+    fn stops(&self, p: Position, r: f32) -> bool {
+        let cell = |v: f32| ae_sdk::math::floor(v / CELL_SIZE) as i32;
+        let over = start_water(cell(p.x), cell(p.y)) as f32 - 10.0 * self.height * r;
+        self.way && over < MOVERS[SHIP].min_depth as f32
+    }
+
+    /// How the wreck of a body at the height `y` starts to sink to where it
+    /// lies at `p` (`None`: it is there).
+    fn sinks(&self, p: Position, y: f32, r: f32) -> Option<Sinking> {
+        let surface = flight::water_at(p.x, p.y).1?;
+        let y = y - self.keel * r;
+        let over = y - bed_at(p);
+        if over < LIES {
+            return None;
+        }
+        // Afloat, or at its depth, it weighed what it took the place of.
+        let air = match self.floats() {
+            true => (1.0 / self.wet(y, surface, r).max(LEAST_WET) - LIGHTER).max(0.0),
+            false => 0.0,
+        };
+        Some(Sinking {
+            y,
+            over,
+            fell: 0.0,
+            air,
+        })
+    }
+
+    /// How much of it is in the water with its surface at `surface`, 0 to 1, its lowest point at the
+    /// height `y`.
+    fn wet(&self, y: f32, surface: f32, r: f32) -> f32 {
+        ((surface - y) / r).clamp(0.0, self.height) / self.height
+    }
+
+    /// `s` a tick later, `y` its height now: its weight against what the water lifts and holds back.
+    fn sink(&self, s: &mut Sinking, y: f32, surface: Option<f32>, r: f32) {
+        let wet = surface.map_or(0.0, |s| self.wet(y, s, r));
+        let pull = G * (1.0 - wet * (LIGHTER + s.air)) / (1.0 + PUSHED * wet);
+        let was = s.fell / DT;
+        let drag = DRAG * wet * was / (self.height * r);
+        // (It does not come up again.)
+        let speed = ((was + pull * DT) / (1.0 + drag * DT)).max(0.0);
+        s.air -= s.air * DT / FLOODS;
+        s.fell = speed * DT;
     }
 
     fn cover(&self, w: &Wreck, foot: f32) -> Option<Cover> {
@@ -195,6 +287,24 @@ impl Kind {
     }
 }
 
+/// The height of the ground at `p` as the map starts, as `ground_fixed` has it
+/// while nothing has dug there: between the corners of its cell, each the mean
+/// of the cells round it.
+fn bed_at(p: Position) -> f32 {
+    let (gx, gy) = (p.x / CELL_SIZE, p.y / CELL_SIZE);
+    let (ix, iy) = (ae_sdk::math::floor(gx), ae_sdk::math::floor(gy));
+    let share = |f: f32| [0.5 * (1.0 - f), 0.5, 0.5 * f];
+    let (wx, wy) = (share(gx - ix), share(gy - iy));
+    let mut y = 0.0;
+    for (j, wy) in wy.into_iter().enumerate() {
+        for (i, wx) in wx.into_iter().enumerate() {
+            let (cx, cy) = (ix as i32 + i as i32 - 1, iy as i32 + j as i32 - 1);
+            y += wx * wy * (start_ground(cx, cy) - start_water(cx, cy)) as f32;
+        }
+    }
+    0.1 * y
+}
+
 fn about_up([sin, cos]: [f32; 2]) -> Orientation {
     Orientation {
         rot: [0.0, sin, 0.0, cos],
@@ -203,17 +313,10 @@ fn about_up([sin, cos]: [f32; 2]) -> Orientation {
 
 /// What the wreck of a unit with these `remains` is to units, from the kill on:
 /// the unit itself is it while it dies, so that none stands where the wreck will
-/// lie, `at`. `None`: in nobody's way.
-pub fn in_the_way(remains: &Remains, at: Position, r: f32, turn: [f32; 2]) -> Option<Obstacle> {
+/// lie, `at` (the unit's height is `y`). `None`: in nobody's way, or not yet.
+pub fn in_the_way(remains: &Remains, at: Position, y: f32, r: f32, turn: [f32; 2]) -> Option<Obstacle> {
     let kind = kind(remains.wreck);
-    (kind.way && !under_ships(at)).then(|| kind.stands(r, turn))
-}
-
-/// Whether what lies on the bed at `p` has water over it that ships float in: an
-/// obstacle has no height, and would stop them too.
-fn under_ships(p: Position) -> bool {
-    let cell = |v: f32| ae_sdk::math::floor(v / CELL_SIZE) as i32;
-    start_water(cell(p.x), cell(p.y)) >= MOVERS[SHIP].min_depth as i32
+    (kind.stops(at, r) && kind.sinks(at, y, r).is_none()).then(|| kind.stands(r, turn))
 }
 
 /// Where a body was that leaves a wreck.
@@ -322,12 +425,24 @@ pub fn leave(tick: u64, remains: &Remains, place: Place, how: How) {
         }
     }
     let kind = kind(wreck.model);
+    let sinks = kind.sinks(at, ground.y, radius);
+    // Its lowest point is what lies on the ground, or is on its way there.
+    let ground = Ground {
+        y: match sinks {
+            Some(s) => s.y,
+            None if kind.floats() => bed_at(at),
+            None => ground.y,
+        },
+        ..ground
+    };
     let mut spawn = scripted(&wreck, &at, &ground).with(&Health {
         hp: kind.health,
         max: kind.health,
     });
-    if kind.way && !under_ships(at) {
-        spawn = spawn.with(&kind.stands(radius, [sin, cos]));
+    match sinks {
+        Some(sinks) => spawn = spawn.with(&sinks),
+        None if kind.stops(at, radius) => spawn = spawn.with(&kind.stands(radius, [sin, cos])),
+        None => {}
     }
     if let Some(cover) = kind.cover(&wreck, ground.y) {
         spawn = spawn.with(&cover);
@@ -348,7 +463,7 @@ fn scripted(wreck: &Wreck, at: &Position, ground: &Ground) -> Spawn {
 
 /// Wreck `e`, which was `w` and whose ground is at `foot`, is a `next` one
 /// from `tick` on, in the same place: what it is then.
-pub fn turn_into(e: Entity, w: &Wreck, next: u64, tick: u64, foot: f32) -> Wreck {
+pub fn turn_into(e: Entity, w: &Wreck, next: u64, tick: u64, (at, foot): (Position, f32)) -> Wreck {
     let is = kind(next);
     let wreck = Wreck {
         model: next,
@@ -365,7 +480,7 @@ pub fn turn_into(e: Entity, w: &Wreck, next: u64, tick: u64, foot: f32) -> Wreck
             max: is.health,
         },
     );
-    match is.way {
+    match is.stops(at, w.radius) {
         true => add(e, &is.stands(w.radius, [w.sin, w.cos])),
         false => remove::<Obstacle>(e),
     }
@@ -396,6 +511,73 @@ pub fn trodden(run: &Run) {
             remove::<Obstacle>(e);
         }
     }
+}
+
+/// The wrecks over the ground come down to it: a hull floods and goes under,
+/// slowly at first, and sinks as fast as the water lets it; what fell from the air drops into the
+/// water. After `ground_fixed`, which put them on the ground. It is told as it strikes the
+/// ground ([`STRIKES`]): one that still holds its body's pose breaks up.
+#[system(read(Wreck, Position), write(Sinking, Ground, Callins), get(Health))]
+pub fn sink_wrecks(run: &Run) {
+    let (wrecks, positions, ids) = (run.read::<Wreck>(), run.read::<Position>(), run.entities());
+    let (sinking, grounds, posts) = (run.write::<Sinking>(), run.write::<Ground>(), run.write::<Callins>());
+    let tick = run.tick();
+    for i in run.rows() {
+        let (w, p, s) = (&wrecks[i], positions[i], &mut sinking[i]);
+        if s.over <= 0.0 {
+            // (It lay down in the last tick, and was drawn on its way there in this one's frames.)
+            remove::<Sinking>(ids[i]);
+            continue;
+        }
+        let (kind, bed) = (kind(w.model), grounds[i].y);
+        let (_, surface) = flight::water_at(p.x, p.y);
+        kind.sink(s, s.y, surface, w.radius);
+        s.fell = s.fell.min((s.y - bed).max(0.0));
+        s.y = (s.y - s.fell).max(bed);
+        s.over = s.y - bed;
+        if s.over <= 0.0 {
+            posts[i].post(STRIKES);
+            if kind.stops(p, w.radius) && run.get_of::<Health>(ids[i]).is_some() {
+                add(ids[i], &kind.stands(w.radius, [w.sin, w.cos]));
+            }
+            show(tick, LANDS, w, p, bed, ids[i]);
+        }
+        grounds[i].y = s.y;
+        if (tick + ids[i].0).is_multiple_of(BUBBLES_EVERY) {
+            bubbles(tick, w, p, grounds[i].y, 1.0, tick as u32 ^ ids[i].0 as u32);
+        }
+    }
+}
+
+/// The air that leaves the wreck `w` at `p`, its foot at the height `y` (`share` of what one that floods
+/// loses): bubbles somewhere on their way up from it, and the froth where others
+/// break. Nothing on dry land.
+pub fn bubbles(tick: u64, w: &Wreck, p: Position, y: f32, share: f32, seed: u32) {
+    let Some(surface) = flight::water_at(p.x, p.y).1 else {
+        return;
+    };
+    let room = surface - y;
+    if room <= 0.0 {
+        return;
+    }
+    let part = |k: u32| ((seed ^ k.wrapping_mul(0x85eb_ca6b)).wrapping_mul(0x9e37_79b9) >> 16) as f32 / 65536.0;
+    let off = |k: u32| w.radius * (part(k) - 0.5);
+    let at = |x: f32, z: f32, scale: f32| effect::At::new([p.x + x, 0.0, p.y + z], scale, seed);
+    if room > BUBBLES_RISE {
+        let up = part(1) * (room - BUBBLES_RISE);
+        let from = at(off(2), off(3), w.radius * (0.4 + 0.6 * share)).over(y + up);
+        effect::spawn(tick, data::effect_id(BUBBLES), from);
+    }
+    if part(4) < FROTHS * share {
+        effect::spawn(tick, data::effect_id(FROTH), at(off(5), off(6), w.radius).over(surface));
+    }
+}
+
+/// `effect` on the wreck `w`, `e`, whose foot is at the height `y`.
+fn show(tick: u64, effect: &str, w: &Wreck, p: Position, y: f32, e: Entity) {
+    let seed = (tick as u32).wrapping_mul(0x9e37_79b9) ^ e.0 as u32;
+    let at = effect::At::new([p.x, 0.2 * w.radius, p.y], w.radius, seed).over(y);
+    effect::spawn(tick, data::effect_id(effect), at);
 }
 
 /// The tick's explosions off the wrecks they reach, as off the props
