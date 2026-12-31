@@ -19,9 +19,11 @@ use crate::{
 use ae_sdk::aim::Orientation;
 use ae_sdk::anim::Layers;
 use ae_sdk::life::Fate;
-use ae_sdk::nav::{Body, Ground, Obstacle, Position};
+use ae_sdk::nav::{Body, Ground, Obstacle, Position, Team};
 use ae_sdk::script::{self, Callins, Script, Unit, with_death};
-use ae_sdk::{Run, system};
+use ae_sdk::spatial::HIT_NONE;
+use ae_sdk::weapons::{Explosion, medium};
+use ae_sdk::{Entity, Run, emit, system};
 use core::ops::Range;
 
 /// The scripts' names in the defs.
@@ -55,7 +57,8 @@ pub async fn death(u: Unit) -> Fate {
 #[system(
     read(Factory, Position, Body, Ground, Death),
     write(Script, Callins),
-    get(Remains, Orientation, Blow)
+    get(Remains, Orientation, Blow, Ground, Team),
+    emits(Explosion)
 )]
 pub fn buildings(run: &Run) {
     script::resume(run, building);
@@ -86,14 +89,7 @@ async fn building_dies(u: Unit) -> Fate {
         }
     }
     let p = u.get::<Position>();
-    explode(
-        u.entity(),
-        Some(u.get::<Death>().weapon),
-        u.tick(),
-        [p.x, 1.0, p.y],
-        r,
-        0,
-    );
+    blows_up(u, [p.x, 1.0, p.y], 0);
     if let Some(left) = u.get_of::<Remains>(u.entity()) {
         let turn = u.get_of::<Orientation>(u.entity());
         let place = wrecks::Place {
@@ -135,8 +131,40 @@ async fn beast(u: Unit, blow: Option<Blow>) -> Fate {
 /// `u`'s death weapon goes off at its spine.
 fn blast(u: Unit, n: Names) {
     let at = u.at_bone(n.spine, [0.0; 3]);
-    let (weapon, r) = (u.get::<Death>().weapon, u.get::<Body>().radius);
-    explode(u.entity(), Some(weapon), u.tick(), at.pos, r, n.spine);
+    blows_up(u, at.pos, n.spine);
+}
+
+/// `u`'s death weapon goes off at `at` (its height above `u`'s ground), on
+/// `bone`: its effect, and its blast as an [`Explosion`] this tick, which hurts
+/// and pushes what it reaches as a shot's does (`on_hit`, `on_hit_props`,
+/// `on_hit_wrecks`). What that kills blows up in the next tick. Once a death:
+/// what is left giving way to its wreck ([`leave`]) is only seen.
+fn blows_up(u: Unit, at: [f32; 3], bone: u16) {
+    let (name, r) = (u.get::<Death>().weapon, u.get::<Body>().radius);
+    explode(u.entity(), Some(name), u.tick(), at, r, bone);
+    let weapon = data::weapon(name);
+    let x = &weapon.explosion;
+    let Some(team) = u.get_of::<Team>(u.entity()).filter(|_| x.radius > 0.0) else {
+        return;
+    };
+    let ground = u.get_of::<Ground>(u.entity()).unwrap_or_default().y;
+    emit(&Explosion {
+        owner: u.entity(),
+        direct: Entity(0),
+        weapon: name,
+        point: [at[0], ground + at[1], at[2]],
+        radius: x.radius,
+        edge: x.edge,
+        impulse: x.impulse,
+        damage: weapon.damage,
+        ally: team.ally,
+        slot: Explosion::NO_SLOT,
+        handled: x.handled as u32,
+        flags: weapon.collide,
+        medium: medium::GROUND,
+        hit: HIT_NONE,
+        beam: 0,
+    });
 }
 
 /// `u` falls: its aim bones go back to the clips, then its `Death` clip plays

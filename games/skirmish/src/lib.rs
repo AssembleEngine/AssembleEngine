@@ -118,11 +118,14 @@
 //!   (enemies, by default); each hit does its share less armour (at least
 //!   1), a hit unit shows an impact at its chest and gets `HIT`, and one at
 //!   0 health is killed into its death script (`life::kill`, [`deaths`]), as is a
-//!   building. Either leaves its
+//!   building. Either blows up as it dies, by its death weapon: an
+//!   `Explosion` too, which hurts all near it, its own side's as well. One
+//!   that lives is pushed away from each blast by its `impulse` (nav's
+//!   `Push`). Either leaves its
 //!   wreck ([`wrecks`]). `blasts` shows each blast's
 //!   effect where it goes off by medium (ground, water, under water, air:
 //!   the map's starting water), and digs its crater where it goes off on
-//!   the ground (`impact_crater`). A killed unit blows a crater where it
+//!   the ground, or less the higher above it (`impact_crater`). A killed unit blows a crater where it
 //!   fell (a bowl [`CRATER_RADIUS`] times its radius wide, [`CRATER_DEPTH`]
 //!   of that deep times the second parameter's crater scale, a rim and
 //!   ejecta from what it dug; nav evens the ground out so that no step ends
@@ -166,7 +169,7 @@ use ae_sdk::expire::{Expires, despawn_expired};
 use ae_sdk::fx;
 use ae_sdk::life::Dying;
 use ae_sdk::nav::{
-    ANY_DEPTH, Body, CELL_SIZE, Ground, MapProp, MapStart, MovementClass, NavAgent, Obstacle, Position, Team,
+    ANY_DEPTH, Body, CELL_SIZE, Ground, MapProp, MapStart, MovementClass, NavAgent, Obstacle, Position, Push, Team,
     TerrainCrater, start_ground, start_water,
 };
 use ae_sdk::script::{self, Callins, Script, Unit, callin};
@@ -1835,8 +1838,8 @@ const WADE: f32 = 0.1;
 #[system(
     read(Position, Body, Orientation, Layers, Death, Arms, Health),
     write(Script, Callins, Weapons, FxSlots),
-    get(BoneId, BoneAnim, Remains, Upright, Ground, Obstacle, Blow),
-    emits(AnimCmd)
+    get(BoneId, BoneAnim, Remains, Upright, Ground, Obstacle, Blow, Team),
+    emits(AnimCmd, Explosion)
 )]
 fn scripts(run: &Run) {
     script::resume_with_death(run, unit_script::unit, deaths::death, CAP_MS);
@@ -2893,7 +2896,8 @@ pub fn site(run: &Run, x: &Explosion) -> Site {
     read(Team, Position, Body, Ground, Armor),
     write(Health, Callins, Attacked),
     get(Layers, Orientation, Dying, BoneId, BoneAnim, Position),
-    reads_events(Explosion)
+    reads_events(Explosion),
+    emits(Push)
 )]
 fn on_hit(run: &Run) {
     let (teams, positions, bodies, grounds, ids) = (
@@ -2929,10 +2933,12 @@ fn on_hit(run: &Run) {
 /// handles (`handled` 0), in event order: one without a direct target, or
 /// with a radius, shows its weapon's effect for its [`medium`] at its point
 /// (a direct hit of radius 0 shows only the victim's impact, `on_hit`'s);
-/// so does one on a rock, where the shot met it;
-/// one with a crater that met dry ground, or that met no surface and whose
-/// point is within the crater's radius of the ground, on dry ground
-/// ([`site`]), digs it ([`impact_crater`]), for
+/// so does one on a rock, where the shot met it; a death's
+/// (`Explosion::NO_SLOT`) does neither, as its script shows it and
+/// [`craters`] digs;
+/// one with a crater on dry ground ([`site`]) digs it ([`impact_crater`]),
+/// the less the higher over the ground it goes off ([`ground_share`]: a shell
+/// that meets a unit's chest digs less than one that lands), for
 /// `host(ground)` to commit next tick, as [`craters`]' are.
 #[system(get(Position, Ground), reads_events(Explosion), emits(TerrainCrater))]
 fn blasts(run: &Run) {
@@ -2954,7 +2960,7 @@ fn blasts(run: &Run) {
     let mut grounds = grounds.iter();
     for (k, x) in all.iter().enumerate() {
         let under = (x.hit == HIT_COVER).then(|| grounds.next()).flatten();
-        if x.handled != 0 {
+        if x.handled != 0 || x.slot == Explosion::NO_SLOT {
             continue;
         }
         let blast = &data::weapon(x.weapon).explosion;
@@ -2997,22 +3003,35 @@ fn blasts(run: &Run) {
                 },
             );
         }
-        let digs = |c: &data::CraterDef| match x.hit {
-            HIT_GROUND => x.medium == medium::GROUND,
-            HIT_WATER => false,
-            _ => at.surface.is_none() && x.point[1] - at.ground <= c.radius,
+        let share = |c: &data::CraterDef| match x.hit {
+            HIT_GROUND if x.medium == medium::GROUND => 1.0,
+            HIT_GROUND | HIT_WATER => 0.0,
+            _ if at.surface.is_some() => 0.0,
+            // (One with no blast reaches as far down as its crater is wide.)
+            _ => ground_share(x.point[1] - at.ground, if x.radius > 0.0 { x.radius } else { c.radius }),
         };
         // A beam's is `beams`' to dig.
-        if let Some(c) = blast.crater.filter(|c| x.beam == 0 && digs(c)) {
-            emit(&impact_crater(&c, x.point[0], x.point[2], percent));
+        if let Some(c) = blast.crater.filter(|_| x.beam == 0) {
+            let share = share(&c);
+            if share > 0.0 {
+                emit(&impact_crater(&c, x.point[0], x.point[2], share, percent));
+            }
         }
     }
 }
 
-/// An explosion's crater `c` at `(x, y)`, its depth and rim times `percent`
-/// / 100, within `TerrainCrater`'s ranges as [`crater`]'s.
-pub fn impact_crater(c: &data::CraterDef, x: f32, y: f32, percent: u32) -> TerrainCrater {
-    let scale = percent as f32 / 100.0;
+/// The share of its crater that an explosion of `radius` metres digs from
+/// `height` metres above the ground: all of it on the ground, linearly less
+/// up to its radius, none from there on.
+pub fn ground_share(height: f32, radius: f32) -> f32 {
+    (1.0 - height.max(0.0) / radius).max(0.0)
+}
+
+/// An explosion's crater `c` at `(x, y)`, its depth and rim times `share`
+/// ([`ground_share`]) and `percent` / 100, within `TerrainCrater`'s ranges as
+/// [`crater`]'s.
+pub fn impact_crater(c: &data::CraterDef, x: f32, y: f32, share: f32, percent: u32) -> TerrainCrater {
+    let scale = share * percent as f32 / 100.0;
     TerrainCrater {
         x,
         y,
@@ -3032,9 +3051,9 @@ fn explosion_scale(radius: f32) -> f32 {
     (EXPLOSION_SCALE * radius).clamp(EXPLOSION_SCALES.0, EXPLOSION_SCALES.1)
 }
 
-/// `unit`'s death weapon (`death`, a [`Death::weapon`]) fires where it
-/// dies: its explosion's ground effect at `pos`, sized by the unit's
-/// `radius`.
+/// The ground effect of weapon `death` (a [`Death::weapon`]) at `pos` (its
+/// height above the ground), sized by the `radius` of `unit`, which dies.
+/// What it does to those around is [`deaths`]'.
 fn explode(unit: Entity, death: Option<u64>, tick: u64, pos: [f32; 3], radius: f32, bone: u16) {
     let Some(effect) = death.and_then(|w| data::weapon(w).explosion.effect(medium::GROUND)) else {
         return;

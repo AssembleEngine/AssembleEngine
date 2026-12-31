@@ -197,6 +197,6 @@ fn dig(b: &mut Beam, percent: u32) {
         ..c
     };
     if c.depth * percent as f32 / 100.0 >= LEAST_DIG {
-        emit(&impact_crater(&c, b.dug[0], b.dug[1], percent));
+        emit(&impact_crater(&c, b.dug[0], b.dug[1], 1.0, percent));
     }
 }

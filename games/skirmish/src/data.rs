@@ -7,8 +7,10 @@
 //! A weapon (format version 2) names the effect it fires (`fire`, at the
 //! muzzle; an `instant` one may also name a `trace`, of no `life`, drawn
 //! from the muzzle to where the shot ends) and the explosion it ends in (`explosion`: its blast, crater
-//! and effects by medium; a unit's death weapon is one too, its
-//! `explosion.effect.ground` the effect it dies in); an effect is known by
+//! and effects by medium; a unit's or a building's death weapon is one too:
+//! `explosion.effect.ground` is the effect it dies in, and its `damage`,
+//! `radius`, `edge`, `impulse` and `collide` what that does to those around;
+//! its crater is `craters`', not this one's); an effect is known by
 //! its index in the effects list ([`effect_id`]). A name either file lacks,
 //! a field neither knows or a value out of range stops the match at its
 //! first tick ([`check`]).
@@ -114,7 +116,8 @@
 //! uniformly; `spread_moving`, added to both while the unit moves;
 //! `speed_spread`, the share a projectile's speed varies by, either way,
 //! at most 0.5), `radius` 0 (the
-//! target alone), `edge` 1, `impulse` 0, `handled` false, no crater, no
+//! target alone), `edge` 1, `impulse` 0 (metres a second it pushes a body of
+//! 3 m radius by at its point, a bigger one less: `hooks`), `handled` false, no crater, no
 //! effects. An effect a medium lacks falls back to `ground`'s.
 
 use ae_sdk::abi::name_id;

@@ -1115,7 +1115,7 @@ fn at_the_golden(winner: u32, at: u64, d: u128, parts: &Parts) -> Result<()> {
         parts_table(parts)
     );
     ensure!(
-        (winner, at, d) == (1, 14207, 0x2091_0987_aed0_b6ef_3b9d_e1c5_2714_9832),
+        (winner, at, d) == (1, 16242, 0x4b05_7e10_6bf3_3869_95e9_a15a_fd3f_fb91),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     Ok(())
@@ -1126,60 +1126,60 @@ type Parts = Vec<(String, u128, u64)>;
 
 /// The golden bot match's digest parts, in digest order.
 const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
-    ("Stance", 0x38a6d04aad326a9816ea06076bee93f4, 100),
-    ("Arms", 0x817c5935d41c8dde57d05d14ee5f1df4, 100),
-    ("Fx", 0x195b10014d527e60e6a659d98ce8e77e, 6),
-    ("BoneId", 0x73133df8cfa7926339e2be7641a20563, 51),
-    ("NavAgent", 0x84d8d9cd3b9c45d4e578278fab73d0ad, 100),
-    ("Attacked", 0x284e2f45ea24183100eda8cea592e3e1, 102),
-    ("NavMode", 0x6e8888f179e3b8192f0f36a3f0e81172, 100),
-    ("Team", 0x510f0a6e4ca7652297351676e45c1bd2, 102),
-    ("BoneAnim", 0x0eca8f28d04b6d78fc601efe515c8369, 51),
-    ("Orientation", 0x2b435b5c900f1039f4cb3b96eea0bf71, 100),
-    ("Look", 0x141e83b837494dfeaae58bc995f772fb, 102),
-    ("Seek", 0xc420cc89ec110a7350715806b55309f3, 100),
-    ("Volume", 0x858fd26c742d61291e9d3c68e2cedd20, 102),
-    ("Weapons", 0xff5940d9a184a5e9de0564bf7503eb17, 100),
-    ("ShotLook", 0xb34fd702bb856e22fa287ed55582bc46, 20),
+    ("Stance", 0x59f771321deac84c78b710a04c125817, 99),
+    ("Arms", 0x82c997f97f68a96818b3e275b135b316, 99),
+    ("Fx", 0xff1d031b7641deb5ede4443469c3da22, 11),
+    ("BoneId", 0x38bc70a81633657b48a7f35b960e1960, 24),
+    ("NavAgent", 0x24d459282853af83a4eb0fed99fbb69b, 99),
+    ("Attacked", 0x1f38daa31295a66ce51d99e6523a20c3, 101),
+    ("NavMode", 0x4d64752cc36a8a10d750ebfa0b870b96, 99),
+    ("Team", 0x17794604b866434685baa8ea7ca68b82, 101),
+    ("BoneAnim", 0xfa982ebe75be9608da93b7744fd355f1, 24),
+    ("Orientation", 0xe0e2aa65e484fa3f12f321766452b9f1, 99),
+    ("Look", 0x69bb21b4333a5dd465528ddfbe11f4a6, 101),
+    ("Seek", 0x51df3fba0d32d16d37f14b60987979c3, 99),
+    ("Volume", 0x9df0df431b6322628ff255a354edc77a, 101),
+    ("Weapons", 0x2a69bec1d349ee99ebf8dae0484dc165, 99),
+    ("ShotLook", 0xd779033020a5495401143a0fd3586334, 6),
     ("Cover", 0x00000000000000000000000000000000, 0),
-    ("Obstacle", 0x7876e18bacd8b1fc6a7d4541acd66732, 33),
-    ("Shot", 0x5d4fb1f1657ff423fa8156d168735ae7, 21),
+    ("Obstacle", 0x3a5f3cde21cbadefe7d51fc3862f3753, 36),
+    ("Shot", 0xb19e423179ddb3b7327dc19f0d13391f, 10),
     ("Felled", 0x00000000000000000000000000000000, 0),
-    ("Upright", 0x999d15c3093cc56cc4323e74fef2a14d, 100),
-    ("FxSlots", 0xde15ec99b0b3381cb33b0784bf709bd4, 137),
-    ("Script", 0x9cfc93cf2885fea8a83d54fe2aa2a491, 139),
-    ("Wreck", 0xc2425227e4d8ee2685076626622e1673, 37),
-    ("Ground", 0xf0eaffe0707a1d4d8494ef38be5e08bc, 139),
-    ("Beam", 0x0951a044b562d6298ef6bd66893520ec, 4),
+    ("Upright", 0xd91fd39144ccd8175990649e054bf1b0, 99),
+    ("FxSlots", 0xaf4506c1101a96d8b0c455a0475c6ebb, 135),
+    ("Script", 0x35510f66e17f793f5fe327b782740a3d, 137),
+    ("Wreck", 0xd939385c28d6e65dd5f41e653255e400, 36),
+    ("Ground", 0x5ca21604391ae66bb0ca38c708bae4d8, 137),
+    ("Beam", 0x00000000000000000000000000000000, 0),
     ("Stand", 0x00000000000000000000000000000000, 0),
     ("Prop", 0x00000000000000000000000000000000, 0),
-    ("Callins", 0xa1123a8015387fe82e377610d4320cd9, 139),
-    ("Death", 0xbe365adbb5b7e01df43c37f02327d1bb, 102),
-    ("Health", 0x5392c962096bdcfa4daa93666595e023, 139),
-    ("BeamLine", 0x9ebf4675bcacc5abb6c3f674df8cb08f, 4),
-    ("Position", 0xf5ada043508983d18698b71bc8e839aa, 139),
-    ("Remains", 0xf0205c970a3ece8520affee21728266d, 102),
+    ("Callins", 0x2e5ab03677020b5baa62ac0115b6ab86, 137),
+    ("Death", 0x45d4b8f072b88546f1769d972ae91142, 101),
+    ("Health", 0x607355607fd21c3e8b3fabc936db4cb6, 137),
+    ("BeamLine", 0x00000000000000000000000000000000, 0),
+    ("Position", 0xa4c61af7f240637106240f787f440efc, 137),
+    ("Remains", 0xb9b0965066b2a1a248b167195cbe6559, 101),
     ("Goal", 0x00000000000000000000000000000000, 0),
-    ("Queue", 0x666d30376cab5c55f19136b3c9cd465f, 100),
-    ("Factory", 0xe7f68580981b998a353ddedf6faa564c, 2),
-    ("Sensor", 0x8df30cad91598db414c26f628967f4fb, 102),
-    ("Expires", 0xc993859e921a8d5d288cfe5cf4c31e11, 1),
-    ("Layers", 0xef95213d7cddfa3f1eeed9d0ab4cd3e9, 100),
-    ("Def", 0x066143cbc0bfa2abac9be958b91c695f, 102),
-    ("Engage", 0x08e5dfd60aa3d1841b7fbf6491ecaeb3, 100),
-    ("Dying", 0xad5696b86bcc0336da5a7843ea2bc6c8, 2),
-    ("Loadout", 0x7ad1ab76d4f4e431b38dd1d3832ae139, 100),
-    ("Blow", 0xbc591ff5467cbf7c02367eddfc50d95c, 2),
-    ("Armor", 0xb057e946b514f6eee1844ec3be5d3a79, 102),
-    ("Body", 0xab121ebfba726029dbe1f8a491a7a464, 102),
-    ("ShotMotion", 0x0fe23964ee37f2e7a1bdd2de3b83d524, 21),
-    ("Visibility", 0xa6ae1c606595fb44ff7c40334ebd02da, 1),
-    ("Match", 0xc1fff94f01310203fca77142ecef2ce8, 1),
-    ("(hierarchy)", 0x9104081fd4a3406ebadafe2e482ea7ab, 51),
-    ("(events)", 0x403977f8e93383ebe634be203d8355b6, 0),
-    ("(host catalog_spawn)", 0xbc96386b6c2e72790f3bda3a0bcf70e1, 5),
-    ("(host ground)", 0x8928ec463c1fb2ee66e1341db3901e85, 6),
-    ("(host nav)", 0xd01e2798c194b6d4e33f4d98b6cf9276, 8),
+    ("Queue", 0x19131bdaebc6aeea16d505c69e8bb0fe, 99),
+    ("Factory", 0x49f1ce0fb1d48898e9a7a8afcf0b9e0a, 2),
+    ("Sensor", 0xefc3f5b00b0ddc3a549bdc3053bc9dbd, 101),
+    ("Expires", 0x1dfcb74ded117d41c376db06866fe773, 5),
+    ("Layers", 0x902778d3dbecf41a3e0abe70bba32ca5, 99),
+    ("Def", 0x5f5c23f7ebb92cd2a3ba83b8b7550a37, 101),
+    ("Engage", 0x831d5ed7d6e56807d44471ffa61dde01, 99),
+    ("Dying", 0xcb3191237b1bacc95607594ab039a5c7, 3),
+    ("Loadout", 0x9e81d289bade1907bd69f814aa471e30, 99),
+    ("Blow", 0x1c6b59dfe11b7d3a9c039240f68a5034, 3),
+    ("Armor", 0x004a46698a599a06d72937aa6d3077d2, 101),
+    ("Body", 0x587423bef679271f32baa0c3e425a6da, 101),
+    ("ShotMotion", 0x74d942eb0ef637b6a6c4567530b9443e, 10),
+    ("Visibility", 0xe70fcad7752d9d392ba9bd28065f0e3a, 1),
+    ("Match", 0x74f1ed4927b358bb5117dcd9957d00c1, 1),
+    ("(hierarchy)", 0x68ac6e0ca1d7b22730b55b05ddce3dc5, 24),
+    ("(events)", 0xcab5c4c655c2152b1499674b982c28d0, 0),
+    ("(host catalog_spawn)", 0x48d4ca5bb9c2e9963869f771b4b7f281, 5),
+    ("(host ground)", 0x29d997c0ee358c8bb9c677b287089676, 6),
+    ("(host nav)", 0x0abfc526d353f3887ae59cf49e04a398, 8),
 ];
 
 /// One line for each part of `parts` that differs from `pinned`, by
@@ -2316,6 +2316,8 @@ fn units_go_round_a_wreck_or_over_it() -> Result<()> {
             w["weapons"]["heavy_gun"]["damage"] = serde_json::json!(900);
             // For the one beside it to live.
             w["weapons"]["heavy_gun"]["explosion"]["radius"] = serde_json::json!(0.5);
+            // And stay: its death pushes no one.
+            w["weapons"]["heavy_death"]["explosion"]["radius"] = serde_json::json!(0.0);
         })?
         .with_wrecks("mike", 60_000, 1.0)?;
         game.workers = workers;
@@ -4605,6 +4607,8 @@ fn a_unit_backs_off_from_what_it_outranges() -> Result<()> {
             ..Game::with_weapons("kite", |w| {
                 w["weapons"]["heavy_gun"]["damage"] = serde_json::json!(4);
                 w["weapons"]["heavy_mg"]["range"] = serde_json::json!(0.0);
+                // One pushed out of its range it would go after.
+                w["weapons"]["heavy_gun"]["explosion"]["impulse"] = serde_json::json!(0.0);
             })?
         };
         fight_with(
@@ -4642,7 +4646,13 @@ fn a_unit_backs_off_from_what_it_outranges() -> Result<()> {
     let held = run(true, 1)?;
     ensure!(
         held.strayed(0, 699) < 1.0 && gap(&held, 699) < 130.0,
-        "holding its position it stands"
+        "holding its position it stands: strayed {} m, {} m apart; the scout at {:?}",
+        held.strayed(0, 699),
+        gap(&held, 699),
+        (240..700)
+            .step_by(20)
+            .map(|k| held.ticks[k][1].at[0] - held.middle[0])
+            .collect::<Vec<_>>()
     );
     let f4 = run(false, 4)?;
     ensure!(f.ticks == f4.ticks, "1 and 4 workers differ");
@@ -5048,6 +5058,118 @@ fn shells_splash() -> Result<()> {
     };
     let (most, least) = (a.1.max(b.1), a.1.min(b.1));
     ensure!(a.0 == b.0 && most == 57 && (1..57).contains(&least), "{a:?} {b:?}");
+    Ok(())
+}
+
+/// A unit that dies hurts and pushes those near it, its own side's too, once;
+/// not one farther off than its blast reaches. A shell pushes what it hits.
+#[test]
+fn a_death_hurts_and_pushes_those_near() -> Result<()> {
+    let who = [
+        Fighter::new("heavy_gun", 0, (-60.0, 0.0)).passive(),
+        Fighter::new("scout_gun", 1, (60.0, 0.0)).passive().rooted(),
+        Fighter::new("gunner_gun", 1, (60.0, 8.0)).passive().rooted(),
+        Fighter::new("gunner_gun", 1, (60.0, 40.0)).passive().rooted(),
+    ];
+    let run = |workers: usize, damage: u32, impulse: f32| -> Result<Fight> {
+        let mut game = Game::with_weapons(&format!("death_blast_{workers}_{damage}"), |w| {
+            of_rays(w);
+            let gun = &mut w["weapons"]["heavy_gun"];
+            gun["damage"] = serde_json::json!(damage);
+            gun["explosion"]["radius"] = serde_json::json!(0.0);
+            gun["explosion"]["impulse"] = serde_json::json!(impulse);
+            let death = &mut w["weapons"]["unit_death"];
+            death["damage"] = serde_json::json!(42);
+            death["explosion"]["radius"] = serde_json::json!(12.0);
+            death["explosion"]["edge"] = serde_json::json!(0.5);
+            death["explosion"]["impulse"] = serde_json::json!(10.0);
+        })?;
+        game.workers = workers;
+        fight_with(
+            game,
+            Spot::Level(0.0, 0.0),
+            &who,
+            false,
+            300,
+            &mut |f| match f.ticks.is_empty() {
+                true => vec![Order::Target(0, 1, false)],
+                false => Vec::new(),
+            },
+        )
+    };
+    let far = |f: &Fight, k: usize, from: usize| {
+        let at = f.ticks[from][k].at;
+        (from..(from + 30).min(f.ticks.len()))
+            .map(|t| apart(f.ticks[t][k].at, at))
+            .fold(0.0, f32::max)
+    };
+
+    let f = run(1, 900, 0.0)?;
+    let dead = f.when(1, |f| f.health == 0).expect("it dies");
+    let hurts = f.hurts(2);
+    println!("dead at {dead}: {hurts:?}, pushed {} m", far(&f, 2, dead));
+    // Its script blows it up in the tick after the one that killed it; 42 with
+    // some lost on the way, less 3 of armour.
+    ensure!(
+        hurts.len() == 1 && hurts[0].0 == dead + 1,
+        "once, right away: {hurts:?}"
+    );
+    ensure!((19..40).contains(&hurts[0].1), "{hurts:?}");
+    ensure!((0.5..8.0).contains(&far(&f, 2, dead)), "pushed {} m", far(&f, 2, dead));
+    let (was, now) = (f.ticks[dead][2].at, f.ticks[dead + 8][2].at);
+    let from = f.ticks[dead][1].at;
+    ensure!(apart(now, from) > apart(was, from), "away from it: {was:?} to {now:?}");
+    ensure!(f.hurts(3).is_empty() && far(&f, 3, dead) < 0.1, "out of its reach");
+    let g = run(4, 900, 0.0)?;
+    ensure!(
+        g.hurts(2) == hurts && g.last(2).at == f.last(2).at,
+        "the same on 4 workers"
+    );
+
+    let f = run(1, 20, 6.0)?;
+    let hit = f.hurts(1).first().expect("it is hit").0;
+    println!("hit at {hit}, pushed {} m", far(&f, 1, hit));
+    ensure!((0.5..8.0).contains(&far(&f, 1, hit)), "pushed {} m", far(&f, 1, hit));
+    ensure!(f.ticks[hit + 5][1].at[0] > f.ticks[hit][1].at[0], "away from the gun");
+    Ok(())
+}
+
+/// The higher over the ground a shell goes off, the less it digs, and none
+/// from its blast's radius up.
+#[test]
+fn a_burst_in_the_air_digs_less() -> Result<()> {
+    // They all meet the target's chest, as high every time.
+    let who = [
+        Fighter::new("heavy_gun", 0, (-60.0, 0.0)).passive(),
+        Fighter::new("gunner_gun", 1, (0.0, 0.0)).passive().rooted(),
+    ];
+    let dug = |radius: f32| -> Result<f32> {
+        let game = Game::with_weapons(&format!("air_burst_{radius}"), |w| {
+            of_rays(w);
+            let gun = &mut w["weapons"]["heavy_gun"];
+            (gun["damage"], gun["target_only"]) = (serde_json::json!(4), serde_json::json!(true));
+            let x = &mut gun["explosion"];
+            (x["radius"], x["impulse"]) = (serde_json::json!(radius), serde_json::json!(0.0));
+            x["crater"]["depth"] = serde_json::json!(1.0);
+            w["weapons"]["heavy_mg"]["range"] = serde_json::json!(1.0);
+        })?;
+        let f = fight_with(
+            game,
+            Spot::Level(0.0, 0.0),
+            &who,
+            false,
+            90,
+            &mut |f| match f.ticks.is_empty() {
+                true => vec![Order::Target(0, 1, false)],
+                false => Vec::new(),
+            },
+        )?;
+        ensure!(!f.hurts(1).is_empty(), "it is hit");
+        Ok(f.dug)
+    };
+    let (none, some, most) = (dug(1.0)?, dug(8.0)?, dug(100.0)?);
+    println!("dug {none} m, {some} m, {most} m");
+    ensure!(none == 0.0 && 0.0 < some && some < most, "{none} {some} {most}");
     Ok(())
 }
 

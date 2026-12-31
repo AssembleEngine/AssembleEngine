@@ -584,7 +584,7 @@ pub mod medium {
     }
 }
 
-/// An explosion: where a shot ends (and later area weapons and deaths).
+/// An explosion: where a shot ends, or a unit or a building that blows up.
 /// The game's hit system hands each row the explosions that reach it
 /// ([`UnitHooks::on_hit`], [`Reach`]): `direct` gets it in full whatever
 /// the radius, every other row its sphere reaches a share by its falloff
@@ -609,12 +609,16 @@ pub struct Explosion {
     pub radius: f32,
     /// The fraction of the damage left at `radius` (linear falloff).
     pub edge: f32,
-    /// Carried to `on_hit`; nothing applies it yet.
+    /// How hard it pushes what it reaches away from its point, with the
+    /// damage's falloff; the game's `on_hit` says what that does to a body
+    /// (Skirmish: metres a second for one of 3 m radius, by a
+    /// [`Push`](crate::nav::Push)).
     pub impulse: f32,
     pub damage: u32,
     /// The owner's allyteam.
     pub ally: u32,
-    /// The owner's slot that fired it.
+    /// The owner's slot that fired it ([`Explosion::NO_SLOT`]: none did, it
+    /// is the owner's death).
     pub slot: u32,
     /// Not 0: custom code handles it, the default handling skips it.
     pub handled: u32,
@@ -629,6 +633,11 @@ pub struct Explosion {
     /// the beam's `beam`th: its damage and impulse are a second's
     /// ([`tick_share`]).
     pub beam: u32,
+}
+
+impl Explosion {
+    /// [`Explosion::slot`] of one that no slot fired: its owner's death.
+    pub const NO_SLOT: u32 = u32::MAX;
 }
 
 /// What tick `n` (from 1) of something that does `a_second` a second does,

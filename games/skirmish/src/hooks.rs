@@ -13,10 +13,10 @@ use ae_sdk::aim::Orientation;
 use ae_sdk::anim::Layers;
 use ae_sdk::fx;
 use ae_sdk::life::{self, Dying};
-use ae_sdk::nav::{Body, Position, Team};
+use ae_sdk::nav::{Body, Position, Push, Team};
 use ae_sdk::script::{Callins, callin};
 use ae_sdk::weapons::{Arms, Attacked, Ctx, Engage, Explosion, Hit, UnitHooks, collide, medium, tick_share};
-use ae_sdk::{Entity, add};
+use ae_sdk::{Entity, add, emit};
 
 /// The hooks of the row's kind (one for now).
 pub fn hooks() -> &'static dyn UnitHooks {
@@ -58,20 +58,24 @@ impl UnitHooks for Standard {
     /// first such from an enemy that lives (a shell may land after its
     /// shooter died) is recorded ([`Attacked`]). A unit that is not dying shows
     /// the impact at its chest and gets `HIT`, and `HURT` when little health is
-    /// left ([`damage`](mod@damage)); a unit or a building at 0 health is
+    /// left ([`damage`](mod@damage)), and is pushed away from each hit's point by
+    /// its impulse ([`mass`]); a unit or a building at 0 health is
     /// killed (`life::kill`: its death script runs, with the [`Blow`] that did
     /// it). A dying one only loses health. A beam's hit
     /// (`Explosion::beam`) is a second's damage less the armour, of which
     /// the tick does its share; it shows every [`BEAM_SHOWN`] and gives `HIT`
-    /// every [`BEAM_FELT`].
+    /// every [`BEAM_FELT`]. A death's blast (`Explosion::NO_SLOT`) shows no
+    /// impact: it is one fireball, not one on each it reaches.
     ///
     /// The calling system (`on_hit`) declares `read(Team, Position, Body,
     /// Ground, Armor)`, `write(Health, Callins, Attacked)` and `get(Layers,
-    /// Orientation, Dying, BoneId, BoneAnim, Position)`.
+    /// Orientation, Dying, BoneId, BoneAnim, Position)` and `emits(Push)`.
     fn on_hit(&self, ctx: Ctx, hits: &[Hit]) {
         let (run, i, e) = (ctx.run, ctx.row, ctx.entity);
         let ally = run.read::<Team>()[i].ally;
         let armor = run.read::<Armor>()[i].value;
+        let (p, b) = (run.read::<Position>()[i], run.read::<Body>()[i]);
+        let mut push = [0.0f32; 2];
         // The hits: their total, the first by (allyteam, amount, weapon,
         // owner), whose weapon shows its impact, and the first from an
         // enemy that lives, who is recorded.
@@ -95,12 +99,20 @@ impl UnitHooks for Standard {
                 n => tick_share(amount, n, ae_sdk::tick_hz()),
             };
             total = total.saturating_add(done);
+            if x.impulse > 0.0 {
+                let by = match x.beam {
+                    0 => x.impulse,
+                    _ => x.impulse / ae_sdk::tick_hz() as f32,
+                };
+                let ([dx, dy], by) = (away(x, &p), by * h.frac / mass(b.radius));
+                push = [push[0] + dx * by, push[1] + dy * by];
+            }
             if hardest.is_none_or(|(most, _)| done > most) {
                 hardest = Some((done, h));
             }
             (hurt, felt) = (true, felt | beam_shows(x.beam, BEAM_FELT));
             let k = (x.ally, amount, x.weapon, x.owner.0);
-            if beam_shows(x.beam, BEAM_SHOWN) && first.is_none_or(|f| k < f) {
+            if x.slot != Explosion::NO_SLOT && beam_shows(x.beam, BEAM_SHOWN) && first.is_none_or(|f| k < f) {
                 first = Some(k);
             }
             if x.ally != ally && enemy.is_none_or(|f| k < f) && lives(x.owner) {
@@ -124,7 +136,11 @@ impl UnitHooks for Standard {
         if run.get_of::<Dying>(e).is_some() {
             return;
         }
-        let (p, b) = (run.read::<Position>()[i], run.read::<Body>()[i]);
+        // (Nav has no unit of a building, nor of one it kills.)
+        if hp > 0 && push != [0.0; 2] {
+            let [vx, vy] = push;
+            emit(&Push { entity: e, vx, vy });
+        }
         let effect = first.and_then(|(_, _, weapon, _)| data::weapon(weapon).explosion.effect(medium::GROUND));
         let dir = first.map_or([0.0; 3], |f| effect::came(run, Entity(f.3), [p.x, p.y]));
         // (A building has no chest to show it at.)
@@ -155,12 +171,25 @@ impl UnitHooks for Standard {
     }
 }
 
+/// The way from `x`'s point to `p`, a unit vector across the nav plane, or
+/// zero at the point itself.
+fn away(x: &Explosion, p: &Position) -> [f32; 2] {
+    let (dx, dy) = (p.x - x.point[0], p.y - x.point[2]);
+    let len = ae_sdk::math::sqrt(dx * dx + dy * dy);
+    if len > 0.1 { [dx / len, dy / len] } else { [0.0; 2] }
+}
+
+/// What a body of `radius` metres weighs against an impulse: 1 at 3 m, by the
+/// ground it covers (a scout 0.7, a heavy 2.8).
+fn mass(radius: f32) -> f32 {
+    let r = radius / 3.0;
+    r * r
+}
+
 /// The blow that killed what is at `p`, which `had` this health before the
 /// tick's hits, `x` the hardest of them and `damage` what they did together.
 pub(crate) fn blow(x: &Explosion, p: &Position, damage: u32, had: Health) -> Blow {
-    let (dx, dy) = (p.x - x.point[0], p.y - x.point[2]);
-    let len = ae_sdk::math::sqrt(dx * dx + dy * dy);
-    let [dx, dy] = if len > 0.1 { [dx / len, dy / len] } else { [0.0; 2] };
+    let [dx, dy] = away(x, p);
     Blow {
         weapon: x.weapon,
         by: x.owner,

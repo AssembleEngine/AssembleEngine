@@ -391,7 +391,8 @@ pub fn trodden(run: &Run) {
 }
 
 /// The tick's explosions off the wrecks they reach, as off the props
-/// (`props::on_hit_props`). One with no health left is told (`KILLED`).
+/// (`props::on_hit_props`). One with no health left is told (`KILLED`). One
+/// that came this tick is what a death's blast left: that does not hurt it.
 #[system(
     read(Wreck, Position, Ground),
     write(Health, Callins),
@@ -419,6 +420,9 @@ pub fn on_hit_wrecks(run: &Run) {
         let tall = [foot, foot + kind.height * w.radius];
         let off = |at| off(at, tall, p, &o);
         reach.hits_neutral(ids[i], [p.x, foot, p.y], o.half + o.radius, off, &mut hits);
+        if w.tick == run.tick() {
+            hits.retain(|h| h.x.slot != Explosion::NO_SLOT);
+        }
         let (total, _) = damage(&hits);
         if total == 0 || healths[i].hp == 0 {
             continue;

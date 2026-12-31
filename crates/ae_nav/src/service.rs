@@ -234,6 +234,24 @@ pub struct NavRepair {
     pub ground: bool,
 }
 
+/// What friction takes from a unit's push a second, metres a second: pushed
+/// by `v` it slides `v² / (2 PUSH_FRICTION)`, 2.5 m at 10 m/s.
+pub const PUSH_FRICTION: f32 = 20.0;
+/// The fastest a unit is pushed, metres a second. With a unit's own speed
+/// this stays under what one physics substep takes (108 m/s on 8 m cells): a
+/// push never costs the rest of the units a substep.
+pub const MOST_PUSH: f32 = 60.0;
+
+/// `v`, no longer than `most`.
+fn shortened(v: WorldPos, most: f32) -> WorldPos {
+    let len = v.length();
+    if len > most {
+        v.scaled(most / len)
+    } else {
+        v
+    }
+}
+
 /// Unit bodies as columns, one row per unit in [`NavService::entities`] order.
 pub struct BodyColumns<'a> {
     pub pos_x: &'a mut [f32],
@@ -327,13 +345,36 @@ pub struct Unit {
     /// Times the give-up timer expired while the goal was still reachable
     /// (see `update_unit_progress`).
     stuck_retries: u8,
+    /// What it has been pushed by ([`NavService::push`]), metres a second: it
+    /// moves by this on top of `body.vel`, which stays its own. Exactly zero
+    /// when friction has taken all of it.
+    push: WorldPos,
+    /// It was pushed off its `home`, which stays where it was till it is back
+    /// there, or comes to rest elsewhere ([`Unit::rests`]).
+    knocked: bool,
 }
+
+/// How far from its place a standing unit may be before it walks back, in
+/// radii.
+const HOME_SLACK: f32 = 0.25;
 
 impl Unit {
     /// Where its routes start: its place, or while it walks out of an
     /// obstacle ([`Pass`]), outside it.
     pub fn nav_pos(&self) -> WorldPos {
         self.body.pass.map_or(self.body.pos, |p| p.exit)
+    }
+
+    /// It has come to rest without a slot: it stands here from now on. One
+    /// that was pushed keeps the place it had while it slides, walks back, and
+    /// once it is there again, or pushes would add up and drive it off.
+    fn rests(&mut self) {
+        let back = |h: WorldPos| h.dist(self.body.pos) <= self.body.radius * HOME_SLACK;
+        if self.push != WorldPos::ZERO || (self.knocked && self.home.is_some_and(back)) {
+            return;
+        }
+        self.knocked = false;
+        self.home = Some(self.body.pos);
     }
 }
 
@@ -1287,7 +1328,23 @@ impl NavService {
             arrived_tick: None,
             rebase_progress: false,
             stuck_retries: 0,
+            push: WorldPos::ZERO,
+            knocked: false,
         }
+    }
+
+    /// Push `entity`'s unit by `by`, metres a second, on top of what it has
+    /// been pushed by: at most [`MOST_PUSH`] in all, which [`PUSH_FRICTION`]
+    /// takes away. Its orders stay as they are, and one that stood walks back
+    /// to its place. Returns false when it has no unit.
+    pub fn push(&mut self, entity: u64, by: WorldPos) -> bool {
+        let Some(i) = self.entity_index.get(&entity).and_then(|&id| self.unit_index(id)) else {
+            return false;
+        };
+        let u = &mut self.units[i];
+        u.push = shortened(u.push.add(by), MOST_PUSH);
+        u.knocked = true;
+        true
     }
 
     /// Unit IDs are 1-based and dense; storage index is `id - 1`.
@@ -3913,7 +3970,7 @@ impl NavService {
                     } else {
                         let d = home.map(|s| s.sub(u.body.pos)).unwrap_or(WorldPos::ZERO);
                         let dl = d.length();
-                        if dl > u.body.radius * 0.25 {
+                        if dl > u.body.radius * HOME_SLACK {
                             d.scaled((u.max_speed * 0.5).min(dl * 2.0) / dl)
                         } else {
                             WorldPos::ZERO
@@ -4107,15 +4164,21 @@ impl NavService {
             .zip(moved.class_of.chunks_mut(piece))
             .collect();
         let speeds = self.par.each(n, work, |(((units, ids), bodies), class_of)| {
-            let mut max_vel = 0.0f32;
+            let (mut max_vel, mut pushed) = (0.0f32, false);
             for (((u, id), body), class) in units.iter_mut().zip(ids).zip(bodies).zip(class_of) {
                 u.last_pos = u.body.pos;
                 (*id, *body, *class) = (u.id, u.body, u.profile_id);
-                max_vel = max_vel.max(u.body.vel.length());
+                // (Not added when it is zero: that could turn a -0.)
+                if u.push != WorldPos::ZERO {
+                    body.vel = body.vel.add(u.push);
+                    pushed = true;
+                }
+                max_vel = max_vel.max(body.vel.length());
             }
-            max_vel
+            (max_vel, pushed)
         });
-        let max_vel = speeds.into_iter().fold(0.0f32, f32::max);
+        let pushed = speeds.iter().any(|s| s.1);
+        let max_vel = speeds.into_iter().fold(0.0f32, |m, s| m.max(s.0));
         // Tunnelling safeguard: no body moves more than 0.45 cells per
         // substep. Speeds beyond 12 substeps' worth are clamped.
         let safe_step = geom.cell_size * 0.45;
@@ -4126,11 +4189,12 @@ impl NavService {
             let factor = supported / max_vel;
             for (u, b) in self.units.iter_mut().zip(&mut moved.bodies) {
                 u.body.vel = u.body.vel.scaled(factor);
-                b.vel = u.body.vel;
+                u.push = u.push.scaled(factor);
+                b.vel = b.vel.scaled(factor);
             }
         }
         self.contacts.clear();
-        if let Some((rest, version, stats)) = &self.physics_rest {
+        if let Some((rest, version, stats)) = self.physics_rest.as_ref().filter(|_| !pushed) {
             if *version == (self.terrain.version, self.obstacles_version)
                 && rest.len() == n
                 && moved.bodies.iter().zip(rest).all(|(a, b)| same_body(a, b))
@@ -4174,6 +4238,11 @@ impl NavService {
         let rests = self.par.each(n, work, |(units, bodies)| {
             let mut rests = true;
             for (u, b) in units.iter_mut().zip(bodies) {
+                if u.push != WorldPos::ZERO {
+                    rests = false;
+                    (u.body, u.push) = part_push(&u.body, u.push, b);
+                    continue;
+                }
                 rests &= same_body(&u.body, b);
                 u.body = *b;
             }
@@ -4267,7 +4336,7 @@ impl NavService {
                 if u.unreachable {
                     u.mode = UnitMode::Unreachable;
                     if at_rest {
-                        u.home = Some(u.body.pos);
+                        u.rests();
                     }
                     continue;
                 }
@@ -4278,7 +4347,7 @@ impl NavService {
                 if u.command_id.is_none() {
                     u.mode = UnitMode::Idle;
                     if at_rest {
-                        u.home = Some(u.body.pos);
+                        u.rests();
                     }
                     continue;
                 }
@@ -4541,6 +4610,12 @@ impl NavService {
             // (Only then: the digests of worlds where none had one.)
             if let Some(p) = u.body.pass {
                 nh.u64(p.obstacle);
+            }
+            // (As with the pass; by id, as few have one.)
+            if u.push != WorldPos::ZERO {
+                nh.u32(u.id);
+                nh.f32_bits(u.push.x);
+                nh.f32_bits(u.push.y);
             }
         }
         let mut ch = StateHasher::new();
@@ -5652,6 +5727,24 @@ pub fn brush_patch(
     }
     p.finish();
     p
+}
+
+/// A pushed unit after the physics step: `was` its body before it, `push`
+/// what it was pushed by, `now` the body the step moved by both. What walls
+/// and other units changed comes off the push first, which never grows (so
+/// that it ends, whatever the unit walks into); then a tick of
+/// [`PUSH_FRICTION`] does. The rest stays its own velocity.
+fn part_push(was: &Body, push: WorldPos, now: &Body) -> (Body, WorldPos) {
+    let whole = now.vel.sub(was.vel);
+    let left = shortened(whole, push.length());
+    let vel = if left == whole { was.vel } else { now.vel.sub(left) };
+    let (len, lost) = (left.length(), PUSH_FRICTION * TICK_SECONDS);
+    let left = if len > lost {
+        left.scaled((len - lost) / len)
+    } else {
+        WorldPos::ZERO
+    };
+    (Body { vel, ..*now }, left)
 }
 
 /// Bit-identical bodies (so -0.0 and 0.0 differ, as they do in the state

@@ -515,6 +515,9 @@ pub mod engine {
     pub const OBSTACLE: u64 = super::name_id("Obstacle");
     /// Event `Crushed { obstacle, by: u64 }`: a unit went through an obstacle.
     pub const CRUSHED: u64 = super::name_id("Crushed");
+    /// Event `Push { entity: u64, vx, vy: f32 }`: a velocity a unit is given
+    /// on top of its own.
+    pub const PUSH: u64 = super::name_id("Push");
     /// `Script { state, polls: u32, due: u64, ... }`: a unit's coroutine
     /// (M14; the layout is `ae_sdk::script::Script`'s).
     pub const SCRIPT: u64 = super::name_id("Script");

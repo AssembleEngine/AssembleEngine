@@ -28,6 +28,7 @@
       "explosion": {
         "radius": 6.0,
         "edge": 0.3,
+        "impulse": 2.5,
         "crater": {
           "radius": 8.0,
           "depth": 0.2,
@@ -99,6 +100,7 @@
       "explosion": {
         "radius": 4.0,
         "edge": 0.4,
+        "impulse": 2.0,
         "effect": {
           "ground": "amphibian_hit",
           "water": "amphibian_splash"
@@ -127,14 +129,48 @@
       }
     },
     "unit_death": {
+      "damage": 12,
+      "collide": [
+        "enemy",
+        "ally",
+        "neutral"
+      ],
       "explosion": {
+        "radius": 7.0,
+        "edge": 0.3,
+        "impulse": 3.0,
+        "effect": {
+          "ground": "unit_blast"
+        }
+      }
+    },
+    "heavy_death": {
+      "damage": 30,
+      "collide": [
+        "enemy",
+        "ally",
+        "neutral"
+      ],
+      "explosion": {
+        "radius": 12.0,
+        "edge": 0.3,
+        "impulse": 5.0,
         "effect": {
           "ground": "unit_blast"
         }
       }
     },
     "structure_death": {
+      "damage": 150,
+      "collide": [
+        "enemy",
+        "ally",
+        "neutral"
+      ],
       "explosion": {
+        "radius": 40.0,
+        "edge": 0.2,
+        "impulse": 8.0,
         "effect": {
           "ground": "explosion"
         }

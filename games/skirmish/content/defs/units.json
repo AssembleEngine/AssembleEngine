@@ -187,6 +187,9 @@
         "Body": {
           "radius": 5.0
         },
+        "Death": {
+          "weapon": "heavy_death"
+        },
         "Health": {
           "hp": 520,
           "max": 520

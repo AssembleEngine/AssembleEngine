@@ -333,6 +333,23 @@ pub struct Crushed {
     pub by: Entity,
 }
 
+/// An event that pushes a unit: the nav service adds `(vx, vy)` (metres a
+/// second) to what it has been pushed by so far. That moves it on top of its
+/// own velocity (`Body`'s, which stays what it walks at), against walls and
+/// other units as its own does, and friction takes it away within a second or
+/// so (`ae_nav::service::PUSH_FRICTION`; at most `MOST_PUSH` at once). Its
+/// orders stay as they are, and one that stood walks back to its place.
+/// Several in a tick add up; one of an entity that
+/// nav does not move (a building, a unit that is dying) does nothing.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[component(event)]
+pub struct Push {
+    pub entity: Entity,
+    pub vx: f32,
+    pub vy: f32,
+}
+
 /// Side of a map cell in world units. Terrain is edited in cells.
 pub const CELL_SIZE: f32 = 8.0;
 
@@ -701,6 +718,7 @@ const _: () = {
     assert!(<MapProp as crate::Event>::ID == crate::abi::engine::MAP_PROP);
     assert!(<Obstacle as Component>::ID == crate::abi::engine::OBSTACLE);
     assert!(<Crushed as crate::Event>::ID == crate::abi::engine::CRUSHED);
+    assert!(<Push as crate::Event>::ID == crate::abi::engine::PUSH);
 };
 
 /// Declare every component and event the engine's nav, spatial and view
@@ -725,6 +743,7 @@ macro_rules! use_nav {
             $crate::nav::CostOverlay,
             $crate::nav::Obstacle,
             $crate::nav::Crushed,
+            $crate::nav::Push,
         );
     };
 }

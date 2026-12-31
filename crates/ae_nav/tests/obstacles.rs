@@ -1,5 +1,6 @@
 //! Units among obstacles: they keep out of the solid ones, find their way
-//! round them, and go through those that give way.
+//! round them, and go through those that give way; and pushed units
+//! (`NavService::push`), which slide till friction or a wall stops them.
 
 use ae_nav::math::{CellPos, WorldPos};
 use ae_nav::nav::{default_profiles, MovementProfile};
@@ -443,4 +444,67 @@ fn nobody_gets_into_a_building() {
         w.nav.units[36..].iter().all(|u| u.arrived),
         "those sent through went round"
     );
+}
+
+/// A pushed unit slides, then walks back to where it stood, however often it
+/// is pushed; the ones beside it stay where they are.
+#[test]
+fn a_pushed_unit_slides_and_comes_back() {
+    let mut w = World::new(64, 1, Vec::new(), &[(200.0, 200.0, 0), (200.0, 260.0, 0)]);
+    (0..5).for_each(|_| w.step());
+    let (from, beside, rest) = (w.at(0), w.at(1), w.nav.state_hash_parts().unit_nav);
+    assert!(
+        !w.nav.push(u64::MAX, WorldPos::new(10.0, 0.0)),
+        "no unit of that entity"
+    );
+    for _ in 0..20 {
+        assert!(w.nav.push(w.nav.units[0].entity, WorldPos::new(6.0, 0.0)));
+        assert!(w.nav.push(w.nav.units[0].entity, WorldPos::new(4.0, 0.0)));
+        assert_ne!(w.nav.state_hash_parts().unit_nav, rest, "a push is in the digest");
+        let mut most = 0.0f32;
+        for _ in 0..90 {
+            w.step();
+            most = most.max(w.at(0).dist(from));
+        }
+        // Up to 2.5 m by friction alone, less what it walks against it.
+        assert!((1.0..3.5).contains(&most), "{most} m");
+        assert!(w.at(0).dist(from) <= 2.5 * 0.25 + 0.01, "{:?} from {from:?}", w.at(0));
+        assert_eq!((w.vel[0][0], w.vel[1][0]), (0.0, 0.0), "it stands");
+        assert_eq!(w.nav.state_hash_parts().unit_nav, rest, "nothing is left of it");
+    }
+    assert_eq!(w.at(1), beside);
+}
+
+/// Pushed at a wall, or while it walks into one, a unit stays out of it, and
+/// the push ends; one on its way goes on to where it was going. The same on
+/// any number of threads.
+#[test]
+fn a_pushed_unit_keeps_out_of_walls() {
+    let run = |threads: usize| {
+        let wall = vec![(disc(9, 230.0, 200.0, 10.0), u32::MAX)];
+        let mut w = World::new(64, threads, wall, &[(200.0, 200.0, 0), (200.0, 100.0, 0)]);
+        w.go(1, 400.0, 200.0);
+        let entities: Vec<u64> = w.nav.units.iter().map(|u| u.entity).collect();
+        let mut hashes = Vec::new();
+        for k in 0..900 {
+            if k % 20 == 0 && k < 200 {
+                for &e in &entities {
+                    w.nav.push(e, WorldPos::new(1000.0, 0.0));
+                }
+            }
+            let was = [w.at(0), w.at(1)];
+            w.step();
+            for (i, was) in was.into_iter().enumerate() {
+                assert!(w.depth(i) < 0.3, "{} m in the wall", w.depth(i));
+                let most = (60.0 + 26.0) / 30.0 + 0.5;
+                assert!(w.at(i).dist(was) < most, "{} m in a tick", w.at(i).dist(was));
+            }
+            hashes.push(w.nav.state_hash());
+        }
+        for i in 0..2 {
+            assert!(w.at(i).dist(WorldPos::new(400.0, 200.0)) < 30.0, "{:?}", w.at(i));
+        }
+        hashes
+    };
+    assert_eq!(run(1), run(4));
 }

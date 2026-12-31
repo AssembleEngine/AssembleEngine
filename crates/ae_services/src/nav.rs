@@ -21,7 +21,8 @@
 //! 4. queues the terrain patch `ground` committed this tick, if any, with
 //!    the version that made ([`crate::ground`]): the service's repair
 //!    applies only its costs, onto that version. Then adds and removes the
-//!    `CostOverlay`s in event order (each its own patch);
+//!    `CostOverlay`s in event order (each its own patch), and gives the
+//!    units the `Push`es of theirs;
 //! 5. steps the service on the bodies in service order (positions,
 //!    velocities and radii from the rows) on the service's own thread pool,
 //!    then writes positions, velocities and each agent's mode back;
@@ -57,7 +58,7 @@
 
 use ae_abi::engine::{
     BODY, COST_OVERLAY, CRUSHED, GOAL, MAP_PROP, MAP_START, MOVE_ORDER, NAV_AGENT, NAV_MODE, NAV_REPAIRED, ORDER_POINT,
-    POSITION, SENSOR, TEAM,
+    POSITION, PUSH, SENSOR, TEAM,
 };
 use ae_abi::{name_id, query};
 use ae_ground::out::GroundOut;
@@ -70,7 +71,7 @@ use ae_nav::terrain::Medium;
 use ae_nav::terrain::{CellEdit, TerrainPatch};
 use ae_sdk::nav::{
     ANY_DEPTH, Body, CELL_SIZE, CLASS_BYTES, CLASS_NAME_MAX, CLASSES_DATA, CostOverlay, Crushed, Goal, Ground, MapProp,
-    MapStart, MoveOrder, NavAgent, NavMode, NavRepaired, OrderPoint, Position, Sensor, Team, TerrainCrater,
+    MapStart, MoveOrder, NavAgent, NavMode, NavRepaired, OrderPoint, Position, Push, Sensor, Team, TerrainCrater,
     TerrainEdit, order, overlay, repaired, terrain,
 };
 use ae_sdk::{Component, Event};
@@ -344,7 +345,7 @@ impl HostPlugin for NavPlugin {
             (NAV_MODE, Access::Write),
             (ae_abi::engine::DYING, Access::Without),
         ];
-        nav.reads_events = vec![MOVE_ORDER, ORDER_POINT, COST_OVERLAY];
+        nav.reads_events = vec![MOVE_ORDER, ORDER_POINT, COST_OVERLAY, PUSH];
         nav.emits = vec![NAV_REPAIRED, CRUSHED];
         // `ground` commits the tick's terrain edits and hands nav the patch.
         nav.after = vec![crate::ground::NAME.into()];
@@ -400,6 +401,7 @@ impl HostPlugin for NavPlugin {
                     <NavRepaired as Event>::SCHEMA,
                     <CostOverlay as Event>::SCHEMA,
                     <Crushed as Event>::SCHEMA,
+                    <Push as Event>::SCHEMA,
                 ] {
                     expect_component(schema, record)?;
                 }
@@ -1001,6 +1003,19 @@ impl HostSystem for Nav {
         }
 
         drop(edits_section);
+
+        // Pushes, in event order. (One whose entity has no unit does nothing:
+        // it died of the blast that pushed it, or is a building.)
+        for p in ctx.events::<Push>(PUSH)? {
+            ensure!(
+                p.vx.is_finite() && p.vy.is_finite(),
+                "entity {:#x} pushed by ({}, {})",
+                p.entity.0,
+                p.vx,
+                p.vy
+            );
+            nav.push(p.entity.0, WorldPos::new(p.vx, p.vy));
+        }
 
         // 5. Step on the bodies, in service order: unit `i` is row `order[i]`.
         let n = s.rows.len();
