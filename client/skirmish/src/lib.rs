@@ -279,9 +279,8 @@ struct Scene {
     shell_kind: Option<shells::Trails>,
     /// The beams that are on (with units).
     beams: Option<beams::Beams>,
-    /// Per class: it floats on the water (`units.class.N`'s fourth word,
-    /// bit 0).
-    floats: Vec<bool>,
+    /// Per class: whether it floats, and how long it is.
+    hulls: Vec<units::Hull>,
     post: post::Post,
 }
 
@@ -448,15 +447,11 @@ impl SceneModule for Scene {
             })
         });
         let wave_images = waves.as_ref().map(|w| w.images);
-        let floats: Vec<bool> = units::Shape::new(env)
-            .classes
-            .iter()
-            .map(|c| c[3] as u32 & 1 != 0)
-            .collect();
+        let hulls = units::hulls(env, &units::feed_shape(env).models);
         // Only floating hulls ride the waves: with none, the units, their
         // casters and their reflection get no riding pipelines (every vertex
         // of those would sample the ground and test the class for nothing).
-        let hull_waves = wave_images.map(|w| w.waves).filter(|_| floats.iter().any(|&f| f));
+        let hull_waves = wave_images.map(|w| w.waves).filter(|_| hulls.iter().any(|h| h.floats));
         // The units' cull (every view's, the shadows' after it), then the
         // pose of the rows they queued, before anything draws them; the
         // lights' pass appends their model lights.
@@ -750,7 +745,7 @@ impl SceneModule for Scene {
             shell_kind: shells::Trails::load(fx::catalogue()),
             started: fx::Started::default(),
             beams,
-            floats,
+            hulls,
             post,
         };
         // A redeclare (a resize, a new display, new settings) keeps what
@@ -842,13 +837,13 @@ impl SceneModule for Scene {
                             b.rows = beams::read();
                         }
                         // The rows' water motion.
-                        self.fx.motion(&made.feed, &self.floats, water_level, &mut self.started);
+                        self.fx.motion(&made.feed, &self.hulls, water_level, &mut self.started);
                     } else {
                         made.feed.at.clear();
                         made.feed.cells.clear();
                     }
                     if refract != made.refract {
-                        made.feed.rows(refract);
+                        made.feed.rows(refract, water_level);
                         made.refract = refract;
                     }
                     let alpha = frame.alpha();
@@ -1039,7 +1034,8 @@ impl SceneModule for Scene {
         // A dry map's mirror is never read: any plane will do.
         let mirror = reflect::MirrorFrame::of(f, level.unwrap_or(0.0));
         tail.extend_from_slice(program::bytes_of(&mirror));
-        let u = params::UnderwaterFrame::new(frame::mat(&f.view_proj), &c.water_params);
+        let shots = self.units.as_ref().map_or([0; 2], |u| u.shot_rows());
+        let u = params::UnderwaterFrame::new(frame::mat(&f.view_proj), &c.water_params, shots);
         tail.extend_from_slice(program::bytes_of(&u));
         self.terrain.update(f, ix, &ubo, &tail, up);
         // The waves' patch, which the hulls, the casters, the mirror and the
@@ -1052,7 +1048,7 @@ impl SceneModule for Scene {
                     ix,
                     &self.terrain,
                     self.made.as_ref().map(|m| &m.feed),
-                    &self.floats,
+                    &self.hulls,
                     up,
                 );
                 Some((wv.patch, ix.sampled(wv.images.waves)))

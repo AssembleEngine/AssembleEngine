@@ -860,13 +860,15 @@ fn radar_fight(side: u64, life: &str, los: &str) -> Result<FxCheck> {
         "\"los\": 350.0,\n          \"radar\": 0.0",
         "\"los\": 500.0,\n          \"radar\": 1500.0",
     );
+    // (Those of `unit`, which the others extend; the naval units have their own.)
+    let at = units.find("\n    \"unit\": {").context("units.json's `unit`")?;
+    let (others, own) = units.split_at(at);
     ensure!(
-        units.matches(unit).count() == 1 && units.matches(factory).count() == 1,
+        own.matches(unit).count() == 1 && others.matches(factory).count() == 1,
         "units.json's sensors moved"
     );
-    let units = units
-        .replace(unit, &format!("\"los\": {los},\n          \"radar\": 250.0"))
-        .replace(factory, "\"los\": 100.0,\n          \"radar\": 300.0");
+    let own = own.replace(unit, &format!("\"los\": {los},\n          \"radar\": 250.0"));
+    let units = others.replace(factory, "\"los\": 100.0,\n          \"radar\": 300.0") + &own;
     // The explosions (a unit's death's and the factory's) last `life` s, so
     // units that come up later see some.
     let mut effects = std::fs::read_to_string(content.join("data/effects.json"))?;

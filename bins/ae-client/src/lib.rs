@@ -1421,7 +1421,7 @@ const BRIDGE_CAMERA: [f32; 5] = [4096.0, 4096.0, 4200.0, -0.55, 0.95];
 /// (`content/defs/units.json`) and, for the units, its `Layers.model` (the
 /// buildings have none: nothing poses them). Enemies' looks are the own
 /// ones plus [`OWN_LOOKS`] (with an observer).
-const LOOK_MODELS: [(&str, u32); 16] = [
+const LOOK_MODELS: [(&str, u32); 24] = [
     ("station", 0),
     ("leela", 1),
     ("mike", 2),
@@ -1438,6 +1438,14 @@ const LOOK_MODELS: [(&str, u32); 16] = [
     ("drake", 13),
     ("drone", 14),
     ("imp", 15),
+    ("shipyard", 16),
+    ("battleship", 17),
+    ("submarine", 18),
+    ("crawler", 19),
+    ("wharf", 20),
+    ("galleon", 21),
+    ("shark", 22),
+    ("crab", 23),
 ];
 const OWN_LOOKS: u32 = sim::SKIRMISH_LOOKS.len() as u32;
 

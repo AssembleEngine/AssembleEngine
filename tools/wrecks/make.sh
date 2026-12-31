@@ -62,6 +62,12 @@ wreck station metal_building 1 wrecks/station wrecks/station_heap $(living stati
 wreck altar stone_building 0.5 altar wrecks/altar $pieces $breaks
 wreck altar stone_building 1 wrecks/altar wrecks/altar_heap $(living altar) $pieces
 
+# The yards, which go down where they float.
+for m in shipyard wharf; do
+    wreck $m metal_building 0.5 $m wrecks/$m $pieces $breaks
+    wreck $m metal_building 1 wrecks/$m wrecks/${m}_heap $(living $m) $pieces
+done
+
 # The map's props. A large rock breaks before it is rubble; a tree lies along
 # +x, the way the client turns it.
 # `--error`: a rock's flat breaks are in many triangles.

@@ -591,8 +591,10 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         ["factory", "scout", "heavy", "amphibian", "gunner"],
         ["den", "alien", "orc", "frog", "demon"],
     ];
+    // (Their navies: `navies_start_in_deep_water_and_fight`.)
+    const NAVAL: usize = 8;
     ensure!(
-        game.catalog.defs.len() == factions.len() * (factions[0].len() + AIRCRAFT),
+        game.catalog.defs.len() == factions.len() * (factions[0].len() + AIRCRAFT) + NAVAL,
         "the factories and the unit kinds (the rest are abstract): {:?}",
         game.catalog.defs.values().map(|d| &d.name).collect::<Vec<_>>()
     );
@@ -6730,5 +6732,281 @@ fn line_move_nav_cost() -> Result<()> {
     );
     println!("{variant}: nav per tick over {AFTER}: {}", summary(&mut nav_ms));
     println!("{variant}: tick over {AFTER}: {}", summary(&mut tick_ms));
+    Ok(())
+}
+
+/// The map with water, with a lake as deep as it goes, 600 m in radius, between the
+/// bases: a navy can start in it.
+fn with_a_lake(mut game: Game) -> Game {
+    const CELL: f32 = 8.0;
+    let cells = (EXTENT / 8) as i32;
+    let plain = NavPlugin::new(Map::WaterCrossing, cells);
+    let start = plain.start_terrain();
+    let level = start.ground.water_level as i32;
+    let mut patch = ae_nav::terrain::TerrainPatch::new();
+    for (x, y) in (0..cells).flat_map(|y| (0..cells).map(move |x| (x, y))) {
+        let mid = 0.5 * cells as f32;
+        let off = (apart([x as f32 + 0.5, y as f32 + 0.5], [mid, mid]) - 600.0 / CELL) as i32;
+        patch.push(ae_nav::terrain::CellEdit {
+            x,
+            y,
+            blocked: Some(false),
+            height: Some((level + 10 + (50 * off).clamp(-210, 0)) as i16),
+            lower: None,
+            cost: Some(10),
+            material: None,
+        });
+    }
+    patch.finish();
+    game.nav = NavPlugin {
+        terrain: Some(Arc::new(start.with_patch(patch).0)),
+        ..NavPlugin::new(Map::WaterCrossing, cells)
+    };
+    game
+}
+
+/// A side by deep water has its navy: each builds it in a yard on the water,
+/// ships are on the surface, submarines at their depth, crawlers on the bed.
+/// Told to attack, the fleets meet, and every weapon of theirs does harm:
+/// shells, depth charges, torpedoes; some of them sink. The same at 1 and 4
+/// workers.
+#[test]
+fn navies_start_in_deep_water_and_fight() -> Result<()> {
+    let _turn = turn();
+    let game = with_a_lake(Game::new()?);
+    let run = |workers: usize| -> Result<u128> {
+        let cfg = RuntimeConfig {
+            max_workers: workers,
+            range_rows: 2,
+            parallel_min_rows: 1,
+            ..RuntimeConfig::default()
+        };
+        let mut rt = game.runtime(cfg, None)?;
+        let mut world = rt.world_for(EXTENT << 24 | UNITS << 40, workers)?;
+        for _ in 0..40 {
+            rt.tick(&mut world, workers)?;
+        }
+        let names = [
+            "shipyard",
+            "battleship",
+            "submarine",
+            "crawler",
+            "wharf",
+            "galleon",
+            "shark",
+            "crab",
+        ];
+        let of: BTreeMap<u64, &str> = names.iter().map(|n| (def_id(n), *n)).collect();
+        let mut navy: BTreeMap<u64, (&str, u32)> = BTreeMap::new();
+        for (e, b) in rt.rows(&world, "Def")? {
+            if let Some(name) = of.get(&decode::<u64>(&b)) {
+                let team = rt.rows(&world, "Team")?.into_iter().find(|r| r.0 == e).unwrap().1;
+                navy.insert(e, (name, decode(&team)));
+            }
+        }
+        let count = |n: &str| navy.values().filter(|v| v.0 == n).count();
+        ensure!(names.map(count) == [1, 1, 1, 2, 1, 1, 1, 2], "{navy:?}");
+        let surface = game.nav.start_terrain().ground.water_level as f32 / 10.0;
+        let deep = game.nav.start_terrain().ground.depth(128, 128) as f32 / 10.0;
+        let grounds: BTreeMap<u64, Vec<u8>> = rt.rows(&world, "Ground")?.into_iter().collect();
+        for (e, (name, _)) in &navy {
+            let under = surface - decode::<f32>(&grounds[e]);
+            let want = match *name {
+                "submarine" | "shark" => 8.0,
+                "crawler" | "crab" => deep,
+                _ => 0.0,
+            };
+            ensure!((under - want).abs() < 0.2, "a {name} {under} m under the water");
+        }
+        // Every one of them to the middle of the lake, fighting.
+        let stream = rt.schema.components.iter().find(|c| c.name == "Order").unwrap().id;
+        let mid = 0.5 * EXTENT as f32;
+        let mut bundle = TickBundle::new(world.tick);
+        for (&e, &(name, team)) in &navy {
+            if !["shipyard", "wharf"].contains(&name) {
+                bundle
+                    .commands
+                    .push(ae_bot::unit_command(team, stream, e, ae_bot::FIGHT, false, mid, mid));
+            }
+        }
+        rt.tick_with(&mut world, workers, &bundle)?;
+        let mut shots: BTreeMap<(&str, usize), u32> = BTreeMap::new();
+        let mut last: BTreeMap<u64, u32> = BTreeMap::new();
+        let mut log = Vec::new();
+        for _ in 0..2400 {
+            rt.tick(&mut world, workers)?;
+            let health: BTreeMap<u64, u32> = (rt.rows(&world, "Health")?.into_iter())
+                .map(|(e, b)| (e, decode(&b)))
+                .collect();
+            for (e, b) in rt.rows(&world, "Arms")? {
+                let Some(&(name, _)) = navy.get(&e) else { continue };
+                let a: Arms = decode(&b);
+                for s in 0..a.count as usize {
+                    let n = shots.entry((name, s)).or_default();
+                    *n = (*n).max(a.shots[s]);
+                }
+            }
+            for (&e, &(name, _)) in &navy {
+                let now = health.get(&e).copied().unwrap_or(0);
+                let was = last.insert(e, now).unwrap_or(now);
+                if now < was {
+                    log.push((world.tick, name, was - now));
+                }
+            }
+        }
+        let left: Vec<_> = navy.iter().map(|(e, v)| (v.0, last[e])).collect();
+        println!("{workers}: shots {shots:?}\nleft {left:?}\nhurt {log:?}");
+        let fired = |n: &str, s: usize| shots.get(&(n, s)).copied().unwrap_or(0) > 0;
+        for (n, s) in [
+            ("battleship", 0),
+            ("battleship", 1),
+            ("submarine", 0),
+            ("crawler", 1),
+            ("galleon", 0),
+            ("galleon", 1),
+            ("shark", 0),
+            ("crab", 1),
+        ] {
+            ensure!(fired(n, s), "weapon {s} of the {n} never fired: {shots:?}");
+        }
+        ensure!(left.iter().any(|l| l.1 == 0), "none was sunk: {left:?}");
+        Ok(rt.digest(&world)?.total)
+    };
+    ensure!(run(1)? == run(4)?, "1 and 4 workers differ");
+    Ok(())
+}
+
+/// Both bots send their navies off at the start, though neither army is a wave
+/// yet: each to the enemy's shipyard and then on to its base.
+#[test]
+fn the_bots_navies_leave_for_the_enemys_yard() -> Result<()> {
+    let _turn = turn();
+    let game = with_a_lake(Game::new()?);
+    let mut rt = game.runtime(RuntimeConfig::default(), None)?;
+    let mut world = rt.world_for(EXTENT << 24 | UNITS << 40, 2)?;
+    let bots = SkirmishBot::pair(&rt)?;
+    let run = |rt: &mut Runtime, world: &mut World, ticks: u32| -> Result<()> {
+        for _ in 0..ticks {
+            let mut bundle = TickBundle::new(world.tick);
+            for b in &bots {
+                b.commands(rt, world, &mut bundle.commands)?;
+            }
+            rt.tick_with(world, 2, &bundle)?;
+        }
+        Ok(())
+    };
+    // Each naval unit's side and how far it is from the enemy's yard.
+    let off = |rt: &Runtime, world: &World| -> Result<BTreeMap<u64, (u32, f32)>> {
+        let yards = ae_bot::yards(rt, world)?.map(|y| y.expect("a yard"));
+        let teams: BTreeMap<u64, Vec<u8>> = rt.rows(world, "Team")?.into_iter().collect();
+        let places: BTreeMap<u64, Vec<u8>> = rt.rows(world, "Position")?.into_iter().collect();
+        let mut out = BTreeMap::new();
+        for (e, b) in rt.rows(world, "NavAgent")? {
+            if ae_bot::NAVY.contains(&decode::<[u32; 2]>(&b)[1]) {
+                let ally = decode::<u32>(&teams[&e]);
+                let foe = yards[1 - ally as usize];
+                out.insert(e, (ally, apart(decode(&places[&e]), foe.into())));
+            }
+        }
+        Ok(out)
+    };
+    run(&mut rt, &mut world, 60)?;
+    let before = off(&rt, &world)?;
+    for ally in 0..2 {
+        ensure!(before.values().filter(|v| v.0 == ally).count() == 4, "{before:?}");
+    }
+    run(&mut rt, &mut world, 240)?;
+    let after = off(&rt, &world)?;
+    for (e, &(ally, was)) in &before {
+        let Some(&(_, now)) = after.get(e) else { continue };
+        ensure!(
+            now < was - 40.0,
+            "unit {e} of {ally}: {was} m from the yard, then {now}"
+        );
+    }
+    Ok(())
+}
+
+/// Depth charges reach a submarine at its depth, standing or under way.
+#[test]
+fn depth_charges_hurt_a_submarine() -> Result<()> {
+    let _turn = turn();
+    let game = with_a_lake(Game::new()?);
+    for moves in [false, true] {
+        let mut rt = game.runtime(RuntimeConfig::default(), None)?;
+        let mut world = rt.world_for(EXTENT << 24 | UNITS << 40, 1)?;
+        for _ in 0..40 {
+            rt.tick(&mut world, 1)?;
+        }
+        let find = |rt: &Runtime, w: &World, def: &str| -> Result<u64> {
+            let rows = rt.rows(w, "Def")?;
+            Ok(rows
+                .into_iter()
+                .find(|r| decode::<u64>(&r.1) == def_id(def))
+                .context("a unit")?
+                .0)
+        };
+        let (ship, sub) = (find(&rt, &world, "battleship")?, find(&rt, &world, "shark")?);
+        let stream = rt.schema.components.iter().find(|c| c.name == "Order").unwrap().id;
+        let mid = 0.5 * EXTENT as f32;
+        let tell = |rt: &mut Runtime, w: &mut World, commands: Vec<_>| -> Result<()> {
+            let mut bundle = TickBundle::new(w.tick);
+            bundle.commands.extend(commands);
+            rt.tick_with(w, 1, &bundle).map(drop)
+        };
+        tell(
+            &mut rt,
+            &mut world,
+            vec![
+                ae_bot::stance_command(1, stream, sub, Stance::HOLD, 0),
+                ae_bot::stance_command(0, stream, ship, Stance::HOLD, 0),
+                ae_bot::unit_command(0, stream, ship, ae_bot::MOVE, false, mid - 80.0, mid),
+                ae_bot::unit_command(1, stream, sub, ae_bot::MOVE, false, mid + 80.0, mid),
+            ],
+        )?;
+        for _ in 0..1800 {
+            rt.tick(&mut world, 1)?;
+        }
+        let mut go = vec![ae_bot::stance_command(
+            0,
+            stream,
+            ship,
+            Stance::AT_WILL,
+            Stance::HOLD_POSITION,
+        )];
+        if moves {
+            go.push(ae_bot::unit_command(
+                1,
+                stream,
+                sub,
+                ae_bot::MOVE,
+                false,
+                mid + 80.0,
+                mid + 300.0,
+            ));
+        }
+        tell(&mut rt, &mut world, go)?;
+        let mut hurt = Vec::new();
+        let mut was = 700u32;
+        for _ in 0..400 {
+            rt.tick(&mut world, 1)?;
+            let row = |name: &str, e: u64| {
+                rt.rows(&world, name)
+                    .unwrap()
+                    .into_iter()
+                    .find(|r| r.0 == e)
+                    .map(|r| r.1)
+            };
+            let Some(now) = row("Health", sub).map(|b| decode::<u32>(&b)) else {
+                break;
+            };
+            if now < was {
+                hurt.push(was - now);
+            }
+            was = now;
+        }
+        println!("moves {moves}: hurt {hurt:?}");
+        ensure!(hurt.len() >= 3, "moves {moves}: hurt {hurt:?}");
+    }
     Ok(())
 }

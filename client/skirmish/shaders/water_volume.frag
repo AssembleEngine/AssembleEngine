@@ -64,13 +64,21 @@ void main() {
 
     // Keep the rendered underside on rays that reach the interface. For a
     // submerged hit, inherit the caustics and bubbles from the wet copy.
-    vec3 incoming = scene.rgb;
+    vec3 incoming = scene.rgb, keep = transmission.rgb;
     if (!exits) {
         if (z <= 0.0) incoming = scatter;
         // Geometry under water is lit by the light that reaches its depth.
-        if (wet.a > 0.0) incoming = wet.rgb * downwelling(farDepth);
+        float lit = downwelling(farDepth);
+        // A unit (the copy's alpha is 2 there) keeps as much of its paint,
+        // however far it is, as it does seen from above (water_underwater.frag),
+        // and as much of its light.
+        if (wet.a > 1.5) {
+            keep = max(keep, vec3(u.subWater.y));
+            lit = mix(lit, 1.0, u.subWater.y);
+        }
+        if (wet.a > 0.0) incoming = wet.rgb * lit;
     }
-    vec3 submerged = mix(scatter, incoming, transmission.rgb);
+    vec3 submerged = mix(scatter, incoming, keep);
     // The bubble draw adds RGB to the refraction image without changing its
     // wet-geometry mask. On a clear ray those samples are just the particles.
     if (wet.a == 0.0) {

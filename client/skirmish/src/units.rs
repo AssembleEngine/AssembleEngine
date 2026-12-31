@@ -185,6 +185,85 @@ impl Shape {
     }
 }
 
+/// How a class's body meets the water: whether it floats, and how far its
+/// model reaches ahead of and behind its place, in the unit's radii. (A
+/// ship is much longer than the circle it steers by.)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hull {
+    pub floats: bool,
+    pub bow: f32,
+    pub stern: f32,
+}
+
+impl Default for Hull {
+    fn default() -> Self {
+        Self {
+            floats: false,
+            bow: 0.8,
+            stern: 0.75,
+        }
+    }
+}
+
+impl Hull {
+    /// From the answer to a model's `INFO` query (`ae_model::api`): bones,
+    /// clips, footprint, the least and the greatest corner; +x is ahead.
+    /// Never shorter than one of no model.
+    fn of(floats: bool, info: Option<&[u32]>) -> Self {
+        let round = Self {
+            floats,
+            ..Self::default()
+        };
+        let Some(&[_, _, footprint, back, _, _, front, ..]) = info else {
+            return round;
+        };
+        let reach = |x: u32| f32::from_bits(x) / f32::from_bits(footprint);
+        Self {
+            // One that wades pushes the water with its body, not with the
+            // gun that reaches out ahead of it.
+            bow: if floats { reach(front).max(round.bow) } else { round.bow },
+            stern: (-reach(back)).max(round.stern),
+            floats,
+        }
+    }
+}
+
+/// Each class's [`Hull`]: `units.class.N`'s fourth word says if it floats,
+/// its model (one the engine poses) how long it is.
+pub fn hulls(env: &Env, models: &[Option<crate::feed::ClassModel>]) -> Vec<Hull> {
+    let shape = Shape::new(env);
+    (shape.classes.iter().enumerate())
+        .map(|(i, c)| {
+            let posed = models.get(i).copied().flatten().map_or(0, |m| m.posed);
+            let info = (posed != 0)
+                .then(|| ae_render_sdk::model::query(ae_render_sdk::model::INFO, posed, &[], 9))
+                .flatten();
+            Hull::of(c[3] as u32 & 1 != 0, info.as_deref())
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod hull_tests {
+    use super::Hull;
+
+    #[test]
+    fn a_hull_is_as_long_as_its_model() {
+        let info = |footprint: f32, back: f32, front: f32| {
+            [1, 0, footprint.to_bits(), back.to_bits(), 0, 0, front.to_bits(), 0, 0]
+        };
+        let ship = Hull::of(true, Some(&info(1.2, -1.8, 2.4)));
+        assert!(
+            (ship.bow - 2.0).abs() < 1e-5 && (ship.stern - 1.5).abs() < 1e-5,
+            "{ship:?}"
+        );
+        // A tank's gun is no bow, and a short body is no shorter than a round one.
+        let tank = Hull::of(false, Some(&info(1.0, -0.5, 1.6)));
+        assert_eq!(tank, Hull::default());
+        assert_eq!(Hull::of(false, None), Hull::default());
+    }
+}
+
 /// The feed's shapes from the engine's settings: the capacity, the looks,
 /// each class's model (`models.class.N=palette,bones,joints,posed`) and
 /// model lights, the palette's layout and the animation table's size.
@@ -865,6 +944,12 @@ impl Units {
             shots.truncate(most);
         }
         self.shots = shots;
+    }
+
+    /// The rows of the shots in flight: the first, and the one past the last.
+    pub fn shot_rows(&self) -> [u32; 2] {
+        let (first, rows) = self.props.shot_rows();
+        [first, first + rows].map(|row| self.shape.capacity + row)
     }
 
     /// The units' capacity, past which the rows that stand still are (the

@@ -164,3 +164,75 @@ fn station() -> Result<()> {
 fn altar() -> Result<()> {
     converted("altar", "assets/models/buildings/altar.glb", None, None)
 }
+
+#[test]
+#[ignore = "converts a whole model: run after a converter, format or model change"]
+fn battleship() -> Result<()> {
+    converted(
+        "battleship",
+        "assets/models/naval/battleship.glb",
+        Some("Idle"),
+        Some(1.2),
+    )
+}
+
+#[test]
+#[ignore = "converts a whole model: run after a converter, format or model change"]
+fn submarine() -> Result<()> {
+    converted(
+        "submarine",
+        "assets/models/naval/submarine.glb",
+        Some("Idle"),
+        Some(1.15),
+    )
+}
+
+#[test]
+#[ignore = "converts a whole model: run after a converter, format or model change"]
+fn crawler() -> Result<()> {
+    converted("crawler", "assets/models/naval/crawler.glb", Some("Idle"), Some(1.35))
+}
+
+#[test]
+#[ignore = "converts a whole model: run after a converter, format or model change"]
+fn galleon() -> Result<()> {
+    converted("galleon", "assets/models/naval/galleon.glb", Some("Idle"), Some(1.2))
+}
+
+#[test]
+#[ignore = "converts a whole model: run after a converter, format or model change"]
+fn shark() -> Result<()> {
+    converted("shark", "assets/models/naval/shark.glb", Some("Idle"), Some(1.35))
+}
+
+#[test]
+#[ignore = "converts a whole model: run after a converter, format or model change"]
+fn crab() -> Result<()> {
+    converted("crab", "assets/models/naval/crab.glb", Some("Idle"), Some(0.75))
+}
+
+#[test]
+#[ignore = "converts a whole model: run after a converter, format or model change"]
+fn shipyard() -> Result<()> {
+    converted("shipyard", "assets/models/naval/shipyard.glb", None, Some(20.0))
+}
+
+#[test]
+#[ignore = "converts a whole model: run after a converter, format or model change"]
+fn wharf() -> Result<()> {
+    converted("wharf", "assets/models/naval/wharf.glb", None, Some(20.0))
+}
+
+#[test]
+#[ignore = "converts a whole model: run after a converter, format or model change"]
+fn shells_torpedoes_and_charges() -> Result<()> {
+    for n in ["shell", "fish", "charge"] {
+        converted(
+            &format!("shots/{n}"),
+            &format!("assets/models/shots/{n}.glb"),
+            None,
+            None,
+        )?;
+    }
+    Ok(())
+}

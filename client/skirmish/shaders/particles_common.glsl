@@ -36,6 +36,9 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame
     vec4 photometry;  // x: exposure, y: unused, z: sun lux, w: sky lux
     vec4 clouds;         // the clouds (clouds.glsl): cover, shadow, the base's height
     uvec4 cloudMap;      // their noise's and sampler's indices, the wind's offset (float bits)
+    vec4 waterAbsorbs;   // rgb: a metre of water, as the bed's tint (src/params.rs)
+    vec4 waterShallow;   // rgb: the water's own colour, cd/m2, shallow and deep
+    vec4 waterDeep;
 } ae_Frame[];
 #define u ae_Frame[AE_BUF(0)]
 

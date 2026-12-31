@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Writes the solid shots' models, assets/models/shots/NAME.glb: the Amphibian's
-rocket, the aircraft's missile and the jet's bomb.
+rocket, the aircraft's missile, the jet's bomb, and the ships' shell, torpedo and
+depth charge.
 
   tools/shot_models.py [FOLDER]
 
@@ -16,6 +17,7 @@ from pathlib import Path
 
 SIDES = 16
 GLOW = [1.0, 0.28, 0.035]
+STEEL = ([0.10, 0.11, 0.12], 0.7, 0.42, 0.0)
 # A shot's `body`, from the nose back: metres behind it, the radius, and the
 # material of the band that starts there. A radius given twice is a hard edge.
 # Its `fins`, four of each: (metres behind the nose, metres out) round the edge.
@@ -87,6 +89,62 @@ SHOTS = {
             "stripe": ([0.70, 0.46, 0.035], 0.0, 0.45, 0.0),
             "plate": ([0.10, 0.10, 0.10], 0.6, 0.55, 0.0),
             "fin": ([0.095, 0.110, 0.075], 0.0, 0.55, 0.0),
+        },
+    },
+    # The ships' gun shell: a pointed nose, copper bands.
+    "shell": {
+        "body": [
+            (0.00, 0.000, "nose"), (0.12, 0.05, "nose"), (0.40, 0.14, "nose"), (0.75, 0.22, "nose"), (1.10, 0.27, "nose"),
+            (1.10, 0.27, "case"), (1.55, 0.28, "case"),
+            (1.55, 0.30, "band"), (1.72, 0.30, "band"),
+            (1.72, 0.27, "case2"), (2.05, 0.23, "case2"), (2.05, 0.00, "case2"),
+        ],
+        "fins": [],
+        "thick": 0.016,
+        "materials": {
+            "nose": STEEL,
+            "case": ([0.24, 0.25, 0.22], 0.3, 0.5, 0.0),
+            "band": ([0.55, 0.24, 0.10], 0.9, 0.35, 0.0),
+            "case2": STEEL,
+        },
+    },
+    # A blunt torpedo with a painted head and a ring of fins.
+    "fish": {
+        "body": [
+            (0.00, 0.000, "head"), (0.03, 0.17, "head"), (0.14, 0.29, "head"), (0.34, 0.36, "head"), (0.62, 0.38, "head"),
+            (0.62, 0.38, "body"), (3.30, 0.38, "body"),
+            (3.30, 0.38, "tail"), (3.80, 0.27, "tail"), (4.20, 0.12, "tail"), (4.20, 0.00, "tail"),
+        ],
+        "fins": [[(3.45, 0.30), (3.85, 0.62), (4.15, 0.62), (4.10, 0.12)]],
+        "thick": 0.016,
+        "materials": {
+            "head": ([0.62, 0.075, 0.030], 0.0, 0.42, 0.0),
+            "body": ([0.36, 0.38, 0.38], 0.5, 0.36, 0.0),
+            "tail": STEEL,
+            "fin": STEEL,
+        },
+    },
+    # A drum with rims, thrown end over end no more than any shot.
+    "charge": {
+        "body": [
+            (0.00, 0.00, "end"), (0.00, 0.52, "end"),
+            (0.00, 0.60, "rim"), (0.12, 0.60, "rim"),
+            (0.12, 0.54, "drum"), (0.62, 0.54, "drum"),
+            (0.62, 0.60, "rim2"), (0.74, 0.60, "rim2"),
+            (0.74, 0.54, "drum2"), (1.24, 0.54, "drum2"),
+            (1.24, 0.60, "rim3"), (1.36, 0.60, "rim3"),
+            (1.36, 0.52, "end2"), (1.36, 0.00, "end2"),
+        ],
+        "fins": [],
+        "thick": 0.016,
+        "materials": {
+            "end": STEEL,
+            "rim": STEEL,
+            "drum": ([0.13, 0.16, 0.11], 0.2, 0.55, 0.0),
+            "rim2": STEEL,
+            "drum2": ([0.50, 0.30, 0.03], 0.1, 0.5, 0.0),
+            "rim3": STEEL,
+            "end2": STEEL,
         },
     },
 }

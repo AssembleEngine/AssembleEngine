@@ -101,5 +101,7 @@ ae_render_sdk::settings! {
     "Graphics/Water" {
         /// Lights on water at every other pixel, which is faster
         pub WATER_LIGHTS_QUAD = switch("water.lights.quad", "Coarse lights", true);
+        /// How much of its colours a unit under water keeps, however deep it is
+        pub WATER_UNITS = whole("water.units", "Units under water", 40 in 0..=100 step 5, "%") at_once;
     }
 }

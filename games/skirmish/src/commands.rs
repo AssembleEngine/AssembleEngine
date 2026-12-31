@@ -12,7 +12,7 @@
 use crate::near::Near;
 use crate::{
     HOLD_WITHIN, HOME_AFTER, Match, Order, OrderPath, OrderUnits, Queue, START_TICKS, Seek, Seen, UnitOrder, command,
-    data, entry, formation, options, rally_point, seek, state,
+    data, entry, formation, options, rally_from, seek, state,
 };
 use crate::{MAX_ORDER_UNITS, ORDER_UNITS, PART, QUEUE};
 use ae_sdk::life::Dying;
@@ -475,7 +475,7 @@ pub fn orders(run: &Run) {
                 // A starting unit: it holds its place.
                 q.state = state::IDLE;
             } else if q.state == state::NEW
-                && let Some((x, y)) = the_match.and_then(|m| rally_point(m, ally))
+                && let Some((x, y)) = the_match.and_then(|m| rally_from(m, ally, at))
             {
                 push(q, entry::word(command::MOVE, 0.0), x, y, Entity(0), b);
                 q.state = state::IDLE;

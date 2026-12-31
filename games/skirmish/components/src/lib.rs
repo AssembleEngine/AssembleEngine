@@ -118,6 +118,27 @@ impl Blow {
     }
 }
 
+/// How a hull is steered (a def without it turns as a walker does:
+/// `TURN_RATE`, its front to its target).
+#[repr(C)]
+#[derive(Clone, Copy, Component)]
+pub struct Helm {
+    /// How fast it turns, radians a second.
+    pub turn_rate: f32,
+    /// What it turns to its target as it stands ([`helm`]).
+    pub faces: u32,
+}
+
+/// [`Helm::faces`].
+pub mod helm {
+    /// Its bow.
+    pub const BOW: u32 = 0;
+    /// The nearer of its sides.
+    pub const SIDE: u32 = 1;
+    /// Nothing: its turrets turn.
+    pub const NONE: u32 = 2;
+}
+
 /// The channel the effects go to the client on (`ae_sdk::channel`).
 pub const FX_CHANNEL: u64 = ae_sdk::abi::name_id("fx");
 
@@ -828,17 +849,21 @@ pub struct UnitOrder {
 }
 
 /// The match: the winning allyteam (`NO_WINNER` until decided) and when,
-/// and where each allyteam's base is (every player knows). The world has
-/// one once `start` ran.
+/// and where each allyteam's base is, and its shipyard if it starts with one
+/// (every player knows). The world has one once `start` ran.
 #[repr(C)]
 #[derive(Clone, Copy, Component)]
 #[component(singleton, view = "always")]
 pub struct Match {
     pub winner: u32,
-    pub reserved: u32,
+    /// The allyteams that start with a shipyard, a bit each.
+    pub yards: u32,
     pub ended_at: u64,
     pub base_x: [f32; ALLIES as usize],
     pub base_y: [f32; ALLIES as usize],
+    /// Where the shipyards of `yards` are (0 for a side without).
+    pub yard_x: [f32; ALLIES as usize],
+    pub yard_y: [f32; ALLIES as usize],
 }
 
 pub const NO_WINNER: u32 = u32::MAX;

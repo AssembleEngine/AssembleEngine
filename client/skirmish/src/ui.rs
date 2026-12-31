@@ -291,6 +291,7 @@ fn player_light(p: &Player) -> (&'static str, Vec<String>) {
 
 fn update(events: Vec<Event>) -> Vec<Command> {
     crate::scale::hear(&events);
+    crate::params::hear(&events);
     let scale = crate::scale::ask();
     let mut commands = match crate::stage::is_on() {
         true => crate::stage_ui::update(events),

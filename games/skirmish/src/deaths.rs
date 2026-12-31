@@ -14,8 +14,8 @@
 
 use crate::wrecks::{self, How};
 use crate::{
-    APART, BLOW_BLAST, Blow, CAP_MS, Death, Factory, LIE_MS, Names, RELEASE_MS, Remains, SHOOT_LAYER, Upright,
-    WRECK_SMOKE, air_script, crossfade, data, effect, explode, gait, names_of, untilted,
+    APART, BLOW_BLAST, Blow, CAP_MS, Death, Factory, LIE_MS, Names, RELEASE_MS, Remains, Rig, SHOOT_LAYER, Upright,
+    WRECK_SMOKE, air_script, crossfade, data, effect, explode, flight, gait, names_of, untilted,
 };
 use ae_sdk::aim::Orientation;
 use ae_sdk::anim::Layers;
@@ -186,7 +186,10 @@ async fn fall(u: Unit, n: Names) -> Fate {
         ae_sdk::add(u.entity(), &obstacle);
     }
     let anim = u.anim();
-    for bone in [n.chest, n.neck, n.head] {
+    for bone in [n.chest, n.neck, n.head]
+        .into_iter()
+        .chain(n.turrets.iter().flatten().flat_map(|t| [t[0], t[1]]))
+    {
         anim.release(bone, RELEASE_MS);
     }
     let l = u.get::<Layers>();
@@ -208,6 +211,11 @@ async fn fall(u: Unit, n: Names) -> Fate {
     // Walked over while it fell, it no longer stands in the way.
     let crushed = in_the_way(u).is_some() && u.get_of::<Obstacle>(u.entity()).is_none();
     let how = if crushed { How::Crushed } else { How::Fallen };
+    // A hull in the water has gone down in its clip: nothing is left to see.
+    let p = u.get::<Position>();
+    if n.rig != Rig::Walker && flight::water_at(p.x, p.y).1.is_some() && u.get_of::<Remains>(u.entity()).is_none() {
+        return Fate::Remove;
+    }
     if leave(u, how).is_none() {
         let on = effect::At::new(at.pos, r, u.seed()).on(u.entity(), at.local);
         effect::spawn(u.tick(), data::effect_id(WRECK_SMOKE), on);

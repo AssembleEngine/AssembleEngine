@@ -1124,9 +1124,9 @@ pub(crate) mod tests {
                 }
                 f.push(entity, &values).expect("a test row");
             }
-            // `Match`: the winner, padding, the tick, the bases.
+            // `Match`: the winner, the yards, the tick, the bases, the yards' places.
             let (winner, at) = self.ended.unwrap_or((u32::MAX, 0));
-            let row = [winner, 0, at as u32, (at >> 32) as u32, 0, 0, 0, 0];
+            let row = [winner, 0, at as u32, (at >> 32) as u32, 0, 0, 0, 0, 0, 0, 0, 0];
             f.set_single(id("Match"), bytes(&row)).expect("the match");
             f.publish_as(tick, Duration::ZERO, ally);
             Some(UiView { ally, epoch, tick })

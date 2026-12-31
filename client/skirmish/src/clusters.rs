@@ -61,6 +61,8 @@ pub enum Role {
     Gunship = 6,
     /// An unarmed aircraft.
     Scout = 7,
+    Ship = 8,
+    Submarine = 9,
 }
 
 impl Role {
@@ -70,6 +72,8 @@ impl Role {
             Role::Light | Role::Gunner | Role::Scout => 1.0,
             Role::Amphibious | Role::Jet | Role::Gunship => 1.1,
             Role::Heavy => 1.3,
+            Role::Submarine => 1.3,
+            Role::Ship => 1.5,
             Role::Building => 1.5,
         }
     }

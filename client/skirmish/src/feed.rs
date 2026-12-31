@@ -407,8 +407,9 @@ impl Feed {
 
     /// Each row's palette offset (its model's rest palette, or a range of
     /// its own when it is posed) and the model lights' offsets (`refract`:
-    /// rows neither own nor seen bring none).
-    pub fn rows(&mut self, refract: bool) {
+    /// rows neither own nor seen bring none), and how many rows the water
+    /// (`water`, its level) is over.
+    pub fn rows(&mut self, refract: bool, water: Option<f32>) {
         let capacity = self.shape.capacity as usize;
         let rows = self.len();
         self.revision = revision();
@@ -421,7 +422,10 @@ impl Feed {
         for r in 0..rows {
             if r < capacity {
                 self.overlay_rows += u32::from(self.columns[ATTR_VIEW][r] == Shown::Ghost as u32);
-                self.submerged_rows += u32::from(f32::from_bits(self.columns[ATTR_WATER][r]) > 0.0);
+                // Under its surface, or on the bed with the water about it.
+                // (One afloat stands at the water's level.)
+                let wades = water.is_some_and(|level| self.ground.get(r).is_some_and(|&y| y < level - 0.05));
+                self.submerged_rows += u32::from(wades || f32::from_bits(self.columns[ATTR_WATER][r]) > 0.0);
             }
             let class = (self.columns[ATTR_CLASS][r] as usize).min(MAX_CLASSES - 1);
             let n = self.shape.class_lights.get(class).copied().unwrap_or(0);
@@ -993,19 +997,23 @@ mod tests {
         assert_eq!(f.columns[ATTR_CLASS], [1, 3, 4], "own look, seen look, blip");
         assert_eq!(f.columns[ATTR_RADIUS][2], BLIP_RADIUS.to_bits());
         assert_eq!(f.columns[ATTR_PREV_X][0], 0.5f32.to_bits());
-        f.rows(true);
+        f.rows(true, None);
         assert_eq!(
             (f.overlay_rows, f.submerged_rows),
             (0, 0),
             "the blip is a dot (`radar.rs`)"
         );
         f.columns[ATTR_WATER][0] = 2.5f32.to_bits();
-        f.rows(true);
+        f.rows(true, None);
         assert_eq!(f.submerged_rows, 1, "a row under the water");
+        // Two more on the ground: one on the bed, one on the land.
+        (f.ground[1], f.ground[2]) = (4.0, 11.0);
+        f.rows(true, Some(10.0));
+        assert_eq!(f.submerged_rows, 2, "and one that walks the bed");
         f.build(5, SPECTATOR, &rows, &[], false);
         assert_eq!(f.shown, [Shown::Own; 3], "a spectator owns every row");
         assert_eq!(f.columns[ATTR_CLASS], [1, 1, 0]);
-        f.rows(true);
+        f.rows(true, None);
         assert_eq!(
             (f.overlay_rows, f.submerged_rows),
             (0, 0),
@@ -1137,12 +1145,12 @@ mod tests {
             row(3, 1, None, None),
         ];
         f.build(3, 0, &rows, &[], false);
-        f.rows(false);
+        f.rows(false, None);
         assert_eq!(f.jobs, 1);
         assert_eq!(&f.row_words[..3], &[100, 3, 0], "a range, the rest palette, no model");
         assert_eq!(f.lights, 4, "two lights a modelled row");
         assert_eq!(&f.light_offsets[..2], &[0, 2]);
-        f.rows(true);
+        f.rows(true, None);
         assert_eq!(f.lights, 4, "own rows keep their lights under refraction");
     }
 }

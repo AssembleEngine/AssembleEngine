@@ -55,7 +55,7 @@ const SIDES: [[f32; 3]; 6] = [
 
 /// The roles by `Look.class` (`SKIRMISH_LOOKS`'s order). For the prototype:
 /// they belong in the content's definitions.
-const ROLES: [Role; 16] = [
+const ROLES: [Role; 24] = [
     Role::Building,   // the factory
     Role::Light,      // scout
     Role::Heavy,      // heavy
@@ -72,6 +72,14 @@ const ROLES: [Role; 16] = [
     Role::Gunship,    // drake
     Role::Scout,      // drone
     Role::Scout,      // imp
+    Role::Building,   // shipyard
+    Role::Ship,       // battleship
+    Role::Submarine,  // submarine
+    Role::Heavy,      // crawler
+    Role::Building,   // wharf
+    Role::Ship,       // galleon
+    Role::Submarine,  // shark
+    Role::Heavy,      // crab
 ];
 
 #[derive(Clone, Copy, Debug)]

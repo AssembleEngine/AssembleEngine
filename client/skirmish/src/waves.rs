@@ -21,6 +21,7 @@ use crate::params::WaterParams;
 use crate::program::slice_bytes;
 use crate::settings::Config;
 use crate::terrain::{GroundInputs, Samplers, Terrain};
+use crate::units::Hull;
 use crate::wave_sources::{self, Sources};
 use ae_render_sdk::abi::commands::Barrier;
 use ae_render_sdk::abi::module::{FRAME_GROUND_CHANGED, FRAME_STATE_FRESH, FRAME_WATER_MASK_UNCHANGED, FrameData};
@@ -426,7 +427,7 @@ impl Waves {
     }
 
     /// The frame's constants and wave sources: the wakes of `feed`'s
-    /// floating rows (`floats`, by class) on a new tick, the blasts
+    /// rows (`hulls`, by class) on a new tick, the blasts
     /// already in [`Self::live`], all uploaded.
     #[allow(clippy::too_many_arguments)]
     pub fn update(
@@ -436,7 +437,7 @@ impl Waves {
         ix: &Indices<'_>,
         terrain: &Terrain,
         feed: Option<&Feed>,
-        floats: &[bool],
+        hulls: &[Hull],
         up: &mut Uploads,
     ) {
         if f.flags & FRAME_STATE_FRESH != 0 {
@@ -468,7 +469,7 @@ impl Waves {
         let still = Feed::default();
         let level = c.ground.water_level.unwrap_or(0.0);
         let dt = (1.0 / crate::TICKS_PER_SECOND) as f32;
-        (self.live).update(feed.unwrap_or(&still), floats, level, stretch, (self.time, f.alpha, dt));
+        (self.live).update(feed.unwrap_or(&still), hulls, level, stretch, (self.time, f.alpha, dt));
         let whole = f.flags & FRAME_STATE_FRESH != 0;
         let live = &mut self.live;
         let at = |slot: usize, words: usize| 4 * (slot * words) as u64;

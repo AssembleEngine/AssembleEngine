@@ -14838,6 +14838,205 @@ fn a_hulls_shadow_puts_out_the_glints_beside_it_on_deep_water() {
     assert_eq!(gpu.instance.counters.warnings(), 0);
 }
 
+/// The surface takes no shadow of what is under it, though the bed does, from
+/// whose shadow it has its own. A box on the bed under 8 m of water (6 m wide,
+/// 3.6 m tall), seen from where the sun mirrors in the surface that the sun's
+/// rays to the box go through, its shadow on the bed in the picture too: it
+/// puts out no glint.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn what_is_under_water_does_not_shade_the_surface() {
+    use ae_render::water::WaterParams;
+    let gpu = gpu();
+    let plain = WaterParams {
+        caustics: 0.0,
+        ..Default::default()
+    };
+    // As in `a_hulls_shadow_puts_out_the_glints_beside_it_on_deep_water`.
+    let sun = glam::Vec3::new(-0.5, 0.55, 0.35).normalize();
+    let lee = -glam::Vec2::new(sun.x, sun.z).normalize();
+    let pitch = sun.y.asin();
+    let depth = 8.0f32;
+    let centre = glam::Vec2::splat(64.0) - lee * 2.0;
+    let view = (centre - lee * (depth / pitch.tan()), lee.x.atan2(lee.y), pitch);
+    let sunk = |shadows| {
+        let dart = WaterDart {
+            depth,
+            radius: 3.0,
+            view: 0,
+            model: true,
+        };
+        refraction_probe_from(&gpu, depth, plain, Some(dart), shadows, view)
+    };
+    let (lit, shaded) = (sunk(false), sunk(true));
+    capture("sunk_glints_lit", &lit.surface, 192, 144);
+    capture("sunk_glints_shaded", &shaded.surface, 192, 144);
+    let level = |picture: &[u8], i: usize| picture[i..i + 3].iter().map(|&c| u32::from(c)).sum::<u32>();
+    let (mut glints, mut out) = (0, 0);
+    for i in (0..lit.surface.len()).step_by(4) {
+        let (before, after) = (level(&lit.surface, i), level(&shaded.surface, i));
+        if before >= 640 {
+            glints += 1;
+            out += u32::from(after + 200 <= before);
+        }
+    }
+    eprintln!("{out} of {glints} glints put out");
+    assert!(glints > 300 && out == 0, "{out} of {glints} glints put out");
+    assert_eq!(gpu.instance.counters.errors(), 0);
+    assert_eq!(gpu.instance.counters.warnings(), 0);
+}
+
+/// Two of one red box on the bed, under 10 m of water: a unit that walks
+/// there (no `Dive`, its `Ground` the bed) and a prop, as a wreck is. The
+/// water leaves the unit `sub_keep` of its paint, and the prop what it leaves
+/// the bed. Seen from above, and by an eye under the water 24 m from both.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn the_water_is_clearer_over_a_unit_than_over_a_prop() {
+    for below in [false, true] {
+        a_unit_and_a_prop_under_water(below);
+    }
+}
+
+fn a_unit_and_a_prop_under_water(below: bool) {
+    use ae_render::terrain::heightmap::Heightmap;
+    use ae_render::thread::run_headless;
+    use ae_render::units::{RenderLink, UnitClass};
+    use ae_render::water::WaterParams;
+    use ae_store::ComponentId;
+
+    let gpu = gpu();
+    let depth = 10.0f32;
+    let (heightmap, scale, offset) = Heightmap::from_cells((32, 32), |_, _| -depth, None);
+    let info = TerrainInfo::new(&heightmap, 4.0, scale, offset, Some(0.0));
+    let words = |v: &[f32]| -> Vec<u8> { v.iter().flat_map(|w| w.to_le_bytes()).collect() };
+    let mut components = unit_components();
+    components.push(ae_store::render::RenderComponent {
+        name: "Ground".into(),
+        id: ae_abi::name_id("Ground"),
+        size: 12,
+        align: 4,
+    });
+    let world = Arc::new(RenderLink::new(components).with_frame(move |w| {
+        let id = |name: &str| ComponentId(ae_abi::name_id(name));
+        let (at, turn) = (words(&[56.0, 64.0]), words(&[0.0, 0.0, 0.0, 1.0]));
+        let (body, ground) = (words(&[0.0, 0.0, 4.0]), words(&[-depth, 0.0, 0.0]));
+        let mut frame = w.begin();
+        let values: [(ComponentId, &[u8]); 8] = [
+            (id("Position"), &at),
+            (id("Position.prev"), &at),
+            (id("Team"), &[0; 4]),
+            (id("Look"), &[0; 4]),
+            (id("Body"), &body),
+            (id("Orientation"), &turn),
+            (id("Orientation.prev"), &turn),
+            (id("Ground"), &ground),
+        ];
+        frame.push(1, &values).expect("the unit");
+        frame.publish_stamp(ae_store::render::Stamp {
+            tick: 1,
+            published: Instant::now(),
+            period: Duration::ZERO,
+            observer: 0,
+        });
+    }));
+    let class = UnitClass {
+        color: [1.0, 0.005, 0.004],
+        gamut: ae_render::colorspace::Gamut::Bt709,
+        floats: false,
+    };
+    let model = Some(red_box_model());
+    let prop = serde_json::json!({
+        "version": 1, "kinds": ["thing"], "props": [[0, 72.0, 64.0, 0.0, 4.0, 0.0, 0.0]]
+    });
+    let mut app = App::new(Arc::new(TerrainSource::corners(heightmap, info)))
+        .with_water()
+        .with_water_tiers(WaterTiers {
+            refract: true,
+            volume: below,
+            ..Default::default()
+        })
+        // Black water, for what is left of the paint to show alone.
+        .with_water_params(WaterParams {
+            absorption: [0.15; 3],
+            shallow: [0.0; 3],
+            deep: [0.0; 3],
+            sub_keep: 0.6,
+            caustics: 0.0,
+            ..Default::default()
+        })
+        .with_probe("water.refraction")
+        .with_units(UnitsSetup {
+            still: vec![1.into(), 0.into()],
+            world,
+            looks: 1,
+            posed: Vec::new(),
+            capacity: 4,
+            tick_hz: 30,
+            classes: vec![class; 5],
+            min_pixels: 0.0,
+            // Own, seen, the blip, then what stands still.
+            models: vec![model.clone(), None, None, model.clone(), model],
+        })
+        .with_props(prop.to_string());
+    {
+        let view = app.view();
+        let mut view = view.lock().unwrap();
+        view.camera.target = glam::Vec2::splat(64.0);
+        (view.camera.distance, view.camera.pitch) = if below { (24.0, 0.1) } else { (50.0, 1.5) };
+        view.camera_focus = below.then_some(1.5 - depth);
+        view.time = Some(0.0);
+        view.fog = false;
+    }
+    run_headless(&gpu, &mut app, target(192, 144), 6, config()).unwrap();
+    let copy = app.probed().unwrap();
+    let image = app.readback().unwrap();
+    let name = if below {
+        "unit_and_prop_from_under_water"
+    } else {
+        "unit_and_prop_under_water"
+    };
+    capture(name, &image, 192, 144);
+    RenderApp::destroy(&mut app, &gpu);
+    if below {
+        // The unit is on the left, the prop on the right.
+        let mut red = [0u8; 2];
+        for (i, p) in image.as_chunks::<4>().0.iter().enumerate() {
+            let side = &mut red[usize::from(i % 192 >= 96)];
+            *side = (*side).max(p[0]);
+        }
+        eprintln!(
+            "from under the water: the unit {}, the prop {} (red of 255)",
+            red[0], red[1]
+        );
+        assert!(red[0] > 60 && red[0] > 2 * red[1], "{red:?}");
+        assert_clean(&gpu);
+        return;
+    }
+    // The red pixels, by the copy's alpha: 2 over a unit, 1 over the rest.
+    let (mut unit, mut thing) = ((0u32, 0.0f32), (0u32, 0.0f32));
+    for i in (0..copy.len()).step_by(8) {
+        let c = scrgb_pixel(&copy, i);
+        if c[0] > 4.0 * c[1] && c[0] > 0.01 {
+            let of = match copy[i + 6..i + 8] {
+                [0, 0x40] => &mut unit,
+                [0, 0x3c] => &mut thing,
+                _ => continue,
+            };
+            *of = (of.0 + 1, of.1.max(c[0]));
+        }
+    }
+    println!("the unit {unit:?}, the prop {thing:?} (pixels, the brightest's red)");
+    assert!(unit.0 > 100 && thing.0 > 100, "both show: {unit:?}, {thing:?}");
+    // The tops are 4.8 m up: 5.2 m of water leaves the prop exp(-0.78).
+    let (ratio, want) = (unit.1 / thing.1, 0.6 / (-0.15 * 5.2f32).exp());
+    assert!(
+        (ratio - want).abs() < 0.05 * want,
+        "{ratio} times as bright, not {want}"
+    );
+    assert_clean(&gpu);
+}
+
 #[test]
 #[ignore = "needs a Vulkan 1.3 GPU"]
 fn refraction_frames_draw_ghosts_and_radar_dots_over_the_water_only() {

@@ -354,7 +354,7 @@ fn the_mesas_props_stand_and_leave_a_way() -> Result<()> {
         NavHierarchy::build_parallel(Arc::new(bare), &classes, 4),
         NavHierarchy::build_parallel(Arc::new(terrain), &classes, 4),
     );
-    for c in classes.iter().filter(|c| c.name != "Ship") {
+    for c in classes.iter().filter(|c| c.medium.min_depth == 0) {
         let base = |h: &NavHierarchy, k: usize| {
             let at = CellPos::new((nav.starts[k][0] / 8.0) as i32, (nav.starts[k][1] / 8.0) as i32);
             h.component_at(c.id, at)

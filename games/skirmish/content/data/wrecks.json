@@ -20,6 +20,10 @@
     "station": {"script": "machine", "health": 800, "radius": 0.9, "height": 0.8, "way": false, "cover": {"at": [0, 0.1, 0], "half": [1.0, 0.45, 1.0]}, "next": "station_heap", "effect": "explosion"},
     "station_heap": {"health": 1000, "radius": 1.0, "height": 0.3, "way": false},
     "altar": {"script": "machine", "health": 1000, "radius": 0.9, "height": 0.8, "way": false, "cover": {"at": [0.05, 0.1, 0], "half": [0.8, 0.4, 1.0]}, "next": "altar_heap", "effect": "explosion"},
-    "altar_heap": {"health": 1000, "radius": 1.0, "height": 0.3, "way": false}
+    "altar_heap": {"health": 1000, "radius": 1.0, "height": 0.3, "way": false},
+    "shipyard": {"script": "machine", "health": 800, "radius": 1.0, "height": 0.8, "way": false, "next": "shipyard_heap", "effect": "explosion"},
+    "shipyard_heap": {"health": 1000, "radius": 1.0, "height": 0.3, "way": false},
+    "wharf": {"script": "machine", "health": 800, "radius": 1.0, "height": 0.8, "way": false, "next": "wharf_heap", "effect": "explosion"},
+    "wharf_heap": {"health": 1000, "radius": 1.0, "height": 0.3, "way": false}
   }
 }

@@ -46,7 +46,7 @@ For a larger or smaller battle, change `UNITS` in the script or add `--units 500
 | `ae-headless` | The simulation without a window: tests, replays, bots |
 | `ae-relay` | The server of a network game |
 | `ae-tool` | Packs games and maps, and converts models |
-| `skirmish.aegame`, `mesas.aemap` | The game and a map |
+| `skirmish.aegame`, `mesas.aemap`, `straits.aemap` | The game and its maps |
 | `LICENSE` | The licence of AssembleEngine and Skirmish |
 | `THIRD_PARTY.txt` | The licences of the code and data used |
 

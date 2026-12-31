@@ -47,7 +47,7 @@ void main() {
     // overlay's (ae.words.x).
     uint row = drawnRow(d.visibleBase, uint(gl_InstanceIndex));
 #if defined(SUB) && !defined(PREPASS)
-    outSceneAlpha = rowWater(row) > 0.0 ? 0.5 : 1.0;
+    outSceneAlpha = rowSceneAlpha(row);
 #endif
     Unit unit = placedUnit(row);
 #ifdef PULL

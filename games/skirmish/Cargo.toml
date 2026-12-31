@@ -14,7 +14,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-ae-sdk = { path = "../../sdk/ae-sdk", features = ["nav", "catalog", "anim", "aim", "fx", "life", "expire", "weapons", "spatial", "shots"] }
+ae-sdk = { path = "../../sdk/ae-sdk", features = ["nav", "water", "catalog", "anim", "aim", "fx", "life", "expire", "weapons", "spatial", "shots"] }
 # The game's data files (`content/data/*.json`), parsed once at first use.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -153,7 +153,7 @@ void resolveModel() {
     inProp = isStill(row) && !isShot(row);
     inMaterial = d.material | (min(d.level, 7u) << 28u) | (selectedRow(row) ? 0x80000000u : 0u);
 #ifdef SUB
-    inSceneAlpha = rowWater(row) > 0.0 ? 0.5 : 1.0;
+    inSceneAlpha = rowSceneAlpha(row);
 #endif
 }
 #endif

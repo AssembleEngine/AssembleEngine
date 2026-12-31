@@ -26,7 +26,7 @@
 #extension GL_EXT_maximal_reconvergence : require
 #endif
 #define GRAPHICS
-#ifdef RICH
+#if defined(RICH) || defined(REFRACT)
 #define UNDERWATER
 #endif
 #include "terrain_common.glsl"
@@ -61,11 +61,14 @@
 // not in it: the sun's ray through `P` goes on to the bed, and what shades
 // the surface shades the bed there, so the mask is read at that point's
 // pixel (the reverse of the caustics' way up from the bed,
-// water_underwater.frag). Where a unit stands in front of that point the
-// mask has the unit's own shadow. Where the point is off the screen the
-// mask has nothing of it and the surface is lit, the shadow fading out
-// over the screen's last MASK_EDGE pixels (deep water on the screen's side
-// away from the sun: 1.1 m a metre of depth under the default sun).
+// water_underwater.frag). What is under water (a submarine, what walks the
+// bed) shades the bed and not the surface, and where a unit stands in front
+// of that point the mask has the unit's own shadow: the mask marks both
+// (sun_mask.glsl's SUN_MASK_SPARES), and the surface is lit there. Where the
+// point is off the screen the mask has nothing of it and the surface is lit,
+// the shadow fading out over the screen's last MASK_EDGE pixels (deep water
+// on the screen's side away from the sun: 1.1 m a metre of depth under the
+// default sun).
 const float MASK_EDGE = 16.0;
 float unitSunMaskAt(vec3 P, float depth, out vec3 tint) {
     tint = vec3(1.0);
@@ -87,7 +90,9 @@ float unitSunMaskAt(vec3 P, float depth, out vec3 tint) {
         tint = mix(tint, texelFetch(AE_S2D(11, 0), pixel, 0).rgb, known);
     }
     // The mask's lit fraction (sun_mask.glsl's texel, x).
-    return mix(1.0, uintBitsToFloat(texelFetch(AE_US2D(10, 0), pixel, 0).x), known);
+    uvec2 m = texelFetch(AE_US2D(10, 0), pixel, 0).xy;
+    bool spared = (m.y & 0x8000u) != 0u;
+    return spared ? 1.0 : mix(1.0, uintBitsToFloat(m.x), known);
 }
 
 #ifdef LIGHTS_QUAD
@@ -301,6 +306,16 @@ void main()
 #endif
     }
     vec3 glint = spec * WATER_SPECULAR_GAIN;
+#ifdef REFRACT
+    // Over a unit under the water the surface's own light thins, for it to
+    // be seen (the copy's alpha is 2 there, deepWater.w how much stays).
+    vec2 pixel = gl_FragCoord.xy / vec2(textureSize(AE_S2D(13, 1), 0));
+    vec4 center = texture(AE_S2D(13, 1), pixel);
+    float stays = mix(1.0, u.deepWater.w, clamp(center.a - 1.0, 0.0, 1.0));
+    glint *= stays;
+#else
+    const float stays = 1.0;
+#endif
     // The bloom's light sources on the water: only the crisp glints (RA3's
     // `glint * (1 - soft)`). Unresolved waves widen the lobe into a sheen:
     // many glints averaged over a pixel are not points of light, and
@@ -320,7 +335,7 @@ void main()
     const vec3 ENV_COLOR = vec3(0.15, 0.24, 0.24);
     float skyLuminance = dot(sky, wide ? AE_LUMA_2020 : AE_LUMA_709);
     float shade = min(sunAt(P.xz, P.y), units);
-    vec3 sheen = skyLuminance * aeToWorking(ENV_COLOR, wide) * (sheenWeight * shade);
+    vec3 sheen = skyLuminance * aeToWorking(ENV_COLOR, wide) * (sheenWeight * shade * stays);
 #ifdef REFLECT
     sheen += planar.rgb / max(u.photometry.x, 1e-6) * (0.3 * min(sheenWeight, 1.0));
 #endif
@@ -394,8 +409,6 @@ void main()
 #ifdef REFRACT
     // The copy carries a water mask. Require a completely wet filtering
     // footprint and reject colour jumps across foreground silhouettes.
-    vec2 pixel = gl_FragCoord.xy / vec2(textureSize(AE_S2D(13, 1), 0));
-    vec4 center = texture(AE_S2D(13, 1), pixel);
     vec2 offset = refractionOffset(N.xz, depth);
     vec2 wetUv = clamp(pixel + offset, vec2(0.0), vec2(1.0));
     vec4 bent = texture(AE_S2D(13, 1), wetUv);

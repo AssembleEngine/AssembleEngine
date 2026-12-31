@@ -52,8 +52,14 @@ vec3 sunMaskDecode(vec2 o) {
 // The mask's texel (RG32UI, 8 bytes): x the lit fraction's bits (the
 // shading reads it whole, so a point sun's lookup reaches it unchanged),
 // y the penumbra's radius in metres as a half float (low 15 bits: it is
-// not negative; bit 15 spare, 0), and the receiver's normal folded, 8 bits
-// a coordinate (high 16).
+// not negative), in bit 15 whether the water's surface is not to take the
+// pixel's shadow for its own (SUN_MASK_SPARES, water.frag), and the
+// receiver's normal folded, 8 bits a coordinate (high 16).
+//
+// The surface is spared where all that shades the pixel is under water, as
+// the pixel is, and where the pixel is not the bed's (a model's, or land over
+// the water): it stands before the bed, and its shadow is its own.
+const uint SUN_MASK_SPARES = 0x8000u;
 uvec2 sunMaskPack(float lit, float radius, vec3 n) {
     uint folded = packUnorm4x8(vec4(sunMaskEncode(n) * 0.5 + 0.5, 0.0, 0.0));
     uint r = packHalf2x16(vec2(radius, 0.0)) & 0x7fffu;

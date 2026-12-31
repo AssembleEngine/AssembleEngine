@@ -357,6 +357,8 @@ struct FrameUbo {
     shadow: CascadeUniforms,
     photometry: [f32; 4],
     clouds: crate::clouds::CloudUniforms,
+    /// What a metre of water absorbs, and its own colour, shallow and deep.
+    water: [[f32; 4]; 3],
 }
 
 #[repr(C)]
@@ -1386,6 +1388,8 @@ impl Particles {
             shadow: tinted.unwrap_or_default(),
             photometry: c.photometry(),
             clouds,
+            water: [c.water_params.absorption, c.water_params.shallow, c.water_params.deep]
+                .map(|[r, g, b]| [r, g, b, 0.0]),
         };
         self.casting = tinted.is_some();
         up.write(self.b.frame, 0, bytes_of(&ubo));

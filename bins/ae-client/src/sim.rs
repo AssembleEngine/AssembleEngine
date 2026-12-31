@@ -299,11 +299,14 @@ const SIDES: [[f32; 3]; 2] = [[0.0331, 0.2633, 1.0], [1.0, 0.1066, 0.0137]];
 /// either side: the robots' factory and the four mechs (allyteam 0's), the
 /// four monsters and the demons' den (allyteam 1's; `games/skirmish`'s
 /// `FACTIONS`), then the aircraft: the robots' two, the monsters' two, and
-/// either side's scout.
-pub const SKIRMISH_LOOKS: [[f32; 3]; 16] = [
+/// either side's scout; then each side's shipyard, ship, submarine and crawler.
+pub const SKIRMISH_LOOKS: [[f32; 3]; 24] = [
     SIDES[0], SIDES[0], SIDES[0], SIDES[0], SIDES[0], SIDES[1], SIDES[1], SIDES[1], SIDES[1], SIDES[1], SIDES[0],
-    SIDES[0], SIDES[1], SIDES[1], SIDES[0], SIDES[1],
+    SIDES[0], SIDES[1], SIDES[1], SIDES[0], SIDES[1], SIDES[0], SIDES[0], SIDES[0], SIDES[0], SIDES[1], SIDES[1],
+    SIDES[1], SIDES[1],
 ];
+/// Those of them that are on the water's surface: the shipyards and ships.
+const AFLOAT: [usize; 4] = [16, 17, 20, 21];
 
 /// A test guest's enemies are tinted towards it.
 const ENEMY_TINT: [f32; 3] = [0.95, 0.15, 0.1];
@@ -537,10 +540,11 @@ impl SimOptions {
         if self.skirmish() {
             return SKIRMISH_LOOKS
                 .iter()
-                .map(|&color| UnitClass {
+                .enumerate()
+                .map(|(look, &color)| UnitClass {
                     gamut: ae_render::colorspace::Gamut::Bt709,
                     color,
-                    floats: false,
+                    floats: AFLOAT.contains(&look),
                 })
                 .collect();
         }
