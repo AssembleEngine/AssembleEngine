@@ -99,7 +99,8 @@ queues of 32 orders (move, fight, attack a unit, area attack, patrol, guard, sto
 on the ground for groups; [`docs/COMMANDS.md`](COMMANDS.md)). Host-side bots play either side through the same
 commands a player sends. Allyteam 0 fields four mechs from Quaternius' Animated Mech Pack (CC0); allyteam 1 fields
 four of Quaternius' monsters (CC0), each with the stats of the mech it stands in for. They aim
-their gun arm or head before they fire, shoot while running, and play a death animation. The mechs
+their gun arm or head before they fire, shoot while running, and play a death animation. Units and
+buildings blow up as they die, which hurts and pushes all near them, as shells and rockets do. The mechs
 are built at an assembly station and the monsters at an altar (both models CC0, from OpenGameArt).
 
 `ae-client --battle` starts 10,000 a side on one bank of the Mesas' river, 3.1 km apart;

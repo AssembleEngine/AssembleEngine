@@ -14068,7 +14068,8 @@ damage (`fire` emits a `DamageRequest`, then `armor`, `apply`, `react`), `range`
   query has no optional terms, so every row with `Health` carries what the `on_hit` system writes
   (`Callins`, `Attacked`), buildings too.
 - Terrain does not block a blast for now.
-- **Impulse** becomes a knockback velocity term in nav (decided 2026-12-12, after stage 1a's
+- **Impulse** becomes a knockback velocity term in nav (built 2026-12-31, § Deaths that hurt, and blasts that push;
+  decided 2026-12-12, after stage 1a's
   survey): each unit keeps an external velocity beside steering, nav adds it to the step and lets
   it decay by friction; with the term at zero nav's golden and reference tests stay bit-equal.
   Writing `Body` from `on_hit` (agreed first) does not work: nav's `steer_units`, before it moves
@@ -17831,6 +17832,47 @@ after the first frame (0.8 s). `[startup]` lines time the ends and the loads too
 
 Escape no longer quits the client: it did whenever no menu could take it, so also while a match loaded.
 
+## Deaths that hurt, and blasts that push (2026-12-31)
+
+- **A death is an explosion.** As a unit or a building blows up, its script emits an `Explosion` with its death weapon's
+  `damage`, `radius`, `edge`, `impulse` and `collide` (`blows_up` in `games/skirmish/src/deaths.rs`), at its height in
+  the world, once a death. `on_hit`, `on_hit_props` and `on_hit_wrecks` take it as they take a shell's, in the same
+  tick; what it kills blows up in the next one. It hurts its own side too: armies die at 160 m and more from each
+  other, so a blast for enemies alone would reach next to no one. `Explosion::NO_SLOT` marks it: `blasts` neither
+  shows it again nor digs, and those it hurts show no impact. The wreck it leaves in the same tick is not hurt by it.
+- **Impulse** is metres a second for a body of 3 m radius, with the damage's falloff, over a mass that goes with the
+  radius squared (`hooks::mass`: a scout 0.7, a heavy 2.8). `on_hit` adds a tick's up and emits a `Push` (`ae_sdk::nav`);
+  `host(nav)` takes it the next tick. Nav keeps it beside the unit's own velocity (`Unit::push`), moves the body by both
+  through the collision step, and takes 20 m/s off it a second, to exactly zero. It is at most 60 m/s, so it never costs
+  the others a physics substep. It is across the ground only: nothing is thrown up, and a unit the blast kills is not
+  pushed.
+- A pushed unit that stood walks back to its place. In the first build it stayed where it came to rest, and a heavy's
+  shells drove an idle scout off its post, about 0.8 m a hit.
+- With no push nav is the same to the bit: its goldens, `service_vs_reference` and the sandbox's digests did not move.
+  Saves made before do not load (a unit's record in them has two more fields).
+- **A burst above the ground digs less**: a crater's depth and rim times `1 - height / radius`, by the blast's radius
+  (`ground_share`). A shell that met a unit's chest dug as deep as one that landed. What a blast does to units already
+  goes by the distance in space, so by its height too.
+- **The values were lowered after bot matches.** 14 matches (the golden's, the Heavy's damage 57 to 63, the scout's 24
+  and 25), counted as decided by tick 20,000: 8 before the change, 1 with the first values (deaths of 16, 40 and 200
+  damage and 5, 8 and 12 m/s, the cannon 4 m/s, the rockets 3), 9 with those kept. Why the first values kept matches from ending
+  was not looked into.
+
+  | Death weapon | Damage | Radius | Left at the edge | Impulse |
+  |---|---|---|---|---|
+  | `unit_death` | 12 | 7 m | 0.3 | 3 m/s |
+  | `heavy_death` (heavy, orc) | 30 | 12 m | 0.3 | 5 m/s |
+  | `structure_death` | 150 | 40 m | 0.2 | 8 m/s |
+
+  The Heavy's cannon pushes by 2.5 m/s and the amphibian's rockets by 2.
+- The golden bot match is re-pinned on purpose: allyteam 1 wins at tick 16,242 (was 14,207), digest `4b057e10…`, the same
+  at 4 workers and at 1. The packages' run is too (`651474dd…`). That `scripts` emits explosions alone moves the match, as
+  it changes the layers; without that declaration, and with the blasts and the new crater rule
+  off, it ended at 14,207 as before.
+
+Not built: bodies thrown by the blast that kills them; blasts of wrecks that cook off (they are only seen). Not measured:
+what the deaths' blasts cost in a battle of thousands.
+
 ## Cargo builds the game, the programs do not (2026-12-31)
 
 `ae-client` and `ae-headless` ran `cargo build` on the game's modules at every start, the client also when it opened a
@@ -17986,9 +18028,8 @@ picks the dependencies' features for that package alone, so wasmtime and most ot
   - Shots cruise over the ground as the map starts, not over what craters have made of it.
   - Not measured (with the user's consent): `incoming`, `guide`, `shoot_down`, and `acquire`'s looks at
     rockets.
-  - Nav's knockback velocity term, and `ae-sdk`'s default impulse through it.
-  - Death weapons through the explosion (their blast, crater and effect by medium), in place of
-    `craters` and the scripted `explode`.
+  - Death weapons' crater and effect by medium through the explosion, in place of `craters` and the
+    scripted `explode` (their blast is, since 2026-12-31: § Deaths that hurt, and blasts that push).
   - Per-slot callins: `AIM` and `FIRED` are per unit, so slots above 0 aim like turrets in
     `acquire` and do not wake the script.
   - Water, underwater and air blasts are covered only by unit tests: the golden map is dry land.

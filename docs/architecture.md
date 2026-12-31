@@ -187,13 +187,13 @@ schedule!(host(map_starts), host(map_props), start, place_props, produce, host(c
           view_bones, view_shots, view_beams, view_fx, view_fx_lasting, view_singles)
 ```
 
-`ae-headless` prints the 26 layers it packs into:
+`ae-headless` prints the 27 layers it packs into:
 
 ```
 map_starts map_props ground bones expire | start place_props | produce | catalog_spawn
   | nav_obstacles mount census | nav engage | crush trodden crushed_wrecks ground_units cover issue
-  | ground_fixed | spatial settle_wrecks scan | settle incoming face | sort_seen | guide orders
-  | shots acquire judge | scripts impacts | buildings | burning_props | thin_wrecks | wreck_scripts
+  | ground_fixed | spatial settle_wrecks scan | settle incoming | sort_seen | guide orders
+  | shots face judge | acquire | scripts | buildings | burning_props impacts | thin_wrecks | wreck_scripts
   | held animate | fire fit_volumes | beam_aims | beams | shoot_down on_hit craters
   | on_hit_props blasts | on_hit_wrecks | sensors
 ```
@@ -235,9 +235,9 @@ target point, and `beams` (over the beams) turns it, casts its ray and emits its
 `shoot_down` (it reads the `Explosion`s and writes `Shot`) takes away those shot at. An instant weapon with an
 `intercept` (the Heavy's machine gun) spawns a `Shot` row for its shots at shots only, with no `ShotLook`, so no client gets it:
 the player sees the weapon's `trace`. `on_hit` and
-`blasts` read the `Explosion` stream `impacts`, `fire` and `beams` emit, as `on_hit_props` does for the props, so they come after it, and their input is still ordered by the merge key; `blasts` (row-less,
+`blasts` read the `Explosion` stream that `scripts` and `buildings` (a death's blast), `impacts`, `fire` and `beams` emit, as `on_hit_props` does for the props, so they come after it, and their input is still ordered by the merge key; `blasts` (row-less,
 once a tick) shows each blast's effect and emits its crater, which `host(ground)` takes the next
-tick, as it takes `craters`'. `host(nav)` and `host(spatial)` sit in the list like any
+tick, as it takes `craters`'. `on_hit` also emits a `Push` for each unit a blast shoves, which `host(nav)` takes the next tick. `host(nav)` and `host(spatial)` sit in the list like any
 other system; only their body is Rust instead of WASM. `host(sensors)` asks to run
 after everything listed before it, so it has the last layer and sees the world as the tick leaves it. The stream systems (`view_rows`, `view_bones`, `view_shots`, `view_beams`, `view_fx`, `view_fx_lasting`, `view_singles`) run outside the tick, so they are in no
 layer.

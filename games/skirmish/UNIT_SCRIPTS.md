@@ -587,7 +587,8 @@ async fn dies(u: Unit) -> Fate {
         sparks(u, n);
         u.sleep(500).await;
     }
-    // Its death weapon goes off (this is `blast` of deaths.rs, which only that file can call).
+    // Its death weapon goes off, to look at (`blast` of deaths.rs, which only that file can call, also
+    // hurts and pushes those near).
     let at = u.at_bone(n.spine, [0.0; 3]);
     let (weapon, r) = (u.get::<Death>().weapon, u.get::<Body>().radius);
     explode(u.entity(), Some(weapon), u.tick(), at.pos, r, n.spine);
