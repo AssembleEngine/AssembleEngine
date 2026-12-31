@@ -6839,8 +6839,21 @@ fn navies_start_in_deep_water_and_fight() -> Result<()> {
         let mut backs: BTreeMap<&str, u32> = BTreeMap::new();
         // What the blasts showed: on a unit, in the air (over the water), else.
         let mut blasts: BTreeMap<(&str, &str), u32> = BTreeMap::new();
+        // The wrecks there were, and how deep each lay.
+        let mut wrecks: BTreeMap<u64, (&str, f32)> = BTreeMap::new();
         for _ in 0..2400 {
             rt.tick(&mut world, workers)?;
+            let lies = rt.rows(&world, "Wreck")?;
+            if !lies.is_empty() {
+                let grounds: BTreeMap<u64, Vec<u8>> = rt.rows(&world, "Ground")?.into_iter().collect();
+                let solid: BTreeSet<u64> = rt.rows(&world, "Obstacle")?.into_iter().map(|r| r.0).collect();
+                for (e, b) in lies {
+                    let model = decode::<Wreck>(&b).model;
+                    let name = ["crawler", "crab"].into_iter().find(|n| name_id(n) == model);
+                    wrecks.insert(e, (name.unwrap_or("another"), surface - decode::<f32>(&grounds[&e])));
+                    ensure!(!solid.contains(&e), "a wreck on the bed is in the ships' way");
+                }
+            }
             for r in fx.channel.take_sent() {
                 let word = |at: usize| decode::<u32>(&r[at..]);
                 let name = fx.names[word(80) as usize].as_str();
@@ -6882,6 +6895,17 @@ fn navies_start_in_deep_water_and_fight() -> Result<()> {
         }
         let left: Vec<_> = navy.iter().map(|(e, v)| (v.0, last[e])).collect();
         println!("{workers}: shots {shots:?}\nleft {left:?}\nhurt {log:?}\nback {backs:?}\nblasts {blasts:?}");
+        println!("wrecks {wrecks:?}");
+        // What walks the bed leaves its wreck there, the others none.
+        for name in ["crawler", "crab"] {
+            let sunk = left.iter().filter(|l| *l == &(name, 0)).count();
+            let lie: Vec<f32> = wrecks.values().filter(|w| w.0 == name).map(|w| w.1).collect();
+            ensure!(
+                sunk > 0 && lie.len() == sunk && lie.iter().all(|d| (d - deep).abs() < 0.5),
+                "{sunk} of {name}: {wrecks:?}"
+            );
+        }
+        ensure!(wrecks.values().all(|w| w.0 != "another"), "{wrecks:?}");
         // A shell bursts on the ship it strikes, or splashes: never both.
         ensure!(blasts.keys().all(|k| k.1 != "on a unit"), "shown twice: {blasts:?}");
         for shows in [

@@ -7,6 +7,8 @@
     "demon": {"health": 62, "lasts_ms": 60000, "at": [-1.47, -0.05], "radius": 1.0, "height": 0.5},
     "george": {"script": "machine", "health": 65, "lasts_ms": 60000, "at": [1.51, 0.02], "radius": 1.0, "height": 0.6, "effect": "wreck_burst"},
     "frog": {"health": 65, "lasts_ms": 60000, "at": [-1.91, 0.14], "radius": 1.0, "height": 0.6},
+    "crawler": {"script": "machine", "health": 110, "lasts_ms": 60000, "at": [-0.17, -0.03], "radius": 1.0, "height": 0.8, "effect": "wreck_burst"},
+    "crab": {"health": 110, "lasts_ms": 60000, "at": [-0.33, -0.01], "radius": 1.0, "height": 0.7},
     "mike": {"script": "machine", "health": 130, "lasts_ms": 60000, "at": [1.6, 0.11], "radius": 1.0, "height": 0.7, "next": "mike_heap", "effect": "impact"},
     "mike_heap": {"health": 100, "lasts_ms": 60000, "radius": 1.0, "height": 0.3, "way": false},
     "orc": {"health": 130, "lasts_ms": 60000, "at": [-1.08, -0.06], "radius": 1.0, "height": 0.6, "next": "orc_heap", "effect": "impact"},

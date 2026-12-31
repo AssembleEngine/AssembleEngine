@@ -218,10 +218,11 @@ uint rowClass(uint i) {
 }
 float rowWater(uint i) { return isStill(i) ? 0.0 : attrf(ATTR_WATER, i); }
 // The scene's alpha of row i's pixels: 0.5 for a unit the observer owns or
-// sees, which the water over it leaves clearer than the bed
-// (water_underwater.frag); wrecks, props and shots are as the bed.
+// sees and for a unit's wreck, which the water over it leaves clearer than the
+// bed (water_underwater.frag); props and shots are as the bed.
 float rowSceneAlpha(uint i) {
-    return rowWater(i) > 0.0 || !isStill(i) && attru(ATTR_VIEW, i) <= VIEW_SEEN ? 0.5 : 1.0;
+    bool clear = isStill(i) ? i - u.wrecks.x < u.wrecks.y : attru(ATTR_VIEW, i) <= VIEW_SEEN;
+    return clear || rowWater(i) > 0.0 ? 0.5 : 1.0;
 }
 
 // Own and Seen rows have current positions that auxiliary passes may use.

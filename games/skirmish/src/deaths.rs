@@ -228,7 +228,7 @@ async fn fall(u: Unit, n: Names) -> Fate {
 fn in_the_way(u: Unit) -> Option<Obstacle> {
     let left = u.get_of::<Remains>(u.entity())?;
     let turn = untilted(u.get::<Orientation>()).rot;
-    wrecks::in_the_way(&left, u.get::<Body>().radius, [turn[1], turn[3]])
+    wrecks::in_the_way(&left, u.get::<Position>(), u.get::<Body>().radius, [turn[1], turn[3]])
 }
 
 /// `u` gives way to its wreck when its def leaves one ([`Remains`]; `None`:

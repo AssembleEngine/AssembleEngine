@@ -163,6 +163,10 @@
           "max_speed": 14.0,
           "profile": 6
         },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "crab"
+        },
         "Sensor": {
           "los": 350.0,
           "radar": 0.0
@@ -205,6 +209,10 @@
         "NavAgent": {
           "max_speed": 14.0,
           "profile": 6
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "crawler"
         },
         "Sensor": {
           "los": 350.0,

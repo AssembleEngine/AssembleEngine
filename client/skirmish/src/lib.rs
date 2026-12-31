@@ -832,6 +832,7 @@ impl SceneModule for Scene {
                         let (whole, felled) = (std::mem::take(&mut self.fallen_whole), props::felled());
                         (self.fallen).update(&u.props, tick, observer, felled.into_iter(), whole, &mut props);
                         self.wrecks.update(&u.props, tick, props::wrecks(), whole, &mut props);
+                        self.wrecks.under = props::wrecks_under(water_level);
                         self.shells.set(shells::read(), tick as u32);
                         if let Some(b) = self.beams.as_mut() {
                             b.rows = beams::read();
@@ -1060,6 +1061,7 @@ impl SceneModule for Scene {
             u.change_props(&props, f.upload_copies);
             u.wreck_breaks.clear();
             u.wreck_breaks.extend(self.wrecks.breaks());
+            u.wrecks_under = self.wrecks.under;
             u.update(c, f, feed, ix, unit_shadow, clouds, sky, up);
             (self.lights.unit_rows, self.lights.unit_lights) = u.light_rows();
         }

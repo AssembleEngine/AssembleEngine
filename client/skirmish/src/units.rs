@@ -481,6 +481,8 @@ pub struct Units {
     wreck_fit: WreckFit,
     /// Each wreck row's tick to break at, as the frame found them.
     pub wreck_breaks: Vec<u32>,
+    /// How many wrecks lie under water: those keep their paint, as units do.
+    pub wrecks_under: u32,
     /// The frame's shots that have a model, a row each ([`Self::set_shots`]).
     shots: Vec<[f32; 8]>,
     rows: u32,
@@ -910,6 +912,7 @@ impl Units {
             pose_bones,
             wreck_fit,
             wreck_breaks: Vec::new(),
+            wrecks_under: 0,
             shots: Vec::new(),
             rows: 0,
             jobs: 0,
@@ -1224,7 +1227,7 @@ impl Units {
         self.refracting = self.refracts(c, f);
         self.water_drawn = Self::water_drawn(c, f);
         self.overlay_rows = feed.overlay_rows;
-        self.sub_rows = feed.overlay_rows + feed.submerged_rows;
+        self.sub_rows = feed.overlay_rows + feed.submerged_rows + self.wrecks_under;
         // The rows, their palette ranges and jobs and their lights'
         // offsets change only with the feed: written into each `Upload`
         // copy once after a change (every frame from a host that does not

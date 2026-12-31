@@ -360,6 +360,8 @@ pub struct Wrecks {
     /// Each row's tick to break at, as the shader counts ticks (0: none, or
     /// it lies broken).
     breaks: Vec<u32>,
+    /// How many lie under water ([`wrecks_under`]).
+    pub under: u32,
 }
 
 impl Wrecks {
@@ -445,6 +447,20 @@ pub fn wrecks() -> Vec<(u64, Wreck, [f32; 2])> {
         out.extend(rows.map(|(&e, (w, p))| (e, *w, [p.x, p.y])));
     }
     out
+}
+
+/// How many of the frame's wrecks lie under water that stands at `level`.
+pub fn wrecks_under(level: Option<f32>) -> u32 {
+    use ae_sdk::Component;
+    use ae_sdk::nav::Ground;
+    let Some(level) = level else { return 0 };
+    let mut under = 0;
+    for chunk in ae_render_sdk::world::Query::new(&[Wreck::ID, Ground::ID]).chunks() {
+        // SAFETY: the column holds this component (the sim's layout).
+        let grounds = unsafe { chunk.column::<Ground>(1) };
+        under += grounds.iter().filter(|g| g.y < level - 0.05).count() as u32;
+    }
+    under
 }
 
 /// The frame's felled props: each one's place in `props.json`, when it was

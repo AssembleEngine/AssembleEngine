@@ -17,7 +17,8 @@
 //! `Position` (where the unit stood when that is off the map). Only a def's first wreck is moved so.
 //!
 //! `radius` wide about a line of `half` ahead and behind (0), it is that high for
-//! what hits it, and in units' way unless `way` is false. Its strength
+//! what hits it, and in units' way unless `way` is false or ships pass over it
+//! ([`under_ships`]). Its strength
 //! there is its health: explosions take from it as from a prop's
 //! ([`on_hit_wrecks`]), and a unit whose class crushes more than is left goes
 //! through it ([`crate::wreck_scripts::crushed_wrecks`]). `cover` is the ellipsoid that stops shots.
@@ -31,10 +32,10 @@
 
 use crate::props::{CoverFile, damage, off, rad};
 use crate::wreck_scripts::SINKS_MS;
-use crate::{FxSlots, Health, Prop, Remains, Wreck, data};
+use crate::{FxSlots, Health, MOVERS, Prop, Remains, SHIP, Wreck, data};
 use ae_sdk::abi::name_id;
 use ae_sdk::aim::Orientation;
-use ae_sdk::nav::{ANY_DEPTH, CELL_SIZE, Crushed, Ground, MovementClass, Obstacle, Position};
+use ae_sdk::nav::{ANY_DEPTH, CELL_SIZE, Crushed, Ground, MovementClass, Obstacle, Position, start_water};
 use ae_sdk::script::{Callins, Script, callin};
 use ae_sdk::spatial::{Cover, VOLUME_ELLIPSOID};
 use ae_sdk::weapons::{Explosion, Reach};
@@ -202,10 +203,17 @@ fn about_up([sin, cos]: [f32; 2]) -> Orientation {
 
 /// What the wreck of a unit with these `remains` is to units, from the kill on:
 /// the unit itself is it while it dies, so that none stands where the wreck will
-/// lie. `None`: in nobody's way.
-pub fn in_the_way(remains: &Remains, r: f32, turn: [f32; 2]) -> Option<Obstacle> {
+/// lie, `at`. `None`: in nobody's way.
+pub fn in_the_way(remains: &Remains, at: Position, r: f32, turn: [f32; 2]) -> Option<Obstacle> {
     let kind = kind(remains.wreck);
-    kind.way.then(|| kind.stands(r, turn))
+    (kind.way && !under_ships(at)).then(|| kind.stands(r, turn))
+}
+
+/// Whether what lies on the bed at `p` has water over it that ships float in: an
+/// obstacle has no height, and would stop them too.
+fn under_ships(p: Position) -> bool {
+    let cell = |v: f32| ae_sdk::math::floor(v / CELL_SIZE) as i32;
+    start_water(cell(p.x), cell(p.y)) >= MOVERS[SHIP].min_depth as i32
 }
 
 /// Where a body was that leaves a wreck.
@@ -318,7 +326,7 @@ pub fn leave(tick: u64, remains: &Remains, place: Place, how: How) {
         hp: kind.health,
         max: kind.health,
     });
-    if kind.way {
+    if kind.way && !under_ships(at) {
         spawn = spawn.with(&kind.stands(radius, [sin, cos]));
     }
     if let Some(cover) = kind.cover(&wreck, ground.y) {
