@@ -181,8 +181,10 @@ pub struct HeldKeys {
     pub fast: bool,
 }
 
-/// The application icon, embedded so a built binary needs no asset files.
-const ICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
+/// The application icon, embedded so a built binary needs no asset files:
+/// `assets/icon.png` at 256 pixels a side. (KWin fails to pass the full
+/// 1254 on to Plasma's taskbar, which then shows an empty slot.)
+const ICON_PNG: &[u8] = include_bytes!("../../../assets/icon-256.png");
 
 /// Sets `window`'s icon from the embedded PNG. A window without an icon is
 /// still usable, so a broken icon only prints why it was skipped.
