@@ -18170,6 +18170,9 @@ system moves the systems' numbers), so the pinned digest has to be renewed at th
   one splashed beside it too, and a blast that only reached a ship showed a fireball on it besides its splash. What strikes a unit over
   the water goes off in the air now (`go_off`), and in the water a blast shows only where it goes off (`Standard::on_hit`). In the test's
   fight 33 of 42 splashes of the ships' shells had been hits. On land a blast still shows on each unit it hurts as well.
+- **The crawler and the crab leave wrecks**, on land and on the bed (`tools/wrecks/make.sh`; the crawler's cooks off, under water as a burst of
+  bubbles with no fire). They lie for a minute, with 110 health. An obstacle has no height, so a wreck that lies where a ship floats (3 m of
+  water) is in nobody's way, or one on the bed would stop the ships over it (`wrecks::under_ships`): crawlers drive through those.
 - **No rockets from the bed.** Crabs under water shot their rockets at ships, and all of them burst under the surface: only a weapon
   with a phase in the water was asked where its muzzle is. Every weapon with phases is now (`fire`).
 - **Models**: four from Quaternius (CC0) and two under CC BY 3.0 (`content/models/naval.LICENSE.md`), painted and
@@ -18182,7 +18185,7 @@ system moves the systems' numbers), so the pinned digest has to be renewed at th
   thrown to both sides of the bow now, every tick, along the ship's heading. No ship had laid a wake: what one afloat stands on
   is the water's surface, and `stirs` took that for no depth.
 - **Units under water keep 40% of their paint** (`water.units`, in the menu at once; docs/water.md § Refraction and submerged units), what walks the bed too:
-  only a unit with a `Dive` depth had, and a crawler in the strait hardly showed. Wrecks are tinted as the bed, for now.
+  only a unit with a `Dive` depth had, and a crawler in the strait hardly showed. So do units' wrecks (`rowSceneAlpha`), which were tinted as the bed at first.
   An eye under the water sees them so too (`water_volume.frag`): there they had faded over the distance as the bed does, to 4% at 40 m,
   and showed as flat shapes.
 - **Bubbles and torpedoes are tinted by the water over them.** The particles under the surface are drawn after the pass that
@@ -18203,7 +18206,7 @@ Not built yet, or known:
 - Ships do not slow down to turn, so they slide a little sideways.
 - Ships and submarines stand in each other's way, though they are at different depths.
 - Everyone sees a submarine as they see a ship: no sonar.
-- A dead ship or submarine sinks and is gone: it leaves no wreck.
+- A dead ship or submarine sinks and is gone: it leaves no wreck (the crawler and the crab do).
 - A submarine keeps to one depth (`Dive.target` exists, nothing changes it).
 
 ## TODO (open, not a priority now)

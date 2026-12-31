@@ -271,13 +271,14 @@ The underwater pass linearly interpolates a per-channel absorption table at one-
 intervals from 0 to 128 m. Sun-projected caustics fade with depth and use the terrain and
 unit shadows. The refractive terrain variant supplies mipped sand ripples and grain, weed
 and pebble layers. Units the observer owns or sees mark their scene pixels with alpha 0.5
-(`rowSceneAlpha`), the submarine and what walks the bed or wades alike; wrecks, props and shots
+(`rowSceneAlpha`), the submarine and what walks the bed or wades alike, and so do units' wrecks; props and shots
 do not, and the water tints them as it does the bed. Over a marked pixel the pass multiplies the
 tint path by `sub_tint` (1), floors transmission at `sub_keep` (0.4: a unit keeps that much of
 its paint however deep it is; the player's setting `water.units`, in percent, goes before the map's and takes effect at once), caps the path at `sub_tint_max` and adds a soft outline when
 requested by the map. The copy's alpha is 2 there, and `water.sub.surface` (1: all of it) says how
 much of the surface's sheen and glints lies over such a pixel. The marking (`SUB`) variants run
-while a unit is under the water or stands on ground below its level (`Feed::submerged_rows`).
+while a unit is under the water or stands on ground below its level (`Feed::submerged_rows`), or a wreck lies there
+(`props::wrecks_under`).
 `the_water_is_clearer_over_a_unit_than_over_a_prop` compares a unit and a prop of one model.
 
 Crossing's coast places submarines among its ships. Enemy submerged hulls require sonar
