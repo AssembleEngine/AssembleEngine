@@ -137,6 +137,9 @@ cargo test --release -p ae_services --test ground_feed                   # publi
 AE_VK_VALIDATION=1 cargo run --release --bin ae-client -- --seconds 8 --exercise # resize/minimize cycle
 ```
 
+The window's client logs the size it presents at and the size the scene renders at, before the upscale or
+downscale, at the start and when either changes: `[render] output 3072x1208, internal 2058x809 (0.67x, upscaled)`.
+
 Every option that says how to play is also a setting of the game's menu, by the option's name without
 its dashes (`--no-shadows` is `shadows`, `--fifo` and `--mailbox` are `vsync`, `--no-audio` is `sound`).
 The settings the game itself declares (`client/skirmish/src/options.rs`) are given with `--set KEY=VALUE`, and
