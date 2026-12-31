@@ -429,11 +429,11 @@ const TABLE: &[Def] = &[
     .now(),
     def(
         "Display/Window",
-        "maximized",
-        "Maximized",
-        on("--maximized"),
-        |g| switch(g.o.maximized),
-        "The window takes all the room the desktop leaves it, and keeps its title bar",
+        "native-resolution",
+        "Use display native resolution",
+        on("--native-resolution"),
+        |g| switch(g.o.native_resolution),
+        "Sharper on a scaled desktop, but slower",
     )
     .now(),
     def(
@@ -922,8 +922,8 @@ const TABLE: &[Def] = &[
 /// The options no menu sees, and whether each takes a value.
 const TOOLS: &[(&str, bool)] = &[
     ("--menu", false),
-    // (The window's from its start to the run's end: no menu could change it.)
-    ("--native-resolution", false),
+    // (The window's title bar does it, too.)
+    ("--maximized", false),
     ("--load", true),
     ("--saves", true),
     ("--help", false),
@@ -1231,8 +1231,10 @@ struct Inner {
     line: Line,
     /// What the game's client module declares, once it is read.
     game: Vec<Declared>,
-    /// Counts what `game` was.
+    /// Counts what `game` and `idle` were, and the changes past a menu.
     generation: u64,
+    /// The settings that change nothing as things are, and why.
+    idle: BTreeMap<&'static str, String>,
     /// The match's sound, whose volumes the game's HUD changes too.
     sound: Option<Arc<Output>>,
 }
@@ -1306,6 +1308,7 @@ impl Settings {
             line: Line::new(args),
             game: Vec::new(),
             generation: 0,
+            idle: BTreeMap::new(),
             sound: None,
         })))
     }
@@ -1346,6 +1349,18 @@ impl Settings {
         let now = |line: &Line| line.value(def).unwrap_or_else(|| def.default());
         let before = now(&inner.line);
         if inner.line.set(def, value).is_ok() && now(&inner.line) != before {
+            inner.generation += 1;
+        }
+    }
+
+    /// Setting `name` changes nothing as things are, and why (`None`: it does).
+    pub fn idle(&self, name: &'static str, why: Option<&str>) {
+        let mut inner = self.lock();
+        let before = match why {
+            Some(why) => inner.idle.insert(name, why.into()),
+            None => inner.idle.remove(name),
+        };
+        if before.as_deref() != why {
             inner.generation += 1;
         }
     }
@@ -1432,6 +1447,7 @@ impl Settings {
                 value: own.value(def).unwrap_or_else(|| default.clone()),
                 default,
                 applies: def.applies,
+                idle: inner.idle.get(def.name).cloned(),
             }
         });
         let game = inner.game.iter().map(|d| {
@@ -1468,6 +1484,7 @@ impl Settings {
                     true => Applies::Now,
                     false => Applies::NextMatch,
                 },
+                idle: None,
             }
         });
         // (The advanced tab stays the last.)
@@ -1665,6 +1682,28 @@ mod tests {
         s.note("fullscreen", "true");
         assert_eq!((s.generation(), value(&s, "fullscreen")), (heard + 1, "true".into()));
         assert!(s.given().unwrap().o.fullscreen);
+    }
+
+    /// A setting without effect says why, for as long as it has none, and an
+    /// open menu hears of each change once.
+    #[test]
+    fn a_setting_without_effect_says_why() {
+        let s = settings("");
+        let why = |s: &Settings| {
+            s.list()
+                .into_iter()
+                .find(|s| s.name == "native-resolution")
+                .unwrap()
+                .idle
+        };
+        let heard = s.generation();
+        assert_eq!(why(&s), None);
+        s.idle("native-resolution", Some("no use"));
+        s.idle("native-resolution", Some("no use"));
+        assert_eq!((s.generation(), why(&s)), (heard + 1, Some("no use".into())));
+        s.idle("native-resolution", None);
+        s.idle("native-resolution", None);
+        assert_eq!((s.generation(), why(&s)), (heard + 2, None));
     }
 
     /// A save's settings replace those of the match's world, and no other; put

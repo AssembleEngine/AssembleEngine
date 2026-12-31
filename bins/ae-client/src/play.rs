@@ -1079,7 +1079,7 @@ mod tests {
         let settings = rig.play.world.settings.clone().unwrap();
         settings.declare(&ae_render::module::build("skirmish")?)?;
         escape(&mut rig);
-        // (1600x900: the menu is 354 dp wide, the HUD 289.)
+        // (1600x900: the menu is 352 dp wide, the HUD 289.)
         let widths = |rig: &mut Rig| {
             rig.step(Vec::new());
             rig.step(Vec::new());
@@ -1091,15 +1091,15 @@ mod tests {
             let off = got.iter().zip(want).any(|(got, want)| (got - want).abs() > 1.5);
             assert!(!off, "{got:?}, not {want:?}");
         };
-        near(widths(&mut rig), [354.0, 289.0]);
+        near(widths(&mut rig), [352.0, 289.0]);
         rig.desktop = 1.25;
-        near(widths(&mut rig), [442.5, 361.25]);
+        near(widths(&mut rig), [440.0, 361.25]);
         let choose = |rig: &mut Rig, value: &str| {
             let (setting, value) = ("ui.scale".to_string(), value.to_string());
             rig.play.answer(Command::Configure { setting, value }, true);
         };
         choose(&mut rig, "0.75");
-        let smaller = [354.0 * 1.25 * 0.75, 289.0 * 1.25 * 0.75];
+        let smaller = [352.0 * 1.25 * 0.75, 289.0 * 1.25 * 0.75];
         near(widths(&mut rig), smaller);
         assert!(settings.given()?.o.set.contains("ui.scale=0.75"));
         // None of its values: refused, and nothing changes.
@@ -1113,7 +1113,7 @@ mod tests {
         rig.generation += 1;
         near(widths(&mut rig), smaller);
         choose(&mut rig, "");
-        near(widths(&mut rig), [442.5, 361.25]);
+        near(widths(&mut rig), [440.0, 361.25]);
         Ok(())
     }
 

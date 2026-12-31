@@ -107,7 +107,7 @@
             <div data-for="row : rows">
                 <h2 class="heading" data-if="row.heading != ''">{{row.heading}}</h2>
                 <h3 class="heading" data-if="row.subheading != ''">{{row.subheading}}</h3>
-                <div class="setting">
+                <div class="setting" data-class-idle="row.idle">
                     <div class="about">
                         <p class="name" data-class-changed="row.changed">{{row.label}}</p>
                         <p class="hint">{{row.help}}<span class="at-once" data-if="row.at_once"> · at once</span></p>
@@ -120,7 +120,7 @@
                         </div>
                         <div class="typed" data-if="row.kind == 'text' || row.kind == 'list'"><input type="text" data-attr-id="'text-' + row.name" data-attr-value="row.value" data-event-change="typed(row.name, ev.value, ev.linebreak)" data-event-blur="enter(row.name)"/><span class="unit">{{row.unit}}</span></div>
                     </div>
-                    <div class="reset"><button data-if="row.changed" data-event-click="reset(row.name)">Default</button></div>
+                    <div class="reset"><button data-if="row.changed &amp;&amp; !row.idle" data-event-click="reset(row.name)">Default</button></div>
                 </div>
             </div>
         </div>

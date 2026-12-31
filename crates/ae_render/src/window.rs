@@ -296,25 +296,25 @@ pub struct SdlWindow {
     trace: bool,
     /// SDL text input is on.
     text_input: bool,
+    /// See [`Self::set_native_resolution`].
+    native_resolution: bool,
+    /// The drawable's size is another since the last pump, by our own doing.
+    resized: bool,
     /// The pointer images made so far (null: one that failed).
     cursors: Vec<(Arc<CursorSheet>, *mut sdl::SDL_Cursor)>,
     _not_send: std::marker::PhantomData<*mut ()>,
 }
 
 impl SdlWindow {
-    /// `native_resolution`: draw with the display's own pixels where the
-    /// desktop would else enlarge the window's picture (Wayland with a scale
-    /// above 100%). It is the window's for as long as it lives.
-    pub fn new(title: &str, width: u32, height: u32, native_resolution: bool) -> Result<Self> {
+    pub fn new(title: &str, width: u32, height: u32) -> Result<Self> {
         unsafe {
             if !sdl::SDL_Init(sdl::SDL_INIT_VIDEO) {
                 bail!("SDL_Init failed: {}", sdl_error());
             }
             let title = CString::new(title)?;
-            let mut flags = sdl::SDL_WINDOW_VULKAN | sdl::SDL_WINDOW_RESIZABLE;
-            if native_resolution {
-                flags |= sdl::SDL_WINDOW_HIGH_PIXEL_DENSITY;
-            }
+            // (The last is fixed for the window's life, and lets it have the
+            // display's own pixels; whether it takes them: `pixel_size`.)
+            let flags = sdl::SDL_WINDOW_VULKAN | sdl::SDL_WINDOW_RESIZABLE | sdl::SDL_WINDOW_HIGH_PIXEL_DENSITY;
             let window = sdl::SDL_CreateWindow(title.as_ptr(), width as i32, height as i32, flags);
             if window.is_null() {
                 let error = sdl_error();
@@ -326,16 +326,60 @@ impl SdlWindow {
                 window,
                 trace: std::env::var("AE_RENDER_TRACE_EVENTS").is_ok_and(|raw| raw.trim() == "1"),
                 text_input: false,
+                native_resolution: false,
+                resized: false,
                 cursors: Vec::new(),
                 _not_send: std::marker::PhantomData,
             })
         }
     }
 
+    /// The drawable's size: the display's own pixels, or the window's size in
+    /// window units where the desktop is to enlarge the picture.
     pub fn pixel_size(&self) -> (u32, u32) {
         let (mut width, mut height) = (0, 0);
-        unsafe { sdl::SDL_GetWindowSizeInPixels(self.window, &mut width, &mut height) };
+        unsafe {
+            if !self.native_resolution && self.fitted() {
+                sdl::SDL_GetWindowSize(self.window, &mut width, &mut height);
+            } else {
+                sdl::SDL_GetWindowSizeInPixels(self.window, &mut width, &mut height);
+            }
+        }
         (width.max(0) as u32, height.max(0) as u32)
+    }
+
+    /// Draw with the display's own pixels on a Wayland desktop scaled above
+    /// 100%. Off, at first: draw at the window's size in window units, which
+    /// the desktop enlarges. Elsewhere a window always has the display's own.
+    /// The next [`Self::pump`] reports the new size.
+    pub fn set_native_resolution(&mut self, on: bool) {
+        self.resized |= on != self.native_resolution;
+        self.native_resolution = on;
+    }
+
+    /// Whether the desktop fits a picture of any size to the window. (SDL
+    /// gives a Wayland window a viewport as large as the window where the
+    /// compositor has them; no other window has one.)
+    fn fitted(&self) -> bool {
+        unsafe {
+            let props = sdl::SDL_GetWindowProperties(self.window);
+            let viewport = sdl::SDL_PROP_WINDOW_WAYLAND_VIEWPORT_POINTER;
+            !sdl::SDL_GetPointerProperty(props, viewport, std::ptr::null_mut()).is_null()
+        }
+    }
+
+    /// The display's pixels to one of the picture's without the native
+    /// resolution: 1.25 on a Wayland desktop at 125%. At 1 the native
+    /// resolution changes nothing.
+    pub fn native_scale(&self) -> f32 {
+        if !self.fitted() {
+            return 1.0;
+        }
+        // (0: SDL cannot tell.)
+        match unsafe { sdl::SDL_GetWindowPixelDensity(self.window) } {
+            density if density > 0.0 => density,
+            _ => 1.0,
+        }
     }
 
     /// The window size in window units (SDL's logical size, the units of
@@ -352,23 +396,18 @@ impl SdlWindow {
     pub fn desktop_scale(&self) -> f32 {
         // (0: SDL cannot tell.)
         match unsafe { sdl::SDL_GetWindowDisplayScale(self.window) } {
-            scale if scale > 0.0 => scale,
+            scale if scale > 0.0 => scale / self.enlarged(),
             _ => 1.0,
         }
     }
 
     /// How many times larger than drawn the desktop shows the window's
-    /// picture: 1.25 on a Wayland desktop at 125%, for a window without
-    /// `native_resolution`. 1 where the drawable has the display's pixels.
+    /// picture: 1.25 on a Wayland desktop at 125%, without the native
+    /// resolution. 1 where the drawable has the display's pixels.
     pub fn enlarged(&self) -> f32 {
-        let mode = unsafe { sdl::SDL_GetDesktopDisplayMode(sdl::SDL_GetDisplayForWindow(self.window)) };
-        // (Null, 0: SDL cannot tell.)
-        let display = unsafe { mode.as_ref() }.map_or(1.0, |mode| mode.pixel_density);
-        let window = unsafe { sdl::SDL_GetWindowPixelDensity(self.window) };
-        if display > 0.0 && window > 0.0 {
-            (display / window).max(1.0)
-        } else {
-            1.0
+        match self.native_resolution {
+            true => 1.0,
+            false => self.native_scale(),
         }
     }
 
@@ -522,6 +561,7 @@ impl SdlWindow {
     /// Drain pending events without blocking.
     pub fn pump(&mut self) -> WindowEvents {
         let mut events = WindowEvents::default();
+        let mut resized = std::mem::take(&mut self.resized);
         let mut event = std::mem::MaybeUninit::<sdl::SDL_Event>::zeroed();
         let (width, height) = self.size();
         let mods = || modifiers(unsafe { sdl::SDL_GetModState() });
@@ -588,9 +628,9 @@ impl SdlWindow {
                     || kind == sdl::SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED
                 {
                     events.display_changed = true;
-                } else if kind == sdl::SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED {
-                    let (width, height) = (event.window.data1.max(0) as u32, event.window.data2.max(0) as u32);
-                    events.resized = Some((width, height));
+                } else if kind == sdl::SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || kind == sdl::SDL_EVENT_WINDOW_RESIZED {
+                    // (Either one: the drawable's size may be in either's units.)
+                    resized = true;
                     events.restored = true;
                 } else if kind == sdl::SDL_EVENT_WINDOW_MINIMIZED {
                     events.minimized = true;
@@ -607,6 +647,7 @@ impl SdlWindow {
                 }
             }
         }
+        events.resized = resized.then(|| self.pixel_size());
         events
     }
 }

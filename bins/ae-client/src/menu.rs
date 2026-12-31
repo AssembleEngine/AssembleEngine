@@ -768,6 +768,7 @@ mod tests {
         let wasm = ae_render::module::build("skirmish")?;
         settings.declare(&wasm)?;
         let module: ClientModule = Box::new(|| Ok(wasm));
+        let window = settings.clone();
         let mut spec = crate::output_spec(&settings.given()?.o);
         spec.encoding = ae_render::encode::OutputEncoding::Sdr;
         let (press, ids) = channel();
@@ -831,6 +832,14 @@ mod tests {
                 press.send(group)?;
             }
             pages.push(shot(&mut app, group)?);
+            if group == "group-Display" {
+                // Greyed out, and a press changes nothing.
+                window.idle("native-resolution", Some("Nothing to gain here"));
+                pages.push(shot(&mut app, "idle")?);
+                press.send("switch-native-resolution")?;
+                shot(&mut app, "idle-pressed")?;
+                assert!(!window.given()?.o.native_resolution);
+            }
             if group == "group-Sound" {
                 press.send("lever-volume-ui")?;
                 shot(&mut app, "lever")?;

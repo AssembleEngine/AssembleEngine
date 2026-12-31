@@ -114,6 +114,7 @@ fn init() -> Declaration {
         ("options", Type::list(tab.clone())),
         ("changed", Type::Bool),
         ("at_once", Type::Bool),
+        ("idle", Type::Bool),
     ]);
     let fields = [
         ("title", Type::String),
@@ -247,14 +248,15 @@ fn row(s: &Setting, before: Option<&Setting>, in_match: bool) -> Value {
         "subheading": subheading,
         "label": s.label,
         "unit": if kind == "text" { unit } else { "" },
-        "help": s.help,
+        "help": s.idle.as_ref().unwrap_or(&s.help),
+        "idle": s.idle.is_some(),
         "kind": kind,
         "value": value,
         "on": s.value == "true",
         "lever": lever.map_or(0, |l| l.at(&s.value)),
         "options": options,
         "changed": s.value != s.default,
-        "at_once": in_match && s.applies == Applies::Now,
+        "at_once": in_match && s.applies == Applies::Now && s.idle.is_none(),
     })
 }
 

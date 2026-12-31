@@ -2772,7 +2772,7 @@ fn run(mut o: Options, settings: Option<Settings>) -> Result<ExitCode> {
     if o.probe_display {
         // A window is needed for a surface, and on Wayland the compositor
         // describes it only once it is mapped; nothing is rendered.
-        let mut window = SdlWindow::new("AssembleEngine display probe", 320, 200, false)?;
+        let mut window = SdlWindow::new("AssembleEngine display probe", 320, 200)?;
         ae_render::display::probe(&mut window)?;
         return Ok(ExitCode::SUCCESS);
     }
@@ -2910,8 +2910,9 @@ struct Screen {
     /// The drawable's size and how much the desktop enlarges it, as logged
     /// last.
     enlarged: ((u32, u32), f32),
+    /// [`SdlWindow::native_scale`], as the settings last heard it.
+    native_scale: Option<f32>,
     vsync: bool,
-    maximized: bool,
     fullscreen: bool,
     /// `AE_INPUT`'s presses still to come.
     script: Vec<(f32, [ae_render::window::Input; 2])>,
@@ -2960,7 +2961,8 @@ impl Screen {
     fn open(o: &Options, settings: Option<Settings>) -> Result<Self> {
         let since = Instant::now();
         let (width, height) = o.stage.as_ref().map_or((1280, 720), |_| effects::WINDOW);
-        let mut window = SdlWindow::new("AssembleEngine", width, height, o.native_resolution)?;
+        let mut window = SdlWindow::new("AssembleEngine", width, height)?;
+        window.set_native_resolution(o.native_resolution);
         if o.maximized {
             window.maximize();
         }
@@ -3011,8 +3013,8 @@ impl Screen {
             hdr_settle: None,
             desktop: 1.0,
             enlarged: ((0, 0), 1.0),
+            native_scale: None,
             vsync: o.present == PresentPolicy::Fifo,
-            maximized: o.maximized,
             fullscreen: o.fullscreen,
             script: scripted_input(&std::env::var("AE_INPUT").unwrap_or_default())?,
         })
@@ -3071,6 +3073,13 @@ impl Screen {
         }
         self.settle_hdr(thread);
         self.log_enlarged();
+        let scale = self.window.native_scale();
+        if self.native_scale.replace(scale) != Some(scale)
+            && let Some(settings) = &self.settings
+        {
+            let why = "The picture already has the display's full resolution";
+            settings.idle("native-resolution", (scale == 1.0).then_some(why));
+        }
         quit
     }
 
@@ -3082,7 +3091,7 @@ impl Screen {
             return;
         }
         let ((width, height), by) = now;
-        if by > 1.0 || self.enlarged.1 > 1.0 {
+        if by != 1.0 || self.enlarged.1 != 1.0 {
             let shown = |pixels: u32| (pixels as f32 * by).round();
             println!(
                 "[window] the desktop shows {width}x{height} at {}x{} ({by:.2}x)",
@@ -3186,13 +3195,7 @@ impl Screen {
             settings.paper_white = o.paper_white;
             settings.peak = o.peak;
         }
-        if o.maximized != self.maximized {
-            self.maximized = o.maximized;
-            match o.maximized {
-                true => self.window.maximize(),
-                false => self.window.restore(),
-            }
-        }
+        self.window.set_native_resolution(o.native_resolution);
         if o.fullscreen != self.fullscreen {
             self.fullscreen = o.fullscreen;
             self.window.set_fullscreen(o.fullscreen);

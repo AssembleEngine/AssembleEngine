@@ -30,8 +30,9 @@ pub use serde_json::{Value, json};
 /// `settings` and `configured` events; version 14 the saves and the maps: the
 /// `save_match`, `load_match` and `delete_save` commands and the `maps`,
 /// `saves` and `saved` events; version 15 the `scale` command and the
-/// viewport's `desktop`. A module of another version is refused.
-pub const VERSION: u32 = 15;
+/// viewport's `desktop`; version 16 a setting's `idle`. A module of another
+/// version is refused.
+pub const VERSION: u32 = 16;
 pub const MAX_MODULE_BYTES: usize = 16 * 1024 * 1024;
 /// The largest event batch or command list, in encoded bytes.
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
@@ -298,6 +299,10 @@ pub struct Setting {
     pub value: String,
     pub default: String,
     pub applies: Applies,
+    /// Why it changes nothing as things are, for a menu to show it greyed out
+    /// (`None`: it does change something). It may come and go: the client
+    /// lists the settings again.
+    pub idle: Option<String>,
 }
 
 /// What values a [`Setting`] takes.

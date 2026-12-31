@@ -153,6 +153,8 @@ h3.heading {
     background-color: #2f5868;
     border-color: #73cfca;
 }
+.setting.idle .name, .setting.idle .hint { color: #5d707b; }
+.setting.idle .value { opacity: 0.35; pointer-events: none; }
 .setting .lever { display: flex; align-items: center; }
 .setting .percent {
     width: 62dp;
