@@ -45,13 +45,7 @@ pub struct About {
 /// The directory of `game`'s saves (`None`: the user has no data directory
 /// and `--saves` names none).
 pub fn dir(o: &Options, game: &str) -> Option<PathBuf> {
-    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let user = || {
-        let base = var("XDG_DATA_HOME")
-            .or_else(|| var("HOME").map(|home| home.join(".local/share")))
-            .or_else(|| var("LOCALAPPDATA"))?;
-        Some(base.join("assemble-engine/saves"))
-    };
+    let user = || Some(crate::kept::user_dir("XDG_DATA_HOME", ".local/share")?.join("assemble-engine/saves"));
     Some(o.saves.clone().map(PathBuf::from).or_else(user)?.join(game))
 }
 

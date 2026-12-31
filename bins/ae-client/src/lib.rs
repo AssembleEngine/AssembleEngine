@@ -112,7 +112,8 @@
 //! `--menu` begins with the game's start menu ([`menu`]), not with a match. A
 //! game's menu is a module of its own (`client/<game>_menu`, its package's
 //! `menu_module`, or `--menu-module`'s), and its settings are this command
-//! line ([`settings`]). `AE_INPUT=3:0.5,0.42;8:escape` presses there at 3 s and
+//! line ([`settings`]). What the player changes stays for the next run
+//! (`--settings`, [`kept`]). `AE_INPUT=3:0.5,0.42;8:escape` presses there at 3 s and
 //! Escape at 8 s, for a run nobody sits at.
 //!
 //! F8 (`--gpu-profile` starts with it on; off by default, and off creates
@@ -234,6 +235,7 @@ pub mod effects;
 mod ground;
 mod hud;
 mod input;
+mod kept;
 mod maps;
 mod menu;
 mod models;
@@ -485,6 +487,9 @@ struct Options {
     map: Option<String>,
     /// `--saves DIR`: where the saves are ([`saves::dir`]).
     saves: Option<String>,
+    /// `--settings FILE|none`: where the player's settings are kept
+    /// ([`kept::file`]).
+    settings: Option<String>,
     /// `--load NAME|FILE`: go on with this save.
     load_save: Option<String>,
     /// The save's image the match begins from.
@@ -581,6 +586,7 @@ impl Default for Options {
             package_dirs: Vec::new(),
             map: None,
             saves: None,
+            settings: None,
             load_save: None,
             load: None,
             world: Default::default(),
@@ -612,7 +618,7 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 1.0;
 
-const USAGE: &str = "ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--music DIR|off] [--mailbox] [--maximized] [--fullscreen] [--native-resolution] [--frames-in-flight N] [--prepare-early never|tick|always] [--units N] [--workers N] [--ticks N] [--menu] [--client-module NAME|FILE.wasm] [--menu-module NAME|FILE.wasm] [--quake TICK] [--tileset NAME|none] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure|--no-auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE [--trust-images]] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--map NAME|PATH] [--load NAME|FILE] [--saves DIR] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--music DIR|off] [--mailbox] [--maximized] [--fullscreen] [--native-resolution] [--frames-in-flight N] [--prepare-early never|tick|always] [--units N] [--workers N] [--ticks N] [--menu] [--client-module NAME|FILE.wasm] [--menu-module NAME|FILE.wasm] [--quake TICK] [--tileset NAME|none] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure|--no-auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE [--trust-images]] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--map NAME|PATH] [--load NAME|FILE] [--saves DIR] [--settings FILE|none] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full] [--bench-shadow-pages] [--bench-vision]";
 
 /// What a command line says, before anything it names is loaded.
@@ -1033,6 +1039,7 @@ fn read_args(mut args: impl Iterator<Item = String>) -> Result<Given> {
             "--packages" => o.package_dirs.push(value("--packages", &mut args)?),
             "--map" => o.map = Some(value("--map", &mut args)?),
             "--saves" => o.saves = Some(value("--saves", &mut args)?),
+            "--settings" => o.settings = Some(value("--settings", &mut args)?),
             "--load" => o.load_save = Some(value("--load", &mut args)?),
             "--content" => o.content = Some(value("--content", &mut args)?),
             "--param" => o.param = Some(value("--param", &mut args)?.parse().context("--param")?),
@@ -1846,14 +1853,24 @@ fn menu_from(o: &Options, game: &str, package: Option<menu::From>, is_package: b
     package.or_else(|| source.then_some(menu::From::Built(own)))
 }
 
+/// The game among the packages given, if one is.
+fn game_package(o: &Options) -> Result<Option<ae_vfs::Package>> {
+    if o.packages.is_empty() {
+        return Ok(None);
+    }
+    let packages = ae_vfs::resolve_specs(&o.package_dirs, &o.packages)?;
+    Ok(packages.into_iter().rev().find(|p| p.manifest.kind == "game"))
+}
+
+/// The game's name, nothing loaded.
+fn game_name(o: &Options) -> Result<String> {
+    Ok(game_package(o)?.map_or_else(|| o.game.clone(), |game| game.manifest.name))
+}
+
 /// The game's documents, its menu and its name, for the start menu: found
 /// without loading the game's content or its map.
 fn start_menu_of(o: &Options) -> Result<(hud::Source, menu::From, String, menu::ClientModule)> {
-    let packages = match o.packages.is_empty() {
-        true => Vec::new(),
-        false => ae_vfs::resolve_specs(&o.package_dirs, &o.packages)?,
-    };
-    let mut game = packages.iter().rev().find(|p| p.manifest.kind == "game").cloned();
+    let mut game = game_package(o)?;
     let packed = game.is_some();
     if let (None, Some(content)) = (&game, &o.content)
         && std::path::Path::new(content).join(ae_vfs::MANIFEST).is_file()
@@ -3080,6 +3097,9 @@ impl Screen {
             let why = "The picture already has the display's full resolution";
             settings.idle("native-resolution", (scale == 1.0).then_some(why));
         }
+        if let Some(settings) = &self.settings {
+            settings.write(false);
+        }
         quit
     }
 
@@ -3422,10 +3442,13 @@ fn play_match(
     let (thread, module) = {
         use ae_render::scene::{NoAssets, Output, SceneApp, Tail};
         let (name, wasm) = client_module(&o)?;
-        settings::check_set(&wasm, &o.set)?;
         if let Some(settings) = &screen.settings {
             settings.declare(&wasm)?;
+            // (The kept values of the game's own are among them only now.)
+            o.set = settings.given()?.o.set;
+            ae_render::driver_shenanigans::take_choices(&mut o.set)?;
         }
+        settings::check_set(&wasm, &o.set)?;
         let mut inputs = ae_render::startup::phase("scene inputs", || scene_inputs(source.clone(), &o, false))?;
         if let Some(mut s) = sim_options(&o)? {
             // (The image goes when the sim has taken it.)
@@ -3853,8 +3876,20 @@ static ONE_RUNTIME: Mutex<()> = Mutex::new(());
 /// The client: its options from the command line, then its run.
 pub fn client() -> ExitCode {
     let settings = Settings::new(std::env::args().skip(1));
-    exit(settings.given().and_then(|given| {
+    let ran = run_as_asked(settings.clone());
+    settings.write(true);
+    if ran.is_err() {
+        settings.say_kept();
+    }
+    exit(ran)
+}
+
+fn run_as_asked(settings: Settings) -> Result<ExitCode> {
+    settings.given().and_then(|given| {
         let tool = given.o.capture.is_some() || given.o.bench.is_some() || given.o.probe_display;
+        if let Some(file) = kept::file(&given.o, tool)? {
+            settings.keep_in(file);
+        }
         if !given.o.menu {
             let Some(save) = &given.o.load_save else {
                 return run(settings.options()?, Some(settings));
@@ -3875,7 +3910,7 @@ pub fn client() -> ExitCode {
             "--menu begins with the menu, which loads saves itself; --load begins with the saved match"
         );
         run_from_menu(settings)
-    }))
+    })
 }
 
 /// A run's exit code; what stopped it goes to the terminal.

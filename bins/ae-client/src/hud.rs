@@ -2045,6 +2045,12 @@ pub(crate) mod tests {
             assert_eq!(value(&hud, "music_open"), true);
             press(&mut hud, &format!("music-{choice}"))?;
             assert_eq!(value(&hud, "music"), format!("audio/music/{choice}"));
+            // The next match, and the next run, begin with it.
+            let asked = hud.take_asks().into_iter().find_map(|ask| match ask {
+                Command::Configure { setting, value } => Some((setting, value)),
+                _ => None,
+            });
+            assert_eq!(asked, Some(("music".into(), format!("audio/music/{choice}"))));
             assert_eq!(value(&hud, "music_name"), choice);
             assert_eq!(value(&hud, "music_open"), false);
             // What the list lay over takes clicks again.

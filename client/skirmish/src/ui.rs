@@ -521,7 +521,10 @@ fn play(events: Vec<Event>) -> Vec<Command> {
                             }
                         }
                         "set_music" => {
-                            crate::music::choose(args.first().and_then(|a| a.as_str()).unwrap_or_default());
+                            let dir = args.first().and_then(|a| a.as_str()).unwrap_or_default();
+                            crate::music::choose(dir);
+                            // The next match, and the next run, begin with it.
+                            commands.push(Command::configure("music", dir));
                             state.music_open = false;
                         }
                         "next_track" => crate::music::skip(),

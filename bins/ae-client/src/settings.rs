@@ -5,12 +5,18 @@
 //! they make ([`Settings::options`]), so a setting means in the menu exactly
 //! what its option means in a terminal, and is refused for the same reasons.
 //!
+//! What the player gives a value stays from one run to the next
+//! ([`Settings::keep_in`]): the settings of how the game looks and sounds, not
+//! those of one match ([`Def::kept`]). A value on the command line goes before
+//! the kept one and is for its run alone; a kept value that is none any more
+//! leaves the setting its default.
+//!
 //! The options that have the client do something else (a capture, a
 //! benchmark, `--menu` itself) are [`TOOLS`]: no menu sees them. A test holds
 //! the two tables against the arms of [`crate::read_args`].
 
 use crate::audio::Output;
-use crate::{Given, Options, PARTICLE_BLENDS, complete, read_args};
+use crate::{Given, Options, PARTICLE_BLENDS, complete, kept, read_args};
 use ae_render::decals::{DecalDebug, DecalParallaxOverlapMode, DecalReliefMode};
 use ae_render::swapchain::{HdrRequest, PresentPolicy};
 use ae_render_abi::module::audio::{BUS_MUSIC, BUS_UI, BUS_WORLD, MASTER};
@@ -19,7 +25,9 @@ use ae_sim::schema::custom_sections;
 use ae_ui_sdk::{Applies, Choice, Curve, Setting, SettingKind};
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// What values a setting takes, and the options that give them: all but a
 /// switch take theirs after `--NAME`.
@@ -100,6 +108,14 @@ impl Def {
 
     fn default(&self) -> String {
         (self.get)(&Given::default())
+    }
+
+    /// Whether the player's value stays from one run to the next. Not what is
+    /// of one match, or what a developer looks for; and not the ground's
+    /// textures, which go with the map.
+    fn kept(&self) -> bool {
+        let tab = self.place.split('/').next().unwrap_or_default();
+        matches!(tab, "Sound" | "Display" | "Graphics") && self.name != "tileset" || self.name == "workers"
     }
 }
 
@@ -926,6 +942,7 @@ const TOOLS: &[(&str, bool)] = &[
     ("--maximized", false),
     ("--load", true),
     ("--saves", true),
+    ("--settings", true),
     ("--help", false),
     ("-h", false),
     ("--seconds", true),
@@ -1014,6 +1031,20 @@ const WORLD: [&str; 10] = [
     "crater-scale",
     "quake",
 ];
+
+/// With `--ev100` alone the exposure is a fixed one: that this one was said
+/// counts, not only its value.
+const AUTO_EXPOSURE: &str = "auto-exposure";
+
+/// How often the file gets what changed: a lever that is drawn changes its
+/// setting many times a second.
+const WRITE_EVERY: Duration = Duration::from_secs(1);
+
+/// Whether two values of a setting are the same one (`0.90` and `0.9` are).
+fn same(a: &str, b: &str) -> bool {
+    let number = |v: &str| v.trim().parse::<f64>().ok();
+    a == b || number(a).is_some_and(|a| number(b) == Some(a))
+}
 
 /// The settings that are a mixer's volume, and its bus.
 const VOLUMES: [(&str, u32); 4] = [
@@ -1237,18 +1268,117 @@ struct Inner {
     idle: BTreeMap<&'static str, String>,
     /// The match's sound, whose volumes the game's HUD changes too.
     sound: Option<Arc<Output>>,
+    /// The file the player's values are kept in ([`crate::kept`]).
+    file: Option<PathBuf>,
+    /// What it has, by now.
+    kept: BTreeMap<String, String>,
+    /// What it is still to get (`None`: the setting has no value of its own).
+    changes: BTreeMap<String, Option<String>>,
+    /// When it was last seen to.
+    written: Instant,
 }
 
 impl Inner {
     /// Take the volumes that are heard into the command line.
     fn hear(&mut self) {
-        let Some(sound) = &self.sound else { return };
+        let Some(sound) = self.sound.clone() else { return };
         for (name, bus) in VOLUMES {
             let def = find(name).expect("a volume's setting");
             let (heard, said) = (sound.volume(bus), self.line.value(def).unwrap_or_else(|| def.default()));
-            if said.parse() != Ok(heard) {
-                let _ = self.line.set(def, &heard.to_string());
+            if said.parse() != Ok(heard) && self.line.set(def, &heard.to_string()).is_ok() {
+                self.keep_own(def);
             }
+        }
+    }
+
+    /// The player gave one of the client's settings the value it has now.
+    fn keep_own(&mut self, def: &Def) {
+        if def.kept() {
+            let value = self.line.value(def);
+            self.keep(def.name, value, &def.default());
+        }
+    }
+
+    /// The player gave one of the game's settings the value it has now.
+    fn keep_declared(&mut self, d: &Declared) {
+        let value = self.line.declared_value(d);
+        self.keep(&d.key, value, &d.default);
+    }
+
+    /// The file is to have `value` of the setting `name`. A default is not
+    /// written: a build with another one brings it.
+    fn keep(&mut self, name: &str, value: Option<String>, default: &str) {
+        if self.file.is_none() {
+            return;
+        }
+        let value = value.filter(|v| !same(v, default) || name == AUTO_EXPOSURE);
+        match &value {
+            Some(value) => drop(self.kept.insert(name.into(), value.clone())),
+            None => drop(self.kept.remove(name)),
+        }
+        self.changes.insert(name.into(), value);
+    }
+
+    /// Say why the kept value of a setting is not taken.
+    fn not_taken(&self, name: &str, why: &dyn std::fmt::Display) {
+        self.warn(&format!("{name} has its default: {why}"));
+    }
+
+    fn warn(&self, what: &str) {
+        let file = self.file.as_deref().unwrap_or(std::path::Path::new(""));
+        eprintln!("[settings] {}: {what}", file.display());
+    }
+
+    /// Take the kept values of the client's own settings where the command
+    /// line says none.
+    fn take_own(&mut self) {
+        let said = self.line.clone();
+        let says = |name: &str| find(name).is_some_and(|def| said.value(def).is_some());
+        for (name, value) in self.kept.clone() {
+            // (The game's are taken once it has declared them.)
+            let Some(def) = find(&name) else { continue };
+            if !def.kept() {
+                self.not_taken(&name, &"it is not kept from one run to the next");
+                continue;
+            }
+            if says(&name) || (name == AUTO_EXPOSURE && says("ev100")) {
+                continue;
+            }
+            // A mode of its own is an error where the screen does not have it,
+            // and this may be another screen.
+            let value = match (&name[..], &value[..]) {
+                ("hdr", "hdr10" | "scrgb") => "auto",
+                (_, value) => value,
+            };
+            if let Err(error) = self.line.set(def, value) {
+                self.not_taken(&name, &format!("{error:#}"));
+            }
+        }
+    }
+
+    /// The same for those the game declares: `game` has just become another.
+    fn take_declared(&mut self) {
+        let mut unknown: Vec<String> = Vec::new();
+        for (name, value) in self.kept.clone() {
+            let Some(d) = self.game.iter().find(|d| d.key == name).cloned() else {
+                if find(&name).is_none() {
+                    unknown.push(name);
+                }
+                continue;
+            };
+            let said = self.line.declared_value(&d);
+            if let Err(error) = check_declared(&d, value.trim()) {
+                self.not_taken(&name, &format!("{error:#}"));
+                // (Taken when the module declared other values.)
+                if said.is_some_and(|said| same(&said, &value)) {
+                    let _ = self.line.set_declared(&d, "");
+                }
+            } else if said.is_none() {
+                let _ = self.line.set_declared(&d, &value);
+            }
+        }
+        if !unknown.is_empty() {
+            self.warn(&format!("not settings of this build: {}", unknown.join(", ")));
         }
     }
 }
@@ -1310,7 +1440,58 @@ impl Settings {
             generation: 0,
             idle: BTreeMap::new(),
             sound: None,
+            file: None,
+            kept: BTreeMap::new(),
+            changes: BTreeMap::new(),
+            written: Instant::now(),
         })))
+    }
+
+    /// Take the values `file` has where the command line says none, and keep
+    /// there what the player changes from now on.
+    pub fn keep_in(&self, file: PathBuf) {
+        let mut inner = self.lock();
+        inner.kept = kept::read(&file);
+        if !inner.kept.is_empty() {
+            let all: Vec<String> = inner
+                .kept
+                .iter()
+                .map(|(name, value)| format!("{name} {value}"))
+                .collect();
+            println!("[settings] {}: {}", file.display(), all.join(", "));
+        }
+        inner.file = Some(file);
+        inner.take_own();
+    }
+
+    /// After a run that failed: that kept values were in it.
+    pub fn say_kept(&self) {
+        let inner = self.lock();
+        if let Some(file) = inner.file.as_deref().filter(|_| !inner.kept.is_empty()) {
+            eprintln!(
+                "(with the settings kept in {}; --settings none begins without them)",
+                file.display()
+            );
+        }
+    }
+
+    /// Write what changed into the file, at most once a second but for the
+    /// `last` time. Called by the window's thread: a frame waits for no disk.
+    pub fn write(&self, last: bool) {
+        let mut inner = self.lock();
+        if inner.file.is_none() || !last && inner.written.elapsed() < WRITE_EVERY {
+            return;
+        }
+        inner.written = Instant::now();
+        inner.hear();
+        let changes = std::mem::take(&mut inner.changes);
+        let Some(file) = inner.file.clone().filter(|_| !changes.is_empty()) else {
+            return;
+        };
+        drop(inner);
+        if let Err(error) = kept::write(&file, &changes) {
+            eprintln!("[settings] {} is not written: {error:#}", file.display());
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -1323,6 +1504,7 @@ impl Settings {
         let mut inner = self.lock();
         if inner.game != game {
             inner.game = game;
+            inner.take_declared();
             inner.generation += 1;
         }
         Ok(())
@@ -1349,6 +1531,7 @@ impl Settings {
         let now = |line: &Line| line.value(def).unwrap_or_else(|| def.default());
         let before = now(&inner.line);
         if inner.line.set(def, value).is_ok() && now(&inner.line) != before {
+            inner.keep_own(def);
             inner.generation += 1;
         }
     }
@@ -1507,9 +1690,10 @@ impl Settings {
         let mut inner = self.lock();
         inner.hear();
         let inner = &mut *inner;
-        if let Some(d) = inner.game.iter().find(|d| d.key == name) {
-            inner.line.set_declared(d, value)?;
-            let value = inner.line.declared_value(d).unwrap_or_else(|| d.default.clone());
+        if let Some(d) = inner.game.iter().find(|d| d.key == name).cloned() {
+            inner.line.set_declared(&d, value)?;
+            inner.keep_declared(&d);
+            let value = inner.line.declared_value(&d).unwrap_or(d.default);
             return Ok((value, d.at_once));
         }
         let def = find(name).with_context(|| format!("there is no setting {name:?}"))?;
@@ -1518,10 +1702,14 @@ impl Settings {
             // one is said here: then it is given as from its place.
             let mut line = inner.line.clone();
             let mut own = Vec::new();
+            let mut placed = Vec::new();
             for said in value.lines() {
                 let given = said.split_once('=').map(|(key, value)| (key.trim(), value));
                 match given.and_then(|(key, value)| Some((inner.game.iter().find(|d| d.key == key)?, value))) {
-                    Some((d, value)) => line.set_declared(d, value)?,
+                    Some((d, value)) => {
+                        line.set_declared(d, value)?;
+                        placed.push(d.clone());
+                    }
                     None => own.push(said),
                 }
             }
@@ -1531,10 +1719,14 @@ impl Settings {
             line.set(def, &own.join("\n"))?;
             line.0.splice(0..0, set);
             inner.line = line;
+            for d in &placed {
+                inner.keep_declared(d);
+            }
             let value = inner.line.undeclared(&inner.game).value(def);
             return Ok((value.unwrap_or_default(), false));
         }
         inner.line.set(def, value)?;
+        inner.keep_own(def);
         let value = inner.line.value(def).unwrap_or_else(|| def.default());
         if let Some((_, bus)) = VOLUMES.iter().find(|v| v.0 == name)
             && let Some(sound) = &inner.sound
@@ -1864,5 +2056,259 @@ mod tests {
         sound.set_volume(BUS_WORLD, 0.1);
         let v = s.given().unwrap().o.volumes;
         assert_eq!((v.master, v.world, v.music, v.ui), (0.5, 0.75, 0.25, 1.0));
+    }
+
+    /// A settings file of a test's own, with `text` in it.
+    struct Kept(PathBuf);
+
+    impl Kept {
+        fn new(name: &str, text: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("ae-settings-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            if !text.is_empty() {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("settings.json"), text).unwrap();
+            }
+            Self(dir)
+        }
+
+        fn file(&self) -> PathBuf {
+            self.0.join("settings.json")
+        }
+
+        /// A run that begins with it.
+        fn run(&self, args: &str) -> Settings {
+            let s = settings(args);
+            s.keep_in(self.file());
+            s
+        }
+
+        fn has(&self) -> String {
+            let all = kept::read(&self.file());
+            let all: Vec<String> = all.iter().map(|(name, value)| format!("{name}={value}")).collect();
+            all.join(" ")
+        }
+    }
+
+    impl Drop for Kept {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const GAME: &str = concat!(
+        "icons\tIcons\tInterface/Icons\tHelp\tswitch\ttrue\n",
+        "size\tSize\tInterface\tHelp\tchoice at_once\t1\t1\t100%\t2\t200%\n",
+        "foam\tFoam\tGraphics/Water\tHelp\tnumber\t0.90\t0.0\t2.0\t0.05\tm\n",
+    );
+
+    /// What the player changes is there in the next run, the client's and the
+    /// game's; a default is not written, nor what is of one match, nor what
+    /// the command line said.
+    #[test]
+    fn the_player_s_values_stay_for_the_next_run() {
+        let kept = Kept::new("stay", "");
+        let s = kept.run("--bloom 0.7 --set foam=0.5");
+        s.declare(&module(GAME)).unwrap();
+        s.write(true);
+        assert!(!kept.file().exists(), "nothing changed");
+        for (name, value) in [
+            ("clouds", "0.25"),
+            ("shadows", "false"),
+            ("units", "40"),
+            ("lights", "3"),
+            ("size", "2"),
+            ("icons", "0"),
+            ("sharpen", "0.5"),
+        ] {
+            s.set(name, value).unwrap();
+        }
+        s.note("fullscreen", "true");
+        s.note("sim-speed", "2");
+        s.set("sharpen", "").unwrap();
+        s.write(true);
+        assert_eq!(
+            kept.has(),
+            "clouds=0.25 fullscreen=true icons=false shadows=false size=2"
+        );
+
+        // The command line goes before it, for its run alone.
+        let s = kept.run("--clouds 0.75 --set size=1");
+        assert_eq!(
+            (value(&s, "clouds"), value(&s, "shadows")),
+            ("0.75".into(), "false".into())
+        );
+        assert_eq!((value(&s, "units"), value(&s, "bloom")), {
+            let new = settings("");
+            (value(&new, "units"), value(&new, "bloom"))
+        });
+        s.declare(&module(GAME)).unwrap();
+        assert_eq!(s.given().unwrap().o.set, "size=1\nicons=0\n");
+        assert_eq!(s.at_once("size"), Some("1".into()));
+        s.set("icons", "true").unwrap();
+        s.set("shadows", "true").unwrap();
+        s.write(true);
+        assert_eq!(kept.has(), "clouds=0.25 fullscreen=true size=2", "defaults again");
+    }
+
+    /// A build whose settings are others, or have other values, takes what it
+    /// still can: the rest has its default, stays in the file for the build
+    /// that wrote it, and stops nothing.
+    #[test]
+    fn a_kept_value_that_is_none_any_more_is_the_default() {
+        let kept = Kept::new(
+            "changed",
+            r#"{
+            "bloom": 0.5, "shadows": false, "clouds": "7", "water-quality": "best", "msaa": "3",
+            "volume": null, "units": "9", "hdr": "hdr10", "gone": "1",
+            "foam": "3", "size": "4", "icons": "perhaps"
+        }"#,
+        );
+        let s = kept.run("");
+        s.declare(&module(GAME)).unwrap();
+        let new = settings("");
+        new.declare(&module(GAME)).unwrap();
+        for name in [
+            "clouds",
+            "water-quality",
+            "msaa",
+            "volume",
+            "units",
+            "foam",
+            "size",
+            "icons",
+        ] {
+            assert_eq!(value(&s, name), value(&new, name), "{name}");
+        }
+        assert_eq!(
+            (value(&s, "bloom"), value(&s, "shadows")),
+            ("0.5".into(), "false".into())
+        );
+        assert_eq!(value(&s, "hdr"), "auto", "an error where the screen has none");
+        check_set(&module(GAME), &s.given().unwrap().o.set).unwrap();
+        s.set("foam", "1.5").unwrap();
+        s.write(true);
+        assert!(kept.has().contains("foam=1.5 gone=1"), "{}", kept.has());
+
+        // The module changes while the client runs, and so does the range.
+        s.declare(&module(
+            "foam\tFoam\tGraphics/Water\tHelp\tnumber\t0.90\t0.0\t1.0\t0.05\tm\n",
+        ))
+        .unwrap();
+        assert_eq!(value(&s, "foam"), "0.9");
+        assert_eq!(s.given().unwrap().o.set, "");
+    }
+
+    /// A change before the game has declared its settings loses none of them,
+    /// nor what another client wrote meanwhile; a file that is no JSON is put
+    /// aside.
+    #[test]
+    fn a_change_leaves_the_rest_of_the_file() {
+        let kept = Kept::new("rest", r#"{"foam": "0.5", "bloom": "0.5"}"#);
+        let (a, b) = (kept.run(""), kept.run(""));
+        a.set("clouds", "0.25").unwrap();
+        a.write(true);
+        b.set("bloom", "").unwrap();
+        b.write(true);
+        assert_eq!(kept.has(), "clouds=0.25 foam=0.5");
+
+        std::fs::write(kept.file(), "{\"bloom\": ").unwrap();
+        let s = kept.run("");
+        s.set("clouds", "0.5").unwrap();
+        s.write(true);
+        assert_eq!(kept.has(), "clouds=0.5");
+        assert!(kept.file().with_extension("json.unread").exists());
+    }
+
+    /// The HUD's levers are the player's, too; what is heard at the start is not.
+    #[test]
+    fn a_volume_changed_in_the_hud_is_kept() {
+        let kept = Kept::new("volume", r#"{"volume": "0.5"}"#);
+        let s = kept.run("--volume-ui 0.25");
+        let v = s.given().unwrap().o.volumes;
+        let (audio, _mixer) = ae_audio::Audio::new(Arc::new(|_: &str| None));
+        for (bus, volume) in [
+            (MASTER, v.master),
+            (BUS_WORLD, v.world),
+            (BUS_UI, v.ui),
+            (BUS_MUSIC, v.music),
+        ] {
+            audio.set_volume(bus, volume);
+        }
+        let sound = Arc::new(Output::new(audio));
+        s.follow(Some(sound.clone()));
+        s.write(true);
+        assert_eq!(kept.has(), "volume=0.5");
+        sound.set_volume(BUS_MUSIC, 0.3);
+        s.write(true);
+        assert_eq!(kept.has(), "volume=0.5 volume-music=0.3");
+    }
+
+    /// With a fixed exposure kept, automatic exposure is said though it is the
+    /// default; an exposure on the command line is a fixed one all the same.
+    #[test]
+    fn automatic_exposure_is_kept_with_an_exposure() {
+        let auto = |s: &Settings| {
+            let given = s.given().unwrap();
+            (given.ev100_given, given.auto_given)
+        };
+        let kept = Kept::new("exposure", "");
+        let s = kept.run("");
+        s.set("ev100", "12").unwrap();
+        s.write(true);
+        assert_eq!(auto(&kept.run("")), (true, None));
+        s.set("auto-exposure", "true").unwrap();
+        s.write(true);
+        assert_eq!(auto(&kept.run("")), (true, Some(true)));
+        assert_eq!(auto(&kept.run("--ev100 10")), (true, None));
+    }
+
+    /// Whoever adds a setting sees here whether it stays for the next run.
+    #[test]
+    fn what_is_of_one_match_is_not_kept() {
+        let other = |d: &&Def| !d.kept() && !d.place.starts_with(ADVANCED) && !WORLD.contains(&d.name);
+        let not: Vec<&str> = TABLE.iter().filter(other).map(|d| d.name).collect();
+        assert_eq!(
+            not,
+            [
+                "sim-speed",
+                "camera",
+                "game",
+                "package",
+                "packages",
+                "content",
+                "connect",
+                "invite",
+                "trust-images",
+                "tileset"
+            ]
+        );
+        assert!(
+            !TABLE
+                .iter()
+                .any(|d| d.kept() && (d.place.starts_with(ADVANCED) || WORLD.contains(&d.name)))
+        );
+    }
+
+    /// A run nobody sits at has no file but the one it names.
+    #[test]
+    fn a_run_nobody_sits_at_keeps_nothing() {
+        let file = |args: &str, tool| kept::file(&settings(args).given().unwrap().o, tool);
+        assert_eq!(file("--seconds 5", false).unwrap(), None);
+        assert_eq!(file("--exercise", false).unwrap(), None);
+        assert_eq!(file("", true).unwrap(), None);
+        assert_eq!(file("--settings none", false).unwrap(), None);
+        assert_eq!(
+            file("--settings a.json --seconds 5", false).unwrap(),
+            Some("a.json".into())
+        );
+        assert!(file("--settings a.json", true).is_err());
+        if let Some(own) = file("", false).unwrap() {
+            assert!(
+                own.ends_with("assemble-engine/skirmish/settings.json"),
+                "{}",
+                own.display()
+            );
+        }
     }
 }
