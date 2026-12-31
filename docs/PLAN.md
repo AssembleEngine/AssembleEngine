@@ -17774,6 +17774,26 @@ cut (`a_clip_mask_is_not_cut_by_the_scissor`).
 
 Not measured: what an open menu costs a frame, and what a scene that stands still saves.
 
+### Settings kept from one run to the next (2026-12-31, branch `settings-file`)
+
+What is kept, where, and what an old value does is in `docs/game-ui.md` § The menu. What was decided, and why:
+
+- **A file of values, not of a command line**: one a setting, by name, so an entry can be refused alone. They go into the
+  command line only where it says nothing.
+- **What is kept is told by the setting's place** (`Def::kept`), and a test counts those that are not.
+- **The game's values wait for its module**: what it declares is known only when the module is read, which for a match
+  without the start menu is after its options were. `play_match` therefore takes the render settings again.
+- **The window's thread writes, once a second at most.** `set` runs on the render thread, and a lever that is drawn
+  calls it many times a second. A client that is killed loses the last second.
+- **Only what changed is written, into the file as it is then**: two clients, or builds of two branches, do not undo each
+  other's values.
+- **Runs nobody sits at have no file**, so a measurement's options are all on its command line.
+
+Tried in a window (2026-12-31, validation on, no messages), with no units and a file of the test's own: F11 was kept and the
+next run began over the whole screen; `terrain.rate` off in the file took its two passes out of the first match; a value
+out of its range and a name no longer known were named and changed nothing. Not tried in a window: a change made in the
+menu by hand.
+
 ### What is behind the start menu (2026-12-31, branch `menu-art`)
 
 The engine's logo, reworked: a field of its pieces with the logo at the lower left. It is Skirmish's, in the menu's
@@ -17905,7 +17925,6 @@ picks the dependencies' features for that package alone, so wasmtime and most ot
 ## TODO (open, not a priority now)
 
 - **The menu** (§ The start menu, a match's menu and the settings):
-  - Settings are not kept from one run to the next.
   - The game's own settings take effect with the next match, not at once, but for `ui.scale`.
   - The sim's module declares no settings: what a match is made of (`--units`, `--battle`, `--param`) is the
     client's table, though `--battle` and `--battle2` are Skirmish's setups.

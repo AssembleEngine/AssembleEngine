@@ -86,6 +86,7 @@ AE_INPUT='5:0.5,0.23;6:0.285,0.892;20:escape' cargo run --release --bin ae-clien
 cargo run --release --bin ae-client -- --map target/coast                # a match on another map: a package's path, or the name of one the start menu lists
 cargo run --release --bin ae-client -- --load "Mesas 1"                   # go on with a match saved from the menu (a name, or an .aesnap file)
 cargo run --release --bin ae-client -- --menu --saves DIR                # keep the saves in DIR (else assemble-engine/saves/<game>/ in the user's data directory)
+cargo run --release --bin ae-client -- --battle --settings none          # without the settings kept from the runs before (--settings FILE: kept there; else assemble-engine/<game>/settings.json in the user's configuration directory; docs/game-ui.md § The menu)
 cargo run --release --bin ae-client -- --client-module skirmish          # the client module (HUD and scene): a name under client/, as last built, or a .wasm file; swapped in while running when the file changes (`cargo game --watch`)
 cargo run --release --bin ae-client -- --tileset NAME                    # the map drawn with another set of the content's tilesets/ (none: plain colours; M: the same, B: blend weights)
 cargo run --release --bin ae-client -- --units 0 --camera 4096,4096,450,0.6,0.45 # the river and its causeway: waves, glints, foam (O: water)
@@ -147,7 +148,9 @@ Every option that says how to play is also a setting of the game's menu, by the 
 its dashes (`--no-shadows` is `shadows`, `--fifo` and `--mailbox` are `vsync`, `--no-audio` is `sound`).
 The settings the game itself declares (`client/skirmish/src/options.rs`) are given with `--set KEY=VALUE`, and
 one with a value it does not have is refused as the match begins.
-The options that have the client do something else (captures, benchmarks, `--menu`, `--load`, `--saves`) are not.
+The options that have the client do something else (captures, benchmarks, `--menu`, `--load`, `--saves`, `--settings`) are not.
+What the player changes in the menu is kept for the next run; an option given here goes before it. A run with `--seconds`,
+`--exercise` or `AE_INPUT`, a capture and a benchmark do not read what was kept.
 
 `AE_HANG_SECONDS` is how long one call into the game's sim module may take before the process says which
 system hangs and aborts, in every program that runs the sim (10 by default; 0: no limit).

@@ -195,11 +195,29 @@ page is made from this list alone: its tabs, headings, levers and choices.
   as `Configured { setting, value }`, and again if its module restarts. The scene is still declared with what the
   match began with, so the value heard goes before that one (`client/skirmish/src/scale.rs`).
 
+**What the player changes stays for the next run**, whether the menu, a key or the HUD changed it (Skirmish's volume
+levers; its Music dropdown sends `Configure`). It is kept in `assemble-engine/<game>/settings.json` of the user's
+configuration directory (`$XDG_CONFIG_HOME`, else `~/.config`; `%LOCALAPPDATA%` on Windows), or in `--settings FILE`:
+a JSON object with a value by each setting's name, which may be edited by hand
+([`kept.rs`](../bins/ae-client/src/kept.rs)).
+
+- Kept are the client's settings of the tabs Sound, Display and Graphics, its number of threads, and all of the game's.
+  Not kept are those of one match (map, units, speed, camera, a network game), the packages, the ground's textures, which
+  go with the map, and the advanced tab.
+- A default is not written, so a build with another default brings it.
+- An option on the command line goes before the kept value, for that run alone.
+- A setting may be renamed or get another range from one build to the next. A kept value that is none any more is
+  named in the terminal and the setting has its default. It stays in the file until the player changes that setting:
+  another build may know it. The game's are checked when the client has read what its module declares.
+- `hdr10` and `scrgb` come back as `auto`, as they are an error on a screen without them.
+- A capture, a benchmark, a probe, and a run nobody sits at (`--seconds`, `--exercise`, `AE_INPUT`) read and write no file
+  unless `--settings` names one (the first three take none). `--settings none` is a run without it.
+
 A key the scene reads with `env.setting` and does not declare is a developer's: it is in no menu, and goes
 through `--set`, or the **Render settings** line of the advanced tab.
 
 Not built yet: a network game from the menu (Skirmish's **Multiplayer** page says how to join one from the
-command line), a choice between games (a menu belongs to one), settings kept from one run to the next, sounds in the menu, and a menu in the effect editor.
+command line), a choice between games (a menu belongs to one), sounds in the menu, and a menu in the effect editor.
 
 ## Limits
 
