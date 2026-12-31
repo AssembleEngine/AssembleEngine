@@ -178,6 +178,8 @@ no orders, and not while it holds its position (H), which is how a player turns 
 - An enemy's reach is its farthest slot's (`Engage::reach`). The unit outranges it when that reach plus
   `KITE_CLEAR` (8 m) is less than 0.9 of the reach of its own first weapon (`Engage::a`). With today's
   units that is mainly `heavy` and `orc`, and `gunner` and `demon`, against `scout` and `alien`.
+- Ships and submarines do not (`Standard::engage` gives them `Engage::HOLD_AT`): they stand and shoot. Nav moves
+  a unit any way at once, so a 41 m hull that went astern at full speed as it fired looked pushed over ice by its guns.
 - Every 8 ticks (staggered) it looks for the nearest such enemy. One nearer than its reach plus
   `KITE_CLEAR` makes the unit back off straight away from it (`state::BACK`): at most 48 m at a time, no
   farther than it still shoots from, and at most 80 m from where it stopped to shoot.

@@ -14153,8 +14153,8 @@ radius, a crater per impact, effects by medium, the weapon data) changes behavio
   (`flags`) and the medium. Its point is the target's aim point in 3D (`acquire` stores the
   chest's world height, refreshed on a new target, on an aim tick and while the slot is off
   cooldown). The `fire` hook gets the explosion before it is emitted (`&mut Explosion`) and may
-  change it. A direct hit takes the medium the target stands in (its ground: a ship on the
-  surface, a walker on the bed); other points by height: under water, on the water within
+  change it. A direct hit takes the medium the target stands in (its ground), or the air where
+  it struck above the water's surface (since the navies); other points by height: under water, on the water within
   `max(radius, 1 m)` of the surface, in the air above that over the ground, else ground. The
   surface and water come from the map's start (`start_ground`, `start_water`) until stage 2's
   ground query.
@@ -18162,6 +18162,16 @@ system moves the systems' numbers), so the pinned digest has to be renewed at th
 - **Three rigs.** `Walker` (arms, as before), `Turret` (a `Turret` bone; more of them follow the first, and its muzzles fire by turns) and
   `Hull` (the whole body aims: a shark its nose, the galleon its nearer side). `Helm` says how fast a unit turns and what
   it turns to its target.
+- **Ships and submarines do not back off** from what they outrange, as walkers and crawlers do (`docs/COMMANDS.md` § Kiting).
+  They went astern at full speed with their guns on the enemy, which looked as if each salvo pushed them over ice: in the
+  test's fight of the two navies the battleship for 524 of 2,400 ticks. They stand and shoot now
+  (`navies_start_in_deep_water_and_fight` checks it). No shot pushes anything on this branch; on master one does.
+- **A shot hits the ship or the water.** A hit took the medium its target stands in, and a ship stands on the surface: each shell that struck
+  one splashed beside it too, and a blast that only reached a ship showed a fireball on it besides its splash. What strikes a unit over
+  the water goes off in the air now (`go_off`), and in the water a blast shows only where it goes off (`Standard::on_hit`). In the test's
+  fight 33 of 42 splashes of the ships' shells had been hits. On land a blast still shows on each unit it hurts as well.
+- **No rockets from the bed.** Crabs under water shot their rockets at ships, and all of them burst under the surface: only a weapon
+  with a phase in the water was asked where its muzzle is. Every weapon with phases is now (`fire`).
 - **Models**: four from Quaternius (CC0) and two under CC BY 3.0 (`content/models/naval.LICENSE.md`), painted and
   given bones by `tools/blender/naval.py`; the yards are our own (`tools/blender/yards.py`). A dead yard goes down and leaves its
   own wreck on the bed. Icons have a shape for ships and one for submarines.

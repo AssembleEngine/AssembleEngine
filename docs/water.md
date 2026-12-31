@@ -488,9 +488,10 @@ Where an RTS map differs from the prototype's island, the port departs from it:
   run-up ends 0.15 m above the rest level (the prototype's metre flooded tens of metres of
   sand in tongues). The crest bands are wider and the shore foam stronger than the
   prototype's, so they read from an RTS camera.
-- The whitewater of blasts and wakes is lace at three scales (`water_ocean.glsl`), never a closed sheet however
-  many lie over one another: the prototype's reads as a bald patch in shallow water. Where it is thick it lies in
-  drifts of tens of metres, and from afar only the two large scales are left, as the small tiles show as a grid. The lights near it light it no more than
+- The whitewater of blasts and wakes (`whitewater` in `water_ocean.glsl`) is a cloud of bubbles in the water's own colour,
+  lightened, and froth on it in drifts that shrink as it thins; three scales of noise tear the edges of both. It was a
+  12% white film under lace whose fine scales are lost from playing height, and read as grey discs with white blots.
+  Fresh churn takes most of the glints on it, which ringed the cloud with sparks. What it costs is not measured. The lights near it light it no more than
   three quarters of full daylight do (`FOAM_LIT` in `water.frag`), or a fight's blasts burn it out to white plates.
 - Troughs of wakes and rings, and a blast's hollow, flatten out at 0.6 of the depth, so that shallow water never lays its bed bare.
 - The patch's texel grows with the camera distance (0.29 to 1.6 m): a particle keeps at least
@@ -554,7 +555,8 @@ twice, the surface's extra texture reads) are in "Benchmarks (M16.10, M16.21)" b
   deeper than two of its radii, which is about its height, they soon fade to nothing. Slower than 0.6 m/s it lays none.
   A hull's waves are lower for its size, below its deck, and start at its bow; so does the foam along its sides, and the churned lane starts at its stern.
 - **The wake** is one ribbon a unit, in stretches of at most two radii, each a quad between two places that the unit
-  passed; turns end a stretch early. `water_kelvin.glsl` evaluates the wave pattern in the unit's own frame: the
+  passed; turns end a stretch early. When the sim runs faster than the frames come (speed 8), a stretch goes on
+  over the ticks no frame saw, up to 2 s of them. `water_kelvin.glsl` evaluates the wave pattern in the unit's own frame: the
   Kelvin wedge (19.5° a side) with its crossing arms and the transverse waves, and foam on the crests near the
   unit. The waves are 3.6 radii long at any speed (a real wake's grow with the speed squared), so that a unit's
   wake always looks its size.
