@@ -80,7 +80,7 @@ cargo run --release --bin ae-client -- --units 0 --camera 7036,1196,22,0.1,-1,28
 cargo run --release --bin ae-client -- --units 0                         # terrain only
 cargo run --release --bin ae-client -- --menu                            # begin with Skirmish's start menu; the other options are the settings it begins with (docs/game-ui.md § The menu)
 cargo run --release --bin ae-client -- --menu --fullscreen               # over the whole screen, a window without borders (Alt+Tab works); F11 and Alt+Enter switch it, as does the menu: Settings, Display
-cargo run --release --bin ae-client -- --fullscreen --native-resolution # draw with the display's own pixels on a scaled Wayland desktop (docs/game-ui.md § Size on the screen); from the start only, no menu switches it
+cargo run --release --bin ae-client -- --fullscreen --native-resolution # draw with the display's own pixels on a scaled Wayland desktop (docs/game-ui.md § Size on the screen); the menu switches it, too: Settings, Display
 cargo run --release --bin ae-client -- --menu --menu-module skirmish_menu # another menu module: a name under client/, or a .wasm file
 AE_INPUT='5:0.5,0.23;6:0.285,0.892;20:escape' cargo run --release --bin ae-client -- --menu --maximized --units 200 --seconds 30 # a run nobody sits at: left presses there (the window's fractions) at 5 and 6 s, Escape at 20 s (`f11` is that key); these are the buttons of a 1536x864 window, another size has them elsewhere
 cargo run --release --bin ae-client -- --map target/coast                # a match on another map: a package's path, or the name of one the start menu lists

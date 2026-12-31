@@ -17797,10 +17797,10 @@ The HUD and the menus were laid out in pixels, so they shrank on a larger screen
   the module asks for; without one a `dp` is a pixel. `scale_for` is a function of the SDK that a game may call.
 - **The larger of the window's share and the desktop's scale**, not their product: a 4K screen at 200% would get the UI at
   four times its size. The player's factor multiplies that, and what fits the window limits it all.
-- **The client does not ask for the display's own pixels** (`SDL_WINDOW_HIGH_PIXEL_DENSITY`) unless started with
-  `--native-resolution` (2026-12-31). On a Wayland desktop
-  at 125% the compositor enlarges the window's picture; with the flag the UI would be sharper, and the scene would have
-  56% more pixels to draw.
+- **The client does not ask for the display's own pixels** by default. On a Wayland desktop
+  at 125% the compositor enlarges the window's picture; `--native-resolution` (2026-12-31, also in the menu, in place of
+  `maximized`) gives a sharper UI and 56% more pixels to draw. The window has `SDL_WINDOW_HIGH_PIXEL_DENSITY` always; the
+  swapchain's size decides.
 - **A declared setting may take effect at once** (`at_once`). `ui.scale` is the only one so far.
 
 At a scale of 1 the HUD (1280x720 and 1920x1080) and the menu's 15 pages were byte for byte what the sheets in pixels

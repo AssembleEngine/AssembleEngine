@@ -160,6 +160,7 @@ client's and the game's alike, each with:
 | `kind` | A switch; a number with its least and most, step, unit and how it goes along a lever; a choice with each value's label; text; a list |
 | `value`, `default` | As text, as on the command line |
 | `applies` | At once, or with the next match |
+| `idle` | Why it changes nothing as things are, if so: Skirmish's page greys it out and says this in place of `help` |
 
 `Configure { setting, value }` gives one another value, checked as the command line would be, and an empty
 value its default. The answer is `Configured` or `Failed` with the reason. The HUD may use it too. Skirmish's settings
@@ -167,7 +168,7 @@ page is made from this list alone: its tabs, headings, levers and choices.
 
 - **The client's** are the options of its command line that say how to play. Their table is in
   [`settings.rs`](../bins/ae-client/src/settings.rs); tests hold it against the option parser and see that each
-  has a label and a place. At once: the volumes, `vsync`, `hdr`, `paper-white`, `peak`, `maximized`,
+  has a label and a place. At once: the volumes, `vsync`, `hdr`, `paper-white`, `peak`, `native-resolution`,
   `fullscreen` and `sim-speed`. The keys that change one of these change the setting. `fullscreen` is a window without
   borders at the desktop's resolution: the display's mode stays as it is, and Alt+Tab goes to other windows.
   F11 and Alt+Enter switch it; they are the window's keys, which no module hears.
@@ -246,11 +247,12 @@ queries (`min-width`, `resolution`) work too. The engine picks no ratio:
   smallest one it fits, and the player's own factor.
 
 The desktop's scale is 1 where the desktop enlarges the window's picture itself. That is the case on
-Wayland, as the client does not ask for the display's own pixels by default: on a KDE desktop at 125%, SDL 3.4
-says 1.0 for its window, and 1.25 through X11. With `--native-resolution` the client asks for them: the
-drawable has the display's pixels (56% more at 125%), the desktop's scale is 1.25, and the UI keeps its size
-on the screen. SDL takes this when it makes the window, so it is no setting of the menu. X11 and Windows
-windows have the display's pixels with or without it.
+Wayland, as the client does not ask for the display's own pixels by default: on a KDE desktop at 125%, `desktop`
+is 1.0 for its window, and 1.25 through X11. With `--native-resolution`, or "Use display native resolution" in the
+menu, it does: the drawable has the display's pixels (56% more at 125%), the desktop's scale is 1.25, and the UI
+keeps its size on the screen. It switches at once: SDL gives a Wayland window a viewport as large as the window,
+to which the compositor fits a picture of any size, so only the swapchain's size changes. X11 and Windows
+windows have the display's pixels anyway; there, and on a desktop at 100%, the setting is `idle`.
 
 Skirmish ([`scale.rs`](../client/skirmish/src/scale.rs)) writes its style sheets in `dp` for 1920x1080
 and fits 1152x640. The UI keeps its share of a larger window, is never smaller than the desktop's
