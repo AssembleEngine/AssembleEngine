@@ -69,7 +69,7 @@ cargo build --release --bin ae-tool --bin ae-relay --bin ae-client
 export PATH="$PWD/target/release:$PATH"
 
 ae-tool pack games/skirmish/content skirmish.aegame --module skirmish --client-module skirmish --menu-module skirmish_menu
-ae-tool pack games/skirmish/maps/mesas mesas.aemap
+ae-tool pack games/skirmish/maps/mesas mesas.aemap          # or maps/straits, the one with navies
 ae-relay --players 2 --spectators 1 --bind 0.0.0.0:7600     # prints an invite for each seat
 ```
 

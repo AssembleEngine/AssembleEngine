@@ -14548,7 +14548,7 @@ weapons physical and re-pins.
   that meet shots. `ae_spatial`'s `Solid::grown` and `Solid::leave` are for the fuse.
 - **Content**: the Amphibious carries `marsh_fox_rockets` in slot 1 (240 m, 45 damage, every 3 s, 15 m up,
   16 health, 40 since 2026-12-29, retargeting within 60 m), and the Heavy's machine gun also picks rockets. Torpedoes,
-  depth charges and flying interceptors are in tests only.
+  depth charges and flying interceptors are in tests only (torpedoes and depth charges until § Navies).
 - **Against the design**:
   - Content: the agreed list gives the Amphibious a depth charge, the Hover guided rockets and the Ship a
     torpedo. There are no Hover and Ship units, and no unit in the matches is under water, so the
@@ -17822,7 +17822,7 @@ The HUD and the menus were laid out in pixels, so they shrank on a larger screen
   at 125% the compositor enlarges the window's picture; `--native-resolution` (2026-12-31, also in the menu, in place of
   `maximized`) gives a sharper UI and 56% more pixels to draw. The window has `SDL_WINDOW_HIGH_PIXEL_DENSITY` always; the
   swapchain's size decides.
-- **A declared setting may take effect at once** (`at_once`). `ui.scale` is the only one so far.
+- **A declared setting may take effect at once** (`at_once`). `ui.scale` was the first, `water.units` (§ Navies) the second.
 
 At a scale of 1 the HUD (1280x720 and 1920x1080) and the menu's 15 pages were byte for byte what the sheets in pixels
 gave. Tried in X11 windows of 1280x720 on a desktop at 125%, before the setting took effect at once: the start menu, and a
@@ -18128,14 +18128,82 @@ Not built yet:
 - Sounds of engines and rotors.
 - Aircraft in formation.
 
+## Navies (2026-12-31, branch `naval`)
+
+Ships, submarines and amphibians that drive on the sea bed, with shells, torpedoes and depth charges, and a map where
+they matter. Where a base has open deep water within 1 km (`YARD_REACH`), `start` puts a shipyard there and four naval units; with
+none, as on the Mesas (7 m deep at most, in pools), a match is as it was: the golden match ends at the same tick, and 51 of its 54
+digest parts are equal. The others are `Script` (a script's state has another size), `Match` (it says where the yards are) and `(events)` (not traced; the new
+system moves the systems' numbers), so the pinned digest has to be renewed at the merge, and that of
+`packages.rs` (`ae-headless`) with it.
+
+| | Allyteam 0 | Allyteam 1 | Weapons |
+|---|---|---|---|
+| Ship, 1,800 health | `battleship`: turrets, fires all round | `galleon`: turns a side to its target | shells (420 and 380 m), depth charges (240 m); the battleship also `heavy_mg`, which shoots rockets down |
+| Submarine, 700 | `submarine` | `shark` | torpedoes (280 m), at ships and what is under water |
+| Amphibian, 620 | `crawler`: a turret | `crab` | ashore a gun (230 m) or the Amphibian's rockets, in the water torpedoes (220 m) |
+| Yard, 2,000 | `shipyard` | `wharf` | builds the three above |
+
+- **Depth is the game's.** `Dive` says how far under the surface a submarine is; the system `depths` puts that into `Ground.y`
+  after `host(ground_fixed)`, so shots, cover and the picture need no rule of their own. Nav gives submarines a class of
+  their own (12 m of water at least), and `Crawler` walks any depth.
+- **A yard is a factory**: it has an income and a queue of its own, and a side loses only when its factory and its yard are both gone.
+- **The bots' navies are fleets of their own.** A bot sent its navy off with its army: allyteam 0's once 8 units stood idle, allyteam
+  1's once 16 did, and with 6 a side the monsters' lay at their yard for 90 s, while the robots' crossed the strait. Neither was ever sent to the enemy's yard, only to
+  the base on land. Now each navy leaves in fours, as many as a side starts with, for the enemy's shipyard and then on to the base; where the
+  yards are is in `Match`, for every player. A match of 15 minutes on the Straits with 6 a side: both leave in the first seconds, they meet
+  after 90 s, and from the 13th minute the monsters' stands 300 to 400 m from the robots' yard.
+- **Nav: a wreck on land costs no more for the ships.** An obstacle that comes or goes has the cells about it repaired, as far as the
+  widest movement class reaches. With ships of 10 m that was twice as far as before for every wreck on every map, and the golden match
+  ended 449 ticks later. `Obstacles::changed_cells` now counts a class that needs water only where there is water deep enough.
+- **What reaches what** is the weapon's `targets`: shells hit the ground and the surface, depth charges only what is
+  under water, torpedoes both the surface and under it. The depth charge's range is under the torpedo's, so a
+  submarine shoots first and a ship has to close in.
+- **Three rigs.** `Walker` (arms, as before), `Turret` (a `Turret` bone; more of them follow the first, and its muzzles fire by turns) and
+  `Hull` (the whole body aims: a shark its nose, the galleon its nearer side). `Helm` says how fast a unit turns and what
+  it turns to its target.
+- **Models**: four from Quaternius (CC0) and two under CC BY 3.0 (`content/models/naval.LICENSE.md`), painted and
+  given bones by `tools/blender/naval.py`; the yards are our own (`tools/blender/yards.py`). A dead yard goes down and leaves its
+  own wreck on the bed. Icons have a shape for ships and one for submarines.
+- **The Straits** (`tools/maps/straits.py`, package `skirmish-straits`, 768 cells): two coasts, a strait 20 m deep with a harbour by each base, islands,
+  and two bars to wade over. The script checks that every movement class gets from its side to the other.
+- **Spray, wakes and bubbles know the hull's length** (`units::Hull`, from the model's bounds). The spray began 0.7 of the body
+  radius ahead of a ship's middle, 7 m where the battleship's bow is 16 m out, and came up through its deck as white puffs. It is
+  thrown to both sides of the bow now, every tick, along the ship's heading. No ship had laid a wake: what one afloat stands on
+  is the water's surface, and `stirs` took that for no depth.
+- **Units under water keep 40% of their paint** (`water.units`, in the menu at once; docs/water.md § Refraction and submerged units), what walks the bed too:
+  only a unit with a `Dive` depth had, and a crawler in the strait hardly showed. Wrecks are tinted as the bed, for now.
+  An eye under the water sees them so too (`water_volume.frag`): there they had faded over the distance as the bed does, to 4% at 40 m,
+  and showed as flat shapes.
+- **Bubbles and torpedoes are tinted by the water over them.** The particles under the surface are drawn after the pass that
+  tints what is there, and had a slight dimming of their own and none of the water's colour, so a torpedo's trail showed as white as in
+  the air. They go by the map's water and their depth now (docs/water.md § Surface dynamics).
+- **No ghosts on the water.** The surface takes its unit shadows from the bed's (§ The water's unit shadow from the sun mask), so a
+  submarine and a crawler shaded the surface over them, to their sunward side, and a ship's own shading showed as a second
+  ship on the water behind it. The sun mask now marks both and the surface leaves them out (`docs/water.md` § Surface). What it costs the
+  `sun mask` pass is not measured.
+- **Checked**: `navies_start_in_deep_water_and_fight`, `the_bots_navies_leave_for_the_enemys_yard` and `depth_charges_hurt_a_submarine` (`ae_services`, the same digest at 1
+  and 4 workers). A match of the bots with 6 units a side, seen at 11 and at 25 minutes: the fleets fight in the strait, the
+  armies go round by the bars, and neither side had won. No validation message in any capture.
+- **Not measured**: what a navy costs a tick or a frame, and what nav's two more classes cost on a map without one.
+- **Not run**: the GPU tests that have nothing to do with water, arm64.
+
+Not built yet, or known:
+
+- Ships do not slow down to turn, so they slide a little sideways.
+- Ships and submarines stand in each other's way, though they are at different depths.
+- Everyone sees a submarine as they see a ship: no sonar.
+- A dead ship or submarine sinks and is gone: it leaves no wreck.
+- A submarine keeps to one depth (`Dive.target` exists, nothing changes it).
+
 ## TODO (open, not a priority now)
 
 - **The menu** (§ The start menu, a match's menu and the settings):
-  - The game's own settings take effect with the next match, not at once, but for `ui.scale`.
+  - The game's own settings take effect with the next match, not at once, but for `ui.scale` and `water.units`.
   - The sim's module declares no settings: what a match is made of (`--units`, `--battle`, `--param`) is the
     client's table, though `--battle` and `--battle2` are Skirmish's setups.
   - Multiplayer is a page of text: no hosting, joining or lobby from the menu.
-  - A start menu belongs to one game; nothing chooses between games. Only one map ships with Skirmish.
+  - A start menu belongs to one game; nothing chooses between games.
   - Burn marks on the ground are not in a save.
   - The menu has no sounds: its module gets no audio imports.
   - With vsync off a scene that stands still is presented as often as the GPU can.
@@ -18247,7 +18315,7 @@ Not built yet:
   - Lasers, not built: refraction about beams and flares; flares from painted flipbooks (there are none); heat on
     units; shadows from their light.
   - Multi-phase weapons use their declared range; nothing checks that their fuel lasts for it.
-  - Ship and Hover units, for the torpedo and the rockets.
+  - A Hover unit (ships and submarines: § Navies).
   - A shot that meets a shot is looked up by its target alone: no shot hits another by chance.
   - Shots cruise over the ground as the map starts, not over what craters have made of it.
   - Not measured (with the user's consent): `incoming`, `guide`, `shoot_down`, and `acquire`'s looks at

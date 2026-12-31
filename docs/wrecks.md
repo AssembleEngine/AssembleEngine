@@ -313,10 +313,10 @@ Three more flags are for a game's content:
 The content's five creature corpses were made before the monsters had a team-coloured part; made again
 they break into other pieces.
 
-`tools/wrecks/make.sh` makes all 34 from the content's models, in about a minute, the same files each time, as they
+`tools/wrecks/make.sh` makes all 38 from the content's models, in about a minute, the same files each time, as they
 leave their textures to the living models. How the game uses them is in `docs/PLAN.md` § Wrecks by degrees. Those
 of units and buildings have a bone per piece (`bones=pieces`). The first wrecks of the machines and the
-buildings (leela, stan, george, mike, station, altar) have a 1.8 s `Break` clip, which Skirmish plays as
+buildings (leela, stan, george, mike, station, altar, shipyard, wharf) have a 1.8 s `Break` clip, which Skirmish plays as
 they cook off (`docs/PLAN.md` § Wrecks cook off); the creatures' corpses, the aircraft and the heaps have none.
 
 Rebuilt on 2026-12-20 with the machines' fall and the bones. The creatures' and the buildings'
@@ -333,6 +333,7 @@ dying body.
 | orc | `creature` 0.5: 5,505 | `creature` 1 from the living: 5,506 |
 | station | `metal_building` 0.5: 2,068 | `metal_building` 1 from it: 2,142 |
 | altar | `stone_building` 0.5: 1,218 | `stone_building` 1 from it: 2,625 |
+| shipyard, wharf | `metal_building` 0.5: 2,298, 3,848 | `metal_building` 1 from it: 3,040, 4,839 |
 | the boulders, outcrop, cliff | `rock` 0.5: 1,588, 1,854, 1,266, 2,048, 4,041 | `rock` 1 from it: 2,017, 2,374, 1,920, 2,464, 3,639 |
 | slab, log | `rock` 1: 870, 1,024 | |
 | the four trees | `tree` 0.5, along +x: 2,521, 1,495, 1,276, 750 | |

@@ -84,6 +84,7 @@ cargo run --release --bin ae-client -- --fullscreen --native-resolution # draw w
 cargo run --release --bin ae-client -- --menu --menu-module skirmish_menu # another menu module: a name under client/, or a .wasm file
 AE_INPUT='5:0.5,0.23;6:0.285,0.892;20:escape' cargo run --release --bin ae-client -- --menu --maximized --units 200 --seconds 30 # a run nobody sits at: left presses there (the window's fractions) at 5 and 6 s, Escape at 20 s (`f11` is that key); these are the buttons of a 1536x864 window, another size has them elsewhere
 cargo run --release --bin ae-client -- --map target/coast                # a match on another map: a package's path, or the name of one the start menu lists
+cargo run --release --bin ae-client -- --map games/skirmish/maps/straits --battle --observer all --units 6 # the bots' navies and armies on the Straits, all of it seen
 cargo run --release --bin ae-client -- --load "Mesas 1"                   # go on with a match saved from the menu (a name, or an .aesnap file)
 cargo run --release --bin ae-client -- --menu --saves DIR                # keep the saves in DIR (else assemble-engine/saves/<game>/ in the user's data directory)
 cargo run --release --bin ae-client -- --battle --settings none          # without the settings kept from the runs before (--settings FILE: kept there; else assemble-engine/<game>/settings.json in the user's configuration directory; docs/game-ui.md § The menu)
