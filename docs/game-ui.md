@@ -246,8 +246,11 @@ queries (`min-width`, `resolution`) work too. The engine picks no ratio:
   smallest one it fits, and the player's own factor.
 
 The desktop's scale is 1 where the desktop enlarges the window's picture itself. That is the case on
-Wayland, as the client does not ask for the display's own pixels: on a KDE desktop at 125%, SDL 3.4
-says 1.0 for its window, and 1.25 through X11.
+Wayland, as the client does not ask for the display's own pixels by default: on a KDE desktop at 125%, SDL 3.4
+says 1.0 for its window, and 1.25 through X11. With `--native-resolution` the client asks for them: the
+drawable has the display's pixels (56% more at 125%), the desktop's scale is 1.25, and the UI keeps its size
+on the screen. SDL takes this when it makes the window, so it is no setting of the menu. X11 and Windows
+windows have the display's pixels with or without it.
 
 Skirmish ([`scale.rs`](../client/skirmish/src/scale.rs)) writes its style sheets in `dp` for 1920x1080
 and fits 1152x640. The UI keeps its share of a larger window, is never smaller than the desktop's

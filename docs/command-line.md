@@ -80,6 +80,7 @@ cargo run --release --bin ae-client -- --units 0 --camera 7036,1196,22,0.1,-1,28
 cargo run --release --bin ae-client -- --units 0                         # terrain only
 cargo run --release --bin ae-client -- --menu                            # begin with Skirmish's start menu; the other options are the settings it begins with (docs/game-ui.md § The menu)
 cargo run --release --bin ae-client -- --menu --fullscreen               # over the whole screen, a window without borders (Alt+Tab works); F11 and Alt+Enter switch it, as does the menu: Settings, Display
+cargo run --release --bin ae-client -- --fullscreen --native-resolution # draw with the display's own pixels on a scaled Wayland desktop (docs/game-ui.md § Size on the screen); from the start only, no menu switches it
 cargo run --release --bin ae-client -- --menu --menu-module skirmish_menu # another menu module: a name under client/, or a .wasm file
 AE_INPUT='5:0.5,0.23;6:0.285,0.892;20:escape' cargo run --release --bin ae-client -- --menu --maximized --units 200 --seconds 30 # a run nobody sits at: left presses there (the window's fractions) at 5 and 6 s, Escape at 20 s (`f11` is that key); these are the buttons of a 1536x864 window, another size has them elsewhere
 cargo run --release --bin ae-client -- --map target/coast                # a match on another map: a package's path, or the name of one the start menu lists
@@ -132,13 +133,15 @@ cargo run --release --bin ae-client -- --working-space bt2020            # light
 cargo run --release --bin ae-client -- --hdr auto                        # HDR10 when the surface offers it, else scRGB, else SDR (Ctrl+U toggles HDR/SDR)
 cargo run --release --bin ae-client -- --hdr hdr10 --paper-white 203 --peak 361 # force HDR10 with explicit levels (signal nits; KWin shows 203 at its 248)
 cargo run --release --bin ae-client -- --render-scale 0.67 --sharpen 0.5 # render at 2/3 size per axis, NIS upscale, then CAS sharpening 0.5 (above 1, up to 2: supersample)
-cargo run --release --bin ae-client -- --sharpen 0.4                      # native resolution, CAS sharpening
+cargo run --release --bin ae-client -- --sharpen 0.4                      # the output's own size, CAS sharpening
 cargo test --release -p ae_services --test ground_feed                   # publishing the craters' ground versions leaves the digest unchanged; each version taken is the world's ground
 AE_VK_VALIDATION=1 cargo run --release --bin ae-client -- --seconds 8 --exercise # resize/minimize cycle
 ```
 
 The window's client logs the size it presents at and the size the scene renders at, before the upscale or
 downscale, at the start and when either changes: `[render] output 3072x1208, internal 2058x809 (0.67x, upscaled)`.
+`1.00x` is a scene drawn at the output's size. Where the desktop then enlarges the picture, another line says
+to what: `[window] the desktop shows 3072x1280 at 3840x1600 (1.25x)`.
 
 Every option that says how to play is also a setting of the game's menu, by the option's name without
 its dashes (`--no-shadows` is `shadows`, `--fifo` and `--mailbox` are `vsync`, `--no-audio` is `sound`).
