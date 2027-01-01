@@ -1,4 +1,5 @@
 # The shots' models
 
-`shots/rocket.aemodel` is made by this repository: `tools/shot_models.py` writes `assets/models/shots/rocket.glb`,
-and `ae-tool model convert` converts it (docs/models.md, Shots in flight). It is under the repository's licence.
+`shots/rocket.aemodel`, `shots/missile.aemodel` and `shots/bomb.aemodel` are made by this repository:
+`tools/shot_models.py` writes `assets/models/shots/*.glb`, and `ae-tool model convert` converts them (docs/models.md,
+Shots in flight). They are under the repository's licence.

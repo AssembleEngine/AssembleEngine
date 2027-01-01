@@ -27,8 +27,8 @@ pub const EDGE_SHIFT: u32 = 9;
 #[derive(Clone, Copy, Default)]
 pub struct CascadeUniforms {
     pub axes: [[f32; 4]; 3],
-    pub origin: [[f32; 4]; 3],
-    pub scale: [[f32; 4]; 3],
+    pub origin: [[f32; 4]; crate::shadows::CASCADES],
+    pub scale: [[f32; 4]; crate::shadows::CASCADES],
     /// The receivers' level of detail (`shadows::ShadowLod::uniform`,
     /// `shadow_pages.glsl`'s `shadowLodAt`).
     pub lod: [f32; 4],

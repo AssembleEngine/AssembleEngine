@@ -298,9 +298,11 @@ const SIDES: [[f32; 3]; 2] = [[0.0331, 0.2633, 1.0], [1.0, 0.1066, 0.0137]];
 /// Looks of the skirmish game's `Look.class`, in their side's colour, seen by
 /// either side: the robots' factory and the four mechs (allyteam 0's), the
 /// four monsters and the demons' den (allyteam 1's; `games/skirmish`'s
-/// `FACTIONS`).
-pub const SKIRMISH_LOOKS: [[f32; 3]; 10] = [
-    SIDES[0], SIDES[0], SIDES[0], SIDES[0], SIDES[0], SIDES[1], SIDES[1], SIDES[1], SIDES[1], SIDES[1],
+/// `FACTIONS`), then the aircraft: the robots' two, the monsters' two, and
+/// either side's scout.
+pub const SKIRMISH_LOOKS: [[f32; 3]; 16] = [
+    SIDES[0], SIDES[0], SIDES[0], SIDES[0], SIDES[0], SIDES[1], SIDES[1], SIDES[1], SIDES[1], SIDES[1], SIDES[0],
+    SIDES[0], SIDES[1], SIDES[1], SIDES[0], SIDES[1],
 ];
 
 /// A test guest's enemies are tinted towards it.
@@ -477,8 +479,8 @@ impl SimOptions {
     }
 
     /// Units the renderer has room for (`UnitsSetup::capacity`; rows past
-    /// it are not drawn). Skirmish: both sides' starting units (from the
-    /// parameter), the factories, and [`PRODUCTION_ROOM`] for the
+    /// it are not drawn). Skirmish: both sides' starting units and aircraft (from
+    /// the parameters), the factories, and [`PRODUCTION_ROOM`] for the
     /// factories' units; other games: `units`.
     pub fn unit_capacity(&self) -> u32 {
         if !self.skirmish() {
@@ -493,7 +495,8 @@ impl SimOptions {
             0 => each,
             n => n,
         };
-        (each + second) as u32 + 2 + PRODUCTION_ROOM
+        let aircraft: u64 = [16, 32, 48].map(|from| (self.param2 >> from) & 0xFFFF).iter().sum();
+        (each + second + 2 * aircraft) as u32 + 2 + PRODUCTION_ROOM
     }
 
     /// One look per movement class of the map: ships and hovercraft float. With an observer, the

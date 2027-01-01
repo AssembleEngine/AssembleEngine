@@ -270,6 +270,7 @@ mod tests {
             upright: None,
             ground: None,
             volume: None,
+            air: None,
             ghost: false,
             dead: false,
             radar: None,

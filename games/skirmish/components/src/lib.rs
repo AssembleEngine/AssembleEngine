@@ -7,11 +7,14 @@
 
 extern crate alloc;
 
+pub mod air;
 pub mod formation;
 
 use alloc::vec::Vec;
 use ae_sdk::vision::{Grid, Side};
 use ae_sdk::{Component, Entity};
+
+pub use air::{Airframe, Aloft, Inbound, Pilot, airframe, aloft, pilot};
 
 /// Hit points.
 #[repr(C)]
@@ -532,18 +535,27 @@ pub struct Factory {
     pub builds_2: u64,
     pub builds_3: u64,
     pub builds_4: u64,
+    pub builds_5: u64,
+    pub builds_6: u64,
+    pub builds_7: u64,
+    pub builds_8: u64,
+    pub builds_9: u64,
+    pub builds_10: u64,
+    /// Its scout: only in one round of its defs in three.
+    pub builds_11: u64,
     pub metal: u32,
     pub income: u32,
     pub cost: u32,
     pub build_ticks: u32,
     /// Ticks into the unit being built (0: idle).
     pub progress: u32,
-    /// Which of its defs it builds next (0 to 3).
+    /// Which of its defs it builds next (0 to 10).
     pub next: u32,
     /// The tick it starts earning metal (the match opens with its
     /// starting units alone).
     pub start_tick: u32,
-    pub reserved: u32,
+    /// How often it has gone through its defs.
+    pub rounds: u32,
 }
 
 /// A unit's command queue: up to [`QUEUE`] commands (the head first) and
@@ -909,6 +921,31 @@ pub struct FactoryCount {
 }
 
 pub const ALLIES: u32 = 2;
+
+/// When each allyteam last saw the parts of the map, for its scouts' patrols
+/// (`games/skirmish/src/patrol.rs`). A map is at most [`Patrols::MOST`] parts
+/// wide and high; part (x, y) is number `y * MOST + x`.
+#[repr(C)]
+#[derive(Clone, Copy, Component)]
+#[component(singleton)]
+pub struct Patrols {
+    /// The tick a part was last in sight (0: never).
+    #[field(bytes)]
+    pub seen: [[u32; Patrols::PARTS]; ALLIES as usize],
+    /// The tick until which a scout is on its way there, or found it could not
+    /// get there (0: none).
+    #[field(bytes)]
+    pub taken: [[u32; Patrols::PARTS]; ALLIES as usize],
+}
+
+impl Patrols {
+    pub const MOST: usize = 16;
+    pub const PARTS: usize = Self::MOST * Self::MOST;
+    pub const NONE: Self = Self {
+        seen: [[0; Self::PARTS]; ALLIES as usize],
+        taken: [[0; Self::PARTS]; ALLIES as usize],
+    };
+}
 
 /// What each allyteam sees now and has seen, filled by `host(sensors)` at
 /// the end of every tick (`ae_sdk::vision`). The client gets the bitmaps of

@@ -27,8 +27,9 @@ use std::sync::Arc;
 /// The probed buffer.
 const HISTORY: &str = "shadows.history";
 /// `shadow_pages.glsl`'s `SHADOW_STATS_WORD` and `SHADOW_PAGES_WORD`.
-const STATS_WORD: usize = 28;
-const PAGES_WORD: usize = 36;
+const STATS_WORD: usize = 36;
+const PAGES_WORD: usize = 44;
+const LEVELS: usize = ae_render_abi::module::SHADOW_CASCADES as usize;
 
 /// The scene app, with the history's copy when `probe` is set.
 pub struct Probed {
@@ -63,7 +64,7 @@ impl Probed {
             read: levels(2),
             read_dirty: levels(3),
             covered: levels(4),
-            derived: [0, word(PAGES_WORD + 3), word(PAGES_WORD + 4 + 3)],
+            derived: levels(5),
         })
     }
 }
@@ -73,16 +74,16 @@ impl Probed {
 pub struct Frame {
     pub fallbacks: u32,
     pub misses: u32,
-    pub backed: [u32; 3],
-    pub backed_dirty: [u32; 3],
-    pub read: [u32; 3],
-    pub read_dirty: [u32; 3],
+    pub backed: [u32; LEVELS],
+    pub backed_dirty: [u32; LEVELS],
+    pub read: [u32; LEVELS],
+    pub read_dirty: [u32; LEVELS],
     /// Backed pages under a visible receiver's footprint at the level,
     /// whatever level its lookup picked (the read pages among them).
-    pub covered: [u32; 3],
+    pub covered: [u32; LEVELS],
     /// Backed pages built from the level below rather than drawn
-    /// (`SHADOW_PAGE_DERIVED`; levels 1 and 2).
-    pub derived: [u32; 3],
+    /// (`SHADOW_PAGE_DERIVED`; none at level 0).
+    pub derived: [u32; LEVELS],
 }
 
 /// Prints a scene's frames: per level the mean backed and read pages, the
@@ -105,7 +106,7 @@ pub fn print(scene: &str, frames: &[Frame]) {
     println!("shadow pages {scene} ({} frames; means)", frames.len());
     println!("  level   backed     read  unread   dirty  dirty read  dirty unread");
     let mut totals = [0.0f64; 4];
-    for l in 0..3 {
+    for l in 0..LEVELS {
         let row = [
             mean(&|f| f.backed[l]),
             mean(&|f| f.read[l]),
@@ -123,7 +124,7 @@ pub fn print(scene: &str, frames: &[Frame]) {
     // under none (hidden, or the request's column bound is loose).
     println!("  level  covered  unread: under a receiver  under none");
     let mut split = [0.0f64; 3];
-    for l in 0..3 {
+    for l in 0..LEVELS {
         let (backed, read, covered) = (mean(&|f| f.backed[l]), mean(&|f| f.read[l]), mean(&|f| f.covered[l]));
         let row = [covered, covered - read, backed - covered];
         for (t, v) in split.iter_mut().zip(row) {
@@ -133,9 +134,10 @@ pub fn print(scene: &str, frames: &[Frame]) {
     }
     println!("  {:<5} {:8.1} {:24.1} {:11.1}", "all", split[0], split[1], split[2]);
     println!(
-        "  derived from the level below: level 1 {:.1}, level 2 {:.1}",
+        "  derived from the level below: level 1 {:.1}, level 2 {:.1}, level 3 {:.1}",
         mean(&|f| f.derived[1]),
-        mean(&|f| f.derived[2])
+        mean(&|f| f.derived[2]),
+        mean(&|f| f.derived[3])
     );
     let range = |share: &dyn Fn(&Frame) -> f64| {
         frames
@@ -143,7 +145,7 @@ pub fn print(scene: &str, frames: &[Frame]) {
             .map(share)
             .fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)))
     };
-    let sum = |v: [u32; 3]| v.iter().map(|&x| x as f64).sum::<f64>();
+    let sum = |v: [u32; LEVELS]| v.iter().map(|&x| x as f64).sum::<f64>();
     let (lo, hi) = range(&|f| unread(sum(f.backed), sum(f.read)));
     let (dirty_lo, dirty_hi) = range(&|f| unread(sum(f.backed_dirty), sum(f.read_dirty)));
     println!(

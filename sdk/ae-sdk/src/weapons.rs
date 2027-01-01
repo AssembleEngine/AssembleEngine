@@ -539,9 +539,11 @@ pub mod domain {
     pub const SURFACE: u32 = 2;
     /// Under its surface.
     pub const UNDERWATER: u32 = 4;
+    /// Flying.
+    pub const AIR: u32 = 8;
     /// A shot in flight that can be shot down.
     pub const PROJECTILE: u32 = 16;
-    /// A weapon's mask when content gives none: every unit.
+    /// A weapon's mask when content gives none: every unit that does not fly.
     pub const DEFAULT: u32 = GROUND | SURFACE | UNDERWATER;
 
     pub fn bit(name: &str) -> Option<u32> {
@@ -549,6 +551,7 @@ pub mod domain {
             "ground" => GROUND,
             "surface" => SURFACE,
             "underwater" => UNDERWATER,
+            "air" => AIR,
             "projectile" => PROJECTILE,
             _ => return None,
         })

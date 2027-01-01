@@ -1,5 +1,5 @@
 //! The units' shadows (master's `shadow.rs` and the units' shadow passes):
-//! virtual shadow pages in an unsigned depth pool over three clipmap
+//! virtual shadow pages in an unsigned depth pool over four clipmap
 //! cascades centred on the camera's focus. `shadow pages` resets the page
 //! table, marks the pages the casters touch, allocates and clears them
 //! (and culls the model casters per cascade); `shadows` rasterises the
@@ -28,7 +28,9 @@ use ae_render_sdk::scene::*;
 use ae_render_sdk::{spirv, vk};
 use glam::{Mat4, Vec3, Vec4};
 
-pub const CASCADES: usize = 3;
+pub const CASCADES: usize = ae_render_sdk::abi::module::SHADOW_CASCADES as usize;
+/// `shadow_allocate.comp` keeps a thread's pages in the bits of a word, 128 threads.
+const _: () = assert!(CASCADES as u32 * LEVEL_PAGES * LEVEL_PAGES <= 128 * 32);
 pub const PAGE_TEXELS: u32 = 64;
 pub const LEVEL_PAGES: u32 = 32;
 pub const LEVEL_TEXELS: u32 = LEVEL_PAGES * PAGE_TEXELS;
@@ -46,10 +48,11 @@ const COMMAND_BYTES: u64 = 20;
 /// `shadows.history` (`shadow_cache.glsl`): its header (the stats, the
 /// pages' counts, the sun mask's read and covered pages' bits, the
 /// derived pages to build), then a caster per row.
-const HISTORY_HEADER_BYTES: u64 = 992 + 2 * 4 * (LEVEL_PAGES * LEVEL_PAGES) as u64;
+const HISTORY_HEADER_BYTES: u64 = 4 * (68 + 2 * CASCADES as u64 * LEVEL_PAGES as u64)
+    + 4 * (CASCADES as u64 - 1) * (LEVEL_PAGES * LEVEL_PAGES) as u64;
 /// The stats' place in the history (`shadow_pages.glsl`'s
 /// `SHADOW_STATS_WORD`): bytes from its start, two `uvec4`s.
-pub const HISTORY_STATS_BYTES: u64 = 112;
+pub const HISTORY_STATS_BYTES: u64 = 144;
 const HISTORY_CASTER_BYTES: u64 = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -357,11 +360,11 @@ impl Shadows {
             vk::BUFFER_STORAGE | vk::BUFFER_TRANSFER_DST | vk::BUFFER_TRANSFER_SRC,
             Class::State,
         );
-        // `shadow_derive.comp`'s dispatches, levels 1 and 2
+        // `shadow_derive.comp`'s dispatches, levels 1 and up
         // (`shadow_allocate.comp` writes them).
         let derives = g.buffer(
             "shadows.derived",
-            32,
+            16 * (CASCADES as u64 - 1),
             vk::BUFFER_STORAGE | vk::BUFFER_INDIRECT,
             Class::State,
         );
@@ -612,7 +615,7 @@ impl Shadows {
         }
     }
 
-    /// The derived pages, level 1 then 2 (`shadow_derive.comp`); then
+    /// The derived pages, from level 1 up (`shadow_derive.comp`); then
     /// each page drawn or derived this frame sums up its tiles
     /// (`shadow_tiles.comp`).
     fn record_tiles(&self, r: &mut Recorder<'_>, u: &Units) {

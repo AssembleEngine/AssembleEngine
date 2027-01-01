@@ -240,7 +240,18 @@
         "color": [1.0, 0.28, 0.035],
         "light": {"intensity": 40000.0, "range": 8.0}
       }
-    }
+    },
+    "missile": {
+      "model": "missile",
+      "length": 3.02,
+      "exhaust": {
+        "flame": "rocket_flame",
+        "smoke": "rocket_smoke",
+        "color": [1.0, 0.28, 0.035],
+        "light": {"intensity": 40000.0, "range": 8.0}
+      }
+    },
+    "bomb": {"model": "bomb", "length": 2.4}
   },
   "plasmas": {
     "blaster": {
@@ -922,6 +933,66 @@
       "layers": [
         {"piece": "rocket_in_water", "sized_for": 6},
         {"piece": "water_burst", "sized_for": 5}
+      ]
+    },
+    {
+      "name": "missile_launch",
+      "life": 0.0,
+      "sounds": "rocket_launch",
+      "flies": "missile",
+      "layers": [
+        {"piece": "gun_flash", "sized_for": 5}
+      ]
+    },
+    {
+      "name": "bomb_release",
+      "life": 0.0,
+      "flies": "bomb",
+      "layers": []
+    },
+    {
+      "name": "missile_hit",
+      "life": 0.0,
+      "sounds": "rocket_hit",
+      "layers": [
+        {"piece": "cannon_blast", "sized_for": 6, "on": ["ground", "water", "air"]},
+        {"piece": "water_burst", "sized_for": 7, "on": ["water"]}
+      ]
+    },
+    {
+      "name": "bomb_hit",
+      "life": 0.0,
+      "sounds": "explosion",
+      "layers": [
+        {"piece": "cannon_blast", "sized_for": 6, "on": ["ground", "water", "air"]},
+        {"piece": "blast_smoke", "sized_for": 6, "on": ["ground"]},
+        {"piece": "water_burst", "sized_for": 6, "on": ["water"]},
+        {"scar": 0.4, "on": ["ground"]}
+      ]
+    },
+    {
+      "name": "aircraft_smoke",
+      "life": 0.0,
+      "held": true,
+      "layers": [
+        {"piece": "fire_smoke", "sized_for": 0.8}
+      ]
+    },
+    {
+      "name": "aircraft_fire",
+      "life": 0.0,
+      "held": true,
+      "layers": [
+        {"fire": {"width": 0.6, "height": 1.6, "wound": 1.0, "glow": 1.0, "light": 40000.0, "range": 12.0}}
+      ]
+    },
+    {
+      "name": "aircraft_burst",
+      "life": 0.0,
+      "sounds": "unit_blast",
+      "layers": [
+        {"piece": "cannon_blast", "sized_for": 3},
+        {"piece": "cook_off", "sized_for": 3}
       ]
     }
   ],

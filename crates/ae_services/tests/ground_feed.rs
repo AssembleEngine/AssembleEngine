@@ -192,7 +192,9 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
         positions.len()
     );
     let (mut tilted, mut on_craters) = (0, 0);
-    for (e, bytes) in &grounds {
+    // (An aircraft's is where it flies.)
+    let aloft: std::collections::BTreeSet<u64> = rt.rows(&world, "Aloft")?.into_iter().map(|(e, _)| e).collect();
+    for (e, bytes) in grounds.iter().filter(|(e, _)| !aloft.contains(e)) {
         let (g, p) = (f32s(bytes), &positions[e]);
         let want = ae_ground::sample::bed(&shown, 8.0, p[0], p[1]);
         ensure!(

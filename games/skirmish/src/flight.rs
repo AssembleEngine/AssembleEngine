@@ -5,8 +5,8 @@
 
 use crate::data::{self, Medium, OFF_SURFACE, Phase, WeaponDef};
 use crate::{
-    ALLIES, Armor, DOOMED, Flying, Incoming, Near, Presence, SKY, STRAY, SURE, SURFACE_BACKOFF, Seen, dot3, drift,
-    effect, go_off, sub3,
+    ALLIES, Aloft, Armor, DOOMED, Flying, Inbound, Incoming, Near, Presence, SKY, STRAY, SURE, SURFACE_BACKOFF, Seen,
+    air, dot3, drift, effect, go_off, sub3,
 };
 use ae_sdk::life::Dying;
 use ae_sdk::nav::{Body, CELL_SIZE, Ground, Position, start_ground, start_water};
@@ -24,7 +24,7 @@ const OVER: u32 = u32::MAX;
 
 /// The ground's height at `(x, y)` and the water's surface over it, as the
 /// map starts, metres.
-fn water_at(x: f32, y: f32) -> (f32, Option<f32>) {
+pub(crate) fn water_at(x: f32, y: f32) -> (f32, Option<f32>) {
     let cell = |v: f32| ae_sdk::math::floor(v / CELL_SIZE) as i32;
     let (top, depth) = (start_ground(cell(x), cell(y)), start_water(cell(x), cell(y)));
     ((top - depth) as f32 / 10.0, (depth > 0).then_some(top as f32 / 10.0))
@@ -71,12 +71,13 @@ pub fn enter(shot: &mut Shot, w: &WeaponDef, k: usize, tick: u64, pos: [f32; 3],
 /// What each shot in flight will likely do to what it was fired at
 /// ([`Incoming`]): its damage less the armour, times the chance it hits as
 /// both fly and walk now ([`chance`]). And each shot that can be shot down,
-/// as a target ([`Presence`], [`Flying`]).
+/// as a target ([`Presence`], [`Flying`]); and each that steers at an
+/// aircraft, for its pilot ([`Inbound`]).
 #[system(
     serial,
     read(Shot, ShotMotion),
-    get(Position, Ground, Body, Armor, ShotMotion),
-    emits(Incoming, Presence, Flying)
+    get(Position, Ground, Body, Armor, ShotMotion, Aloft),
+    emits(Incoming, Presence, Flying, Inbound)
 )]
 pub fn incoming(run: &Run) {
     let (all, motions, ids) = (run.read::<Shot>(), run.read::<ShotMotion>(), run.entities());
@@ -112,7 +113,18 @@ pub fn incoming(run: &Run) {
             run.get_of::<Ground>(e),
             run.get_of::<Body>(e),
         ) {
-            ([p.x, g.y + b.radius, p.y], drift(run, e, 1.0), b.radius)
+            if shot.fuel >= tick && air::flies(run, e) {
+                emit(&Inbound {
+                    target: e,
+                    pos: m.pos,
+                    vel: m.vel,
+                });
+            }
+            (
+                [p.x, air::middle(run, e, g.y, b.radius), p.y],
+                drift(run, e, 1.0),
+                b.radius,
+            )
         } else {
             continue;
         };
@@ -182,25 +194,23 @@ fn within(off: f32, reach: f32) -> f32 {
 /// phase's. With a `height` they fly level until a descent brings them down
 /// on it. One whose target is gone takes the nearest enemy within its
 /// weapon's `retarget` of where that was ([`Shot::aim`]), one that the shots
-/// in flight will not kill first; with none it comes down on that place. Out of
-/// fuel it falls.
+/// in flight will not kill first; with none it goes on after an aircraft that
+/// falls, and else comes down on that place. Out of fuel it falls.
 #[system(
     serial,
     write(Shot, ShotMotion),
-    get(Position, Ground, Body, Dying),
+    get(Position, Ground, Body, Dying, Aloft),
     reads_events(Seen, Flying)
 )]
 pub fn guide(run: &Run) {
     let (all, motions) = (run.write::<Shot>(), run.write::<ShotMotion>());
     let (near, flying) = (Near::new(run.events::<Seen>()), run.events::<Flying>());
     let (tick, h) = (run.tick(), 1.0 / ae_sdk::tick_hz() as f32);
-    let place = |e: Entity| -> Option<([f32; 3], [f32; 3])> {
+    let place = |e: Entity, falling: bool| -> Option<([f32; 3], [f32; 3])> {
         if let Some(p) = run.get_of::<Position>(e) {
             let (g, b) = (run.get_of::<Ground>(e)?, run.get_of::<Body>(e)?);
-            return run
-                .get_of::<Dying>(e)
-                .is_none()
-                .then(|| ([p.x, g.y + b.radius, p.y], drift(run, e, 1.0)));
+            let there = run.get_of::<Dying>(e).is_none() || (falling && air::is_falling(run, e));
+            return there.then(|| ([p.x, air::middle(run, e, g.y, b.radius), p.y], drift(run, e, 1.0)));
         }
         flying.iter().find(|f| f.shot == e).map(|f| (f.pos, f.vel))
     };
@@ -217,7 +227,7 @@ pub fn guide(run: &Run) {
         }
         let mut seen = match shot.target {
             Entity(0) => None,
-            e => place(e),
+            e => place(e, false),
         };
         if seen.is_none() && shot.target != Entity(0) && w.retarget > 0.0 {
             let fits = |s: &Seen| w.targets & s.domain != 0;
@@ -226,8 +236,11 @@ pub fn guide(run: &Run) {
             };
             if let Some((_, s)) = next(&|s| s.due >= DOOMED).or_else(|| next(&|_| false)) {
                 shot.target = s.entity;
-                seen = place(s.entity);
+                seen = place(s.entity, false);
             }
+        }
+        if seen.is_none() && shot.target != Entity(0) {
+            seen = place(shot.target, true);
         }
         let walks = seen.map_or([0.0; 3], |(at, walks)| {
             shot.aim = at;
@@ -292,7 +305,7 @@ fn level(p: &Phase, m: &ShotMotion, speed: f32, d: [f32; 3], to: &mut [f32; 3]) 
 #[system(
     serial,
     write(Shot, ShotMotion),
-    get(Position, Ground),
+    get(Position, Ground, Aloft),
     reads_events(ShotImpact),
     emits(Explosion)
 )]

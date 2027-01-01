@@ -3,7 +3,8 @@
 // The instance stream is attribute-major: attribute a of instance i is word
 // a * capacity + i (ATTRIBUTES in units.rs gives the order). Positions are
 // on the ground plane (nav x, y = world x, z); the height comes from the
-// terrain's height texture, or the water surface for classes that float.
+// terrain's height texture, or the water surface for classes that float; an
+// aircraft's is its own.
 
 #include "bindless.glsl"
 
@@ -34,7 +35,11 @@
 // the ground; 0 without one): a floating hull's wave tilt is scaled by
 // 1 - it (the sim tilts the unit on the ground by it).
 #define ATTR_UPRIGHT 17u
-#define ATTRIBUTE_COUNT 18u
+// The height of an aircraft's middle, now and a tick ago; 0: it stands on
+// the ground.
+#define ATTR_ALOFT 18u
+#define ATTR_PREV_ALOFT 19u
+#define ATTRIBUTE_COUNT 20u
 #define VIEW_SEEN 1u
 // On radar only: no model, a dot (radar_dots.vert).
 #define VIEW_BLIP 2u
@@ -58,8 +63,8 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame
     vec4 classes[MAX_CLASSES]; // rgb; w: 1 = floats on the water surface, + 2 = has a model
     // The units' shadow cascades (src/shadow.rs, unit_shadows.glsl).
     vec4 unitShadowAxes[3];   // light axes: right, up, toward the sun
-    vec4 unitShadowOrigin[3]; // per cascade: centre x, y, depth origin; w: world texel size
-    vec4 unitShadowScale[3];  // per cascade: 1/half-size x, y, 1/depth range; w: 1 = on
+    vec4 unitShadowOrigin[4]; // per cascade: centre x, y, depth origin; w: world texel size
+    vec4 unitShadowScale[4];  // per cascade: 1/half-size x, y, 1/depth range; w: 1 = on
     vec4 unitShadowLod;       // the receivers' level of detail (shadow_pages.glsl's shadowLodAt)
     uvec4 anim;               // x: the tick drawn from (the stream's - 1); y: the fraction past it (float bits); z: animation table writes
     vec4 photometry;          // x: exposure, y: unused, z: sun lux, w: sky lux
@@ -153,7 +158,7 @@ uint levelAt(uint i) { return u.lists.x + 8u * u.lists.w + i; }
 float unitSunAt(vec3 p, vec3 n, out vec3 tint) {
     float radius;
     uint status;
-    vec3 weights;
+    vec4 weights;
     return unitShadowAt(AE_IMAGE(2), AE_SAMPLER(4), AE_IMAGE(3), AE_SAMPLER(3), u.unitShadowAxes, u.unitShadowOrigin, u.unitShadowScale,
                         u.unitShadowLod, normalize(u.sun.xyz), p, (u.viewProj * vec4(p, 1.0)).w, n, false, tint,
                         radius, status, weights);
@@ -222,7 +227,7 @@ bool eligible(uint i) { return isStill(i) || attru(ATTR_VIEW, i) <= VIEW_SEEN; }
 #endif
 
 struct Unit {
-    vec3 pos;      // on the ground (or water surface)
+    vec3 pos;      // on the ground (or water surface); an aircraft's middle
     vec4 rot;      // unit frame (forward +x, up +y, right +z) to the world, normalised
     float size;    // drawn radius: the body radius, enlarged to the minimum pixel size
     uint cls;
@@ -324,6 +329,7 @@ bool dropped(vec3 pos, float radius, uint cls) {
     if (px <= 0.0) return false;
     float top = groundAt(pos.xz);
     if (u.height.w > 0.5) top = max(top, u.height.z);
+    top = max(top, pos.y); // (an aircraft)
     return 2.0 * radius * u.camPos.w <= px * distance(vec3(pos.x, top + radius, pos.z), u.camPos.xyz);
 }
 
@@ -405,6 +411,8 @@ Unit loadUnit(uint i) {
     if (u.height.w > 0.5 && (uint(u.classes[unit.cls].w) & 1u) != 0u) {
         h = max(h, u.height.z);
     }
+    float aloft = attrf(ATTR_ALOFT, i);
+    if (aloft != 0.0) h = mix(attrf(ATTR_PREV_ALOFT, i), aloft, u.map.w);
 #if defined(CULL) && !defined(MIRROR)
     unitMirrorY = h - max(attrf(ATTR_WATER, i), 0.0);
 #endif

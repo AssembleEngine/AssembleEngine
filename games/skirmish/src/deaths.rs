@@ -9,12 +9,13 @@
 //!   Else it falls ([`fall`]).
 //! * [`beast`]: such a blast leaves the heap of its corpse, where there is one.
 //!   Else it falls.
+//! * [`air_script::dies`]: an aircraft falls out of the sky, or bursts in it.
 //! * [`building_dies`]: blasts go off all over it, then it is its wreck.
 
 use crate::wrecks::{self, How};
 use crate::{
     APART, BLOW_BLAST, Blow, CAP_MS, Death, Factory, LIE_MS, Names, RELEASE_MS, Remains, SHOOT_LAYER, Upright,
-    WRECK_SMOKE, crossfade, data, effect, explode, gait, names_of, untilted,
+    WRECK_SMOKE, air_script, crossfade, data, effect, explode, gait, names_of, untilted,
 };
 use ae_sdk::aim::Orientation;
 use ae_sdk::anim::Layers;
@@ -30,6 +31,7 @@ use core::ops::Range;
 const MACHINE: u64 = ae_sdk::abi::name_id("machine");
 const BEAST: u64 = ae_sdk::abi::name_id("beast");
 const BUILDING: u64 = ae_sdk::abi::name_id("building");
+const AIRCRAFT: u64 = ae_sdk::abi::name_id("aircraft");
 
 /// The blasts that go off over a building before it is its wreck, and how
 /// long it is between two, at least and at most.
@@ -49,6 +51,7 @@ pub async fn death(u: Unit) -> Fate {
     match u.get::<Death>().script {
         MACHINE => machine(u, blow).await,
         BEAST => beast(u, blow).await,
+        AIRCRAFT => air_script::dies(u, blow).await,
         other => panic!("no death script {other:#x} (a def's `Death.script`)"),
     }
 }
@@ -142,17 +145,24 @@ fn blast(u: Unit, n: Names) {
 fn blows_up(u: Unit, at: [f32; 3], bone: u16) {
     let (name, r) = (u.get::<Death>().weapon, u.get::<Body>().radius);
     explode(u.entity(), Some(name), u.tick(), at, r, bone);
+    let ground = u.get_of::<Ground>(u.entity()).unwrap_or_default().y;
+    hurts_around(u, [at[0], ground + at[1], at[2]]);
+}
+
+/// The blast of `u`'s death weapon at a point in the world: what [`blows_up`]
+/// does to those around.
+pub(crate) fn hurts_around(u: Unit, point: [f32; 3]) {
+    let name = u.get::<Death>().weapon;
     let weapon = data::weapon(name);
     let x = &weapon.explosion;
     let Some(team) = u.get_of::<Team>(u.entity()).filter(|_| x.radius > 0.0) else {
         return;
     };
-    let ground = u.get_of::<Ground>(u.entity()).unwrap_or_default().y;
     emit(&Explosion {
         owner: u.entity(),
         direct: Entity(0),
         weapon: name,
-        point: [at[0], ground + at[1], at[2]],
+        point,
         radius: x.radius,
         edge: x.edge,
         impulse: x.impulse,

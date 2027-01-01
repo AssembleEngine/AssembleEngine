@@ -9,7 +9,7 @@
 
 use crate::beams::Ribbon;
 use crate::effects::{BeamLook, Catalogue, Life, Steady, met};
-use crate::feed::{ATTR_RADIUS, ATTR_X, ATTR_Y, Feed};
+use crate::feed::{ATTR_ALOFT, ATTR_RADIUS, ATTR_X, ATTR_Y, Feed};
 use crate::flares::{self, End, Flares, Held, Site};
 use glam::{Quat, Vec2, Vec3};
 use std::cell::RefCell;
@@ -430,7 +430,8 @@ impl Rays {
         let cells = Cells::new(ends.iter().map(|e| e.0).collect());
         let f = |attr: usize, row: usize| f32::from_bits(feed.columns[attr][row]);
         // Row by row: where several stand at an end, the last is what it met.
-        for row in 0..feed.len() {
+        // (No steady beam shoots at what flies.)
+        for row in (0..feed.len()).filter(|&r| f(ATTR_ALOFT, r) == 0.0) {
             let middle = Vec2::new(f(ATTR_X, row), f(ATTR_Y, row));
             let reach = 1.15 * f(ATTR_RADIUS, row) + 0.7;
             let (lo, hi) = (cell(middle - reach), cell(middle + reach));

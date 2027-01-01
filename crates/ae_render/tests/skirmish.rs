@@ -5237,13 +5237,13 @@ fn soft_shadow_noise_holds_as_the_cascades_snap() {
 
     // The finest cascade's page, as `client/skirmish/src/shadows.rs`'s
     // `cascades` sizes it: the outer cascade's radius is the power of two
-    // above 1.05 times the focus distance's coverage, the finest a quarter
-    // of it, 2,048 texels across in pages of 64.
+    // above 1.05 times the focus distance's coverage, the finest an
+    // eighth of it, 2,048 texels across in pages of 64.
     let tan = (camera.fov_y * 0.5).tan();
     let diagonal = (tan * extent.width as f32 / extent.height as f32).hypot(tan);
     let size_log = (camera.distance * 1.8f32.hypot(2.8 * diagonal) * 1.05).log2();
     assert!(size_log.ceil() - size_log > 0.15, "the finest cascade at full weight");
-    let page = size_log.ceil().exp2() / 64.0;
+    let page = size_log.ceil().exp2() / 128.0;
     // The light's axes (`light_basis`): x is level, so a step of the target
     // along it moves the cascades' focus along x alone.
     let sun_dir = sun::direction();
@@ -5479,7 +5479,7 @@ fn shadow_levels_follow_the_receiver() {
         let diagonal = (tan * w as f32 / h as f32).hypot(tan);
         let size_log = (camera.distance * 1.8f32.hypot(2.8 * diagonal) * 1.05).log2();
         let octave = size_log.ceil();
-        let finest = 2.0 * (octave.exp2() / 4.0) / 2048.0;
+        let finest = 2.0 * (octave.exp2() / 8.0) / 2048.0;
         let coarsest = (2.0 * (size_log - (octave - 1.0))).clamp(0.0, 1.0);
         (finest, (octave - size_log).clamp(0.0, 1.0), coarsest)
     };
@@ -5496,11 +5496,11 @@ fn shadow_levels_follow_the_receiver() {
             true => 0.5 - 0.5 * band + slack + (1.0 - fw) * (band - slack),
             false => 0.0,
         };
-        (pixel / finest).log2().clamp(floor, 1.0 + cw)
+        (pixel / finest).log2().clamp(floor, 2.0 + cw)
     };
 
     // Ground points on a 1 m grid 200 m around the target (past the finest
-    // level's reach, 128 m at 160 m), shadows included, not under a dart (a
+    // level's reach, 64 m at 160 m), shadows included, not under a dart (a
     // pixel where a dart hides the ground is left out by its normal,
     // `Shot::ground`).
     let points: Vec<Vec3> = (0..=400)
@@ -5525,13 +5525,13 @@ fn shadow_levels_follow_the_receiver() {
 
     struct Shot {
         lit: Vec<f32>,
-        weights: Vec<[f32; 3]>,
+        weights: Vec<[f32; 4]>,
         /// The pixel's receiver faces up (the ground: `sun_mask.glsl`'s
         /// folded normal at the octahedron's centre).
         ground: Vec<bool>,
         /// The history's stats and pages' counts (`SHADOW_STATS_WORD` on;
-        /// 11: the pages derived at level 1).
-        stats: [u32; 12],
+        /// 29: the pages derived at level 1).
+        stats: [u32; 32],
     }
     // A selector's frames: one app, the camera of each step in turn.
     let run = |settings: &str, cameras: &[Camera]| -> Vec<Shot> {
@@ -5588,7 +5588,7 @@ fn shadow_levels_follow_the_receiver() {
             shots.push(Shot {
                 lit: (0..w * h).map(|k| f32::from_bits(word(&mask, k * 2))).collect(),
                 weights: (0..w * h)
-                    .map(|k| [half(k * 4), half(k * 4 + 1), half(k * 4 + 2)])
+                    .map(|k| [half(k * 4), half(k * 4 + 1), half(k * 4 + 2), half(k * 4 + 3)])
                     .collect(),
                 ground: (0..w * h)
                     .map(|k| {
@@ -5597,7 +5597,7 @@ fn shadow_levels_follow_the_receiver() {
                         x.abs_diff(128) <= 2 && y.abs_diff(128) <= 2
                     })
                     .collect(),
-                stats: core::array::from_fn(|k| word(&history, 28 + k)),
+                stats: core::array::from_fn(|k| word(&history, 36 + k)),
             });
             if let (Ok(dir), true) = (std::env::var("AE_TEST_CAPTURE_DIR"), i == 0) {
                 let pixels = app.readback().unwrap();
@@ -5612,9 +5612,9 @@ fn shadow_levels_follow_the_receiver() {
         shots
     };
 
-    let level = |weights: [f32; 3]| weights[1] + 2.0 * weights[2];
+    let level = |weights: [f32; 4]| weights[1] + 2.0 * weights[2] + 3.0 * weights[3];
     // The LOD view's white: no level (past the coarsest's reach).
-    let none = |weights: [f32; 3]| weights == [1.0; 3];
+    let none = |weights: [f32; 4]| weights == [1.0; 4];
     // Within `frac` of the coarsest level's reach around the focus (its
     // light space's square holds the world's square of half its side over
     // the square root of 2). Past 70%, the coarsest level fades to lit
@@ -5622,7 +5622,7 @@ fn shadow_levels_follow_the_receiver() {
     // doubles with the cascades, in either selector.
     let inside = |camera: &Camera, p: Vec3, frac: f32| {
         let focus = Vec3::new(camera.target.x, ground, camera.target.y);
-        (p - focus).abs().max_element() < frac * cascades(camera).0 * 4096.0 / 2.0f32.sqrt()
+        (p - focus).abs().max_element() < frac * cascades(camera).0 * 8192.0 / 2.0f32.sqrt()
     };
     // The picked texel at a pixel, as log2 of metres: the finest level's
     // doubled by the picked level.
@@ -5828,7 +5828,7 @@ fn shadow_levels_follow_the_receiver() {
         for dx in -6..=6 {
             let p = Vec3::new(x + dx as f32 * r / 8.0, ground + dy as f32 * r / 24.0, z);
             let Some(i) = pixel(&base_vp, p) else { continue };
-            if shot.weights[i] == [0.0; 3] || shot.ground[i] {
+            if shot.weights[i] == [0.0; 4] || shot.ground[i] {
                 continue;
             }
             on += 1;
@@ -5838,7 +5838,7 @@ fn shadow_levels_follow_the_receiver() {
     let behind = points
         .iter()
         .filter_map(|&p| pixel(&base_vp, p).map(|i| (p, i)))
-        .filter(|&(p, i)| shot.ground[i] && expected_lod(&base, &base_vp, p, 0.125) >= 1.5)
+        .filter(|&(p, i)| shot.ground[i] && expected_lod(&base, &base_vp, p, 0.125) >= 2.5)
         .map(|(_, i)| level(shot.weights[i]))
         .fold(0.0f32, f32::max);
     println!(
@@ -5847,13 +5847,13 @@ fn shadow_levels_follow_the_receiver() {
         shot.stats,
     );
     assert!(on > 30, "{on} silhouette pixels");
-    assert!(levels / (on as f32) < 1.0, "the silhouette reads fine levels");
-    assert!(behind > 1.5, "the far ground reads coarse levels");
+    assert!(levels / (on as f32) < 2.0, "the silhouette reads fine levels");
+    assert!(behind > 2.5, "the far ground reads coarse levels");
     assert_eq!(shot.stats[..2], [0, 0], "the silhouette's lookups answered");
 
     // Level 1's pages over level 0's backed ones are derived from them
-    // (`shadow_derive.comp`; the history's word 39) in the zoom.
-    let derived: u32 = run("", &zoom).iter().map(|s| s.stats[11]).sum();
+    // (`shadow_derive.comp`; the history's word 65) in the zoom.
+    let derived: u32 = run("", &zoom).iter().map(|s| s.stats[29]).sum();
     println!("the zoom: {derived} level-1 pages derived");
     assert!(derived > 0, "level-1 pages derived");
     assert_clean(&gpu);
@@ -11565,10 +11565,10 @@ fn particles_cast_coloured_shadows() {
 
 /// The particles' coloured shadows at the colour map's resolution
 /// (`shadows.color`, 384 texels a cascade): flat ground under black puffs
-/// 10 m up, seen from 160 m through a narrow lens (0.25 rad), so a colour
-/// texel of the finest cascade (0.67 m) spans about 8 pixels. The puffs are
+/// 10 m up, seen from 160 m through a narrow lens (0.125 rad), so a colour
+/// texel of the finest cascade (0.33 m) spans about 8 pixels. The puffs are
 /// placed in light space against that texel grid (`shadows.rs`'s
-/// `cascades`: its edges at multiples of 2/3 m along the sun's basis).
+/// `cascades`: its edges at multiples of 1/3 m along the sun's basis).
 /// * A puff of 1.5 texels' radius at a texel's corner: its shadow's edge is
 ///   a ramp, not a step on the texel grid. Between neighbouring pixels the
 ///   darkening changes by under 0.3 of its deepest (0.18 measured: 0.02 of
@@ -11611,7 +11611,7 @@ fn particle_shadows_ramp_across_texels_and_keep_small_puffs() {
         distance: 160.0,
         yaw: 0.0,
         pitch: 1.3,
-        fov_y: 0.25,
+        fov_y: 0.125,
     };
     let view_proj = lod_view(&source, &camera, extent.width, extent.height).view_proj;
     let eye = camera.eye(|_| ground);
@@ -11625,12 +11625,12 @@ fn particle_shadows_ramp_across_texels_and_keep_small_puffs() {
             .then(|| (v as usize * extent.width as usize + u as usize) * 4)
     };
     // The light's basis (`shadows.rs` `light_basis`) and the finest
-    // cascade's colour texel: radius 128 m (the view's outer cascade is
+    // cascade's colour texel: radius 64 m (the view's outer cascade is
     // 512 m) over 384 texels.
     let sun_dir = sun::direction();
     let right = Vec3::Y.cross(sun_dir).normalize();
     let up = sun_dir.cross(right);
-    let texel = 2.0 * 128.0 / 384.0;
+    let texel = 2.0 * 64.0 / 384.0;
     // A puff `height` above the ground at light-space (x, y) in texels.
     let puff_at = |x: f32, y: f32, height: f32| {
         let flat = right * (x * texel) + up * (y * texel);
@@ -11742,16 +11742,16 @@ fn particle_shadows_ramp_across_texels_and_keep_small_puffs() {
             (c - o - d * t).length()
         }
     };
-    // The ground's darkening by the smoke (blue, sRGB bytes), on a 0.05 m
+    // The ground's darkening by the smoke (blue, sRGB bytes), on a 0.025 m
     // grid within `reach` texels (in light space) of `at`, away from the
     // puffs as the camera sees them: by pixel.
     let darkening = |at: (f32, f32), reach: f32| -> BTreeMap<usize, f32> {
         let mut out = BTreeMap::new();
         let middle = shadow_of(at.0, at.1);
-        let steps = (reach * texel / 0.05).ceil() as i32 * 2;
+        let steps = (reach * texel / 0.025).ceil() as i32 * 2;
         for iz in -steps..=steps {
             for ix in -steps..=steps {
-                let p = Vec3::new(middle.x + ix as f32 * 0.05, ground, middle.z + iz as f32 * 0.05);
+                let p = Vec3::new(middle.x + ix as f32 * 0.025, ground, middle.z + iz as f32 * 0.025);
                 let l = light(p);
                 if (l.x - at.0).abs() > reach || (l.y - at.1).abs() > reach {
                     continue;

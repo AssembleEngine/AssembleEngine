@@ -12,7 +12,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-ae-sdk = { path = "../../../../sdk/ae-sdk", features = ["nav", "spatial", "shots"] }
+ae-sdk = { path = "../../../../sdk/ae-sdk", features = ["nav", "spatial", "shots", "life"] }
 
 [profile.release]
 panic = "abort"

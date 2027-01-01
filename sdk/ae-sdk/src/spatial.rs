@@ -10,7 +10,7 @@ use crate::{Component, Entity, abi};
 
 pub use abi::volume::{
     BOX as VOLUME_BOX, CYLINDER as VOLUME_CYLINDER, ELLIPSOID as VOLUME_ELLIPSOID, FIT as VOLUME_FIT,
-    SPHERE as VOLUME_SPHERE,
+    SPHERE as VOLUME_SPHERE, WHILE_DYING as VOLUME_WHILE_DYING,
 };
 
 /// A unit's or building's volume (content data, in its frame: x forward, y
@@ -20,7 +20,8 @@ pub use abi::volume::{
 /// (semi-axes), centred at `centre`. [`VOLUME_FIT`] (the default, all
 /// zeros) is fitted by the game once the row exists; until then the engine
 /// takes it as an upright cylinder of the body's radius, as tall as it is
-/// wide, standing on the ground point.
+/// wide, standing on the ground point. With [`VOLUME_WHILE_DYING`] in its
+/// `shape` rays and shots meet the unit while it dies too.
 ///
 /// `host(spatial)` places it at the row's ground point (`Position`,
 /// `Ground::y`) turned by its `Orientation` (none: upright, facing nav +x),

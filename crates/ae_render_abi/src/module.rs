@@ -243,14 +243,15 @@ pub const EXPOSURE_FORMAT: u32 = 109; // VK_FORMAT_R32G32B32A32_SFLOAT
 pub const EXPOSURE_BINS: u32 = 128;
 /// The unit shadow cascades whose copies of the model commands the units'
 /// indirect template carries (the engine builds it: `engine.models.template`).
-pub const SHADOW_CASCADES: u32 = 3;
+pub const SHADOW_CASCADES: u32 = 4;
 
 /// The render contract a game's scene module is built for.
 /// Version 9 added the sound imports ([`audio`]), version 10 `ae_world`'s
 /// `single` (the render world's singletons), version 11 doubled the declare
 /// input area, version 12 added music ([`audio::Playlist`],
-/// [`audio::Music`]) and the user's volumes ([`audio::MASTER`]).
-pub const CONTRACT_VERSION: u32 = 12;
+/// [`audio::Music`]) and the user's volumes ([`audio::MASTER`]), version 13
+/// the fourth of [`SHADOW_CASCADES`] (the template's layout).
+pub const CONTRACT_VERSION: u32 = 13;
 pub const DECLARE_AREA_BYTES: usize = 8192;
 pub const SETTINGS_OFFSET: usize = 64;
 pub const MAX_SETTINGS_BYTES: usize = DECLARE_AREA_BYTES - SETTINGS_OFFSET - 4;

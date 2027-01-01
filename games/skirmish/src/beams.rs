@@ -4,8 +4,8 @@
 //! keeps it on by firing again.
 
 use crate::{
-    Beam, BeamAim, BeamLine, NameCache, SHOT_REACH, SURFACE_BACKOFF, crater_percent, data, dot3, go_off, impact_crater,
-    muzzle, sub3,
+    Aloft, Beam, BeamAim, BeamLine, NameCache, SHOT_REACH, SURFACE_BACKOFF, crater_percent, data, dot3, go_off,
+    impact_crater, muzzle, sub3,
 };
 use ae_sdk::aim::{Orientation, Weapons};
 use ae_sdk::anim::{BoneAnim, BoneId, Layers};
@@ -75,7 +75,7 @@ pub fn beam_aims(run: &Run) {
 #[system(
     serial,
     write(Beam, BeamLine),
-    get(Position, Ground),
+    get(Position, Ground, Aloft),
     reads_events(BeamAim),
     emits(Explosion, TerrainCrater)
 )]

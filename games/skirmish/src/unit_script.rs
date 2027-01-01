@@ -2,7 +2,7 @@
 //! has fired or has lost its target, a function each. ([`deaths`] has what
 //! follows, [`damage`](mod@damage) what a hurt one shows meanwhile.)
 
-use crate::{AIM_COS, ARM_FADE_MS, LOST, Names, RELEASE_MS, SHOOT_LAYER, damage, deaths, names_of};
+use crate::{AIM_COS, ARM_FADE_MS, LOST, Names, RELEASE_MS, SHOOT_LAYER, air_script, damage, deaths, names_of};
 use ae_sdk::aim::{Orientation, Weapons, bone_world};
 use ae_sdk::anim::{self, Axis, Layers, aim_angle, deg};
 use ae_sdk::nav::{Body, Ground, Position};
@@ -14,7 +14,11 @@ const BEAM_WAIT_MS: u32 = 100;
 
 /// A unit's script: a function for each callin ([`fights`]), the recoil of its
 /// shots beside them, and a damaged machine shows it ([`damage`](mod@damage)).
+/// An aircraft has its own ([`air_script`]).
 pub async fn unit(u: Unit) {
+    if air_script::is(u) {
+        return air_script::aircraft(u).await;
+    }
     let n = names_of(u);
     let shoot = n.shoot;
     let recoils = on! { callin::FIRED => on_fired(u, shoot) };

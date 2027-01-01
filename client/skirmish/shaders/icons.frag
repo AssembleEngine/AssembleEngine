@@ -47,6 +47,22 @@ float shape(uint role, vec2 p) {
     if (role == 3u) { // heavy: a diamond
         return box(vec2(p.x + p.y, p.x - p.y) * 0.70711, vec2(0.70711));
     }
+    if (role == 5u) { // a jet: a dart, its tail notched
+        const vec2 NOSE = vec2(0.0, -1.0), WING = vec2(0.86, 0.80), NOTCH = vec2(0.0, 0.38);
+        vec2 q = vec2(abs(p.x), p.y);
+        float edge = min(segment(q, NOSE, WING), segment(q, WING, NOTCH));
+        vec2 a = WING - NOSE, b = NOTCH - WING;
+        bool inside = (q.x - NOSE.x) * a.y < (q.y - NOSE.y) * a.x && (q.x - WING.x) * b.y < (q.y - WING.y) * b.x;
+        return inside ? -edge : edge;
+    }
+    if (role == 6u) { // a gunship: a cross of rotor blades about its body
+        vec2 q = abs(vec2(p.x + p.y, p.x - p.y) * 0.70711);
+        return min(min(box(q, vec2(1.0, 0.20)), box(q, vec2(0.20, 1.0))), length(p) - 0.52);
+    }
+    if (role == 7u) { // a scout: an eye, a ring about its pupil
+        float r = length(p);
+        return min(abs(r - 0.72) - 0.17, r - 0.26);
+    }
     // A building: a square with a notch in its roof.
     return max(box(p, vec2(0.80)), -box(p - vec2(0.0, -0.80), vec2(0.28, 0.34)));
 }

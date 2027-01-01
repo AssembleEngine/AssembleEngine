@@ -78,7 +78,8 @@ impl Seen {
             return Some(f32::INFINITY);
         }
         let size = def.size[0].max(def.size[1]) * b.scale;
-        let far = def.speed[0].max(def.speed[1]) * b.scale.max(1.0) * life + 0.5 * def.gravity.abs() * life * life;
+        let fast = def.speed[0].max(def.speed[1]) * b.scale.max(1.0) + Vec3::from(b.vel).length();
+        let far = fast * life + 0.5 * def.gravity.abs() * life * life;
         let lit = def.light.map_or(0.0, |l| l.range * b.scale);
         let across = self.across(b.pos, b.ground, (size + far).max(lit), size.max(lit))?;
         (across >= LEAST).then_some(across)
@@ -209,6 +210,7 @@ mod tests {
             seed: 0,
             age: 0.0,
             toward: Default::default(),
+            vel: [0.0; 3],
         }
     }
 

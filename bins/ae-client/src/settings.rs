@@ -289,6 +289,14 @@ const TABLE: &[Def] = &[
         "How deep killed units' craters are",
     ),
     def(
+        "Game/Rules",
+        "air",
+        "Aircraft",
+        Kind::Text,
+        |g| g.air.map_or_else(String::new, |n| n.map(|n| n.to_string()).join(",")),
+        "The aircraft each side starts with: JETS,GUNSHIPS,SCOUTS (one for twelve units if empty)",
+    ),
+    def(
         "Game/Simulation",
         "workers",
         "Threads",
@@ -1019,7 +1027,7 @@ fn overlap_name(mode: DecalParallaxOverlapMode) -> &'static str {
 /// The settings that make a match what it is, which a save keeps. Not those
 /// that say where the game itself comes from: a save goes on in the game that is
 /// here, which its image is checked against.
-const WORLD: [&str; 10] = [
+const WORLD: [&str; 11] = [
     "map",
     "units",
     "battle",
@@ -1029,6 +1037,7 @@ const WORLD: [&str; 10] = [
     "param",
     "param2",
     "crater-scale",
+    "air",
     "quake",
 ];
 

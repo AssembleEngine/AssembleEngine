@@ -145,7 +145,7 @@ pub const CADENCE_ONCE: u32 = 3;
 pub const MAX_TERMS: usize = 16;
 pub const MAX_EVENT_READS: usize = 8;
 /// Components a system may read of other entities (`get(T, ..)`).
-pub const MAX_GETS: usize = 8;
+pub const MAX_GETS: usize = 12;
 
 /// Version of a [`KIND_SYSTEM`] record: 2 added the `get` list.
 pub const SYSTEM_RECORD_VERSION: u32 = 2;
@@ -575,6 +575,9 @@ pub mod volume {
     pub const CYLINDER: u32 = 3;
     /// An ellipsoid of semi-axes `half`.
     pub const ELLIPSOID: u32 = 4;
+    /// Beside a shape: rays and shots meet the unit while it dies too (an
+    /// aircraft that falls). Without it they pass it from then on.
+    pub const WHILE_DYING: u32 = 1 << 31;
 }
 
 /// What a shot, a ray or an explosion may hit, by how a row stands to its

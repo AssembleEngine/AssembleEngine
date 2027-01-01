@@ -1,6 +1,39 @@
 {
   "version": 1,
   "defs": {
+    "aircraft": {
+      "abstract": true,
+      "components": {
+        "Aloft": {},
+        "Arms": {},
+        "Attacked": {},
+        "Body": {
+          "radius": 5.0
+        },
+        "Callins": {},
+        "Death": {
+          "script": "aircraft",
+          "weapon": "unit_death"
+        },
+        "Engage": {},
+        "FxSlots": {},
+        "Ground": {},
+        "Orientation": {},
+        "Pilot": {},
+        "Queue": {
+          "len": 0
+        },
+        "Script": {},
+        "Seek": {},
+        "Sensor": {
+          "los": 450.0,
+          "radar": 0.0
+        },
+        "Stance": {},
+        "Volume": {},
+        "Weapons": {}
+      }
+    },
     "alien": {
       "extends": "scout",
       "components": {
@@ -75,15 +108,105 @@
       "components": {
         "Factory": {
           "builds": "alien",
+          "builds_10": "drake",
+          "builds_11": "imp",
           "builds_2": "orc",
           "builds_3": "frog",
-          "builds_4": "demon"
+          "builds_4": "demon",
+          "builds_5": "dragon",
+          "builds_6": "alien",
+          "builds_7": "orc",
+          "builds_8": "frog",
+          "builds_9": "demon"
         },
         "Look": {
           "class": 9
         },
         "Remains": {
           "wreck": "altar"
+        }
+      }
+    },
+    "dragon": {
+      "extends": "jet",
+      "components": {
+        "Airframe": {
+          "load": 7.0,
+          "roll": 3.2,
+          "stall": 42.0,
+          "thrust": 14.0
+        },
+        "Health": {
+          "hp": 340,
+          "max": 340
+        },
+        "Layers": {
+          "model": "dragon"
+        },
+        "Look": {
+          "class": 12
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "dragon"
+        }
+      }
+    },
+    "drake": {
+      "extends": "gunship",
+      "components": {
+        "Layers": {
+          "model": "drake"
+        },
+        "Look": {
+          "class": 13
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "drake"
+        }
+      }
+    },
+    "drone": {
+      "extends": "aircraft",
+      "components": {
+        "Airframe": {
+          "altitude": 95.0,
+          "climb": 14.0,
+          "cone_0": 180.0,
+          "cone_1": 180.0,
+          "cone_2": 180.0,
+          "cruise": 46.0,
+          "kind": 2,
+          "load": 0.0,
+          "roll": 2.2,
+          "stall": 0.0,
+          "thrust": 12.0,
+          "top": 60.0
+        },
+        "Armor": {
+          "value": 0
+        },
+        "Body": {
+          "radius": 3.0
+        },
+        "Health": {
+          "hp": 120,
+          "max": 120
+        },
+        "Layers": {
+          "model": "drone"
+        },
+        "Look": {
+          "class": 14
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "drone"
+        },
+        "Sensor": {
+          "los": 750.0,
+          "radar": 0.0
         }
       }
     },
@@ -99,9 +222,16 @@
         "Factory": {
           "build_ticks": 60,
           "builds": "scout",
+          "builds_10": "gunship",
+          "builds_11": "drone",
           "builds_2": "heavy",
           "builds_3": "amphibian",
           "builds_4": "gunner",
+          "builds_5": "jet",
+          "builds_6": "scout",
+          "builds_7": "heavy",
+          "builds_8": "amphibian",
+          "builds_9": "gunner",
           "cost": 600,
           "income": 10,
           "metal": 0,
@@ -178,6 +308,46 @@
         }
       }
     },
+    "gunship": {
+      "extends": "aircraft",
+      "components": {
+        "Airframe": {
+          "altitude": 34.0,
+          "climb": 12.0,
+          "cone_0": 180.0,
+          "cone_1": 14.0,
+          "cone_2": 180.0,
+          "cruise": 32.0,
+          "kind": 2,
+          "load": 0.0,
+          "roll": 1.6,
+          "stall": 0.0,
+          "thrust": 9.0,
+          "top": 42.0
+        },
+        "Armor": {
+          "value": 2
+        },
+        "Health": {
+          "hp": 480,
+          "max": 480
+        },
+        "Layers": {
+          "model": "gunship"
+        },
+        "Loadout": {
+          "w0": "gunship_cannon",
+          "w1": "gunship_rockets"
+        },
+        "Look": {
+          "class": 11
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "gunship"
+        }
+      }
+    },
     "heavy": {
       "extends": "unit",
       "components": {
@@ -211,6 +381,66 @@
         "Remains": {
           "blast": "unit_death",
           "wreck": "mike"
+        }
+      }
+    },
+    "imp": {
+      "extends": "drone",
+      "components": {
+        "Layers": {
+          "model": "imp"
+        },
+        "Look": {
+          "class": 15
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "imp"
+        }
+      }
+    },
+    "jet": {
+      "extends": "aircraft",
+      "components": {
+        "Airframe": {
+          "altitude": 70.0,
+          "climb": 0.0,
+          "cone_0": 35.0,
+          "cone_1": 6.0,
+          "cone_2": 180.0,
+          "cruise": 85.0,
+          "kind": 1,
+          "load": 9.0,
+          "roll": 4.6,
+          "stall": 32.0,
+          "thrust": 22.0,
+          "top": 110.0
+        },
+        "Armor": {
+          "value": 2
+        },
+        "Health": {
+          "hp": 200,
+          "max": 200
+        },
+        "Layers": {
+          "model": "jet"
+        },
+        "Loadout": {
+          "w0": "air_missile",
+          "w1": "air_cannon",
+          "w2": "bomb"
+        },
+        "Look": {
+          "class": 10
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "jet"
+        },
+        "Sensor": {
+          "los": 600.0,
+          "radar": 0.0
         }
       }
     },

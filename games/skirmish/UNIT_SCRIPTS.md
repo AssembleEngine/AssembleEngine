@@ -896,6 +896,7 @@ there: `"Layers": { "model": "stan" }`.
 | `on_aim`, `on_lost`, `on_hit`, `on_fired` | [`unit_script.rs`](src/unit_script.rs) | Aims, lowers the gun, flinches, recoils. `on_hit` is short and good to read first |
 | `damaged`, `wounded` | [`damage.rs`](src/damage.rs) | A mech sparks, smokes and burns; a beast bleeds |
 | `death`: `machine`, `beast` | [`deaths.rs`](src/deaths.rs) | How a unit dies |
+| `aircraft`, `dies` | [`air_script.rs`](src/air_script.rs) | An aircraft beats its wings if it has any, smokes and burns; killed, it falls and goes off where it lands |
 | `building` | [`deaths.rs`](src/deaths.rs) | A building waits to be killed, then blows up bit by bit |
 | `wreck` | [`wreck_scripts.rs`](src/wreck_scripts.rs) | A wreck burns, lies there, sinks |
 | `burning` | [`props.rs`](src/props.rs) | A felled tree burns for a while |

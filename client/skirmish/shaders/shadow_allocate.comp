@@ -5,16 +5,18 @@
 
 layout(local_size_x = 128) in;
 const uint THREADS = 128u;
+// 32 with four levels, a bit each in the masks below: another level needs more threads.
 const uint PAGES_PER_THREAD = uint(SHADOW_PAGE_ROWS * SHADOW_LEVEL_PAGES) / THREADS;
 shared uvec2 prefix[THREADS];
-// The new page table, in table order (address).
+// The new page table, in table order (address): 16 KB, past Vulkan's
+// guaranteed 16 KB of shared memory with the rest; desktop GPUs have 32 or more.
 shared uint entries[SHADOW_PAGE_ROWS * SHADOW_LEVEL_PAGES];
-// The derived pages to build, levels 1 and 2 (shadowCache.derivePages).
-shared uint deriveCount[2];
+// The derived pages to build, levels 1 and up (shadowCache.derivePages).
+shared uint deriveCount[UNIT_CASCADES - 1];
 // shadow_derive.comp's indirect dispatches (`shadows.derived`, push word
-// x), levels 1 and 2: a group a page.
+// x), levels 1 and up: a group a page.
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) writeonly buffer ShadowDerive {
-    uvec4 dispatches[2];
+    uvec4 dispatches[UNIT_CASCADES - 1];
 } ae_shadow_derives[];
 
 ivec2 address(uint page) {
@@ -46,8 +48,7 @@ void main() {
         if ((flags & SHADOW_REQUEST_DIRTY) != 0u) dirtyPages |= 1u << i;
     }
     if (lane == 0u) {
-        deriveCount[0] = 0u;
-        deriveCount[1] = 0u;
+        for (int i = 0; i < UNIT_CASCADES - 1; ++i) deriveCount[i] = 0u;
     }
     uvec2 count = uvec2(bitCount(requests), bitCount(outerRequests));
     prefix[lane] = count;
@@ -93,7 +94,7 @@ void main() {
     }
     barrier();
 
-    // Levels 1 and 2, in turn: a backed page whose 2x2 pages below are
+    // Levels 1 and up, in turn: a backed page whose 2x2 pages below are
     // each backed or hold no casters is derived from them
     // (shadow_derive.comp: one texel of each 2x2),
     // not drawn. Its content follows theirs: it is dirty when one of them
@@ -130,9 +131,9 @@ void main() {
     // Backed pages, the dirty among them and the derived, per level
     // (SHADOW_PAGES_WORD); a drawn page is cleared when dirty, a derived
     // one is written whole.
-    uvec3 backed = uvec3(0u);
-    uvec3 backedDirty = uvec3(0u);
-    uvec3 derivedPages = uvec3(0u);
+    uvec4 backed = uvec4(0u);
+    uvec4 backedDirty = uvec4(0u);
+    uvec4 derivedPages = uvec4(0u);
     for (uint i = 0u; i < PAGES_PER_THREAD; ++i) {
         ivec2 page = address(first + i);
         uint entry = entries[first + i];
@@ -155,11 +156,10 @@ void main() {
     for (int level = 0; level < UNIT_CASCADES; ++level) {
         if (backed[level] != 0u) atomicAdd(shadowCache.pages[0][level], backed[level]);
         if (backedDirty[level] != 0u) atomicAdd(shadowCache.pages[1][level], backedDirty[level]);
+        if (derivedPages[level] != 0u) atomicAdd(shadowCache.pages[5][level], derivedPages[level]);
     }
-    if (derivedPages.y != 0u) atomicAdd(shadowCache.pages[0].w, derivedPages.y);
-    if (derivedPages.z != 0u) atomicAdd(shadowCache.pages[1].w, derivedPages.z);
     barrier();
-    if (lane < 2u) ae_shadow_derives[ae.words.x].dispatches[lane] = uvec4(deriveCount[lane], 1u, 1u, 0u);
+    if (lane < uint(UNIT_CASCADES - 1)) ae_shadow_derives[ae.words.x].dispatches[lane] = uvec4(deriveCount[lane], 1u, 1u, 0u);
     if (lane == THREADS - 1u) {
         uint total = prune ? prefix[lane].y : prefix[lane].x;
         imageStore(shadowStorage, ivec2(int(SHADOW_POOL_PAGES), SHADOW_CLEAR_ROW), uvec4(min(total, SHADOW_POOL_PAGES)));

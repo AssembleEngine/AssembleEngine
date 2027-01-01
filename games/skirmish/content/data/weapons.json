@@ -3,6 +3,12 @@
   "weapons": {
     "scout_gun": {
       "family": "instant",
+      "targets": [
+        "ground",
+        "surface",
+        "underwater",
+        "air"
+      ],
       "range": 160.0,
       "damage": 24,
       "reload": 0.4,
@@ -48,6 +54,7 @@
         "ground",
         "surface",
         "underwater",
+        "air",
         "projectile"
       ],
       "range": 160.0,
@@ -74,6 +81,12 @@
     },
     "amphibian_rockets": {
       "family": "projectile",
+      "targets": [
+        "ground",
+        "surface",
+        "underwater",
+        "air"
+      ],
       "phases": [
         {
           "speed": 35.0,
@@ -125,6 +138,147 @@
         },
         "effect": {
           "ground": "burn"
+        }
+      }
+    },
+    "air_missile": {
+      "family": "projectile",
+      "targets": [
+        "air"
+      ],
+      "phases": [
+        {
+          "speed": 170.0,
+          "accel": 60.0,
+          "turn_rate": 1.4,
+          "fuel": 4.0,
+          "gravity": 10.0,
+          "fuse": 6.0
+        }
+      ],
+      "range": 400.0,
+      "damage": 85,
+      "reload": 5.0,
+      "salvo": {
+        "count": 2,
+        "gap": 0.5
+      },
+      "fire": "missile_launch",
+      "explosion": {
+        "radius": 8.0,
+        "edge": 0.4,
+        "effect": {
+          "ground": "missile_hit",
+          "water": "amphibian_splash"
+        }
+      }
+    },
+    "air_cannon": {
+      "family": "instant",
+      "targets": [
+        "air"
+      ],
+      "range": 190.0,
+      "damage": 12,
+      "reload": 0.1,
+      "fire": "laser_muzzle",
+      "trace": "heavy_bolts",
+      "spread_h": 0.012,
+      "spread_v": 0.012,
+      "explosion": {
+        "effect": {
+          "ground": "laser_hit"
+        }
+      }
+    },
+    "bomb": {
+      "family": "projectile",
+      "targets": [
+        "ground",
+        "surface"
+      ],
+      "drop": true,
+      "speed": 1.0,
+      "gravity": 9.81,
+      "damage": 150,
+      "reload": 14.0,
+      "salvo": {
+        "count": 4,
+        "gap": 0.13
+      },
+      "fire": "bomb_release",
+      "explosion": {
+        "radius": 12.0,
+        "edge": 0.3,
+        "crater": {
+          "radius": 12.0,
+          "depth": 0.5,
+          "rim": 0.12,
+          "ejecta": 2.0,
+          "retention": 0.6
+        },
+        "effect": {
+          "ground": "bomb_hit",
+          "water": "heavy_splash"
+        }
+      }
+    },
+    "gunship_cannon": {
+      "family": "instant",
+      "targets": [
+        "ground",
+        "surface"
+      ],
+      "range": 190.0,
+      "damage": 10,
+      "reload": 0.4,
+      "fire": "laser_muzzle",
+      "trace": "heavy_bolts",
+      "spread_h": 0.014,
+      "spread_v": 0.01,
+      "explosion": {
+        "effect": {
+          "ground": "laser_hit"
+        }
+      }
+    },
+    "gunship_rockets": {
+      "family": "projectile",
+      "targets": [
+        "ground",
+        "surface"
+      ],
+      "phases": [
+        {
+          "speed": 120.0,
+          "turn_rate": 0.5,
+          "fuel": 2.5,
+          "gravity": 10.0
+        }
+      ],
+      "range": 220.0,
+      "damage": 25,
+      "reload": 9.0,
+      "salvo": {
+        "count": 4,
+        "gap": 0.12
+      },
+      "fire": "rocket_launch",
+      "spread_h": 0.02,
+      "spread_v": 0.012,
+      "explosion": {
+        "radius": 5.0,
+        "edge": 0.4,
+        "crater": {
+          "radius": 5.0,
+          "depth": 0.12,
+          "rim": 0.04,
+          "ejecta": 2.0,
+          "retention": 0.6
+        },
+        "effect": {
+          "ground": "missile_hit",
+          "water": "amphibian_splash"
         }
       }
     },

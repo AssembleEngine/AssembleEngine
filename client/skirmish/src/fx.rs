@@ -27,8 +27,8 @@
 use crate::beams::{MOST_FIRES, Ribbon};
 use crate::effects::{Aim, Catalogue, FILE, Layer, LayerKind, Shows, surface};
 use crate::feed::{
-    ATTR_CLASS, ATTR_PREV_ROT_X, ATTR_PREV_X, ATTR_PREV_Y, ATTR_RADIUS, ATTR_ROT_X, ATTR_VIEW, ATTR_WATER, ATTR_X,
-    ATTR_Y, Feed, VIEW_SEEN,
+    ATTR_ALOFT, ATTR_CLASS, ATTR_PREV_ALOFT, ATTR_PREV_ROT_X, ATTR_PREV_X, ATTR_PREV_Y, ATTR_RADIUS, ATTR_ROT_X,
+    ATTR_VIEW, ATTR_WATER, ATTR_X, ATTR_Y, Feed, VIEW_SEEN,
 };
 use crate::flares::{Shot, Site};
 use crate::particles::{Burst, Toward};
@@ -211,6 +211,9 @@ pub struct Placed {
     pub joint: Option<(u32, [f32; 3])>,
     /// Which way the gun points or the shot flew, of any length; 0: not known.
     pub way: Vec3,
+    /// How the aircraft it is on flies, metres a second: what it sets off there
+    /// goes on with that.
+    pub vel: Vec3,
 }
 
 impl Placed {
@@ -264,6 +267,7 @@ impl Placed {
                 f if f & FX_LINE != 0 => Vec3::from(r.local) - Vec3::from(r.pos),
                 _ => r.dir.into(),
             },
+            vel: Vec3::ZERO,
         }
     }
 
@@ -290,6 +294,7 @@ impl Placed {
             on: 0.0,
             joint: None,
             way: Vec3::ZERO,
+            vel: Vec3::ZERO,
         }
     }
 
@@ -335,12 +340,12 @@ struct Running {
     marked: bool,
     /// Per layer, of a bolt that has left: how far the firing unit had moved
     /// by then.
-    left: Vec<Option<Vec2>>,
+    left: Vec<Option<Vec3>>,
     /// How far it has moved since the effect started.
-    carried: Vec2,
+    carried: Vec3,
     /// Previous interpolated positions of the firing unit and contact.
-    source: Option<Vec2>,
-    target: Option<Vec2>,
+    source: Option<Spot>,
+    target: Option<Spot>,
     /// The contact's unit has had a row (seen, or on the radar).
     known: bool,
     /// The effect's time when that was first seen dying or gone.
@@ -610,7 +615,7 @@ impl Fx {
             fired: vec![false; e.layers.len()],
             emitted: vec![None; e.layers.len()],
             left: vec![None; e.layers.len()],
-            carried: Vec2::ZERO,
+            carried: Vec3::ZERO,
             marked: false,
             source: None,
             target: None,
@@ -659,24 +664,24 @@ impl Fx {
             // contacts remain in world space.
             if let Some(end) = &mut r.at.end {
                 if let Some(p) = contact_at(feed, r.at.from, alpha) {
-                    let moved = p - r.source.replace(p).unwrap_or(p);
+                    let moved = p.since(r.source.replace(p).unwrap_or(p));
                     if bolt.is_none() {
-                        r.at.sent[0] += moved.x;
-                        r.at.sent[2] += moved.y;
+                        r.at.sent = (Vec3::from(r.at.sent) + moved).to_array();
                     } else {
                         r.carried += moved;
                     }
                 }
                 if let Some(p) = contact_at(feed, r.at.to, alpha) {
-                    let moved = p - r.target.replace(p).unwrap_or(p);
-                    (end[0], end[2]) = (end[0] + moved.x, end[2] + moved.y);
+                    let moved = p.since(r.target.replace(p).unwrap_or(p));
+                    *end = (Vec3::from(*end) + moved).to_array();
                 }
                 // Out of sight but on the radar it still stands: the end
                 // stays where it was last seen, and the shot gets there.
                 let there = entity_at(feed, r.at.to, alpha).is_some();
                 r.known |= there;
                 let dead = match there {
-                    true => feed.is_some_and(|f| f.is_dying(r.at.to)),
+                    // (An aircraft that falls is still there to be hit.)
+                    true => feed.is_some_and(|f| f.is_dying(r.at.to)) && aloft_at(feed, r.at.to, alpha).is_none(),
                     false => r.known,
                 };
                 if dead {
@@ -686,6 +691,8 @@ impl Fx {
             let (met, lost) = (r.at.met, r.lost);
             // Whether what gets to its end at `at` stops there.
             let stops = |at: f32| met && lost.is_none_or(|lost| at - lost <= FALLS_FOR);
+            // Where the bolt of the layers that follow it leaves from.
+            let mut gun = Vec3::from(r.at.sent) + r.carried;
             for (k, l) in e.layers.iter().enumerate() {
                 let mark = matches!(l.kind, LayerKind::Scar(_) | LayerKind::Blast(_));
                 if l.on & r.at.surface == 0 || (mark && r.marked) {
@@ -710,7 +717,8 @@ impl Fx {
                         r.left[k].get_or_insert(r.carried);
                     }
                     let carried = r.left[k].unwrap_or(r.carried);
-                    let from = Vec3::from(r.at.sent) + Vec3::new(carried.x, 0.0, carried.y);
+                    let from = Vec3::from(r.at.sent) + carried;
+                    gun = from;
                     let way = Vec3::from(to) - from;
                     let long = way.length();
                     // The part of it that shows, metres along, and how bright.
@@ -796,15 +804,18 @@ impl Fx {
                     let (Some(to), Some(speed), true) = (r.at.end, e.arrival(), r.at.met) else {
                         continue;
                     };
-                    let arrives = Vec3::from(r.at.sent).distance(Vec3::from(to)) / speed;
+                    let arrives = gun.distance(Vec3::from(to)) / speed;
                     if !stops(arrives) {
                         continue;
                     }
                     since -= arrives;
                     (place.pos, place.sent, place.ground) = (to, to, false);
+                    place.vel = flight_of(feed, r.at.to);
                 } else if r.at.end.is_some() {
                     // At the gun: a shot's own place is no height above the ground.
-                    (place.pos, place.ground) = (r.at.sent, false);
+                    let at = gun.to_array();
+                    (place.pos, place.sent, place.ground) = (at, at, false);
+                    place.vel = flight_of(feed, r.at.from);
                 }
                 if l.rate > 0.0 {
                     let through = l.rate * since.clamp(0.0, l.duration);
@@ -896,14 +907,32 @@ impl Fx {
                 seed: feed.tick as u32 ^ at.x.to_bits().rotate_left(13) ^ at.y.to_bits(),
                 age: 0.0,
                 toward: Toward::default(),
+                vel: [0.0; 3],
             });
         }
     }
 }
 
+/// Where a unit is drawn: x and z, and the height of an aircraft's middle in
+/// the air (`None`: it is on the ground, whose height the GPU has).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spot {
+    pub at: Vec2,
+    pub up: Option<f32>,
+}
+
+impl Spot {
+    /// How far it has moved since it was at `was`.
+    pub fn since(self, was: Spot) -> Vec3 {
+        let moved = self.at - was.at;
+        let rose = self.up.zip(was.up).map_or(0.0, |(now, was)| now - was);
+        Vec3::new(moved.x, rose, moved.y)
+    }
+}
+
 /// Only attach visible effects to visible models. Radar and last-known
 /// positions can jump away from the point where the shot was last seen.
-pub(crate) fn contact_at(feed: Option<&Feed>, id: u64, alpha: f32) -> Option<Vec2> {
+pub(crate) fn contact_at(feed: Option<&Feed>, id: u64, alpha: f32) -> Option<Spot> {
     if id == 0 {
         return None;
     }
@@ -914,7 +943,20 @@ pub(crate) fn contact_at(feed: Option<&Feed>, id: u64, alpha: f32) -> Option<Vec
         return None;
     }
     let pos = |x: usize, z: usize| Vec2::new(f32::from_bits(c[x][row]), f32::from_bits(c[z][row]));
-    Some(pos(ATTR_PREV_X, ATTR_PREV_Y).lerp(pos(ATTR_X, ATTR_Y), alpha))
+    Some(Spot {
+        at: pos(ATTR_PREV_X, ATTR_PREV_Y).lerp(pos(ATTR_X, ATTR_Y), alpha),
+        up: aloft(feed, row, alpha),
+    })
+}
+
+/// How `id`, an aircraft in the air that is seen, flies, metres a second; 0:
+/// it is none.
+fn flight_of(feed: Option<&Feed>, id: u64) -> Vec3 {
+    let ends = [0.0, 1.0].map(|alpha| contact_at(feed, id, alpha).filter(|s| s.up.is_some()));
+    match ends {
+        [Some(was), Some(now)] => now.since(was) * crate::TICKS_PER_SECOND as f32,
+        _ => Vec3::ZERO,
+    }
 }
 
 /// Where entity `e` is in `feed` at `alpha` (x, z), if it is there.
@@ -944,8 +986,34 @@ fn unit_at(feed: Option<&Feed>, e: u64, alpha: f32) -> Option<(Vec2, Quat)> {
     Some((prev.lerp(Vec2::new(f(ATTR_X), f(ATTR_Y)), alpha), rot))
 }
 
-/// Where `at` is this frame: x, the height (as [`Placed::pos`]), z, and
-/// where its ground is taken. An effect on a unit is placed from the unit
+/// The height of the middle of `e`, an aircraft in the air, as drawn; `None`:
+/// it is none.
+fn aloft_at(feed: Option<&Feed>, e: u64, alpha: f32) -> Option<f32> {
+    let feed = feed?;
+    aloft(feed, feed.entities.binary_search(&e).ok()?, alpha)
+}
+
+/// [`aloft_at`] of the unit of a row already found.
+fn aloft(feed: &Feed, row: usize, alpha: f32) -> Option<f32> {
+    let [prev, now] = [ATTR_PREV_ALOFT, ATTR_ALOFT].map(|a| f32::from_bits(feed.columns[a][row]));
+    (now != 0.0).then_some(prev + (now - prev) * alpha)
+}
+
+/// `at` on a unit whose middle is at `height` ([`aloft_at`]): on an aircraft its heights are the world's, not
+/// over the ground.
+fn flown(at: &Placed, height: Option<f32>) -> Placed {
+    match height {
+        Some(height) => Placed {
+            pos: [at.pos[0], height, at.pos[2]],
+            ground: false,
+            ..*at
+        },
+        None => *at,
+    }
+}
+
+/// Where `at` ([`flown`]) is this frame: x, the height (as [`Placed::pos`]), z,
+/// and where its ground is taken. An effect on a unit is placed from the unit
 /// as drawn, its height over the unit's ground point; else (and when the
 /// unit is not drawn) where it was sent.
 fn place(at: &Placed, feed: Option<&Feed>, alpha: f32) -> ([f32; 3], Option<[f32; 2]>) {
@@ -1002,15 +1070,17 @@ fn fire(cat: &Catalogue, l: &Layer, at: &Placed, n: u32, age: f32, feed: Option<
         (surface::WATER, Some(_)) if l.on & surface::GROUND == 0 => (-at.over.unwrap_or(0.0) / SPLASH_HEIGHT).exp(),
         _ => 1.0,
     };
+    let up = at.local.and_then(|_| aloft_at(feed, at.from, alpha));
     let own = Placed {
         scale: l.of(at.scale) * heave,
-        ..*at
+        ..flown(at, up)
     };
     let n = (n as f32 * heave).round() as u32;
     let at = &own;
     let seed = at.seed ^ l.seed;
     // An effect on a unit follows it with its offset; a `follow` layer
     // of one that is not takes the unit's centre.
+    let flies = up.is_some();
     let (pos, ground_at) = place(at, feed, alpha);
     let (mut x, mut z) = (pos[0], pos[2]);
     if l.follow
@@ -1059,7 +1129,7 @@ fn fire(cat: &Catalogue, l: &Layer, at: &Placed, n: u32, age: f32, feed: Option<
             }
             let (y, ground, ground_at) = match l.y {
                 // Above where the shot met it, which may be high on a unit.
-                Some(y) if l.arrives => (pos[1] + y, at.ground, ground_at),
+                Some(y) if l.arrives || flies => (pos[1] + y, at.ground, ground_at),
                 // Above where it went off, not above the ground under that.
                 Some(y) if at.surface == surface::AIR => (pos[1] + y, at.ground, ground_at),
                 Some(y) => (y, true, None),
@@ -1075,6 +1145,7 @@ fn fire(cat: &Catalogue, l: &Layer, at: &Placed, n: u32, age: f32, feed: Option<
                 seed: seed ^ k.wrapping_mul(0x9e37_79b9),
                 age,
                 toward: at.toward(l),
+                vel: at.vel.to_array(),
             };
             let ends = (l.along)
                 .then(|| entity_at(feed, at.from, alpha).zip(entity_at(feed, at.to, alpha)))
@@ -1409,8 +1480,12 @@ pub mod tests {
         fx.from_records(&[r], 11, 0.0, 0, 5.0, None);
         fx.advance(5.0, Some(&feed), 0.0, &mut out);
         assert_eq!(out.shots.len(), 2);
-        assert_eq!(out.shots[0].anchor, Some((6, Vec2::ZERO)));
-        assert_eq!(out.shots[1].anchor, Some((7, Vec2::ZERO)));
+        let on = Spot {
+            at: Vec2::ZERO,
+            up: None,
+        };
+        assert_eq!(out.shots[0].anchor, Some((6, on)));
+        assert_eq!(out.shots[1].anchor, Some((7, on)));
         out.clear();
         fx.advance(5.1, Some(&feed), 0.5, &mut out);
         assert_eq!((out.lines[0].from[0], out.lines[0].to[0]), (12.0, 94.0));
@@ -1555,6 +1630,98 @@ pub mod tests {
         feed.dying[0] = false;
         fx.from_records(&[r], 11, 0.0, 0, 10.0, None);
         assert!(flies_on(&mut fx, &feed, 10.35)[0].to[0] > 115.0);
+    }
+
+    /// A bolt at an aircraft gets to it: its end keeps to the height the
+    /// aircraft is at by then, what it sets off there goes on with it, and one
+    /// killed that still falls stops the bolts that killed it.
+    #[test]
+    fn a_bolt_meets_an_aircraft_where_it_has_flown() {
+        // Unit 7 goes 3 m along x and 2 m up a tick, from 50 m up.
+        let mut feed = Feed::default();
+        let mut words = [0u32; crate::feed::ATTRIBUTE_COUNT];
+        for (attr, v) in [
+            (ATTR_PREV_X, 110.0),
+            (ATTR_X, 113.0),
+            (ATTR_PREV_Y, 20.0),
+            (ATTR_Y, 20.0),
+            (ATTR_PREV_ALOFT, 50.0),
+            (ATTR_ALOFT, 52.0f32),
+        ] {
+            words[attr] = v.to_bits();
+        }
+        for (c, w) in feed.columns.iter_mut().zip(words) {
+            c.push(w);
+        }
+        feed.entities.push(7);
+        feed.shown.push(crate::feed::Shown::Own);
+        feed.dying.push(false);
+        // Hit 1 m under its middle.
+        let mut r = record(10, "heavy_bolts", FX_LINE, 0.0);
+        (r.pos, r.to, r.local) = ([10.0, 40.0, 20.0], 7, [110.0, 49.0, 20.0]);
+        for falls in [false, true] {
+            let mut fx = Fx::with(cat());
+            let mut out = Started::default();
+            feed.dying[0] = false;
+            fx.from_records(&[r], 11, 0.0, 0, 5.0, None);
+            fx.advance(5.0, Some(&feed), 0.0, &mut out);
+            assert!(!out.bursts.is_empty() && out.bursts.iter().all(|b| b.pos[1] == 40.0 && b.vel == [0.0; 3]));
+            // Shot down at once, long before they get there.
+            feed.dying[0] = falls;
+            fx.advance(5.01, Some(&feed), 0.0, &mut out);
+            out.clear();
+            fx.advance(5.3, Some(&feed), 1.0, &mut out);
+            assert_eq!(out.lines[0].to[..3], [113.0, 51.0, 20.0], "falls: {falls}");
+            let hit = &out.bursts;
+            assert!(hit.len() >= 3, "falls: {falls}, {hit:?}");
+            for b in hit {
+                assert!(
+                    (b.pos[1] - 51.35).abs() < 0.1 && b.pos[0] == 113.0 && !b.ground,
+                    "{b:?}"
+                );
+                assert_eq!(b.vel, [90.0, 60.0, 0.0], "{b:?}");
+            }
+        }
+        // One that is not in the air is a unit like the others: they fly on.
+        let mut fx = Fx::with(cat());
+        let mut out = Started::default();
+        r.dir = [60.0, 0.0, 0.0];
+        fx.from_records(&[r], 11, 0.0, 0, 5.0, None);
+        feed.columns[ATTR_ALOFT][0] = 0;
+        fx.advance(5.0, Some(&feed), 0.0, &mut out);
+        out.clear();
+        fx.advance(5.4, Some(&feed), 0.0, &mut out);
+        assert!(out.bursts.is_empty() && out.lines[0].to[0] > 113.0);
+    }
+
+    /// The second and third bolts of a burst, and the gun's flash for each,
+    /// leave from where an aircraft has got to by then, and the flash goes on
+    /// with it.
+    #[test]
+    fn a_burst_leaves_an_aircraft_where_it_has_flown() {
+        let mut feed = Feed::default();
+        let mut words = [0u32; crate::feed::ATTRIBUTE_COUNT];
+        for (attr, v) in [(ATTR_X, 3.0), (ATTR_PREV_ALOFT, 50.0), (ATTR_ALOFT, 52.0f32)] {
+            words[attr] = v.to_bits();
+        }
+        for (c, w) in feed.columns.iter_mut().zip(words) {
+            c.push(w);
+        }
+        feed.entities.push(7);
+        feed.shown.push(crate::feed::Shown::Own);
+        feed.dying.push(false);
+        let mut r = record(10, "heavy_bolts", FX_LINE | FX_MISSED, 0.0);
+        (r.pos, r.from, r.local) = ([2.0, 50.0, 0.0], 7, [202.0, 50.0, 0.0]);
+        let mut fx = Fx::with(cat());
+        let mut out = Started::default();
+        fx.from_records(&[r], 11, 0.0, 0, 5.0, None);
+        fx.advance(5.0, Some(&feed), 0.0, &mut out);
+        out.clear();
+        fx.advance(5.07, Some(&feed), 1.0, &mut out);
+        assert!(!out.bursts.is_empty());
+        for b in &out.bursts {
+            assert_eq!((b.pos, b.vel), ([5.0, 52.0, 0.0], [90.0, 60.0, 0.0]));
+        }
     }
 
     #[test]

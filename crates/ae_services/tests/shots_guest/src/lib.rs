@@ -8,9 +8,10 @@
 //!
 //! The map has no `host(ground)`, so the shots collide with units alone.
 
+use ae_sdk::life::Dying;
 use ae_sdk::nav::{Body, Ground, Position, Team};
 use ae_sdk::shots::{Shot, ShotImpact, ShotMotion};
-use ae_sdk::spatial::{VOLUME_BOX, VOLUME_SPHERE, Volume, collide};
+use ae_sdk::spatial::{VOLUME_BOX, VOLUME_SPHERE, VOLUME_WHILE_DYING, Volume, collide};
 use ae_sdk::{Component, Entity, Run, Spawn, despawn, schedule, system};
 
 pub const LANES: u32 = 400;
@@ -98,6 +99,7 @@ fn start(run: &Run) {
     }
     special();
     fused();
+    dying();
 }
 
 /// `LANES`: a velocity that is not a number; `+ 1`: one past the limits;
@@ -107,7 +109,8 @@ fn start(run: &Run) {
 /// a ball it passes; `+ 8`: one the water slows; `+ 9`: one that another,
 /// `+ 10`, is sent to meet ([`intercept`]); `+ 11`: one that passes the
 /// corner of a long box aslant, and is past it before it is abreast of its
-/// middle.
+/// middle; `+ 12` and `+ 13`: ones with a dying ball in their way, which only
+/// the first's volume keeps there ([`dying`]).
 fn special() {
     let from = [100.0, 10.0, 10.0];
     shot(LANES, from, [f32::from_bits(0x7FC0_0000), 0.0, 0.0], 0.0, 60);
@@ -223,6 +226,33 @@ fn fused() {
         ),
     ] {
         Spawn::new().with(&shot).with(&ShotMotion { pos, vel }).submit();
+    }
+}
+
+fn dying() {
+    for (k, stays) in [(12, VOLUME_WHILE_DYING), (13, 0)] {
+        let y = side(k + 4);
+        Spawn::new()
+            .with(&Position { x: 119.0, y })
+            .with(&Body {
+                vx: 0.0,
+                vy: 0.0,
+                radius: RADIUS,
+            })
+            .with(&Ground::default())
+            .with(&Volume {
+                shape: VOLUME_SPHERE | stays,
+                centre: [0.0, 10.0, 0.0],
+                half: [RADIUS; 3],
+            })
+            .with(&Team { ally: 1 })
+            .with(&Dying {
+                killed_at: 0,
+                cause: 0,
+                flags: 0,
+            })
+            .submit();
+        shot(LANES + k, [100.0, 10.0, y], [SLOW, 0.0, 0.0], 0.0, 30);
     }
 }
 

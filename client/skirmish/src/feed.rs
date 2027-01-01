@@ -8,7 +8,7 @@
 //! A row of R is a unit (`Position` and its previous tick's, `Team`, and
 //! whatever else the observer sees of it: `Body`, `Look`, `Orientation`
 //! and its previous tick's, `Layers`, `Dive`, `Upright`, `Ground`,
-//! `Volume`), a blip (no `Look`), a ghost
+//! `Volume`, `Aloft`), a blip (no `Look`), a ghost
 //! (`Ghost`), or a custom bone of a unit (`BoneId`, `BoneAnim`; its parent
 //! in R is its unit). Its state for the observer: own when its allyteam is
 //! the observer's ([`SPECTATOR`] owns every row), else a ghost, seen (it
@@ -34,7 +34,7 @@ use ae_sdk::aim::Orientation;
 use ae_sdk::anim::{BoneAnim, BoneId, LAYERS, Layers, Segment, motion, segment_kind};
 use ae_sdk::nav::Position;
 
-pub const ATTRIBUTE_COUNT: usize = 18;
+pub const ATTRIBUTE_COUNT: usize = 20;
 pub const ATTR_X: usize = 0;
 pub const ATTR_Y: usize = 1;
 pub const ATTR_PREV_X: usize = 2;
@@ -48,6 +48,10 @@ pub const ATTR_WATER: usize = 15;
 pub const ATTR_VIEW: usize = 16;
 /// `Upright.u` (0 without one: a floating hull rides the waves fully).
 pub const ATTR_UPRIGHT: usize = 17;
+/// The height of an aircraft's middle (`Aloft.height`; 0: it stands on the
+/// ground), and a tick ago.
+pub const ATTR_ALOFT: usize = 18;
+pub const ATTR_PREV_ALOFT: usize = 19;
 /// The highest `view` state whose position is current (own, seen).
 pub const VIEW_SEEN: u32 = 1;
 pub const NO_POSE: u32 = u32::MAX;
@@ -92,11 +96,21 @@ pub struct Row<'a> {
     /// `Ground.y`: the height the unit stands at.
     pub ground: Option<f32>,
     pub volume: Option<ae_skirmish_components::Volume>,
+    pub air: Option<Air>,
     pub ghost: bool,
     /// Its `Health` is 0: it lies there, dying.
     pub dead: bool,
     /// `Sensor`'s radar radius (own units').
     pub radar: Option<f32>,
+}
+
+/// An aircraft in the air (`Aloft`): the height of its middle, a tick ago too,
+/// and that of the ground or the water under it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Air {
+    pub height: f32,
+    pub prev: f32,
+    pub under: f32,
 }
 
 /// An own unit with a radar: where it is, how far it reaches.
@@ -206,6 +220,8 @@ pub struct Feed {
     pub dying: Vec<bool>,
     /// Per row: the height it stands at (NaN: not sent).
     pub ground: Vec<f32>,
+    /// Per row: how high over the ground or the water it flies (0: it does not).
+    pub lift: Vec<f32>,
     /// The own units with a radar (every row, not only those drawn).
     pub radars: Vec<Radar>,
     pub columns: [Vec<u32>; ATTRIBUTE_COUNT],
@@ -286,6 +302,7 @@ impl Feed {
         self.allies.clear();
         self.dying.clear();
         self.ground.clear();
+        self.lift.clear();
         // The columns sized once and written by row (not a push per
         // column and row).
         for c in &mut self.columns {
@@ -323,6 +340,8 @@ impl Feed {
                 r.depth.unwrap_or(0.0).to_bits(),
                 shown as u32,
                 r.upright.unwrap_or(0.0).to_bits(),
+                r.air.map_or(0.0, |a| a.height).to_bits(),
+                r.air.map_or(0.0, |a| a.prev).to_bits(),
             ];
             for (column, word) in self.columns.iter_mut().zip(words) {
                 column[i] = word;
@@ -332,6 +351,7 @@ impl Feed {
             self.allies.push(r.ally);
             self.dying.push(r.dead);
             self.ground.push(r.ground.unwrap_or(f32::NAN));
+            self.lift.push(r.air.map_or(0.0, |a| (a.height - a.under).max(0.0)));
             let model = self.shape.models.get(class as usize).copied().flatten();
             if let (Some(m), Some(layers)) = (model, r.layers)
                 && m.bones > 0
@@ -764,10 +784,11 @@ pub fn read() -> (Vec<Row<'static>>, Vec<BoneRow<'static>>) {
     use ae_sdk::nav::Ground;
     use ae_sdk::nav::{Body, Sensor, Team};
     use ae_sdk::water::Dive;
-    use ae_skirmish_components::{Ghost, Health, Look, Upright, Volume};
+    use ae_skirmish_components::{Aloft, Ghost, Health, Look, Upright, Volume};
 
     let (position, position_prev) = ids::<Position>();
     let (orientation, orientation_prev) = ids::<Orientation>();
+    let (aloft, aloft_prev) = ids::<Aloft>();
     let chunks = Query::new(&[position, position_prev, Team::ID]).chunks();
     // Sized once: pushed one by one, the rows were copied at each growth.
     let mut rows = Vec::with_capacity(chunks.iter().map(|c| c.entities().len()).sum());
@@ -800,6 +821,7 @@ pub fn read() -> (Vec<Row<'static>>, Vec<BoneRow<'static>>) {
                 upright: None,
                 ground: None,
                 volume: None,
+                air: None,
                 ghost: false,
                 dead: false,
                 radar: None,
@@ -852,6 +874,15 @@ pub fn read() -> (Vec<Row<'static>>, Vec<BoneRow<'static>>) {
     });
     each(&[Volume::ID], &mut |r, c, k| {
         r.volume = Some(unsafe { c.column::<Volume>(0) }[k])
+    });
+    each(&[aloft, aloft_prev], &mut |r, c, k| {
+        let (now, prev) = unsafe { (c.column::<Aloft>(0)[k], c.column::<Aloft>(1)[k]) };
+        // (One made this tick was nowhere before.)
+        r.air = (now.height != 0.0).then_some(Air {
+            height: now.height,
+            prev: if prev.height != 0.0 { prev.height } else { now.height },
+            under: now.ground,
+        });
     });
     each(&[Ghost::ID], &mut |r, _, _| r.ghost = true);
     each(&[Health::ID], &mut |r, c, k| {
@@ -942,6 +973,7 @@ mod tests {
             upright: None,
             ground: None,
             volume: None,
+            air: None,
             ghost: false,
             dead: false,
             radar: None,

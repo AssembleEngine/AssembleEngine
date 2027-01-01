@@ -35,8 +35,8 @@ vec2 groundRange(vec2 a, vec2 b) {
 }
 
 // How far above the ground or the water a receiver can stand: the tallest
-// unit (SHADOW_SOFT_REACH).
-const float SHADOW_RECEIVER_HEADROOM = SHADOW_SOFT_REACH;
+// unit.
+const float SHADOW_RECEIVER_HEADROOM = 40.0;
 // water_patch.glsl's WAVE_BOUND (not included here: it needs the patch's
 // bindings): the waves stay within it of the water level.
 const float SHADOW_WAVE_BOUND = 4.0;
@@ -228,7 +228,7 @@ void main() {
     if (all(equal(page, ivec2(0)))) {
         shadowCache.stats[0] = uvec4(0u);
         shadowCache.stats[1] = uvec4(0u);
-        for (int i = 0; i < 5; ++i) shadowCache.pages[i] = uvec4(0u);
+        for (int i = 0; i < 6; ++i) shadowCache.pages[i] = uvec4(0u);
         bool reuse = shadowCache.valid != 0u && enabled;
         if (reuse) {
             for (int level = 0; level < UNIT_CASCADES; ++level) {

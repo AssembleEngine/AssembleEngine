@@ -172,6 +172,9 @@ pub struct BenchOptions {
     /// its own content.
     pub client_module: Option<String>,
     pub content: Option<String>,
+    /// The game's second parameter: `--crater-scale` and `--air` (none given:
+    /// no aircraft at the start).
+    pub param2: u64,
 }
 
 impl Default for BenchOptions {
@@ -207,6 +210,7 @@ impl Default for BenchOptions {
             bolts_show: 0,
             client_module: None,
             content: None,
+            param2: 0,
         }
     }
 }
@@ -520,6 +524,7 @@ fn options_for(scene: &Scene, b: &BenchOptions) -> Result<Options> {
         client_module: b.client_module.clone(),
         content: b.content.clone(),
         bolts_show: b.bolts_show,
+        param2: b.param2,
         ..Default::default()
     };
     // The module takes a key's first line: the scene's own come last.

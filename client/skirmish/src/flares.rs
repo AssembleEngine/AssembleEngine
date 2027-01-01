@@ -12,6 +12,7 @@
 
 use crate::beams::{Ribbon, WIDTH};
 use crate::effects::{self, Catalogue, Flare, SparkPart, met};
+use crate::fx::Spot;
 use crate::lights::Light;
 use crate::particles;
 use crate::rays::{Shown, Tuning};
@@ -143,8 +144,8 @@ impl Site {
 /// A shot's end to set off ([`Flares::shot`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shot {
-    /// Unit and interpolated ground position when the flare was last drawn.
-    pub anchor: Option<(u64, Vec2)>,
+    /// The unit, and where it was when the flare was last drawn.
+    pub anchor: Option<(u64, Spot)>,
     pub burst: u8,
     pub site: Site,
     pub seed: u32,
@@ -534,6 +535,7 @@ impl Flares {
                     seed,
                     age: (self.now - s.born).max(0.0),
                     toward: Default::default(),
+                    vel: [0.0; 3],
                 });
             }
         }
@@ -541,13 +543,12 @@ impl Flares {
 
     /// Move the hot contact and its light with the unit. Sparks and vapor
     /// already emitted keep their world-space trajectories.
-    pub fn follow(&mut self, locate: impl Fn(u64) -> Option<Vec2>) {
+    pub fn follow(&mut self, locate: impl Fn(u64) -> Option<Spot>) {
         for g in &mut self.shots {
             if let Some((id, last)) = &mut g.shot.anchor
                 && let Some(p) = locate(*id)
             {
-                let moved = p - *last;
-                g.shot.site.at += Vec3::new(moved.x, 0.0, moved.y);
+                g.shot.site.at += p.since(*last);
                 *last = p;
             }
         }
@@ -1113,12 +1114,16 @@ mod tests {
 
     #[test]
     fn a_moving_contact_leaves_its_sparks_behind() {
+        let on = |x: f32, z: f32, up: Option<f32>| Spot {
+            at: Vec2::new(x, z),
+            up,
+        };
         let cat = crate::fx::tests::cat();
         let t = Tuning::default();
         let mut f = Flares::default();
         f.begin(5.0, Vec3::Y * 20.0, 900.0, None);
         let shot = Shot {
-            anchor: Some((7, Vec2::ZERO)),
+            anchor: Some((7, on(0.0, 0.0, None))),
             burst: cat.burst("beam_impact").unwrap(),
             site: Site::unit(Vec3::Y, Vec3::X, None, 0.5),
             seed: 9,
@@ -1128,12 +1133,18 @@ mod tests {
         f.shot(cat, &t, shot);
         let sparks = f.sprays.all();
         assert!(!sparks.is_empty());
-        f.follow(|_| Some(Vec2::new(2.0, 1.0)));
-        f.follow(|_| Some(Vec2::new(4.0, 3.0)));
+        f.follow(|_| Some(on(2.0, 1.0, None)));
+        f.follow(|_| Some(on(4.0, 3.0, None)));
         f.follow(|_| None);
         let drawn = f.draw(cat, &t, Vec3::ZERO, |c| c, &mut Vec::new());
         assert_eq!(&drawn[0].from[..3], &[4.0, 1.0, 3.0]);
         assert_eq!(f.sprays.all()[0].from, sparks[0].from);
+        // On an aircraft it climbs with it.
+        f.begin(5.0, Vec3::Y * 20.0, 900.0, None);
+        f.follow(|_| Some(on(4.0, 3.0, Some(50.0))));
+        f.follow(|_| Some(on(5.0, 3.0, Some(52.0))));
+        let drawn = f.draw(cat, &t, Vec3::ZERO, |c| c, &mut Vec::new());
+        assert_eq!(&drawn[0].from[..3], &[5.0, 3.0, 3.0]);
     }
 
     #[test]

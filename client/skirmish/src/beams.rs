@@ -1194,8 +1194,10 @@ mod tests {
         assert_eq!(lit(&[bolt], &t)[0].intensity(), plasmas[0].light.intensity);
         assert_eq!(lit(&[bolt], &t)[0].range, plasmas[0].light.range);
         // A rocket's is its exhaust's, seen or not; none with no shot of the catalogue.
-        let exhaust = cat.shots[0].exhaust.expect("the first shot burns");
-        for rocket in [long(0.0, 9.0).rocket(0), long(0.0, 9.0).rocket(0).unseen()] {
+        let burns = cat.shots.iter().position(|s| s.exhaust.is_some());
+        let k = burns.expect("a shot that burns") as u32;
+        let exhaust = cat.shots[k as usize].exhaust.unwrap();
+        for rocket in [long(0.0, 9.0).rocket(k), long(0.0, 9.0).rocket(k).unseen()] {
             let light = lit(&[rocket], &t)[0];
             assert_eq!(
                 (light.intensity(), light.range),

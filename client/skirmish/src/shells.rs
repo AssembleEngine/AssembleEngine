@@ -259,6 +259,7 @@ impl Shells {
                     seed: (id ^ (k as u32).wrapping_mul(0x9E37_79B9)).wrapping_mul(0x85EB_CA6B),
                     age: ((now - at) / ticks_per_second) as f32,
                     toward: Default::default(),
+                    vel: [0.0; 3],
                 };
                 out.push(b);
                 // Smoke swells to fill the space between samples as the flame recedes.

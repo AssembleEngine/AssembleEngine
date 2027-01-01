@@ -38,14 +38,14 @@ uint glyphs(uint n) {
 
 void main() {
     Icon icon = ae_Icons[AE_BUF(2)].icons[gl_InstanceIndex];
-    vec3 world = vec3(icon.at.x, heightAt(icon.at) + icon.radius, icon.at.y);
+    vec3 world = vec3(icon.at.x, heightAt(icon.at) + icon.radius + float(icon.kind >> 16) / 16.0, icon.at.y);
     float metres = u.screen.z * distance(u.eye.xyz, world);
     float role = icon.size;
     // Its units' width against a single icon's: 0 where they are fade_start
     // times as wide, 1 at fade_end (src/icons.rs, shown).
     uint shape = icon.kind & 0xffu;
-    const float SCALES[5] = float[5](1.0, 1.0, 1.1, 1.3, 1.5);
-    float full = u.screen.w * SCALES[min(shape, 4u)];
+    const float SCALES[7] = float[7](1.0, 1.0, 1.1, 1.3, 1.5, 1.1, 1.1);
+    float full = u.screen.w * SCALES[min(shape, 6u)];
     float smaller = log2(full * metres / max(2.0 * icon.radius, 1e-3));
     float span = u.look.y - u.look.z;
     float shown = FLAG(HARD) || span < 1e-4 ? step(-u.look.z, smaller) : clamp((smaller + u.look.y) / span, 0.0, 1.0);
@@ -69,7 +69,7 @@ void main() {
     vec2 pixel = mix(vec2(-max(reach, below > 0.0 ? 20.0 : 0.0), -reach), vec2(max(reach, below > 0.0 ? 20.0 : 0.0), reach + below), corner);
     outAt = pixel;
     outLook = vec4(halfSize, alpha, icon.selected, 0.0);
-    outKind = uvec3(shape, icon.kind >> 8, below > 0.0 ? glyphs(icon.count) : ~0u);
+    outKind = uvec3(shape, icon.kind >> 8 & 0xffu, below > 0.0 ? glyphs(icon.count) : ~0u);
     clip.xy += pixel * 2.0 / u.screen.xy * clip.w;
     gl_Position = alpha > 0.004 ? clip : vec4(0.0, 0.0, -1.0, 1.0);
 }

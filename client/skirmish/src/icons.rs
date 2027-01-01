@@ -55,7 +55,7 @@ const SIDES: [[f32; 3]; 6] = [
 
 /// The roles by `Look.class` (`SKIRMISH_LOOKS`'s order). For the prototype:
 /// they belong in the content's definitions.
-const ROLES: [Role; 10] = [
+const ROLES: [Role; 16] = [
     Role::Building,   // the factory
     Role::Light,      // scout
     Role::Heavy,      // heavy
@@ -66,6 +66,12 @@ const ROLES: [Role; 10] = [
     Role::Amphibious, // frog
     Role::Gunner,     // demon
     Role::Building,   // den
+    Role::Jet,        // jet
+    Role::Gunship,    // gunship
+    Role::Jet,        // dragon
+    Role::Gunship,    // drake
+    Role::Scout,      // drone
+    Role::Scout,      // imp
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -231,6 +237,9 @@ struct Block {
     sides: [[f32; 4]; SIDES.len()],
 }
 
+/// Steps a metre of an icon's height (`icons.vert`).
+const LIFTS: f32 = 16.0;
+
 /// An icon (`icons.vert`'s).
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -241,7 +250,8 @@ struct Icon {
     alpha: f32,
     /// Its units' radius, metres.
     radius: f32,
-    /// The role; the side's colour from bit 8.
+    /// The role; the side's colour from bit 8; how high they fly from bit 16,
+    /// in [`LIFTS`] a metre.
     kind: u32,
     /// The part of its units that is selected.
     selected: f32,
@@ -387,6 +397,7 @@ impl Icons {
                 pos: [at(ATTR_X, i), at(ATTR_Y, i)],
                 prev: [at(ATTR_PREV_X, i), at(ATTR_PREV_Y, i)],
                 radius: at(ATTR_RADIUS, i),
+                lift: feed.lift[i],
             });
             self.own.push(feed.shown[i] == Shown::Own);
         }
@@ -430,7 +441,10 @@ impl Icons {
 
         let picked = self.selected();
         self.drawn.clear();
-        let kind = |g: &clusters::Cluster| g.role as u32 | (g.side % SIDES.len() as u32) << 8;
+        let kind = |g: &clusters::Cluster| {
+            let lift = (g.lift * LIFTS).min(65535.0) as u32;
+            g.role as u32 | (g.side % SIDES.len() as u32) << 8 | lift << 16
+        };
         let (skip, leaving) = fit(self.groups.list.len(), self.groups.leaving.len(), self.capacity);
         for l in self.groups.leaving.iter().take(leaving) {
             let g = &l.cluster;
@@ -464,7 +478,7 @@ impl Icons {
             });
             spots.push(Spot {
                 at: g.at(f.alpha),
-                radius: g.radius,
+                radius: g.radius + g.lift,
                 half: self.reach(g, f, metres, pixels) / h.max(1) as f32,
                 group: k,
             });
@@ -527,7 +541,7 @@ impl Icons {
     /// Half the size a group's icon is drawn at (pixels), as `icons.vert`
     /// has it; 0 while it is fainter than half.
     fn reach(&self, g: &clusters::Cluster, f: &FrameData, metres: f32, pixels: f32) -> f32 {
-        let away = [g.pos[0] - f.eye[0], f.focus[1] - f.eye[1], g.pos[1] - f.eye[2]];
+        let away = [g.pos[0] - f.eye[0], f.focus[1] + g.lift - f.eye[1], g.pos[1] - f.eye[2]];
         let away = away.iter().map(|v| v * v).sum::<f32>().sqrt();
         let wide = (2.0 * g.radius).max(1e-3) / (metres * away);
         let shown = shown(self.settings.fade, self.settings.hard, pixels * g.role.scale(), wide);

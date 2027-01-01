@@ -9,11 +9,16 @@
 //! [`SkirmishBot`] plays `games/skirmish`: it waits until `wave` of its
 //! units stand idle (the factory's new units gather at the rally point)
 //! and then sends all of them, in one order, to fight their way to the
-//! enemy base (from the game's `Match`, which every player sees).
+//! enemy base (from the game's `Match`, which every player sees). Its
+//! aircraft fly with a wave ([`SkirmishBot::fly`]), and make up for up to a
+//! third of its units: gunships guard units at its front, jets units further
+//! back, and now and then some of the jets bomb who shoots at it, or the
+//! enemy's factory once the wave is there. Scouts patrol on their own.
 
 use ae_sim::input::Command;
 use ae_sim::runtime::{Runtime, World};
 use anyhow::{Context, Result};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The skirmish bot of allyteam `ally`.
 #[derive(Clone, Debug)]
@@ -26,7 +31,26 @@ pub struct SkirmishBot {
     team_ally: usize,
     queue_len: usize,
     queue_state: usize,
+    queue_kind: usize,
+    kind: usize,
+    arms: usize,
+    health: usize,
+    place: [usize; 2],
+    attacked: [usize; 2],
 }
+
+/// `games/skirmish`'s `airframe::JET`.
+const JET: u32 = 1;
+/// Decisions between two bombing runs, and one in how many jets flies each.
+const STRIKES: u64 = 10;
+const STRIKERS: u64 = 2;
+/// How near the foremost unit is to the enemy's base when the jets go for the
+/// factory, metres.
+const SIEGE: f32 = 600.0;
+/// How long ago a unit under fire was hit at most, ticks.
+const LATELY: u64 = 60;
+/// The aircraft's orders' `seq`: from this on (lower ones are the army's).
+const AIR_SEQ: u32 = 8;
 
 /// `games/skirmish`'s `command` kinds and `state::NEW`.
 pub const MOVE: u32 = 1;
@@ -174,6 +198,10 @@ fn u32_at(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
 
+fn u64_at(bytes: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
+}
+
 fn f32_at(bytes: &[u8], at: usize) -> f32 {
     f32::from_bits(u32_at(bytes, at))
 }
@@ -202,6 +230,12 @@ impl SkirmishBot {
             team_ally: field(rt, "Team", "ally")?,
             queue_len: field(rt, "Queue", "len")?,
             queue_state: field(rt, "Queue", "state")?,
+            queue_kind: field(rt, "Queue", "kind")?,
+            kind: field(rt, "Airframe", "kind")?,
+            arms: field(rt, "Arms", "count")?,
+            health: field(rt, "Health", "hp")?,
+            place: [field(rt, "Position", "x")?, field(rt, "Position", "y")?],
+            attacked: [field(rt, "Attacked", "at")?, field(rt, "Attacked", "by")?],
         })
     }
 
@@ -217,30 +251,31 @@ impl SkirmishBot {
         if world.tick % self.every != (7 + 11 * self.ally as u64) % self.every {
             return Ok(());
         }
-        let mut teams: Vec<(u64, u32)> = rt
+        let mut own: Vec<u64> = rt
             .rows(world, "Team")?
             .into_iter()
-            .map(|(e, b)| (e, u32_at(&b, self.team_ally)))
-            .collect();
-        teams.sort_unstable();
-        let mut idle: Vec<u64> = rt
-            .rows(world, "Queue")?
-            .into_iter()
-            .filter(|(e, b)| {
-                u32_at(b, self.queue_len) == 0
-                    && u32_at(b, self.queue_state) != NEW
-                    && teams
-                        .binary_search_by_key(e, |t| t.0)
-                        .is_ok_and(|k| teams[k].1 == self.ally)
-            })
+            .filter(|(_, b)| u32_at(b, self.team_ally) == self.ally)
             .map(|(e, _)| e)
             .collect();
-        if idle.len() < self.wave {
+        own.sort_unstable();
+        let queues: BTreeMap<u64, Vec<u8>> = rt
+            .rows(world, "Queue")?
+            .into_iter()
+            .filter(|(e, b)| own.binary_search(e).is_ok() && u32_at(b, self.queue_state) != NEW)
+            .collect();
+        let frames: BTreeMap<u64, Vec<u8>> = rt.rows(world, "Airframe")?.into_iter().collect();
+        let Some(bases) = bases(rt, world)? else { return Ok(()) };
+        let foe = bases[(self.ally as usize + 1) % 2];
+        let armed = self.fly(rt, world, foe, &own, &queues, &frames, out)?;
+        let idle: Vec<u64> = queues
+            .iter()
+            .filter(|(e, b)| u32_at(b, self.queue_len) == 0 && !frames.contains_key(e))
+            .map(|(&e, _)| e)
+            .collect();
+        if idle.len() + armed.min(self.wave / 3) < self.wave {
             return Ok(());
         }
-        idle.sort_unstable();
-        let Some(bases) = bases(rt, world)? else { return Ok(()) };
-        let (x, y) = bases[(self.ally as usize + 1) % 2];
+        let (x, y) = foe;
         let spec = Spec {
             kind: FIGHT,
             x,
@@ -249,5 +284,121 @@ impl SkirmishBot {
         };
         out.extend(order(self.ally, 0, spec, &idle, &[]));
         Ok(())
+    }
+
+    /// The armed aircraft's orders. Those with none guard a unit that is on its
+    /// way to the enemy's base `foe`, each one of its own: a gunship one of the
+    /// foremost third, a jet one of the rear half, so that both fight over the
+    /// army and not ahead of it. Every [`STRIKES`] decisions a share of the jets
+    /// attacks what on the ground just hit the foremost unit under fire (its
+    /// side sees that), or, with a unit within [`SIEGE`] of the enemy's base, its
+    /// factory (matches seldom end without: 0 of 26 against 11), and then guards
+    /// again. All of the jets at once die there. With no unit on its way
+    /// they stay where they are. Returns how many there are.
+    #[allow(clippy::too_many_arguments)]
+    fn fly(
+        &self,
+        rt: &Runtime,
+        world: &World,
+        foe: (f32, f32),
+        own: &[u64],
+        queues: &BTreeMap<u64, Vec<u8>>,
+        frames: &BTreeMap<u64, Vec<u8>>,
+        out: &mut Vec<Command>,
+    ) -> Result<usize> {
+        let armed: BTreeSet<u64> = rt
+            .rows(world, "Arms")?
+            .into_iter()
+            .filter(|(e, b)| frames.contains_key(e) && queues.contains_key(e) && u32_at(b, self.arms) > 0)
+            .map(|(e, _)| e)
+            .collect();
+        if armed.is_empty() {
+            return Ok(armed.len());
+        }
+        let alive: BTreeSet<u64> = rt
+            .rows(world, "Health")?
+            .into_iter()
+            .filter(|(_, b)| u32_at(b, self.health) > 0)
+            .map(|(e, _)| e)
+            .collect();
+        // Its units on their way, the foremost first.
+        let mut wards: Vec<(f32, u64)> = rt
+            .rows(world, "Position")?
+            .into_iter()
+            .filter(|(e, _)| {
+                let goes = queues.get(e).is_some_and(|q| u32_at(q, self.queue_len) > 0);
+                goes && !frames.contains_key(e) && alive.contains(e)
+            })
+            .map(|(e, b)| {
+                let at = self.place.map(|o| f32_at(&b, o));
+                let (dx, dy) = (at[0] - foe.0, at[1] - foe.1);
+                (dx * dx + dy * dy, e)
+            })
+            .collect();
+        wards.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        if wards.is_empty() {
+            return Ok(armed.len());
+        }
+        let mut seq = AIR_SEQ;
+        let mut give = |spec: Spec, unit: u64| {
+            out.extend(order(self.ally, seq, spec, &[unit], &[]));
+            seq += 1;
+        };
+        let guard = |e: u64, options: u32| {
+            let jet = u32_at(&frames[&e], self.kind) == JET;
+            let among = match jet {
+                true => &wards[wards.len() / 2..],
+                false => &wards[..wards.len().div_ceil(3)],
+            };
+            // (An entity's number is in the low half of its id.)
+            let n = (e & 0xFFFF_FFFF).wrapping_mul(7919);
+            Spec {
+                kind: GUARD,
+                options,
+                target: among[(n % among.len() as u64) as usize].1,
+                ..Spec::default()
+            }
+        };
+        let decision = world.tick / self.every;
+        let units: BTreeSet<u64> = rt.rows(world, "Queue")?.into_iter().map(|(e, _)| e).collect();
+        let strike = decision.is_multiple_of(STRIKES);
+        let hit: BTreeMap<u64, u64> = match strike {
+            true => rt
+                .rows(world, "Attacked")?
+                .into_iter()
+                .map(|(e, b)| (e, self.attacked.map(|o| u64_at(&b, o))))
+                .filter(|(_, [at, by])| {
+                    let ground = units.contains(by) && !frames.contains_key(by) && alive.contains(by);
+                    *at > 0 && at + LATELY >= world.tick && ground
+                })
+                .map(|(e, [_, by])| (e, by))
+                .collect(),
+            false => BTreeMap::new(),
+        };
+        // At the enemy's base, its factory.
+        let factory = match strike && wards[0].0 < SIEGE * SIEGE {
+            true => (rt.rows(world, "Factory")?.into_iter().map(|(e, _)| e)).find(|e| own.binary_search(e).is_err()),
+            false => None,
+        };
+        let target = factory.or_else(|| wards.iter().find_map(|w| hit.get(&w.1)).copied());
+        for &e in &armed {
+            let q = &queues[&e];
+            let idle = u32_at(q, self.queue_len) == 0;
+            let guards = !idle && u32_at(q, self.queue_kind) & 0xFF == GUARD;
+            let strikes = u32_at(&frames[&e], self.kind) == JET
+                && ((e & 0xFFFF_FFFF) + decision / STRIKES).is_multiple_of(STRIKERS);
+            if let Some(target) = target.filter(|_| strikes && (idle || guards)) {
+                let run = Spec {
+                    kind: ATTACK,
+                    target,
+                    ..Spec::default()
+                };
+                give(run, e);
+                give(guard(e, options::APPEND), e);
+            } else if idle {
+                give(guard(e, 0), e);
+            }
+        }
+        Ok(armed.len())
     }
 }

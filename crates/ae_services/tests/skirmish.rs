@@ -592,10 +592,12 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         ["den", "alien", "orc", "frog", "demon"],
     ];
     ensure!(
-        game.catalog.defs.len() == factions.len() * factions[0].len(),
+        game.catalog.defs.len() == factions.len() * (factions[0].len() + AIRCRAFT),
         "the factories and the unit kinds (the rest are abstract): {:?}",
         game.catalog.defs.values().map(|d| &d.name).collect::<Vec<_>>()
     );
+    // (And three aircraft each, which `tests/air.rs` flies.)
+    const AIRCRAFT: usize = 3;
     // Each kind's size and movement class (Scout, Heavy, Amphibious, Scout).
     let shape: BTreeMap<u64, (f32, u32)> = [
         ("scout", (2.5, 0)),
@@ -707,6 +709,14 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
 /// `fx.rs` does that, and that nobody listening changes nothing.
 #[test]
 fn a_bot_match_plays_out_to_its_golden() -> Result<()> {
+    // What a weapon shows as it fires.
+    const FLASHES: [&str; 5] = [
+        "muzzle_flash",
+        "laser_muzzle",
+        "rocket_launch",
+        "missile_launch",
+        "bomb_release",
+    ];
     let _turn = turn();
     let game = Game::new()?;
     // Each unit model's idle and run clips.
@@ -803,6 +813,7 @@ fn a_bot_match_plays_out_to_its_golden() -> Result<()> {
                         .collect())
                 };
                 let (positions, orientations) = (rows("Position")?, rows("Orientation")?);
+                let flying = rows("Aloft")?;
                 for (name, from, _, (pos, local, _)) in &placed {
                     let Some(l) = local else { continue };
                     let (p, q) = (&positions[from], &orientations[from]);
@@ -818,20 +829,19 @@ fn a_bot_match_plays_out_to_its_golden() -> Result<()> {
                         l[1] + w * t[1] + (z * t[0] - x * t[2]),
                         l[2] + w * t[2] + (x * t[1] - y * t[0]),
                     ];
-                    let want = [p[0] + v[0], v[1], p[1] + v[2]];
+                    // An aircraft's is over the ground under it, and it may
+                    // have flown on in the tick (`height` and `ground`, 6 and 7).
+                    let (up, off) = flying.get(from).map_or((0.0, 1e-3), |a| (a[6] - a[7], 8.0));
+                    let want = [p[0] + v[0], up + v[1], p[1] + v[2]];
                     ensure!(
-                        (0..3).all(|k| (pos[k] - want[k]).abs() < 1e-3),
+                        (0..3).all(|k| (pos[k] - want[k]).abs() < off),
                         "{name} on {from:#x}: sent at {pos:?}, its offset {l:?} gives {want:?}"
                     );
                     seen.attached += 1;
                 }
             }
             let effects: Vec<(&str, u64)> = placed.iter().map(|p| (p.0, p.1)).collect();
-            let shooters: BTreeSet<u64> = effects
-                .iter()
-                .filter(|f| matches!(f.0, "muzzle_flash" | "laser_muzzle" | "rocket_launch"))
-                .map(|f| f.1)
-                .collect();
+            let shooters: BTreeSet<u64> = effects.iter().filter(|f| FLASHES.contains(&f.0)).map(|f| f.1).collect();
             seen.blasts += placed
                 .iter()
                 .filter(|(name, from, _, (_, local, _))| *name == "heavy_hit" && *from == 0 && local.is_none())
@@ -848,7 +858,7 @@ fn a_bot_match_plays_out_to_its_golden() -> Result<()> {
             }
             for f in &effects {
                 match f.0 {
-                    "muzzle_flash" | "laser_muzzle" | "rocket_launch" => seen.flashes += 1,
+                    f if FLASHES.contains(&f) => seen.flashes += 1,
                     "impact" | "heavy_hit" | "laser_hit" | "amphibian_hit" => seen.impacts += 1,
                     "wreck_smoke" => seen.smokes += 1,
                     _ => {}
@@ -877,7 +887,10 @@ fn a_bot_match_plays_out_to_its_golden() -> Result<()> {
                 }
                 for (_, l) in rt.rows(&world, "Layers")? {
                     let l: Layers = decode(&l);
-                    let (idle, run) = gaits[&l.model];
+                    // (An aircraft has none.)
+                    let Some(&(idle, run)) = gaits.get(&l.model) else {
+                        continue;
+                    };
                     match gait(&l) {
                         c if c == idle => seen.idle += 1,
                         c if c == run => seen.running += 1,
@@ -1030,9 +1043,9 @@ fn the_bot_match_is_the_same_at_one_worker() -> Result<()> {
 
 /// The golden bot match's world parameter.
 const MATCH_PARAM: u64 = EXTENT << 24 | MATCH_UNITS << 40;
-/// Its units a side at the start. The bots leave about one match in three
+/// Its units a side at the start. The bots leave most matches
 /// undecided at [`MATCH_CAP`], whatever the size: this one ends.
-const MATCH_UNITS: u64 = 10;
+const MATCH_UNITS: u64 = 12;
 
 /// A factory makes its units inside it, and they walk out: each unit seen in a
 /// factory came into the world there, is out within 10 s, and none comes in
@@ -1115,7 +1128,7 @@ fn at_the_golden(winner: u32, at: u64, d: u128, parts: &Parts) -> Result<()> {
         parts_table(parts)
     );
     ensure!(
-        (winner, at, d) == (1, 16242, 0x4b05_7e10_6bf3_3869_95e9_a15a_fd3f_fb91),
+        (winner, at, d) == (1, 13939, 0x41b9_742b_c1ea_7a23_c9f7_5cb2_8047_2d8a),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     Ok(())
@@ -1126,60 +1139,64 @@ type Parts = Vec<(String, u128, u64)>;
 
 /// The golden bot match's digest parts, in digest order.
 const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
-    ("Stance", 0x59f771321deac84c78b710a04c125817, 99),
-    ("Arms", 0x82c997f97f68a96818b3e275b135b316, 99),
-    ("Fx", 0xff1d031b7641deb5ede4443469c3da22, 11),
-    ("BoneId", 0x38bc70a81633657b48a7f35b960e1960, 24),
-    ("NavAgent", 0x24d459282853af83a4eb0fed99fbb69b, 99),
-    ("Attacked", 0x1f38daa31295a66ce51d99e6523a20c3, 101),
-    ("NavMode", 0x4d64752cc36a8a10d750ebfa0b870b96, 99),
-    ("Team", 0x17794604b866434685baa8ea7ca68b82, 101),
-    ("BoneAnim", 0xfa982ebe75be9608da93b7744fd355f1, 24),
-    ("Orientation", 0xe0e2aa65e484fa3f12f321766452b9f1, 99),
-    ("Look", 0x69bb21b4333a5dd465528ddfbe11f4a6, 101),
-    ("Seek", 0x51df3fba0d32d16d37f14b60987979c3, 99),
-    ("Volume", 0x9df0df431b6322628ff255a354edc77a, 101),
-    ("Weapons", 0x2a69bec1d349ee99ebf8dae0484dc165, 99),
-    ("ShotLook", 0xd779033020a5495401143a0fd3586334, 6),
+    ("Stance", 0x376b9ca6eb2a007425f1c5ef6bed429f, 86),
+    ("Arms", 0xaf843a91ddce108a18c20415a8b0f0d5, 86),
+    ("Fx", 0x84d7be1e6e4304a13a7a71bc299cf9c8, 6),
+    ("BoneId", 0x1ae24081a20cfb6bd46ee99df3963b5a, 22),
+    ("NavAgent", 0x237becd58b5b809c32ce1569851a9146, 74),
+    ("Attacked", 0x22e8d714dce8c49b5a4b2dcd5da92e0a, 88),
+    ("Airframe", 0x580b100fe36b4f2f0c6babc5b6d1ce5d, 12),
+    ("NavMode", 0xb5027a1795f20e616a090bc755d950de, 74),
+    ("Team", 0xbb3a85f3718e9f0be08fc72a3d06ecad, 88),
+    ("BoneAnim", 0xc852fd8dfe7256884ab5f34d59630469, 22),
+    ("Orientation", 0x1ab693cc598642cde4ee892d9f37dcc2, 86),
+    ("Aloft", 0xb323734a99aebb3f1d3c47cac4f13bed, 12),
+    ("Look", 0xeabf88ad6382934d377e9db06085d348, 88),
+    ("Seek", 0x444f7aa603c0b38382631e8bf3411249, 86),
+    ("Volume", 0x9015efa3bc42daf5d26b3c29ff028ab8, 88),
+    ("Weapons", 0x8870474a9a24f1d5fd5b0b0d9c73149b, 86),
+    ("ShotLook", 0xdc3891105b5e974bfa0a29defaa749f6, 5),
     ("Cover", 0x00000000000000000000000000000000, 0),
-    ("Obstacle", 0x3a5f3cde21cbadefe7d51fc3862f3753, 36),
-    ("Shot", 0xb19e423179ddb3b7327dc19f0d13391f, 10),
+    ("Obstacle", 0xee77a1a4f975b55a765b0cd812f4cbe8, 21),
+    ("Shot", 0xeb642a186675cd2e8f15240f4e3696de, 5),
     ("Felled", 0x00000000000000000000000000000000, 0),
-    ("Upright", 0xd91fd39144ccd8175990649e054bf1b0, 99),
-    ("FxSlots", 0xaf4506c1101a96d8b0c455a0475c6ebb, 135),
-    ("Script", 0x35510f66e17f793f5fe327b782740a3d, 137),
-    ("Wreck", 0xd939385c28d6e65dd5f41e653255e400, 36),
-    ("Ground", 0x5ca21604391ae66bb0ca38c708bae4d8, 137),
-    ("Beam", 0x00000000000000000000000000000000, 0),
+    ("Upright", 0x2a96e8976a0881eece784e4ac93dfe7e, 74),
+    ("FxSlots", 0x8e7563ae36a96e0f71d7decf9fa23f04, 106),
+    ("Script", 0xb5ff2ffe4e87d87d3c83b114ac5f9e58, 108),
+    ("Wreck", 0x0493cbcaebedf3823ff66d5b8bceaa91, 20),
+    ("Ground", 0x69ded318f7deec07abd8493b76bfe378, 108),
+    ("Beam", 0x9af585d5061fdb5b9c6ed2389dc7c199, 3),
     ("Stand", 0x00000000000000000000000000000000, 0),
     ("Prop", 0x00000000000000000000000000000000, 0),
-    ("Callins", 0x2e5ab03677020b5baa62ac0115b6ab86, 137),
-    ("Death", 0x45d4b8f072b88546f1769d972ae91142, 101),
-    ("Health", 0x607355607fd21c3e8b3fabc936db4cb6, 137),
-    ("BeamLine", 0x00000000000000000000000000000000, 0),
-    ("Position", 0xa4c61af7f240637106240f787f440efc, 137),
-    ("Remains", 0xb9b0965066b2a1a248b167195cbe6559, 101),
+    ("Callins", 0xe7c38ffe146dd5657f15336ca3cc14f4, 108),
+    ("Death", 0xd21fd2a09223ab31f934083e4d3345bf, 88),
+    ("Health", 0x1a4dff069258a08fa9cdcdcba74e58d5, 107),
+    ("BeamLine", 0x248428818c5fc39889caa2056a52ad6e, 3),
+    ("Position", 0xef956d0105e9129bd21d9a7dfac644c1, 108),
+    ("Remains", 0xa781cbb48b86f7fd9f0c04bb70fc1ef9, 88),
     ("Goal", 0x00000000000000000000000000000000, 0),
-    ("Queue", 0x19131bdaebc6aeea16d505c69e8bb0fe, 99),
-    ("Factory", 0x49f1ce0fb1d48898e9a7a8afcf0b9e0a, 2),
-    ("Sensor", 0xefc3f5b00b0ddc3a549bdc3053bc9dbd, 101),
-    ("Expires", 0x1dfcb74ded117d41c376db06866fe773, 5),
-    ("Layers", 0x902778d3dbecf41a3e0abe70bba32ca5, 99),
-    ("Def", 0x5f5c23f7ebb92cd2a3ba83b8b7550a37, 101),
-    ("Engage", 0x831d5ed7d6e56807d44471ffa61dde01, 99),
-    ("Dying", 0xcb3191237b1bacc95607594ab039a5c7, 3),
-    ("Loadout", 0x9e81d289bade1907bd69f814aa471e30, 99),
-    ("Blow", 0x1c6b59dfe11b7d3a9c039240f68a5034, 3),
-    ("Armor", 0x004a46698a599a06d72937aa6d3077d2, 101),
-    ("Body", 0x587423bef679271f32baa0c3e425a6da, 101),
-    ("ShotMotion", 0x74d942eb0ef637b6a6c4567530b9443e, 10),
-    ("Visibility", 0xe70fcad7752d9d392ba9bd28065f0e3a, 1),
-    ("Match", 0x74f1ed4927b358bb5117dcd9957d00c1, 1),
-    ("(hierarchy)", 0x68ac6e0ca1d7b22730b55b05ddce3dc5, 24),
-    ("(events)", 0xcab5c4c655c2152b1499674b982c28d0, 0),
-    ("(host catalog_spawn)", 0x48d4ca5bb9c2e9963869f771b4b7f281, 5),
-    ("(host ground)", 0x29d997c0ee358c8bb9c677b287089676, 6),
-    ("(host nav)", 0x0abfc526d353f3887ae59cf49e04a398, 8),
+    ("Queue", 0xc2be43ba42f599a72f4cfcbdfac3e14a, 86),
+    ("Factory", 0xcdea7ca7919de4803d960cab45799781, 2),
+    ("Sensor", 0x546e630cbbcdfab709dcb5bfe930ab06, 88),
+    ("Expires", 0xdb58521725fb0d84ed0f71b8384df9a3, 2),
+    ("Layers", 0x0528fd694fc6c4c9c831b73d526d227e, 86),
+    ("Def", 0x24ff388348517a39497695ea540a0f92, 88),
+    ("Engage", 0x8754e64625d7d146e06a511c71019f1d, 86),
+    ("Pilot", 0x24fc0cfecf3ef0c222a1f580fbeb4cd3, 12),
+    ("Dying", 0x795530ec0067c2d43f9fa623a7864eb9, 1),
+    ("Loadout", 0x95b4dd133e64c79c05167d343937709e, 82),
+    ("Blow", 0x801a06ff5bef23b27d4c85296e8497db, 1),
+    ("Armor", 0xbf6c63879fc6531bfbb93f1ba41e89dc, 88),
+    ("Body", 0x965c1eff89e62e8701216b9aa79c8a79, 88),
+    ("ShotMotion", 0x6f1749849cd01d986825b0a2daf2bce9, 5),
+    ("Visibility", 0xbd60855619693180cf46745c59afb268, 1),
+    ("Match", 0xdf0ae7670dc88a574ec4321995841521, 1),
+    ("Patrols", 0x0fa167250b6fc3f73f9b6f7123fb208c, 1),
+    ("(hierarchy)", 0xdc0ce2a880e9a777f0fbc9f34d691d49, 22),
+    ("(events)", 0xfb12fc6c74ae74db637d60ad8fd37a38, 2),
+    ("(host catalog_spawn)", 0x428e162bb20fbfac7c859f24d9c1bd1f, 5),
+    ("(host ground)", 0x10394ea9b39758a36a98d8a07d81dd62, 6),
+    ("(host nav)", 0x4f6b3331c850a94367582062c2ac3cdd, 8),
 ];
 
 /// One line for each part of `parts` that differs from `pinned`, by
@@ -1713,6 +1730,17 @@ fn fight(game: Game, spot: Spot, fighters: &[Fighter], attack: bool, ticks: usiz
     fight_with(game, spot, fighters, attack, ticks, &mut |_| Vec::new())
 }
 
+/// The factories of `catalog` build no aircraft: idle ones look for a fight
+/// farther from their base than a [`fight`]'s spot is.
+fn grounded(catalog: &mut Arc<Catalog>) {
+    // The places of `builds_5`, `builds_10` and `builds_11`.
+    const AIRCRAFT: [usize; 3] = [4 * 8, 9 * 8, 10 * 8];
+    let defs = Arc::make_mut(catalog).defs.values_mut();
+    for c in defs.flat_map(|d| &mut d.components).filter(|c| c.name == "Factory") {
+        AIRCRAFT.iter().for_each(|&at| c.bytes[at..at + 8].fill(0));
+    }
+}
+
 /// [`fight`], with what `script` orders before each tick of it.
 fn fight_with(
     mut game: Game,
@@ -1724,6 +1752,7 @@ fn fight_with(
 ) -> Result<Fight> {
     const CELL: f32 = 8.0;
     let _turn = turn();
+    grounded(&mut game.catalog);
     let cells = (EXTENT / 8) as i32;
     let workers = game.workers;
     let centre = |c: (i32, i32)| ((c.0 as f32 + 0.5) * CELL, (c.1 as f32 + 0.5) * CELL);

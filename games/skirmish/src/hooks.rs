@@ -6,7 +6,7 @@
 //! ([`Standard::on_hit`]).
 
 use crate::{
-    ACQUIRE, Armor, BEAM_FELT, BEAM_SHOWN, BLOW_BEAM, BLOW_BLAST, BLOW_SHOT, Blow, HOLD_WITHIN, Health, LEASH,
+    ACQUIRE, Aloft, Armor, BEAM_FELT, BEAM_SHOWN, BLOW_BEAM, BLOW_BLAST, BLOW_SHOT, Blow, HOLD_WITHIN, Health, LEASH,
     PATIENCE, beam_shows, damage, data, effect, names,
 };
 use ae_sdk::aim::Orientation;
@@ -69,7 +69,7 @@ impl UnitHooks for Standard {
     ///
     /// The calling system (`on_hit`) declares `read(Team, Position, Body,
     /// Ground, Armor)`, `write(Health, Callins, Attacked)` and `get(Layers,
-    /// Orientation, Dying, BoneId, BoneAnim, Position)` and `emits(Push)`.
+    /// Orientation, Dying, BoneId, BoneAnim, Position, Aloft)` and `emits(Push)`.
     fn on_hit(&self, ctx: Ctx, hits: &[Hit]) {
         let (run, i, e) = (ctx.run, ctx.row, ctx.entity);
         let ally = run.read::<Team>()[i].ally;
@@ -136,7 +136,7 @@ impl UnitHooks for Standard {
         if run.get_of::<Dying>(e).is_some() {
             return;
         }
-        // (Nav has no unit of a building, nor of one it kills.)
+        // (Nav has no unit of a building or an aircraft, nor of one it kills.)
         if hp > 0 && push != [0.0; 2] {
             let [vx, vy] = push;
             emit(&Push { entity: e, vx, vy });
@@ -145,13 +145,18 @@ impl UnitHooks for Standard {
         let dir = first.map_or([0.0; 3], |f| effect::came(run, Entity(f.3), [p.x, p.y]));
         // (A building has no chest to show it at.)
         if let (Some(l), Some(o)) = (run.get_of::<Layers>(e), run.get_of::<Orientation>(e))
-            && let (Some(n), Some(effect)) = (names(l.model), effect)
+            && let Some(effect) = effect
         {
-            let at = fx::at_bone(e, l.model, tick, n.chest, [0.0; 3], &p, &b, &o);
-            let seed = fx::seed(e, tick, effect as u64, n.chest);
+            // An aircraft shows it at its middle.
+            let aloft = run.get_of::<Aloft>(e);
+            let chest = names(l.model).map(|n| n.chest).filter(|_| aloft.is_none());
+            let at = fx::at_bone(e, l.model, tick, chest.unwrap_or(0), [0.0; 3], &p, &b, &o);
+            let seed = fx::seed(e, tick, effect as u64, chest.unwrap_or(0));
+            let up = aloft.map_or(0.0, |a| a.height - a.ground);
+            let pos = [at.pos[0], at.pos[1] + up, at.pos[2]];
             let at = effect::At {
                 dir,
-                ..effect::At::new(at.pos, b.radius, seed).on(e, at.local)
+                ..effect::At::new(pos, b.radius, seed).on(e, at.local)
             };
             effect::spawn(tick, effect, at);
         }

@@ -12,7 +12,9 @@
 //!
 //! Second game parameter: bits 0..16 = the crater depth in percent of
 //! [`CRATER_DEPTH`]'s and of each weapon's crater's (0: 100%;
-//! [`crater_percent`]); the rest is 0.
+//! [`crater_percent`]); bits 16..32, 32..48 and 48..64 = the jets, gunships
+//! and scouts each allyteam starts with ([`start_aircraft`]; the client gives
+//! one aircraft for twelve units).
 //!
 //! The units are four kinds (`content/defs/units.json`) in two factions
 //! ([`FACTIONS`]): allyteam 0 fields mechs, allyteam 1 monsters. Each is
@@ -39,7 +41,7 @@
 //! * `produce`: from its `start_tick` (content: 1,800, a minute in), a
 //!   factory earns `income` metal a tick; when it has `cost`
 //!   it starts a unit and spawns it `build_ticks` later beside itself,
-//!   taking its defs in turn (`builds` to `builds_4`).
+//!   taking its defs in turn (`builds` to `builds_11`).
 //! * `host(ground)` → `host(nav)` → `host(ground_units)`,
 //!   `host(ground_fixed)`: last tick's craters committed to the world's
 //!   ground (its digest part), nav steps the units on it, then every unit
@@ -260,6 +262,9 @@ ae_sdk::script_slots!(
 
 pub use ae_skirmish_components::*;
 
+pub mod air;
+pub mod air_arms;
+pub mod air_script;
 pub mod beams;
 pub mod commands;
 pub mod damage;
@@ -269,12 +274,16 @@ pub mod effect;
 pub mod flight;
 pub mod hooks;
 pub mod near;
+pub mod patrol;
+pub mod pilots;
 pub mod props;
 mod seen;
 pub mod unit_script;
 pub mod view;
 pub mod wreck_scripts;
 pub mod wrecks;
+use air::fly;
+use air_arms::{air_acquire, drop_bombs};
 use beams::{beam_aims, beams};
 use commands::{issue, orders};
 use deaths::buildings;
@@ -282,6 +291,8 @@ use effect::held;
 use flight::{guide, impacts, incoming, shoot_down};
 use hooks::hooks;
 use near::Near;
+use patrol::patrol;
+use pilots::pilots;
 use props::{Solids, burning_props, crush, on_hit_props, place_props, settle};
 use view::{
     view_beams, view_bones, view_fx, view_fx_lasting, view_props, view_rows, view_shots, view_singles, view_wrecks,
@@ -336,23 +347,28 @@ pub struct Faction {
     /// The roster's movement classes ([`MOVERS`]): the defs'
     /// `NavAgent::profile`.
     pub classes: [usize; 6],
+    /// Its jet, its gunship and its scout.
+    pub aircraft: [&'static str; 3],
 }
 
 /// Each allyteam's faction: allyteam 0 fields the mechs, allyteam 1 the
 /// monsters. A monster def is the mech def of its role on a monster's
 /// model (`content/defs/units.json`): `alien` a `scout`, `demon` a
-/// `gunner`, `orc` a `heavy`, `frog` a `amphibian`; the `den` a
+/// `gunner`, `orc` a `heavy`, `frog` a `amphibian`, `dragon` a `jet` and
+/// `drake` a `gunship`; the `den` a
 /// `factory` that builds them.
 pub const FACTIONS: [Faction; ALLIES as usize] = [
     Faction {
         factory: "factory",
         roster: ["scout", "gunner", "heavy", "scout", "amphibian", "gunner"],
         classes: [0, 0, 1, 0, 4, 0],
+        aircraft: ["jet", "gunship", "drone"],
     },
     Faction {
         factory: "den",
         roster: ["alien", "demon", "orc", "alien", "frog", "demon"],
         classes: [0, 0, 1, 0, 4, 0],
+        aircraft: ["dragon", "drake", "imp"],
     },
 ];
 
@@ -395,6 +411,12 @@ pub const CRATER_RETENTION: f32 = 0.6;
 /// The steepest step (decimetres) between neighbouring cells a crater may
 /// leave: below every land class's `max_slope` (the heavy's 95).
 pub const CRATER_MAX_STEP: u32 = 80;
+
+/// The jets, gunships and scouts each side starts with: the second game
+/// parameter's bits from 16, from 32 and from 48, 16 each (0 there: none).
+pub fn start_aircraft(param2: u64) -> [u64; 3] {
+    [16, 32, 48].map(|from| (param2 >> from) & 0xFFFF)
+}
 
 /// The crater scale in the second game parameter, percent (0 there: 100).
 pub fn crater_percent(param2: u64) -> u32 {
@@ -604,6 +626,7 @@ fn start(run: &Run) {
         },
     ];
     let at = bases(run, run.events::<MapStart>(), count.map(reach));
+    set_single(&Patrols::NONE);
     set_single(&Match {
         winner: NO_WINNER,
         reserved: 0,
@@ -628,6 +651,23 @@ fn start(run: &Run) {
         {
             spawn(faction.roster[i % faction.roster.len()], ally, bx + dx, by + dy);
         }
+        // Its aircraft, in lines abreast over the base and behind it.
+        let (ex, ey) = at[(ally as usize + 1) % ALLIES as usize];
+        let (dx, dy) = (ex - bx, ey - by);
+        let d = ae_sdk::math::sqrt(dx * dx + dy * dy).max(1.0);
+        let (ax, ay) = (dx / d, dy / d);
+        for (def, (n, apart)) in faction
+            .aircraft
+            .into_iter()
+            .zip(start_aircraft(run.param2()).into_iter().zip([60.0, 30.0, 45.0]))
+        {
+            for i in 0..n {
+                let (row, k) = ((i / 12) as f32, (i % 12) as f32);
+                let across = apart * (k - 0.5 * (n.min(12) - 1) as f32);
+                let back = apart * row;
+                spawn(def, ally, bx - ax * back - ay * across, by - ay * back + ax * across);
+            }
+        }
     }
 }
 
@@ -646,6 +686,11 @@ fn cos_sin(a: f32) -> (f32, f32) {
         _ => (s, -c),
     }
 }
+
+/// The place of a factory's scout among its defs (`builds_11`), and in one of
+/// how many rounds it is built: they are hardly shot at, and would pile up.
+const SCOUT: usize = 10;
+const SCOUT_ROUNDS: u32 = 3;
 
 /// Each factory's production. A unit is made inside it, halfway to its edge
 /// on the side of its allyteam's rally point, and walks out: the factory's
@@ -678,12 +723,26 @@ fn produce(run: &Run) {
             }
         } else if f.progress >= f.build_ticks {
             f.progress = 0;
-            let defs = [f.builds, f.builds_2, f.builds_3, f.builds_4];
+            let defs = [
+                f.builds,
+                f.builds_2,
+                f.builds_3,
+                f.builds_4,
+                f.builds_5,
+                f.builds_6,
+                f.builds_7,
+                f.builds_8,
+                f.builds_9,
+                f.builds_10,
+                f.builds_11,
+            ];
             let n = defs.len();
             // The next def it has, in turn.
-            let Some(k) = (0..n).map(|k| (f.next as usize + k) % n).find(|&k| defs[k] != 0) else {
+            let due = |k: usize| defs[k] != 0 && (k != SCOUT || f.rounds.is_multiple_of(SCOUT_ROUNDS));
+            let Some(k) = (0..n).map(|k| (f.next as usize + k) % n).find(|&k| due(k)) else {
                 continue;
             };
+            f.rounds += (k == SCOUT || k < f.next as usize) as u32;
             f.next = ((k + 1) % n) as u32;
             let (p, b) = (positions[i], bodies[i]);
             let rally = run.single::<Match>().and_then(|m| rally_point(m, teams[i].ally));
@@ -731,8 +790,8 @@ fn mount(run: &Run) {
 
 /// Each armed unit's [`Engage`], from its hooks
 /// ([`UnitHooks::engage`](ae_sdk::weapons::UnitHooks::engage)), for
-/// `orders`.
-#[system(read(Arms), write(Engage), without(Dying))]
+/// `orders`. An aircraft's stays empty: its pilot decides.
+#[system(read(Arms), write(Engage), without(Dying, Aloft))]
 fn engage(run: &Run) {
     let (arms, engages, ids) = (run.read::<Arms>(), run.write::<Engage>(), run.entities());
     let hooks = hooks();
@@ -748,7 +807,7 @@ fn engage(run: &Run) {
 
 #[system(
     read(Team, Position, Body, Health, Ground),
-    get(NavAgent),
+    get(NavAgent, Aloft),
     emits(Presence),
     without(Dying)
 )]
@@ -773,6 +832,7 @@ fn scan(run: &Run) {
             hp: healths[i].hp,
             // Asked only where a weapon picks by it.
             domain: match data::tables().picky {
+                _ if air::flies(run, ids[i]) => domain::AIR,
                 true => flight::domain_of(
                     positions[i].x,
                     positions[i].y,
@@ -1184,9 +1244,9 @@ fn raised(w: &Weapons) -> bool {
 #[system(
     read(Team, Position, Body, Layers, Orientation, Ground, Stance, Attacked, Engage, Queue),
     write(Arms, Weapons, Callins),
-    get(Position, Body, Layers, Orientation, Ground, Dying, BoneId, BoneAnim),
+    get(Position, Body, Layers, Orientation, Ground, Dying, BoneId, BoneAnim, Aloft),
     reads_events(Seen, Flying),
-    without(Dying)
+    without(Dying, Aloft)
 )]
 fn acquire(run: &Run) {
     let (teams, positions, bodies, layers, orientations, grounds, stances, attacked, arms, weapons, posts, ids) = (
@@ -1376,6 +1436,7 @@ fn acquire(run: &Run) {
                     due: 0.0,
                 };
                 let there = w.targets & domain::DEFAULT == domain::DEFAULT
+                    && (w.targets & domain::AIR != 0 || !air::flies(run, entity))
                     || near.find(me, entity, p.x, p.y).is_some_and(|p| fits(p.domain));
                 (run.get_of::<Dying>(entity).is_none() && apart2(&p) <= r * r && there).then_some(p)
             };
@@ -1686,6 +1747,9 @@ fn thrown(f: &data::Flight, d: [f32; 3]) -> [f32; 3] {
 /// How a target moves, for a shot that aims ahead by `lead` of it: metres a
 /// second, along the slope it stands on.
 fn drift(run: &Run, e: Entity, lead: f32) -> [f32; 3] {
+    if let Some(a) = run.get_of::<Aloft>(e) {
+        return a.vel.map(|v| v * lead);
+    }
     let Some(b) = run.get_of::<Body>(e) else {
         return [0.0; 3];
     };
@@ -1791,10 +1855,14 @@ impl Paths {
 /// for a target in water: the shooter's height, for a weapon whose shots
 /// the water stops) at a target
 /// whose chest is under the surface but whose volume reaches out of it, half
-/// way up what is out. The water is the map's as it starts ([`site`]).
+/// way up what is out. The water is the map's as it starts ([`site`]). At an
+/// aircraft, its middle.
 fn aim_point(run: &Run, cache: &mut NameCache, p: &Pick, tick: u64, above: impl Fn() -> Option<f32>) -> [f32; 3] {
     let ground = run.get_of::<Ground>(p.entity).unwrap_or_default();
     let base = [p.x, ground.y, p.y];
+    if air::flies(run, p.entity) {
+        return base;
+    }
     // `top`: how far its volume reaches up that axis ([`fit_volumes`]).
     let (mut up, mut height, mut top) = ([0.0, 1.0, 0.0], p.radius * 0.5, 2.0 * p.radius);
     if let (Some(l), Some(tp), Some(tb), Some(to)) = (
@@ -1838,7 +1906,7 @@ const WADE: f32 = 0.1;
 #[system(
     read(Position, Body, Orientation, Layers, Death, Arms, Health),
     write(Script, Callins, Weapons, FxSlots),
-    get(BoneId, BoneAnim, Remains, Upright, Ground, Obstacle, Blow, Team),
+    get(BoneId, BoneAnim, Remains, Upright, Ground, Obstacle, Blow, Aloft, Airframe, Team),
     emits(AnimCmd, Explosion)
 )]
 fn scripts(run: &Run) {
@@ -1906,7 +1974,7 @@ fn scripts(run: &Run) {
 #[system(
     read(Team, Position, Body, Layers, Orientation, Weapons, Queue, Stance, Engage),
     write(Arms, Callins, Seek),
-    get(Position, Ground, Body, Team, NavAgent, BoneId, BoneAnim, ShotMotion),
+    get(Position, Ground, Body, Team, NavAgent, BoneId, BoneAnim, ShotMotion, Aloft),
     emits(Explosion),
     without(Dying)
 )]
@@ -2269,6 +2337,14 @@ fn fire(run: &Run) {
                 l.vel = l.vel.map(|c| c * k);
                 speed *= k;
             }
+            // One that steers keeps the way its aircraft has on.
+            if let Some(a) = run.get_of::<Aloft>(f.x.owner)
+                && data::weapon(f.x.weapon).phases[0].turn_rate > 0.0
+            {
+                let k = 1.0 + (dot3(a.vel, l.vel) / (speed * speed)).max(0.0);
+                l.vel = l.vel.map(|c| c * k);
+                speed *= k;
+            }
             // A straight one ends at its range.
             f.life = length / speed;
             f.end = [0, 1, 2].map(|c| from[c] + l.vel[c] * (dist / speed));
@@ -2394,8 +2470,8 @@ fn fire(run: &Run) {
         } else if f.outcome != outcome::LOST {
             go_off(run, &mut f.x);
         }
-        a.cooldown[s] = f.reload;
         a.shots[s] = a.shots[s].wrapping_add(1);
+        a.cooldown[s] = data::next_shot(data::weapon(a.weapon[s]), a.shots[s], f.reload);
         a.outcome[s] = f.outcome;
         // One at a shot says nothing of the units it shoots at.
         if !f.at_shot {
@@ -2415,6 +2491,13 @@ fn fire(run: &Run) {
         if let (Some(effect), Some(m)) = (f.effect, &f.muzzle) {
             let r = bodies[i].radius;
             let local = fx::local(&positions[i], &orientations[i], m.pos);
+            // An aircraft's `Ground` is its own height; its turret, the way
+            // it shoots.
+            let (mut pos, mut dir) = (m.pos, m.dir);
+            if let Some(a) = run.get_of::<Aloft>(ids[i]) {
+                pos[1] += a.height - a.ground;
+                dir = shots::steer(m.dir, sub3(f.end, m.world), core::f32::consts::PI, 1.0);
+            }
             // The slot in the effect's high bits, so slots firing the same
             // effect from one bone differ (slot 0 as before).
             let seed = fx::seed(ids[i], tick, effect as u64 | (s as u64) << 32, m.bone);
@@ -2422,9 +2505,9 @@ fn fire(run: &Run) {
                 tick,
                 effect,
                 effect::At {
-                    dir: m.dir,
+                    dir,
                     to: f.x.direct,
-                    ..effect::At::new(m.pos, r, seed).on(ids[i], local)
+                    ..effect::At::new(pos, r, seed).on(ids[i], local)
                 },
             );
         }
@@ -2490,7 +2573,7 @@ fn go_off(run: &Run, x: &mut Explosion) {
     // ship on the surface, a walker on the bed), not the height of its chest;
     // one on a shot, where that was.
     let y = match run.get_of::<Position>(x.direct) {
-        Some(_) if x.hit != HIT_COVER => at.ground,
+        Some(_) if x.hit != HIT_COVER && !air::flies(run, x.direct) => at.ground,
         _ => x.point[1],
     };
     x.medium = match x.hit {
@@ -2531,7 +2614,7 @@ fn aim_ahead(run: &Run, shots: &mut [Firing], high: impl Fn(&Firing) -> bool) {
             f.x.point = f.seen;
             continue;
         }
-        if at_shot || flight.climbs || flight.throw > 0.0 {
+        if at_shot || flight.climbs || flight.throw > 0.0 || air::flies(run, f.x.direct) {
             continue;
         }
         let [x, _, y] = f.x.point;
@@ -2864,14 +2947,15 @@ pub struct Site {
 
 /// Where explosion `x` goes off: on its direct target, the target's
 /// [`Ground`] and the map's starting water at the cell it stands in; with
-/// none (or one gone), the map's starting ground and water at its point's
-/// cell (off the map, the nearest cell on it). The calling system declares `get(Position, Ground)`. The water is
+/// none (or one gone, or one that flies), the map's starting ground and water at its point's
+/// cell (off the map, the nearest cell on it). The calling system declares `get(Position, Ground, Aloft)`. The water is
 /// the map's as it starts until the sim can ask for the ground as it
 /// stands.
 pub fn site(run: &Run, x: &Explosion) -> Site {
     let cell = |v: f32| ae_sdk::math::floor(v / CELL_SIZE) as i32;
     let on = match x.direct {
         Entity(0) => None,
+        d if air::flies(run, d) => None,
         d => run.get_of::<Position>(d).zip(run.get_of::<Ground>(d)),
     };
     let (cx, cy, ground) = match on {
@@ -2895,7 +2979,7 @@ pub fn site(run: &Run, x: &Explosion) -> Site {
 #[system(
     read(Team, Position, Body, Ground, Armor),
     write(Health, Callins, Attacked),
-    get(Layers, Orientation, Dying, BoneId, BoneAnim, Position),
+    get(Layers, Orientation, Dying, BoneId, BoneAnim, Position, Aloft),
     reads_events(Explosion),
     emits(Push)
 )]
@@ -2916,7 +3000,13 @@ fn on_hit(run: &Run) {
     let mut hits = Vec::new();
     for i in run.rows() {
         let (p, r) = (positions[i], bodies[i].radius);
-        reach.hits(ids[i], teams[i].ally, [p.x, grounds[i].y + r, p.y], r, &mut hits);
+        reach.hits(
+            ids[i],
+            teams[i].ally,
+            [p.x, air::middle(run, ids[i], grounds[i].y, r), p.y],
+            r,
+            &mut hits,
+        );
         if hits.is_empty() {
             continue;
         }
@@ -2940,7 +3030,7 @@ fn on_hit(run: &Run) {
 /// the less the higher over the ground it goes off ([`ground_share`]: a shell
 /// that meets a unit's chest digs less than one that lands), for
 /// `host(ground)` to commit next tick, as [`craters`]' are.
-#[system(get(Position, Ground), reads_events(Explosion), emits(TerrainCrater))]
+#[system(get(Position, Ground, Aloft), reads_events(Explosion), emits(TerrainCrater))]
 fn blasts(run: &Run) {
     let tick = run.tick();
     let percent = crater_percent(run.param2());
@@ -3085,10 +3175,11 @@ fn crater(p: Position, b: Body, percent: u32) -> TerrainCrater {
     }
 }
 
-/// The [`crater`]s of the units (not buildings) killed in the previous tick (a kill's
+/// The [`crater`]s of the units (not buildings, nor aircraft: `fly` digs
+/// theirs where they fall) killed in the previous tick (a kill's
 /// `Dying` is there from the next tick, so each kill digs once). Nav
 /// gathers them into its repairs (`ae_services::nav::REPAIR_EVERY_MS`).
-#[system(serial, read(Dying, Position, Body), emits(TerrainCrater), without(Factory))]
+#[system(serial, read(Dying, Position, Body), emits(TerrainCrater), without(Factory, Aloft))]
 fn craters(run: &Run) {
     let tick = run.tick();
     let (dying, positions, bodies) = (run.read::<Dying>(), run.read::<Position>(), run.read::<Body>());
@@ -3218,6 +3309,7 @@ schedule!(
     crushed_wrecks,
     host(ground_units),
     host(ground_fixed),
+    fly,
     host(cover),
     host(spatial),
     settle,
@@ -3231,8 +3323,11 @@ schedule!(
     engage,
     issue,
     orders,
+    pilots,
+    patrol,
     face,
     acquire,
+    air_acquire,
     scripts,
     buildings,
     burning_props,
@@ -3243,6 +3338,7 @@ schedule!(
     bones,
     impacts,
     fire,
+    drop_bombs,
     beam_aims,
     beams,
     shoot_down,

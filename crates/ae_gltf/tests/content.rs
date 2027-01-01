@@ -136,8 +136,21 @@ fn frog() -> Result<()> {
 
 #[test]
 #[ignore = "converts a whole model: run after a converter, format or model change"]
-fn rocket() -> Result<()> {
-    converted("shots/rocket", "assets/models/shots/rocket.glb", None, None)
+fn aircraft() -> Result<()> {
+    converted("jet", &format!("{Q}/aircraft/jet.glb"), None, Some(4.17))?;
+    converted("gunship", &format!("{Q}/aircraft/gunship.glb"), None, Some(4.17))?;
+    converted("dragon", "assets/models/wyvern/dragon.glb", Some("Fly"), Some(4.4))?;
+    converted("drake", &format!("{Q}/aircraft/drake.glb"), Some("Fly"), Some(1.72))?;
+    converted("drone", "assets/models/drone/drone.glb", None, Some(0.6))?;
+    converted("imp", &format!("{Q}/aircraft/imp.glb"), Some("Fly"), Some(1.5))
+}
+
+#[test]
+#[ignore = "converts a whole model: run after a converter, format or model change"]
+fn shots() -> Result<()> {
+    converted("shots/rocket", "assets/models/shots/rocket.glb", None, None)?;
+    converted("shots/missile", "assets/models/shots/missile.glb", None, None)?;
+    converted("shots/bomb", "assets/models/shots/bomb.glb", None, None)
 }
 
 #[test]

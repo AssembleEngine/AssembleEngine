@@ -3,7 +3,7 @@
 //! solve of the two motions; a shot with a broken motion, one past the
 //! limits and one past its time end without a hit; a falling one keeps to
 //! its arc; one passes an ally, and a unit put across its path, and meets
-//! one that sinks past it; each ends once, the same at any worker count.
+//! one that sinks past it; one meets a dying unit whose volume stays; each ends once, the same at any worker count.
 
 use ae_services::spatial::SpatialPlugin;
 use ae_sim::runtime::{Runtime, RuntimeConfig};
@@ -93,7 +93,7 @@ fn shots_meet_moving_targets_where_they_were() -> Result<()> {
         ensure!(other.0 == digest, "{workers} workers differ from 4");
     }
     ensure!(
-        landed.len() as u32 == LANES + 12 && landed.iter().zip(0..).all(|(l, n)| l.lane == n && l.ends == 1),
+        landed.len() as u32 == LANES + 14 && landed.iter().zip(0..).all(|(l, n)| l.lane == n && l.ends == 1),
         "each shot ends once: {} ends",
         landed.len()
     );
@@ -123,7 +123,7 @@ fn shots_meet_moving_targets_where_they_were() -> Result<()> {
     println!("{hits} hits, {passes} passes");
     ensure!(hits > 50 && passes > 50, "{hits} hits, {passes} passes");
     let (special, fused) = landed[LANES as usize..].split_at(7);
-    let [near, slowed, met, meets, corner] = fused else {
+    let [near, slowed, met, meets, corner, falls, dies] = fused else {
         anyhow::bail!("{fused:?}")
     };
     // Abeam of it, 4 m from its surface.
@@ -137,6 +137,12 @@ fn shots_meet_moving_targets_where_they_were() -> Result<()> {
         corner.kind == 4 && corner.hit != 0 && (corner.point[0] - 209.0).abs() < 0.05,
         "past the corner of a box: {corner:?}"
     );
+    // A dying one is passed, unless its volume says that it is still there.
+    ensure!(
+        falls.kind == 1 && falls.hit != 0 && (falls.point[0] - 118.0).abs() < 0.05,
+        "{falls:?}"
+    );
+    ensure!(dies.kind == 0 && dies.tick == 30, "{dies:?}");
     // 60 m/s over a drag of 3 a second, and down at 2 m/s in the end.
     ensure!(
         slowed.kind == 0 && (117.0..120.0).contains(&slowed.point[0]) && (8.0..9.2).contains(&slowed.point[1]),

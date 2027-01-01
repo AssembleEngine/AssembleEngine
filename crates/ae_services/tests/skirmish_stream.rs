@@ -65,6 +65,7 @@ const RADAR_FX_TICK: usize = 64;
 const RADAR_FX_HELD: usize = 64;
 /// `games/skirmish/components/src/lib.rs`'s, checked the same way.
 const FX_ATTACHED: u32 = 2;
+const FX_AIR: u32 = 256;
 const FX_RADAR: u32 = 4;
 const FX_LINE: u32 = 8;
 const FX_MISSED: u32 = 16;
@@ -313,6 +314,7 @@ fn the_copied_constants_are_the_games() -> Result<()> {
         (&view, format!("pub const RADAR_FX_TICK: usize = {RADAR_FX_TICK};")),
         (&view, format!("pub const RADAR_FX_HELD: usize = {RADAR_FX_HELD};")),
         (&components, format!("pub const FX_ATTACHED: u32 = {FX_ATTACHED};")),
+        (&components, format!("pub const FX_AIR: u32 = {FX_AIR};")),
         (&components, format!("pub const FX_LINE: u32 = {FX_LINE};")),
         (&components, format!("pub const FX_MISSED: u32 = {FX_MISSED};")),
         (&components, format!("pub const FX_RADAR: u32 = {FX_RADAR};")),
@@ -1118,7 +1120,8 @@ impl FxCheck {
         let mut held_radar = BTreeSet::new();
         for r in &held {
             let flags = match effects.get(&r.id) {
-                Some(e) if is_held(e) => FX_HELD | FX_ATTACHED | FX_JOINT | u32::MAX << FX_BONE_SHIFT,
+                // (An aircraft's smoke is in the air.)
+                Some(e) if is_held(e) => FX_HELD | FX_ATTACHED | FX_JOINT | FX_AIR | u32::MAX << FX_BONE_SHIFT,
                 _ => FX_RADAR,
             };
             ensure!(

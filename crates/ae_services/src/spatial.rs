@@ -21,7 +21,10 @@
 //!   [`ae_spatial::solid::Solids`] grid of the plugin's cells. A
 //!   `VOLUME_FIT` volume (not fitted yet) is an upright cylinder of the
 //!   body's radius, as tall as it is wide, standing on the ground point (as
-//!   Skirmish's `fit_volumes` fits a body without a model). Each is read as
+//!   Skirmish's `fit_volumes` fits a body without a model). A dying body is
+//!   none, unless its volume says so (`ae_abi::volume::WHILE_DYING`: what
+//!   falls out of the sky is still there to be hit); it is never in the index
+//!   itself. Each is read as
 //!   the system finds it: `Position` and `Ground` after the tick's `nav` and
 //!   `ground_units` (it reads `Ground`, so it runs after its writers), a
 //!   unit's `Orientation` and `Volume` as the last tick left them where a
@@ -44,12 +47,14 @@
 //!   ray that asks for the ground in a world without `host(ground)` traps.
 
 use crate::cover::Standing;
-use ae_abi::engine::{BODY, GROUND, ORIENTATION, POSITION, TEAM, VOLUME};
+use ae_abi::engine::{BODY, DYING, GROUND, ORIENTATION, POSITION, TEAM, VOLUME};
+use ae_abi::volume::WHILE_DYING;
 use ae_abi::{collide, name_id, query};
 use ae_ground::version::GroundVersion;
 use ae_nav::par::Par;
 use ae_sdk::Component;
 use ae_sdk::aim::Orientation;
+use ae_sdk::life::Dying;
 use ae_sdk::nav::{Body, Ground, Position, Team};
 use ae_sdk::spatial::Volume;
 use ae_sim::host::{
@@ -111,16 +116,11 @@ impl SpatialPlugin {
 impl HostPlugin for SpatialPlugin {
     fn systems(&self) -> Vec<HostDecl> {
         let mut d = HostDecl::new(NAME);
-        // A dying unit is not targetable: not in the spatial index.
-        d.query = vec![
-            (POSITION, Access::Read),
-            (BODY, Access::Read),
-            (ae_abi::engine::DYING, Access::Without),
-        ];
+        d.query = vec![(POSITION, Access::Read), (BODY, Access::Read)];
         // Where a row has them: its solid for `spatial:rays`, and its
         // allyteam for the rays' filter; and how far it came this tick, for
-        // the shots.
-        d.optional = vec![GROUND, ORIENTATION, VOLUME, TEAM, POSITION_PREV, GROUND_PREV];
+        // the shots. And whether it dies.
+        d.optional = vec![GROUND, ORIENTATION, VOLUME, TEAM, POSITION_PREV, GROUND_PREV, DYING];
         // The rays' ground is the version `ground` commits: after it, in a
         // module that schedules it (a module without it has no ground).
         d.after_scheduled = vec![crate::ground::NAME.into(), crate::cover::NAME.into()];
@@ -142,6 +142,7 @@ impl HostPlugin for SpatialPlugin {
             (ORIENTATION, Orientation::SCHEMA),
             (VOLUME, Volume::SCHEMA),
             (TEAM, Team::SCHEMA),
+            (DYING, Dying::SCHEMA),
         ] {
             if schema.component(id).is_some() {
                 expect_component(schema, record)?;
@@ -241,11 +242,15 @@ impl HostSystem for Spatial {
         self.moved.clear();
         for chunk in ctx.chunks() {
             let (positions, bodies) = unsafe { (chunk.column::<Position>(0), chunk.column::<Body>(1)) };
-            index.entities.extend_from_slice(chunk.entities);
-            for (p, b) in positions.iter().zip(bodies.iter()) {
-                self.x.push(p.x);
-                self.y.push(p.y);
-                self.r.push(b.radius);
+            let dying = chunk.optional::<Dying>(DYING).is_some();
+            // A dying unit is not targetable: not in the spatial index.
+            if !dying {
+                index.entities.extend_from_slice(chunk.entities);
+                for (p, b) in positions.iter().zip(bodies.iter()) {
+                    self.x.push(p.x);
+                    self.y.push(p.y);
+                    self.r.push(b.radius);
+                }
             }
             let (Some(grounds), Some(volumes)) = (chunk.optional::<Ground>(GROUND), chunk.optional::<Volume>(VOLUME))
             else {
@@ -258,6 +263,9 @@ impl HostSystem for Spatial {
                 .zip(chunk.optional::<Ground>(GROUND_PREV))
                 .filter(|_| self.slot.is_some());
             for k in 0..chunk.len() {
+                if dying && volumes[k].shape & WHILE_DYING == 0 {
+                    continue;
+                }
                 let rot = turns.map_or([0.0, 0.0, 0.0, 1.0], |o| unit_quat(o[k].rot));
                 if let Some(s) = solid(positions[k], bodies[k].radius, grounds[k].y, rot, volumes[k]) {
                     self.solids.push(s);
@@ -329,7 +337,7 @@ pub fn solid(p: Position, r: f32, ground_y: f32, rot: [f32; 4], v: Volume) -> Op
     }
     let h = v.half.map(f32::abs);
     let given = v.centre.iter().chain(&v.half).all(|&c| sane(c));
-    let (centre, shape) = match v.shape {
+    let (centre, shape) = match v.shape & !WHILE_DYING {
         SPHERE if given => (v.centre, Shape::Sphere(h[0])),
         BOX if given => (v.centre, Shape::Box(h)),
         CYLINDER if given => (

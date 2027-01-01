@@ -25,7 +25,7 @@
 //
 // Two builds: this one, and sun_mask_debug.comp (SHADOW_DEBUG) with the
 // stats' counts and marks and each pixel's level shares (words.w's storage
-// image, `sun mask.levels`: level 0 in red, 1 in green, 2 in blue; white
+// image, `sun mask.levels`: level 0 in red, 1 in green, 2 in blue, 3 in alpha; all 1
 // past the coarsest level's reach), which sun_mask.rs picks only with
 // `shadows.stats`: the lookup alone keeps fewer registers live.
 #define GRAPHICS
@@ -112,7 +112,7 @@ void main() {
         vec3 receiver = kind == VIS_KIND_TERRAIN ? unitShadowReceiver(p) : p;
         float radius;
         uint status;
-        vec3 weights;
+        vec4 weights;
         float lit = unitShadowAt(AE_IMAGE(7), AE_SAMPLER(4), AE_IMAGE(8), AE_SAMPLER(3), u.unitShadowAxes,
                                  u.unitShadowOrigin, u.unitShadowScale, u.unitShadowLod, normalize(u.sun.xyz),
                                  receiver, (u.viewProj * vec4(receiver, 1.0)).w, n, true, tint, radius, status,
@@ -143,7 +143,7 @@ void main() {
             }
         }
         // The levels' shares (the tests' probe; nothing shades with them).
-        imageStore(ae_SunTint[ae.words.w], q, vec4(dot(weights, vec3(1.0)) > 0.0 ? weights : vec3(1.0), 1.0));
+        imageStore(ae_SunTint[ae.words.w], q, dot(weights, vec4(1.0)) > 0.0 ? weights : vec4(1.0));
 #endif
     }
     imageStore(ae_SunMask[ae.words.x], q, uvec4(mask, 0u, 0u));

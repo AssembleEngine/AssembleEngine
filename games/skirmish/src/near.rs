@@ -229,6 +229,22 @@ impl<'a> Near<'a> {
         out.extend(all.iter().take(PROBES).map(|k| self.seen[k.3]));
     }
 
+    /// The rows of `me`'s own side within `r` of a place (itself too), in no
+    /// order that a result may go by but the one they are sorted in.
+    #[allow(dead_code)]
+    pub fn allies(&self, me: u32, x: f32, y: f32, r: f32, mut found: impl FnMut(&Seen)) {
+        let mut limit = r * r;
+        self.of_side(me, x, y, &mut limit, |_, at, _| found(&self.seen[at]));
+    }
+
+    /// What enemy `e` is seen as, wherever it is: slower than [`Near::find`].
+    #[allow(dead_code)]
+    pub fn any(&self, me: u32, e: Entity) -> Option<&Seen> {
+        self.seen
+            .iter()
+            .find(|p| p.entity == e && p.ally < ALLIES && p.ally != me)
+    }
+
     /// The `Presence`s of another allyteam than `me` within `r` of `(x, y)`,
     /// as [`Self::of_side`] gives them.
     fn enemies(&self, me: u32, x: f32, y: f32, r: f32, mut found: impl FnMut(f32, usize, &mut f32)) {

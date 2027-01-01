@@ -180,7 +180,8 @@
 //! `games/skirmish/content`; each side starts with `--units` units,
 //! factories building more from a minute in; `--param` overrides the game
 //! parameter, `--param2` sets the second one and `--crater-scale X` its
-//! crater bits: killed units' craters X times as deep, in steps of 0.01)
+//! crater bits: killed units' craters X times as deep, in steps of 0.01,
+//! `--air JETS,GUNSHIPS,SCOUTS` its aircraft: what each side starts with)
 //! is played as allyteam 0 against allyteam 1's bot
 //! (`ae_bot::SkirmishBot`; with `--observer all` the two bots play each
 //! other; `--battle` has both bots play a closer start on the Mesas, the
@@ -618,7 +619,7 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 1.0;
 
-const USAGE: &str = "ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--music DIR|off] [--mailbox] [--maximized] [--fullscreen] [--native-resolution] [--frames-in-flight N] [--prepare-early never|tick|always] [--units N] [--workers N] [--ticks N] [--menu] [--client-module NAME|FILE.wasm] [--menu-module NAME|FILE.wasm] [--quake TICK] [--tileset NAME|none] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure|--no-auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE [--trust-images]] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--map NAME|PATH] [--load NAME|FILE] [--saves DIR] [--settings FILE|none] [--param N] [--param2 N] [--crater-scale X] [--model [CLASS=]FILE.aemodel ...] [--capture FILE.ppm]
+const USAGE: &str = "ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--music DIR|off] [--mailbox] [--maximized] [--fullscreen] [--native-resolution] [--frames-in-flight N] [--prepare-early never|tick|always] [--units N] [--workers N] [--ticks N] [--menu] [--client-module NAME|FILE.wasm] [--menu-module NAME|FILE.wasm] [--quake TICK] [--tileset NAME|none] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure|--no-auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE [--trust-images]] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--map NAME|PATH] [--load NAME|FILE] [--saves DIR] [--settings FILE|none] [--param N] [--param2 N] [--crater-scale X] [--air JETS,GUNSHIPS,SCOUTS] [--model [CLASS=]FILE.aemodel ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full] [--bench-shadow-pages] [--bench-vision]";
 
 /// What a command line says, before anything it names is loaded.
@@ -631,6 +632,9 @@ struct Given {
     battle: bool,
     battle2: bool,
     crater_scale: Option<f64>,
+    /// `--air JETS,GUNSHIPS[,SCOUTS]`: the aircraft each side starts with
+    /// (none given: [`aircraft_for`]).
+    air: Option<[u16; 3]>,
     trust_images: bool,
     connect: Option<std::net::SocketAddr>,
     invite: Option<ae_net::Invite>,
@@ -656,6 +660,7 @@ fn read_args(mut args: impl Iterator<Item = String>) -> Result<Given> {
         battle,
         battle2,
         crater_scale,
+        air,
         trust_images,
         connect,
         invite,
@@ -1051,6 +1056,15 @@ fn read_args(mut args: impl Iterator<Item = String>) -> Result<Given> {
                         .context("--crater-scale")?,
                 )
             }
+            "--air" => {
+                let text = value("--air", &mut args)?;
+                let expected = || format!("--air {text}: expected JETS,GUNSHIPS,SCOUTS");
+                let mut n = [0; 3];
+                for (k, s) in text.split(',').enumerate() {
+                    *n.get_mut(k).with_context(expected)? = s.trim().parse().with_context(expected)?;
+                }
+                *air = Some(n);
+            }
             "--trust-images" => *trust_images = true,
             "--connect" => {
                 let relay = value("--connect", &mut args)?;
@@ -1109,6 +1123,7 @@ fn complete(given: Given) -> Result<Options> {
         battle,
         battle2,
         crater_scale,
+        air,
         trust_images,
         connect,
         invite,
@@ -1281,6 +1296,12 @@ fn complete(given: Given) -> Result<Options> {
         );
         o.param2 = o.param2 & !0xFFFF | percent as u64;
     }
+    anyhow::ensure!(air.is_none() || o.game == "skirmish", "--air is the skirmish game's");
+    // The bench's scenes stay what they were: aircraft are in them when asked for.
+    let armies = o.game == "skirmish" && o.bench.is_none() && o.param2 >> 16 == 0;
+    if let Some([jets, gunships, scouts]) = air.or_else(|| armies.then(|| aircraft_for(units_a_side(&o)))) {
+        o.param2 = o.param2 & 0xFFFF | (jets as u64) << 16 | (gunships as u64) << 32 | (scouts as u64) << 48;
+    }
     if o.teams > 0 && !observer_given {
         o.observer = Some(0);
     }
@@ -1356,6 +1377,24 @@ fn skirmish_defaults(o: &mut Options, models: bool, enemy_looks: bool) -> Result
     Ok(())
 }
 
+/// The units a side begins with, by the skirmish game's parameter where that is
+/// given (0 there: the game's own few, too few for aircraft).
+fn units_a_side(o: &Options) -> u32 {
+    o.param.map_or(o.units, |p| ((p >> 40) & 0xFFFF) as u32)
+}
+
+/// The jets, gunships and scouts a side of `units` begins with: an aircraft for
+/// twelve units, half of them jets, at most [`MOST_AIRCRAFT`]; and a scout for
+/// four of those, at most six.
+fn aircraft_for(units: u32) -> [u16; 3] {
+    let armed = (units / 12).min(MOST_AIRCRAFT) as u16;
+    [armed.div_ceil(2), armed / 2, armed.div_ceil(4).min(6)]
+}
+
+/// The most armed aircraft a side begins with. What these cost is in PLAN.md
+/// § Aircraft; more were not measured.
+const MOST_AIRCRAFT: u32 = 100;
+
 /// The Mesas' package name.
 const MESAS: &str = "skirmish-mesas";
 
@@ -1382,7 +1421,7 @@ const BRIDGE_CAMERA: [f32; 5] = [4096.0, 4096.0, 4200.0, -0.55, 0.95];
 /// (`content/defs/units.json`) and, for the units, its `Layers.model` (the
 /// buildings have none: nothing poses them). Enemies' looks are the own
 /// ones plus [`OWN_LOOKS`] (with an observer).
-const LOOK_MODELS: [(&str, u32); 10] = [
+const LOOK_MODELS: [(&str, u32); 16] = [
     ("station", 0),
     ("leela", 1),
     ("mike", 2),
@@ -1393,6 +1432,12 @@ const LOOK_MODELS: [(&str, u32); 10] = [
     ("frog", 7),
     ("demon", 8),
     ("altar", 9),
+    ("jet", 10),
+    ("gunship", 11),
+    ("dragon", 12),
+    ("drake", 13),
+    ("drone", 14),
+    ("imp", 15),
 ];
 const OWN_LOOKS: u32 = sim::SKIRMISH_LOOKS.len() as u32;
 
@@ -2811,6 +2856,7 @@ fn run(mut o: Options, settings: Option<Settings>) -> Result<ExitCode> {
             bolts_show: o.bolts_show,
             client_module: o.client_module.clone(),
             content: o.content.clone(),
+            param2: o.param2,
             ..b.clone()
         });
     }
@@ -4322,6 +4368,27 @@ mod tests {
                 }
             );
         }
+    }
+
+    /// A side of the skirmish game begins with an aircraft for twelve units,
+    /// unless `--air` says how many.
+    #[test]
+    fn a_side_begins_with_aircraft_for_its_units() -> Result<()> {
+        assert_eq!(aircraft_for(11), [0; 3]);
+        assert_eq!(aircraft_for(12), [1, 0, 1]);
+        assert_eq!(aircraft_for(60), [3, 2, 2]);
+        assert_eq!(aircraft_for(10_000), [50, 50, 6]);
+        let air = |args: &str| -> Result<[u64; 3]> {
+            let o = parse(args.split_whitespace().map(String::from))?;
+            Ok([16, 32, 48].map(|from| o.param2 >> from & 0xFFFF))
+        };
+        assert_eq!(air("--units 60")?, [3, 2, 2]);
+        assert_eq!(air("--battle --units 60")?, [3, 2, 2]);
+        assert_eq!(air("--units 60 --air 0")?, [0; 3]);
+        assert_eq!(air("--units 60 --air 5,6,7")?, [5, 6, 7]);
+        assert_eq!(air("--units 60 --bench live-mech")?, [0; 3]);
+        assert!(air("--air 1,2,3,4").is_err() && air("--air x").is_err());
+        Ok(())
     }
 
     /// Start points given to the sim (`--battle2`'s) replace the map's

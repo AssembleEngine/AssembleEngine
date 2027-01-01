@@ -30,8 +30,8 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame
     // particles' coloured shadows: the light's axes; per cascade centre
     // x, y, depth origin; per cascade 1/half-size x, y, 1/depth range.
     vec4 shadowAxes[3];
-    vec4 shadowOrigin[3];
-    vec4 shadowScale[3];
+    vec4 shadowOrigin[4];
+    vec4 shadowScale[4];
     vec4 shadowLod;
     vec4 photometry;  // x: exposure, y: unused, z: sun lux, w: sky lux
     vec4 clouds;         // the clouds (clouds.glsl): cover, shadow, the base's height
@@ -338,6 +338,7 @@ struct Spawn {
     uvec4 info; // effect (bit 16: on the ground; bit 17: the ground taken at age.yz; from bit 24: the share of them that start, 255 all), count, first index in this frame's spawns, seed
     vec4 age;   // x: seconds old at spawn (an effect started late); yz: where its ground is taken (bit 17); w: the cone's outer edge (a cosine)
     vec4 way;   // what they fly toward (unit); w: the cone's inner edge (a cosine; above 1: no cone, the look's `up` draws them there)
+    vec4 vel;   // what they all have on top of their own velocity
 };
 layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Spawns { Spawn spawns[]; } ae_Spawns[];
 #define spawns ae_Spawns[AE_BUF(4)].spawns

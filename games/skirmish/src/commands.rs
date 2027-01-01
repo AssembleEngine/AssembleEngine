@@ -90,7 +90,7 @@ impl Groups {
     }
 }
 
-fn on_map(x: f32, y: f32) -> bool {
+pub(crate) fn on_map(x: f32, y: f32) -> bool {
     x.abs() <= FAR && y.abs() <= FAR
 }
 
@@ -127,7 +127,7 @@ pub(crate) fn ground_domain(x: f32, y: f32) -> u32 {
 }
 
 /// The first slot of `a` that can shoot at the ground at a point.
-fn ground_slot(a: &Arms, x: f32, y: f32) -> Option<usize> {
+pub(crate) fn ground_slot(a: &Arms, x: f32, y: f32) -> Option<usize> {
     let there = ground_domain(x, y);
     (0..(a.count as usize).min(ae_sdk::weapons::SLOTS)).find(|&s| data::weapon(a.weapon[s]).targets & there != 0)
 }
@@ -152,7 +152,7 @@ fn back_to(g: &Engage, at: (f32, f32), foe: (f32, f32), from: (f32, f32)) -> Opt
 
 /// Remove entry `k`; the head's state goes with the head, and the next
 /// head's way starts at `at` (where the unit is).
-fn remove(q: &mut Queue, k: usize, at: Position) {
+pub(crate) fn remove(q: &mut Queue, k: usize, at: Position) {
     let n = q.len as usize;
     if k >= n {
         return;
@@ -173,14 +173,14 @@ fn remove(q: &mut Queue, k: usize, at: Position) {
     }
 }
 
-fn pop(q: &mut Queue, at: Position) {
+pub(crate) fn pop(q: &mut Queue, at: Position) {
     remove(q, 0, at);
 }
 
 /// Put entry (`word`, `x`, `y`, `unit`) at `k` (`len` at the most); a full
 /// queue drops its last to make room before the end, and refuses one at the
 /// end. A new head starts its way at `at`.
-fn insert(q: &mut Queue, k: usize, word: u32, x: f32, y: f32, unit: Entity, at: Position) {
+pub(crate) fn insert(q: &mut Queue, k: usize, word: u32, x: f32, y: f32, unit: Entity, at: Position) {
     let mut n = q.len as usize;
     if n == QUEUE {
         if k >= n {
@@ -205,12 +205,12 @@ fn insert(q: &mut Queue, k: usize, word: u32, x: f32, y: f32, unit: Entity, at: 
     }
 }
 
-fn push(q: &mut Queue, word: u32, x: f32, y: f32, unit: Entity, at: Position) {
+pub(crate) fn push(q: &mut Queue, word: u32, x: f32, y: f32, unit: Entity, at: Position) {
     insert(q, q.len as usize, word, x, y, unit, at);
 }
 
 /// The last point the queue goes to, or `at`.
-fn last_point(q: &Queue, at: Position) -> (f32, f32) {
+pub(crate) fn last_point(q: &Queue, at: Position) -> (f32, f32) {
     (0..q.len as usize)
         .rev()
         .find(|&k| command::has_point(entry::kind(q.kind[k])))
@@ -229,7 +229,7 @@ fn nearest_on(a: (f32, f32), b: (f32, f32), p: (f32, f32)) -> ((f32, f32), f32) 
     ((a.0 + dx * t, a.1 + dy * t), t)
 }
 
-fn far2(a: (f32, f32), b: (f32, f32)) -> f32 {
+pub(crate) fn far2(a: (f32, f32), b: (f32, f32)) -> f32 {
     (a.0 - b.0) * (a.0 - b.0) + (a.1 - b.1) * (a.1 - b.1)
 }
 

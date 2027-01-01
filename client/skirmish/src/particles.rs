@@ -102,6 +102,9 @@ pub struct Burst {
     pub seed: u32,
     pub age: f32,
     pub toward: Toward,
+    /// What all of them have on top of their own velocity, metres a second:
+    /// that of the aircraft they come off.
+    pub vel: [f32; 3],
 }
 
 /// What a burst's particles fly toward: a unit vector, and within which cone
@@ -165,6 +168,7 @@ fn parse_bursts(text: &str) -> Vec<Burst> {
                 seed: u(7)?,
                 age: 0.0,
                 toward: Toward::default(),
+                vel: [0.0; 3],
             })
         })
         .collect()
@@ -365,6 +369,8 @@ struct SpawnRecord {
     age: [f32; 4],
     /// [`Toward::way`], and the cosine of its cone's inner edge (2: no cone).
     way: [f32; 4],
+    /// [`Burst::vel`].
+    vel: [f32; 4],
 }
 
 /// The pool's buffers and the frame's uploads.
@@ -1303,6 +1309,7 @@ impl Particles {
                     None => [b.age, 0.0, 0.0, outer],
                 },
                 way: [x, y, z, inner],
+                vel: [b.vel[0], b.vel[1], b.vel[2], 0.0],
             });
             total += count;
             self.alive_until = self.alive_until.max(self.sim_time + def.max_life() - b.age);
@@ -1449,7 +1456,7 @@ impl Particles {
                 let wave = 0.5 + 0.25 * ((now * 23.0 + phase * 7.0).sin() + (now * 37.0 + phase * 13.0).sin());
                 fade *= 1.0 - l.flicker * wave;
             }
-            let mut pos = Vec3::from(b.pos);
+            let mut pos = Vec3::from(b.pos) + Vec3::from(b.vel) * (now - born);
             pos.y += l.height * scale;
             let light = Light::point_raw(pos, l.color, l.intensity * fade, l.range * scale, l.size * scale);
             // On the ground: the height, or the water's level when higher,

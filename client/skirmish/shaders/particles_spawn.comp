@@ -91,7 +91,7 @@ void main() {
     // of the simulation's step (gravity down, then drag): with drag k,
     // v(t) = (v0 + g/k up) e^-kt - g/k up.
     float age = min(s.age.x, life);
-    vec3 vel = dir * speed;
+    vec3 vel = dir * speed + s.vel.xyz;
     vec3 moved = vec3(0.0);
     if (age > 0.0) {
         vec4 physics = looks[e + 4u];

@@ -25,7 +25,7 @@ CLASS_COLOUR = "ae.class_colour"
 # The part's base colour, linear: George's paint has the same (team_mask.py).
 GREY = 0.62
 TYPES = {5121: np.uint8, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
-WIDTHS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
+WIDTHS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
 
 
 def accessor(gltf, blob, index):
@@ -52,6 +52,8 @@ def main():
     skin_of = {n["mesh"]: n["skin"] for n in gltf["nodes"] if "mesh" in n and "skin" in n}
     shares, whole, taken, found = {}, 0.0, 0.0, set()
     for m, mesh in enumerate(gltf["meshes"]):
+        if m not in skin_of:
+            continue  # On a joint of its own (a dragon's eyes): never part of it.
         joints = [gltf["nodes"][j]["name"] for j in gltf["skins"][skin_of[m]]["joints"]]
         plain = [j.removesuffix(".L").removesuffix(".R") for j in joints]
         ours = np.array([j in bones or p in bones for j, p in zip(joints, plain)])

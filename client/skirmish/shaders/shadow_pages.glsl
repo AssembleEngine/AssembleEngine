@@ -2,7 +2,7 @@
 #define AE_SHADOW_PAGES_GLSL
 
 // Mirrors the shadow image spec in ae_render_abi::module.
-#define UNIT_CASCADES 3
+#define UNIT_CASCADES 4
 const int SHADOW_PAGE_SIZE = 64;
 const int SHADOW_LEVEL_PAGES = 32;
 const int SHADOW_LEVEL_SIZE = SHADOW_LEVEL_PAGES * SHADOW_PAGE_SIZE;
@@ -44,15 +44,33 @@ const int SHADOW_MAP_HEIGHT = SHADOW_TILE_ROW + SHADOW_LEVEL_PAGES * SHADOW_PAGE
 // The widest blocker search and filter, texels of a level: wider
 // penumbrae are cut to it.
 const float SHADOW_SOFT_RADIUS = 8.0;
-// How far toward the sun a caster can stand over its receiver, metres:
-// the tallest unit's shadow (the search's reach).
-const float SHADOW_SOFT_REACH = 40.0;
+// Up close, how far toward the sun a caster stands over its receiver at
+// most as far as its penumbra goes, metres: one farther up, an aircraft,
+// has the penumbra of one there. With its own, a jet 70 m up would have a
+// smudge for a shadow.
+const float SHADOW_SOFT_REACH = 14.0;
+// From afar that penumbra is under a texel, and the shadow of an aircraft a
+// few hard texels that jump from one place to the next as it flies: there
+// the penumbra goes up to this many of the receiver's pixels (shadowSoftest),
+// but no farther than SHADOW_FAR_TEXELS of the level's, and never past the
+// caster's own (the search's reach: a caster SHADOW_FAR_REACH metres up).
+const float SHADOW_SOFT_PIXELS = 2.5;
+const float SHADOW_FAR_TEXELS = 3.0;
+const float SHADOW_FAR_REACH = 110.0;
 
-// The texels the soft search and filter reach around a receiver at a level
-// of `texel` metres, for a sun `tanHalf` = tan(half its angle) across (0:
-// a point sun, today's bilinear lookup).
+// The texels the soft search and filter reach at most around a receiver at
+// a level of `texel` metres, for a sun `tanHalf` = tan(half its angle)
+// across (0: a point sun, the bilinear lookup).
 float shadowSoftReach(float tanHalf, float texel) {
-    return tanHalf > 0.0 ? min(SHADOW_SOFT_RADIUS, SHADOW_SOFT_REACH * tanHalf / texel) : 0.0;
+    if (tanHalf <= 0.0) return 0.0;
+    float metre = tanHalf / texel;
+    return min(SHADOW_SOFT_RADIUS, max(SHADOW_SOFT_REACH * metre, min(SHADOW_FAR_TEXELS, SHADOW_FAR_REACH * metre)));
+}
+
+// The widest penumbra's radius on a receiver whose pixel spans `pixel`
+// metres, metres.
+float shadowSoftest(float tanHalf, float pixel) {
+    return max(SHADOW_SOFT_REACH * tanHalf, SHADOW_SOFT_PIXELS * pixel);
 }
 
 // The receiver's level of detail, shared by the page requests
@@ -79,6 +97,11 @@ float shadowLodBand(vec4 lod) {
     return 1.0 - fract(lod.w);
 }
 
+// The metres a pixel spans at positive linear view depth `z`.
+float shadowPixel(vec4 lod, float z) {
+    return lod.x >= 0.0 ? lod.x * max(z, 0.0) : -lod.x;
+}
+
 // The continuous level for a receiver at positive linear view depth `z`
 // (the clip w of this renderer's projection): the level whose texel
 // matches the receiver's pixel, levels doubling their texel from the
@@ -92,8 +115,7 @@ float shadowLodBand(vec4 lod) {
 // stays continuous across the jump at either end (shadows.rs's tests
 // sweep it).
 float shadowLodAt(vec4 lod, float z, float finestTexel, float finestWeight) {
-    float pixel = lod.x >= 0.0 ? lod.x * max(z, 0.0) : -lod.x;
-    float level = log2(max(pixel / finestTexel, 1.0e-8));
+    float level = log2(max(shadowPixel(lod, z) / finestTexel, 1.0e-8));
     return clamp(level, 1.0 - finestWeight, float(UNIT_CASCADES - 2) + lod.y);
 }
 
@@ -164,17 +186,17 @@ const uint SHADOW_SAMPLE_MISS = 2u;     // no level could answer: lit
 // word: fallbacks, misses (sun_mask.comp, with SHADOW_LOD_STATS; else 0); pages with view requests,
 // pages requested (view and casters, after the pruning), backed, unbacked
 // (shadow_allocate.comp). Cleared each frame (shadow_reset.comp).
-const uint SHADOW_STATS_WORD = 28u;
-// Per level (x, y, z: levels 0, 1, 2), five uvec4s from this word:
+const uint SHADOW_STATS_WORD = 36u;
+// Per level (x to w: levels 0 to 3), six uvec4s from this word:
 // backed pages, the dirty among them (shadow_allocate.comp); backed pages
 // the sun mask's lookups read, the dirty among them, and backed pages
 // under a visible receiver's footprint whatever level it picked
 // (sun_mask.comp, with SHADOW_LOD_STATS: the diagnostic of how many
-// backed pages no receiver reads, and why); the w of the first two, the
-// pages derived at levels 1 and 2 (SHADOW_PAGE_DERIVED). Then the read and the covered
+// backed pages no receiver reads, and why); the pages derived
+// (SHADOW_PAGE_DERIVED; none at level 0). Then the read and the covered
 // pages' bits (SHADOW_TOUCHED_WORD, SHADOW_COVERED_WORD).
-const uint SHADOW_PAGES_WORD = 36u;
-const uint SHADOW_TOUCHED_WORD = 56u;
+const uint SHADOW_PAGES_WORD = 44u;
+const uint SHADOW_TOUCHED_WORD = 68u;
 const uint SHADOW_COVERED_WORD = SHADOW_TOUCHED_WORD + uint(SHADOW_PAGE_ROWS);
 
 ivec2 shadowTileTexel(uint slot, ivec2 tile) {
@@ -186,7 +208,7 @@ const uint SHADOW_REQUEST_DIRTY = 2u;
 const uint SHADOW_REQUEST_VIEW = 4u;
 const uint SHADOW_REQUEST_INNER = 8u;
 const uint SHADOW_PAGE_DIRTY = 0x80000000u;
-// A page of level 1 or 2 built from the 2x2 pages of the level below
+// A page of level 1 or up built from the 2x2 pages of the level below
 // (shadow_derive.comp) rather than drawn: those four are all backed or
 // hold no casters (shadow_allocate.comp). The casters are not drawn
 // into it (shadow_cull.comp, shadow_write.glsl).

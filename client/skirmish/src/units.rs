@@ -1480,7 +1480,7 @@ impl Units {
         // The overlay's commands follow the camera's and the cascades'.
         let shape = self.shape.models;
         let base = if overlay {
-            COMMAND_BYTES * shape.commands as u64 * 4
+            COMMAND_BYTES * shape.commands as u64 * (1 + crate::shadows::CASCADES as u64)
         } else {
             0
         };

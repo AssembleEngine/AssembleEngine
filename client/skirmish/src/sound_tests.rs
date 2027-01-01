@@ -1127,6 +1127,7 @@ fn a_row_that_stops_then_leaves_the_feed_ends_its_hum_through_the_scene_glue() {
         upright: None,
         ground: Some(0.0),
         volume: None,
+        air: None,
         ghost: false,
     };
     let f = FrameData {
@@ -1265,6 +1266,7 @@ fn movers_are_the_own_and_seen_rows_that_move() {
         upright: None,
         ground: Some(12.0),
         volume: None,
+        air: None,
         ghost: false,
     };
     let rows = [

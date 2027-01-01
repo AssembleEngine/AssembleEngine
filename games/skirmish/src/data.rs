@@ -90,7 +90,7 @@
 //! pick or hit `projectile`.
 //!
 //! `targets` says what the weapon picks: `ground`, `surface` (on water),
-//! `underwater` (the default: all three) and `projectile`, enemy shots that
+//! `underwater` (the default: all three), `air` (what flies) and `projectile`, enemy shots that
 //! can be shot down, which it prefers. Such shots are those of a weapon with
 //! `health`, the damage that takes. A shot along rays at one always hits it,
 //! at once, unless its `instant` weapon has an `intercept`:
@@ -103,6 +103,16 @@
 //! metres a second fast, at where that will be, spread as its others are, and
 //! hit if they pass within `near` metres of it (above 0, at most 64). The
 //! client draws the `trace` for them: `speed` is to be its bolt's.
+//!
+//! A `salvo` is several shots, then the `reload`:
+//!
+//! ```json
+//! "salvo": { "count": 4, "gap": 0.12 }
+//! ```
+//!
+//! `count` shots, `gap` seconds apart. A `projectile` with `drop` is not aimed
+//! but let go of by an aircraft as it passes over (`air_arms::drop_bombs`): it
+//! falls by its `gravity` from the way the aircraft has on.
 //!
 //! Every field but the effects' names has a default: `family` `instant`,
 //! `collide` `enemy, neutral, ground, water`,
@@ -253,6 +263,11 @@ pub struct WeaponDef {
     /// Ticks between shots (its `reload` seconds, rounded); a beam's are from
     /// when it goes off.
     pub reload: u32,
+    /// Shots in a row before that, and the ticks between them (1: no salvo).
+    pub salvo: u32,
+    pub gap: u32,
+    /// An aircraft lets go of its shots: they are not aimed.
+    pub drop: bool,
     /// The muzzle effect's index ([`effect_id`]).
     pub fire: Option<u32>,
     /// The effect along each shot's line, with [`Family::Instant`].
@@ -370,6 +385,9 @@ struct WeaponSpec {
     damage: u32,
     #[serde(default)]
     reload: f32,
+    salvo: Option<SalvoSpec>,
+    #[serde(default)]
+    drop: bool,
     fire: Option<String>,
     trace: Option<String>,
     collide: Option<Vec<String>>,
@@ -398,6 +416,13 @@ struct WeaponSpec {
     targets: Option<Vec<String>>,
     duration: Option<f32>,
     sweep: Option<f32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SalvoSpec {
+    count: u32,
+    gap: f32,
 }
 
 #[derive(Deserialize)]
@@ -740,6 +765,14 @@ fn parse(weapons: &[u8], effects: &[u8]) -> Result<Tables, String> {
         if targets & domain::SURFACE != 0 && phases.iter().any(|p| wet(p) && p.fuse <= OFF_SURFACE) {
             return bad("a phase that steers in the water passes under `surface` targets: a `fuse` above 1 m");
         }
+        if let Some(v) = &w.salvo
+            && !((2..=64).contains(&v.count) && v.gap >= 0.0 && v.gap <= w.reload && w.family != Family::Beam)
+        {
+            return bad("a `salvo` has a `count` of 2 to 64 and a `gap` of 0 to its `reload`, and is not a beam's");
+        }
+        if w.drop && !(phases.len() == 1 && phases[0].gravity > 0.0 && phases[0].turn_rate == 0.0) {
+            return bad("what an aircraft drops is a `projectile` that falls: a `gravity`, no `phases`");
+        }
         let retarget = w.retarget.unwrap_or(0.0);
         if !(0.0..=MAX_RANGE).contains(&retarget) {
             return bad("`retarget` is 0 to 16,384 m");
@@ -806,6 +839,9 @@ fn parse(weapons: &[u8], effects: &[u8]) -> Result<Tables, String> {
                 range: w.range,
                 damage: w.damage,
                 reload: ticks(w.reload) as u32,
+                salvo: w.salvo.as_ref().map_or(1, |v| v.count),
+                gap: w.salvo.as_ref().map_or(0, |v| ticks(v.gap) as u32),
+                drop: w.drop,
                 fire: index(&w.fire, name, "fire")?,
                 trace,
                 collide,
@@ -893,6 +929,17 @@ pub fn reach_of(w: &WeaponDef, factor: f32) -> f32 {
 /// factor of 1.
 pub fn scaled(n: u32, factor: f32) -> u32 {
     if factor == 1.0 { n } else { (n as f32 * factor) as u32 }
+}
+
+/// The ticks until a slot with weapon `w` shoots again, once it has shot
+/// `shots` times: its salvo's gap, or `reload` at its end.
+pub fn next_shot(w: &WeaponDef, shots: u32, reload: u32) -> u32 {
+    if shots.is_multiple_of(w.salvo) { reload } else { w.gap }
+}
+
+/// Whether slot `s` can shoot, or is in the middle of a salvo.
+pub fn ready(arms: &ae_sdk::weapons::Arms, s: usize) -> bool {
+    arms.cooldown[s] == 0 || !arms.shots[s].is_multiple_of(weapon(arms.weapon[s]).salvo)
 }
 
 /// The index of the effect named `name`.

@@ -52,6 +52,10 @@ skin="--set team_colour=false"
 for m in alien frog demon orc; do wreck $m creature 0.5 $m wrecks/$m --centre $pieces $skin; done
 wreck orc creature 1 orc wrecks/orc_heap --centre $pieces $skin
 
+# The aircraft: what hits the ground is scrap already, and lies as it came down.
+for m in jet gunship drone; do wreck $m robot 0.8 $m wrecks/$m --centre $pieces; done
+for m in dragon drake imp; do wreck $m creature 0.6 $m wrecks/$m --centre $pieces $skin; done
+
 # The factories: burnt out, then a heap.
 wreck station metal_building 0.5 station wrecks/station $pieces $breaks
 wreck station metal_building 1 wrecks/station wrecks/station_heap $(living station) $pieces

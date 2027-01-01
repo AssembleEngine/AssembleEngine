@@ -57,14 +57,18 @@ pub enum Role {
     Amphibious = 2,
     Heavy = 3,
     Building = 4,
+    Jet = 5,
+    Gunship = 6,
+    /// An unarmed aircraft.
+    Scout = 7,
 }
 
 impl Role {
     /// Its icon's size, of a light unit's.
     pub fn scale(self) -> f32 {
         match self {
-            Role::Light | Role::Gunner => 1.0,
-            Role::Amphibious => 1.1,
+            Role::Light | Role::Gunner | Role::Scout => 1.0,
+            Role::Amphibious | Role::Jet | Role::Gunship => 1.1,
             Role::Heavy => 1.3,
             Role::Building => 1.5,
         }
@@ -81,6 +85,8 @@ pub struct Unit {
     /// Where it was a tick ago.
     pub prev: [f32; 2],
     pub radius: f32,
+    /// How high it flies, metres (0: it does not).
+    pub lift: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -92,6 +98,8 @@ pub struct Cluster {
     pub pos: [f32; 2],
     pub prev: [f32; 2],
     pub radius: f32,
+    /// How high the highest of them flies, metres.
+    pub lift: f32,
     /// Its place beside other icons, from its units' mean.
     nudge: [f32; 2],
     /// Where it would be nudged to now: `nudge` follows once they are
@@ -799,6 +807,7 @@ impl Clusters {
                 pos,
                 prev,
                 radius: sums.radius[c],
+                lift: sums.lift[c],
                 nudge,
                 want,
                 crowded,
@@ -1128,6 +1137,7 @@ struct Sums {
     pos: Vec<[f64; 2]>,
     prev: Vec<[f64; 2]>,
     radius: Vec<f32>,
+    lift: Vec<f32>,
     /// Each group's middle, kept as its totals change.
     mean: Vec<[f32; 2]>,
 }
@@ -1139,6 +1149,7 @@ impl Sums {
             pos: vec![[0.0; 2]; groups],
             prev: vec![[0.0; 2]; groups],
             radius: vec![0.0; groups],
+            lift: vec![0.0; groups],
             mean: vec![[0.0; 2]; groups],
         };
         for (u, &c) in units.iter().zip(of).filter(|(_, c)| **c != NONE) {
@@ -1155,6 +1166,7 @@ impl Sums {
         self.pos.push([0.0; 2]);
         self.prev.push([0.0; 2]);
         self.radius.push(0.0);
+        self.lift.push(0.0);
         self.mean.push([0.0; 2]);
         self.count.len() as u32 - 1
     }
@@ -1176,6 +1188,7 @@ impl Sums {
             self.prev[c][k] += u.prev[k] as f64;
         }
         self.radius[c] = self.radius[c].max(u.radius);
+        self.lift[c] = self.lift[c].max(u.lift);
     }
 
     fn merge(&mut self, from: usize, to: usize) {
@@ -1185,6 +1198,7 @@ impl Sums {
             self.prev[to][k] += self.prev[from][k];
         }
         self.radius[to] = self.radius[to].max(self.radius[from]);
+        self.lift[to] = self.lift[to].max(self.lift[from]);
         self.middle(from);
         self.middle(to);
     }
@@ -1211,6 +1225,7 @@ mod tests {
             pos: [x, y],
             prev: [x, y],
             radius: 2.5,
+            lift: 0.0,
         }
     }
 
@@ -1671,6 +1686,7 @@ mod tests {
             pos: [0.0; 2],
             prev: [0.0; 2],
             radius: 1.0,
+            lift: 0.0,
             nudge: [0.0; 2],
             want: [0.0; 2],
             crowded: false,
