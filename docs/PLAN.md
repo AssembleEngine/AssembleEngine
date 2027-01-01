@@ -18098,7 +18098,7 @@ waves, won all of the decided ones. The golden match starts with 12 units a side
 13,939, digest `41b9742b…`, the same at 4 and 1 workers.
 
 **Tests.** `cargo test -p ae_services --test air`: idle ones keep about their base, jets shoot each other down, missiles hit what falls, jets bomb what they are told to, gunships
-fight the ground, scouts patrol the whole map and keep clear, the bots' aircraft keep to their army, aircraft go where they are told, and a battle is the same at 1 and 4 workers.
+fight the ground, scouts patrol the whole map and keep clear, the bots' aircraft keep to their army, aircraft go where they are told, their shots last for their range, and a battle is the same at 1 and 4 workers.
 
 The shadow levels are tested on ground units (`cargo test -p ae_render --test skirmish -- --ignored shadow`). Bolts at aircraft are tested in the client module's host tests (`aircraft`). No GPU test draws an aircraft: their height, shadows, icons and the bolts' hits were checked in captures. No capture
 shows a bomb run; the test `jets_bomb_what_they_are_told_to` covers what bombs do.
@@ -18132,10 +18132,9 @@ Not built yet:
 
 Ships, submarines and amphibians that drive on the sea bed, with shells, torpedoes and depth charges, and a map where
 they matter. Where a base has open deep water within 1 km (`YARD_REACH`), `start` puts a shipyard there and four naval units; with
-none, as on the Mesas (7 m deep at most, in pools), a match is as it was: the golden match ends at the same tick, and 51 of its 54
-digest parts are equal. The others are `Script` (a script's state has another size), `Match` (it says where the yards are) and `(events)` (not traced; the new
-system moves the systems' numbers), so the pinned digest has to be renewed at the merge, and that of
-`packages.rs` (`ae-headless`) with it.
+none, as on the Mesas (7 m deep at most, in pools), a match is as it was: with the shots' times as they were set before (below) the
+golden match ends at the same tick, 13,939. Its digest differs, as scripts' states have another size and `Match` says where the yards
+are, and the shots' times move its end, so the pinned digest has to be renewed at the merge, and that of `packages.rs` (`ae-headless`) with it.
 
 | | Allyteam 0 | Allyteam 1 | Weapons |
 |---|---|---|---|
@@ -18165,20 +18164,26 @@ system moves the systems' numbers), so the pinned digest has to be renewed at th
   200 m or more ran out. `fuel` is gone from the format. A shot has the middle and the size of its slot's range (`Shot::from`, `reach`),
   and as it begins to steer, or to fly straight, `flight::enter` works out the time to get out of that range along the way it
   is fired (`ae_sdk::shots::way_out`), by the phase's speeds, with what the height it keeps and one turn may add. The range stands
-  upright in the world, whichever way the unit leans: a cylinder at units, which are picked by their distance along the ground
-  (it has no top there; for the time it is as high as it is wide), and a sphere at shots. `way_out` knows ellipsoids too, but no weapon
-  can have a shape or a height of its own yet (§ Weapons, `range_up`, `range_down`, `shape`). It goes by the range and not by the distance to
+  upright in the world, whichever way the unit leans, and has the shape its target was picked by (`flight::range_of`, `Shot::shape`): at units
+  an upright cylinder about the unit, as they are picked by their distance along the ground (it has no top there; for the time it is as high
+  as it is wide); at shots a sphere, and for an aircraft's missiles and rockets a sphere about the muzzle, as `air_acquire` measures from there
+  and in the air (its bombs fall, and need no such time). `way_out` knows ellipsoids too, but no weapon can have a shape or a height of its own yet (§ Weapons, `range_up`, `range_down`, `shape`). It goes by the range and not by the distance to
   the target, which moves; one further off, as after a `retarget`, is flown to all the same. The last phase's `time` is
   left as a fuse for what falls or sinks. In the same match none of 206 torpedoes runs out, and 6 sharks and 7 submarines are
   lost, where it was 3 and none. A submarine that meets a shark sinks it from 246 m.
-  The Amphibians' rockets flew up to 480 m for a range of 240 m, so this moves the golden match: the same side wins, at tick 14,410 and not 14,207.
+  The Amphibians' rockets flew up to 480 m for a range of 240 m, so this moves the golden match: the same side wins, at tick 17,761 and not
+  13,939. Of the bots' matches of 26 sizes (§ Aircraft, Balance) 13 end with it; 12 did before the navies and it.
+- **The aircraft's shots** had `fuel` too: 4 s for the jet's missile, 2.5 s for the gunship's rockets. By the range they steer 3.1 s and 3.9 s, which
+  has one turn at their turn rates in it (121 m and 240 m). In fights of 6, 12 and 20 jets a side 330 of 363 missiles end at their target, with the
+  set times 330 of 362; two ran out, on aircraft that fell, and hit them all the same. No rocket ran out of 180, with either.
 - **Three rigs.** `Walker` (arms, as before), `Turret` (a `Turret` bone; more of them follow the first, and its muzzles fire by turns) and
   `Hull` (the whole body aims: a shark its nose, the galleon its nearer side). `Helm` says how fast a unit turns and what
   it turns to its target.
 - **Ships and submarines do not back off** from what they outrange, as walkers and crawlers do (`docs/COMMANDS.md` § Kiting).
   They went astern at full speed with their guns on the enemy, which looked as if each salvo pushed them over ice: in the
   test's fight of the two navies the battleship for 524 of 2,400 ticks. They stand and shoot now
-  (`navies_start_in_deep_water_and_fight` checks it). No shot pushes anything on this branch; on master one does.
+  (`navies_start_in_deep_water_and_fight` checks it). No naval weapon has an `impulse`. The heavy's gun, the amphibian's rockets and
+  deaths have one, and nothing exempts a ship from it.
 - **A shot hits the ship or the water.** A hit took the medium its target stands in, and a ship stands on the surface: each shell that struck
   one splashed beside it too, and a blast that only reached a ship showed a fireball on it besides its splash. What strikes a unit over
   the water goes off in the air now (`go_off`), and in the water a blast shows only where it goes off (`Standard::on_hit`). In the test's
@@ -18227,7 +18232,7 @@ system moves the systems' numbers), so the pinned digest has to be renewed at th
 - **Checked**: `torpedoes_reach_as_far_as_their_range`, `rockets_reach_as_far_as_their_range`, `rockets_fall_past_their_range`,
   `navies_start_in_deep_water_and_fight`, `what_dives_and_the_yards_sink_as_well`, `a_wreck_in_shallow_water_is_in_the_ships_way` (one worker
   count), `the_bots_navies_leave_for_the_enemys_yard` and `depth_charges_hurt_a_submarine` (`ae_services`, the same digest at 1
-  and 4 workers). A match of the bots with 6 units a side, seen at 11 and at 25 minutes: the fleets fight in the strait, the
+  and 4 workers). So had a match of the bots on the Straits with 6 units and 19 aircraft a side, every 3,000 ticks up to 24,000. A match of the bots with 6 units a side, seen at 11 and at 25 minutes: the fleets fight in the strait, the
   armies go round by the bars, and neither side had won. No validation message in any capture.
 - **Not measured**: what a navy costs a tick or a frame, and what nav's two more classes cost on a map without one.
 - **Not run**: the GPU tests that have nothing to do with water, arm64.
