@@ -262,6 +262,9 @@ Each has a file beside it with the authors, the pages it came from and what was 
 | Mechs | Quaternius | CC0 | [mechs](games/skirmish/content/models/mechs.LICENSE.md) |
 | Monsters | Quaternius | CC0 | [monsters](games/skirmish/content/models/monsters.LICENSE.md) |
 | Station, altar | Heathal, mess110 | CC0 | [buildings](games/skirmish/content/models/buildings.LICENSE.md) |
+| Jet, gunship, drake, imp | Quaternius | CC0 | [aircraft](games/skirmish/content/models/aircraft.LICENSE.md) |
+| Dragon | na3ee1 | CC BY 3.0 | [aircraft](games/skirmish/content/models/aircraft.LICENSE.md) |
+| Drone | Adam Marc Williams | CC BY 3.0 | [aircraft](games/skirmish/content/models/aircraft.LICENSE.md) |
 | Rocks, trees, grass | Poly Haven's artists | CC0 | [props](games/skirmish/content/models/props.LICENSE.md) |
 | Wrecks | made from the models above | CC0 | [wrecks](games/skirmish/content/models/wrecks.LICENSE.md) |
 | Ground textures | Poly Haven's artists | CC0 | [mars](games/skirmish/content/tilesets/mars/LICENSE.md) |
