@@ -192,8 +192,12 @@ page is made from this list alone: its tabs, headings, levers and choices.
   after it opens where the module has to be built. `--set icons.size=22` gives one on the command line. A match does not
   begin with a value a setting does not have. They take effect with the next match, but for one declared
   `at_once`: `pub UI_SCALE = choice("ui.scale", ...) at_once;`. When the menu gives that another value, the HUD hears it
-  as `Configured { setting, value }`, and again if its module restarts. The scene is still declared with what the
-  match began with, so the value heard goes before that one (`client/skirmish/src/scale.rs`).
+  as `Configured { setting, value }`, and again if its module restarts. It passes the value on with
+  `ae_render_sdk::settings::choose`. From then on `env.get` says that value, also when the scene is declared again with
+  what the match began with (a resize). The scene asks `settings::changed()` once a frame and then reads its settings
+  again (`Scene::configure` in `client/skirmish/src/lib.rs`). A setting that decides what is declared (a pass, a
+  pipeline, a shader's constant, a buffer's size) cannot be `at_once`. In a match the menu says of each setting whether
+  it changes at once or from the next match.
 
 **What the player changes stays for the next run**, whether the menu, a key or the HUD changed it (Skirmish's volume
 levers; its Music dropdown sends `Configure`). It is kept in `assemble-engine/<game>/settings.json` of the user's

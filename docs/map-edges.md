@@ -1,7 +1,7 @@
 # What lies past the map's edge: options
 
 The looks below are stand-ins in the terrain's and the water's shaders
-(`client/skirmish/shaders/map_edge.glsl`), chosen at launch with `--set edges=N`, to rate before
+(`client/skirmish/shaders/map_edge.glsl`), chosen with `--set edges=N` or in the menu, to rate before
 one is designed properly. The comparison sheet is `docs/map-edges/all_looks.jpg`.
 
 ## Today
@@ -53,7 +53,7 @@ sky), and shades what it meets first; the water's surface and wall drop fragment
 them. No new pass, mesh or texture. The first round shaded only the sky's pixels, so from outside,
 through the cut a hill makes at the edge, the map's far ground showed where the cut side should be
 (and the map's water showed through the shapes); the second round fixed that. Today's look keeps
-that defect: it is the game's own. The look is chosen at launch with `--set edges=N`
+that defect: it is the game's own. The look is chosen with `--set edges=N` or in the menu
 (the frame's flags carry it to the shaders); slab (3) is the default. The captures were made
 with the release client, `--units 0`, at 1600x900.
 
@@ -78,7 +78,8 @@ inside or outside the map's edge). They were dropped before the merge.
 `cut`: from outside, low, at a corner hill the edge cuts (`150,150,700,3.93,0.12`).
 The sheet has a row per look (0 at the top) and a column per camera.
 
-To fly one: `cargo run --release --bin ae-client -- --units 0 --set edges=N`.
+To fly one: `cargo run --release --bin ae-client -- --units 0 --set edges=N`. The menu changes it during a match
+(Graphics, Ground, "Map's end"), at once.
 `tools/map_edges/capture.sh` captures all six looks at the five cameras with the release client
 into `target/map-edges/` and puts them on one sheet there (`all_looks.jpg`, copied here by hand);
 `tools/map_edges/capture.sh N NAME` captures one look.

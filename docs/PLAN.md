@@ -16688,7 +16688,8 @@ RTX 3060 Ti (driver 620.85.02), idle machine, one start per row.
 ## The map's edge (2026-12-23)
 
 What lies past the map's edge, as stand-ins in the terrain's resolve and the water's shaders
-(`client/skirmish/shaders/map_edge.glsl`), picked with `--set edges=N`: 0 none (as before),
+(`client/skirmish/shaders/map_edge.glsl`), picked with `--set edges=N` or in the menu, where it
+takes effect at once: 0 none (as before),
 1 mirror, 2 sea, 3 slab (the default), 4 dark, 5 clouds. `docs/map-edges.md` has how games
 handle it, what each look draws and the comparison sheet. They are analytic shapes tested per
 pixel: no depth, shadows or reflections, and the mirror ray-marches up to 240 height reads a
@@ -17836,6 +17837,11 @@ The HUD and the menus were laid out in pixels, so they shrank on a larger screen
   `maximized`) gives a sharper UI and 56% more pixels to draw. The window has `SDL_WINDOW_HIGH_PIXEL_DENSITY` always; the
   swapchain's size decides.
 - **A declared setting may take effect at once** (`at_once`). `ui.scale` was the first, `water.units` (§ Navies) the second.
+  Since 2027-01-01 all of Skirmish's are but seven, which decide what the scene is declared with: `decor`,
+  `terrain.relief`, `terrain.rate`, `terrain.rate.contrast`, `wrecks.break`, `wrecks.fit` and `water.lights.quad`.
+  The SDK keeps what the player chose (`settings::choose`) and `Env::get` says it. The menu marks each row of a
+  match “at once” or “from the next match”. `a_setting_changed_in_a_match_draws_as_one_it_began_with`
+  (`ae_render --test skirmish`) compares the frames.
 
 At a scale of 1 the HUD (1280x720 and 1920x1080) and the menu's 15 pages were byte for byte what the sheets in pixels
 gave. Tried in X11 windows of 1280x720 on a desktop at 125%, before the setting took effect at once: the start menu, and a
@@ -18416,7 +18422,7 @@ Not seen: a battle in motion (the pictures are single frames). Not tried: anothe
 ## TODO (open, not a priority now)
 
 - **The menu** (§ The start menu, a match's menu and the settings):
-  - The game's own settings take effect with the next match, not at once, but for `ui.scale` and `water.units`.
+  - Seven of the game's own settings take effect with the next match, not at once (§ above: what the scene is declared with).
   - The sim's module declares no settings: what a match is made of (`--units`, `--battle`, `--param`) is the
     client's table, though `--battle` and `--battle2` are Skirmish's setups.
   - Multiplayer is a page of text: no hosting, joining or lobby from the menu.
