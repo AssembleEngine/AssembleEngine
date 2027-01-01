@@ -78,7 +78,7 @@ in the same frame's bloom and tonemap.
   count as in sight.
 - **The glow counts**: the meter also samples the glow (the light sources
   the bloom spreads) and adds it to each tap at the bloom's strength (0.3,
-  0 with the bloom off), clamped at 4.0 like `bloom.downsample` but at the
+  0 with the bloom off), held to 4.0 like the finished bloom but at the
   reference exposure, so the light the bloom shows darkens the image as the
   scene's own light does. It is the unblurred glow: the meter runs before
   the bloom, whose downsample reads this frame's exposure, and the blur
@@ -125,10 +125,10 @@ in the same frame's bloom and tonemap.
   `post.tonemap` multiply by `2^(scene_ev - eased_ev)`, sampled from the
   1×1 image. Manual mode writes the camera EV to the image, so the factor is
   exactly 1 and today's frames are unchanged.
-- **The bloom's clamp is exposure-relative**: `bloom.downsample` applies the
-  display scale *before* clamping each tap at 4.0, so the clamp is 4.0 of
-  display-referred light whatever the adaptation does (`BLOOM_CLAMP`); the
-  tonemap adds the already-scaled bloom. A graph without the exposure image
+- **The bloom's limits are exposure-relative**: `bloom.downsample` applies the
+  display scale *before* it limits a pixel (`PIXEL_MOST`, 16) and `bloom.blur_y`
+  limits the finished halo (`BLOOM_MOST`, 4), so both are of display-referred
+  light whatever the adaptation does; the tonemap adds the already-scaled bloom. A graph without the exposure image
   binds the scene to the tonemap's (and glow to the bloom's) stand-in
   sampler and scales by 1.
 - **Culling** (`lights.rs`) uses the widest exposure the adaptation may
@@ -479,17 +479,30 @@ for the packets), not as alpha 0: since 2026-11-22 fire and flash cover
 what is behind them (alpha > 0) and still bloom.
 
 The bloom is three quarter-size passes (`bloom.downsample`,
-`bloom.blur_x`, `bloom.blur_y`, RA3-graphics' `bloom.comp`): the brightest
-of four 2×2 means per 4×4 block, then an 11-tap Gaussian (sigma 2
+`bloom.blur_x`, `bloom.blur_y`, after RA3-graphics' `bloom.comp`): a weighted
+mean of 8×8 pixels for each 4×4 block, then an 11-tap Gaussian (sigma 2
 quarter-size texels, ±5 is the 4% tail) along x and y. The result is added
 to the exposed scene in `post.tonemap`, scaled by `ToneParams::bloom` (0.3,
 RA3's `kBloomStrength`; 0 turns it off, and the client's `Z` toggles it
 without changing the graph); the output clips it with the rest. The buffer is
 `RGBA16F` like the scene; a graph without a glow (and its three bloom
 passes) binds the scene to the second tonemap sampler and switches bloom
-off. The glow input is clamped at 4.0 exposed radiance (`BLOOM_CLAMP`), as
-RA3 clamps it: a sun glint many times the display's white would otherwise
-bloom into a large blob.
+off. Two limits keep a sun glint many times the display's white from blooming
+into a large blob: 16 for each pixel of the glow before the mean
+(`PIXEL_MOST`), and 4 for the finished halo after the blur (`BLOOM_MOST`).
+Both go by the strongest channel, so the colour stays.
+
+**A light blooms as much wherever it lies on the pixels.** The windows of the
+mean overlap, and each pixel's weights add up to the same. Until 2027-01-01
+the first pass kept the brightest of four 2×2 means, and clamped those: the
+halo of a lamp a pixel or two wide rose and fell as it crossed the 4×4 grid,
+so it blinked as the camera zoomed. A mean gives small lights less bloom than
+the brightest did; a strength of 0.5 gives the shipyard about the light that
+0.3 gave it then. The default is still 0.3.
+
+What still changes from frame to frame is how many of a small light's pixels
+are hit at all. MSAA helps the lights on models; water glints, particles and
+beams have one sample a pixel.
 
 **Water's excessive glow, and how RA3 avoids it.** RA3-graphics only sends
 the crisp glints to the bloom: `glint * (1 - soft)`, where `soft` is the
@@ -510,8 +523,8 @@ metre of depth, and RA3-graphics' ocean replaces the glow the same way
 alpha-blended colour remains. Tracked as a TODO.
 
 The bloom buffer holds display-referred radiance: `bloom.downsample`
-applies the eased EV's scale before its clamp, so the 4.0 clamp is
-exposure-relative and stays 4.0 of display light under automatic exposure
+applies the eased EV's scale before its limit, so the limits are
+exposure-relative and stay the same of display light under automatic exposure
 (Automatic exposure above).
 
 ## glTF
@@ -959,7 +972,9 @@ it say so below and in `tests/gpu.rs`.
 - GPU `bloom_spreads_a_glow_but_not_lit_ground`: a glowing decal lifts the
   ground in a ring 12–28 px around it by 7.5 luma when the bloom is on, while
   sunlit ground 80 px away changes by 0.0 (no lit surface enters the glow);
-  the view's bloom switch (the client's `Z`) draws exactly strength 0.
+  the view's bloom switch (the client's `Z`) draws exactly strength 0. A thin
+  line and two spots bloom as much at four places on the pixel grid (within 7%;
+  measured 1% to 4%).
 - GPU `half_resolution_fire_in_front_of_smoke_blooms`: a fire in front of
   smoke (half-resolution sorted particles, the default) lifts a ring
   10–30 px around it by 10.7 luma with the bloom on; the full-resolution

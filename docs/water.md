@@ -555,6 +555,8 @@ twice, the surface's extra texture reads) are in "Benchmarks (M16.10, M16.21)" b
   that walk the bed. The height of a wader's waves follows its size, its speed and how much of it is in the water;
   deeper than two of its radii, which is about its height, they soon fade to nothing. Slower than 0.6 m/s it lays none.
   A hull's waves are lower for its size, below its deck, and start at its bow; so does the foam along its sides, and the churned lane starts at its stern.
+  They go by the way the hull points and its speed that way, not by where it slides in a turn, and a hull that turns on the spot lays none
+  (`parted`). Their crests carry no foam: each is as long as a house and lay beside the ship as a pale line.
 - **The wake** is one ribbon a unit, in stretches of at most two radii, each a quad between two places that the unit
   passed; turns end a stretch early. When the sim runs faster than the frames come (speed 8), a stretch goes on
   over the ticks no frame saw, up to 2 s of them. `water_kelvin.glsl` evaluates the wave pattern in the unit's own frame: the
@@ -680,7 +682,11 @@ overall even with the most water work: no terrain or units fill the view.
 
 ### Reflection resolution
 
-`full` reflects into half-resolution colour and depth. A full-resolution
+`full` reflects into half-resolution colour and depth, with 8 samples a pixel
+where the device has them, else 4 (`water.reflection_samples`: 2, 4 or 8; the
+camera's MSAA does not reach the mirror). The figures below were taken with
+one sample. What the samples cost has not been measured; by their formats the two
+images take about 89 MB at 3072×1208, and took 11 MB. A full-resolution
 comparison (`--bench-reflection full`) measures the alternative:
 
 | Scene | total half → full | terrain reflect | frame change |
@@ -698,12 +704,30 @@ these distances.
 
 ### The mirror from afar
 
-`mirror mips` copies the mirrored scene into an image with eight levels, each the mean of 2x2 texels of the one
+`mirror mips` averages the mirrored scene's samples into an image with eight levels, each the mean of 2x2 texels of the one
 before (`mirror_mips.comp`), and the surface samples that one with the level its look-up's spread asks for. The waves move
 the look-up by tens of texels, and from afar the ripples are finer than a pixel: with one level each pixel took a
 texel of its own from somewhere in the mirrored hull, and a yard or a ship seen from 800 m stood in coloured specks that changed with
 every frame of a zoom (a full-size mirror had as many). Neighbours that read far apart now each get the mean of
-what lies between. Close up, where a ripple covers many pixels, the picture stays nearly as it was.
+what lies between.
+
+**The waves move the image by metres, not by a share of the screen** (`mirrored` in `water_reflect.glsl`). The reflected
+ray of the waves a pixel resolves goes up to `MIRROR_HEIGHT` (10 m: hulls, decks and the yards' lamps are 2 to 20 m
+up), and what it meets there is looked up at its own place in the mirror. Waves finer than the pixel do not move it: their
+slope, known from the levels of the detail texture and the trains that were faded out, sets the level read. Until
+2027-01-01 the look-up moved by three fixed shares of the screen, up to about 90 pixels, which is some 50 m of water
+from 882 m: a lamp was scattered there as specks that changed with every frame.
+
+Measured at the shipyard, the camera zooming from 882 to 1,100 m in 30 frames and back, 3072×1208, MSAA 4: how much the light of everything
+mirrored near the yard changes from one frame to the next.
+
+| | mean | worst |
+| --- | ---: | ---: |
+| one sample, fixed shares | 7.1% | 18.7% |
+| 8 samples, by metres (now) | 3.0% | 7.9% |
+| the camera at rest (one sample, fixed shares) | 1.1% | 3.9% |
+
+Close up the image is broken into finer pieces than it was. A ship's wake in front of a mirror image has not been looked at.
 `coast_planar_reflection_is_clipped_and_observer_safe` looks at the image the surface samples.
 
 ### Which units the reflection draws
@@ -741,7 +765,7 @@ which reached water that no pixel near the unit shows. In `battle-mech`
 2.25 ms from 9,600 m; with the tiles it costs 0.01 ms.
 
 The shift bound is `REFLECT_SHIFT` (`water_reflect.glsl`, 0.08 UV per axis).
-`water.frag` clamps its ripple, detail and churn offsets to it, so the cull
+`mirrored` clamps the waves' offset to it, so the cull
 stays conservative. The test keeps the unit when the eye is inside the slab,
 a box corner is behind the eye, or a widened corner looks at or above the
 horizon. A low camera therefore keeps the units near the top of the screen.

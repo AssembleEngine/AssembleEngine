@@ -8562,8 +8562,8 @@ Still open here:
 - The mirrored draw does not ride the waves: its `MIRROR,RIDE_WAVES` variants are built but
   unused, so a floating hull's reflection would sit on the flat level.
 - `REFLECT_SHIFT` is a screen fraction, so from far enough (about 12 km over this map) water
-  within 0.17 NDC of an army keeps it in the reflection again. Bounding the shift by distance
-  changes far water's look, so it is not done.
+  within 0.17 NDC of an army keeps it in the reflection again. Since 2027-01-01 the look-up moves by
+  metres, far less than that from afar (docs/water.md § The mirror from afar), so the cull could take a bound by distance.
 
 ## Unit levels of detail: a ladder to 40 triangles (2026-12-05)
 
@@ -18253,8 +18253,7 @@ are, and the shots' times move its end, so the pinned digest has to be renewed a
   `sun mask` pass is not measured.
 - **No flicker at the yards as the camera zooms.** From 880 m a pixel is half a metre: the shipyard's lamps were about one pixel high and hit
   or missed the pixels' centres, and their bloom went up and down with them. The lamps and the wharf's fires are larger and as much dimmer now
-  (`light` in `yards.py` works the emission out from their area; the wrecks are made anew). The bloom's first step keeps the brightest of four 2x2 means,
-  so the glow of one small lamp depends on where it lies in its 4x4 block also when it is several pixels wide. The water showed the yards' and the ships' mirror images as
+  (the wharf's emission follows from their area, `light` in `yards.py`; the wrecks are made anew). The water showed the yards' and the ships' mirror images as
   specks (docs/water.md § The mirror from afar). Measured on 60 frames of a zoom with 6 a side, the bloom's light around the yard from one frame to the next, and
   the pixels near the yard that stand out of their surroundings:
 
@@ -18265,6 +18264,19 @@ are, and the shots' times move its end, so the pinned digest has to be renewed a
   | wharf, 882 to 800 m | 9.6% (39%) | 3.9% (17%) | 466 | 355 |
 
   With no mirror at all 125 are left at the shipyard (882 m): the yard's own edges. The wharf's are mostly its ribs and planks. What `mirror mips` costs a frame is not measured.
+- **The flicker again, at its two sources** (2027-01-01). It was still to be seen, and the lamps, as pale as white paint by day, were not:
+  - The shipyard's lamps are a strong orange over dark glass now, and brighter.
+  - The bloom's first step kept the brightest of four 2x2 means, so a small lamp's halo depended on where it lay in its 4x4 block. It is an
+    overlapping mean now, limited after the blur (docs/lighting.md § Glow and bloom). The light the bloom adds at the yard changes by 1.5% a frame
+    with MSAA 4 where it was 3.7% (worst 5.9%, was 11.2%).
+  - The water's mirror had one sample a pixel, and its waves moved the image by a share of the screen. It has eight, and they move it by metres
+    (docs/water.md § The mirror from afar): 3.0% a frame where it was 7.1%.
+  - Water glints are not part of it. With the sun behind, as at the yard's default view, no pixel changes by more than 1 of 255 without their bloom; facing
+    the sun their bloom adds about a quarter to the light of the sun's path, and the light changes from frame to frame as much without it.
+- **A ship's wake follows its bow** (2027-01-01): a ship that turns slides, and its wake lay along the slide, with the foam of one long crest beside it as a pale
+  line (docs/water.md § Wakes, silt and blasts).
+- **Open**: the bloom's strength (0.3 now; 0.5 gives the light it had before), MSAA 4 by default, what the mirror's samples and the bloom's mean cost. The battleship
+  loses its stern deck in its far level of detail (from about 1,000 m).
 - **Checked**: `torpedoes_reach_as_far_as_their_range`, `rockets_reach_as_far_as_their_range`, `rockets_fall_past_their_range`,
   `navies_start_in_deep_water_and_fight`, `what_dives_and_the_yards_sink_as_well`, `a_wreck_in_shallow_water_is_in_the_ships_way` (one worker
   count), `the_bots_navies_leave_for_the_enemys_yard` and `depth_charges_hurt_a_submarine` (`ae_services`, the same digest at 1
