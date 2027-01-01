@@ -176,6 +176,41 @@ fn battleship() -> Result<()> {
     )
 }
 
+/// No level of the battleship loses its decks, large plain parts close over the
+/// hull: once the simplifier ran out of other things to take, they went.
+#[test]
+fn the_battleship_keeps_its_decks_from_afar() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let bytes = std::fs::read(root.join("games/skirmish/content/models/battleship.aemodel"))?;
+    let m = ae_model::Model::from_bytes(&bytes)?;
+    let deck = m
+        .primitives
+        .iter()
+        .position(|p| m.materials[p.material as usize].name == "deck")
+        .context("its decks")?;
+    let area = |first_vertex: u32, first: u32, count: u32| -> f32 {
+        m.indices[first as usize..(first + count) as usize]
+            .chunks(3)
+            .map(|t| {
+                let [a, b, c] = [0, 1, 2].map(|k| {
+                    let v = &m.vertices[(first_vertex + t[k]) as usize];
+                    glam::Vec3::from(v.position)
+                });
+                0.5 * (b - a).cross(c - a).length()
+            })
+            .sum()
+    };
+    let p = &m.primitives[deck];
+    let full = area(p.first_vertex, p.first_index, p.index_count);
+    assert!(!m.lods.is_empty());
+    for (i, l) in m.lods.iter().enumerate() {
+        let p = &l.primitives[deck];
+        let left = area(p.first_vertex, p.first_index, p.index_count) / full;
+        assert!(left > 0.8, "level {} has {left:.2} of the decks", i + 1);
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "converts a whole model: run after a converter, format or model change"]
 fn submarine() -> Result<()> {
