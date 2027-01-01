@@ -29,6 +29,8 @@
 //! push block ([`Push`]). A callback reads the global index of each of its
 //! resources from the [`Recorder`] and pushes them with its own words.
 
+use std::collections::BTreeMap;
+
 use crate::abi;
 pub use crate::abi::commands::{Barrier, Command, CommandWriter, WHOLE_SIZE};
 pub use crate::abi::module::{
@@ -122,6 +124,30 @@ impl Push {
     }
 }
 
+/// The client's render options, from `key=value` lines. Read once: a module
+/// looks hundreds of keys up (several a unit class), and a game with many
+/// models has long settings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Settings(BTreeMap<String, String>);
+
+impl Settings {
+    /// The first line of a key counts; a line with no `=` is skipped.
+    pub fn parse(text: &str) -> Self {
+        let mut map = BTreeMap::new();
+        for (k, v) in text.lines().filter_map(|line| line.split_once('=')) {
+            let k = k.trim();
+            if !map.contains_key(k) {
+                map.insert(k.to_string(), v.trim().to_string());
+            }
+        }
+        Self(map)
+    }
+
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.0.get(key).map(String::as_str)
+    }
+}
+
 /// What a declaration is for: the target, the scene's flags and the output's
 /// display spec, and the client's render settings.
 #[derive(Clone, Debug, PartialEq)]
@@ -134,8 +160,7 @@ pub struct Env {
     pub peak: f32,
     pub working_space: WorkingSpace,
     pub output_gamut: Gamut,
-    /// `key=value` lines (the client's render options).
-    pub settings: String,
+    pub settings: Settings,
     /// Frames in flight: each has its own `Upload` buffers, so a change
     /// kept in one is written this many frames running.
     pub frames: u32,
@@ -148,10 +173,7 @@ impl Env {
 
     /// The value of `key` in the settings, if set.
     pub fn setting(&self, key: &str) -> Option<&str> {
-        self.settings.lines().find_map(|line| {
-            let (k, v) = line.split_once('=')?;
-            (k.trim() == key).then_some(v.trim())
-        })
+        self.settings.get(key)
     }
 
     /// The value of a declared setting ([`crate::settings!`]).
@@ -771,7 +793,7 @@ pub mod rt {
                 peak: input.peak,
                 working_space: input.working().unwrap_or(WorkingSpace::Bt709),
                 output_gamut: input.gamut().unwrap_or(Gamut::Bt709),
-                settings: String::from_utf8_lossy(text).into_owned(),
+                settings: Settings::parse(&String::from_utf8_lossy(text)),
                 frames: input.reserved[0].max(1),
             }
         }
@@ -907,4 +929,18 @@ macro_rules! scene_ahead {
             $f(tick, observer)
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Settings;
+
+    #[test]
+    fn the_first_line_of_a_key_counts() {
+        let s = Settings::parse("a=1\nno value\n b = x=y \r\na=2\nempty=\n");
+        assert_eq!(s.get("a"), Some("1"));
+        assert_eq!(s.get("b"), Some("x=y"));
+        assert_eq!(s.get("empty"), Some(""));
+        assert_eq!(s.get("no value"), None);
+    }
 }
