@@ -18128,6 +18128,44 @@ Not built yet:
 - Sounds of engines and rotors.
 - Aircraft in formation.
 
+## Layers a pixel in place of the effects' lists (MLAB), tried and not kept (2027-01-01)
+
+Multi-layer alpha blending (Salvi and Vaidyanathan, 2014) was built beside the sorted lists that keep the effects'
+transparent fragments (`docs/GAME_RENDERING_NOTES.md`), with four and with eight layers a pixel, changed by a setting
+and a key in a match. It is slower in a fight and less exact, so it is not in the tree.
+
+How it worked: each pixel had a fixed row of layers in the lists' buffer, the nearest first. A fragment went in at its
+depth as it was drawn; in a full row the two farthest became one. A pixel's fragments took turns in the order of the
+draws (`pixel_interlock_ordered`), so equal frames were equal. The blend read the row in order, with no sort and no bins.
+The buffer's 512 MiB held eight layers at 3072x1208 and five at 3840x1600.
+
+Timed on an RTX 3060 Ti at 3072x1208, one build, by turns (`--capture --gpu-profile --msaa 4`; each value is the mean of
+the runs' medians over their last 120 frames). The fights are 400 a side from tick 600 on the `shelf` map; the beams end
+at one place (`beams.show`, `beams.converge=1`), close up with six explosions a frame on them. All passes in ms, with the
+difference from the lists, and the pixels of the last frame that are more than 8 levels of 255 from the lists':
+
+| Scene | Runs of each | Lists | Four layers | Eight layers | Pixels off, four | Eight |
+|---|---|---|---|---|---|---|
+| Fight, camera at 80 m | 4 | 18.19 | 18.35 (+0.16) | 18.72 (+0.53) | 1,438 | 18 |
+| Fight, 50 m | 2 | 17.75 | 18.15 (+0.39) | 18.87 (+1.12) | 2,869 | 60 |
+| Fight, 50 m, 3840x1600 (eight: five fit) | 2 | 25.90 | 26.94 (+1.04) | 27.38 (+1.48) | 4,857 | 1,775 |
+| 40 beams, close up | 2 | 14.70 | 14.63 (-0.07) | 14.79 (+0.09) | 3,850 | 3,053 |
+| 200 beams, close up | 2 | 28.26 | 28.43 (+0.18) | 29.74 (+1.48) | 13,071 | 10,026 |
+| 40 beams from 130 m, no explosions | 2 | 8.74 | 8.19 (-0.55) | 8.27 (-0.47) | 1,356 | 1,247 |
+
+- Two pictures of the lists differ by 1 level at most. In a fight four layers are off along whole beams where several lie
+  over each other. Where 200 beams meet, the glow of both is pinker and hides most of the sparks.
+- The blend is cheaper with layers in every scene, and the beams' pass dearer: in the fight at 80 m 2.47 → 1.85 ms and
+  4.17 → 4.97 with four, 2.02 and 5.12 with eight. A list takes three atomics and one write a fragment, in any order; a
+  layer is put in by reading and moving the row, after the fragments before it at that pixel. Half the row gives back
+  0.15 of the 0.95 ms, so most of it does not depend on the row's length. What the turns cost and what the memory
+  traffic does was not measured apart.
+- There is little for the bound to save in a fight: about 3 fragments are shaded a pixel of the screen, and the lists' dense shader
+  takes about 0.4 ms. It sorts the nearest 16 only and bins the rest. Layers win where a few deep pixels are most of the
+  blend: in the last scene that shader took 1.1 of its 1.5 ms.
+
+Not seen: a battle in motion (the pictures are single frames). Not tried: another GPU.
+
 ## TODO (open, not a priority now)
 
 - **The menu** (§ The start menu, a match's menu and the settings):
