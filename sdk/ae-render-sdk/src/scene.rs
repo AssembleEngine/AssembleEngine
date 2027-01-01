@@ -345,7 +345,8 @@ impl<M> Graph<M> {
     }
 
     /// An image. One with storage usage and more than one mip also gets a
-    /// storage handle per mip ([`Indices::storage_image_mip`]).
+    /// storage handle per mip ([`Indices::storage_image_mip`]), but not a
+    /// [`Class::Transient`] one.
     pub fn image(&mut self, name: &str, spec: ImageSpec, class: Class) -> ImageId {
         self.named(name);
         let mips = abi::table::storage_mips(spec.usage, spec.mip_levels);

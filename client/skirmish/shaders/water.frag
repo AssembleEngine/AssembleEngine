@@ -278,7 +278,10 @@ void main()
 #endif
     // Bounded: the units' mirror cull keeps only what this can reach.
     vec2 uv = clip.xy / clip.w * 0.5 + 0.5 + clamp(shift, -REFLECT_SHIFT, REFLECT_SHIFT);
-    vec4 planar = texture(AE_S2D(12, 1), clamp(uv, vec2(0.0), vec2(1.0)));
+    // Ripples finer than a pixel send neighbours to places far apart in the
+    // mirror: each then shows what lies between, from the blurred levels
+    // (mirror_mips.comp), and not a speck of its own.
+    vec4 planar = texture(AE_S2D(12, 7), clamp(uv, vec2(0.0), vec2(1.0)));
     // The clear alpha is zero, so open sky keeps the analytic hemisphere.
     reflection = reflection * (1.0 - planar.a) + planar.rgb / max(u.photometry.x, 1e-6);
 #endif

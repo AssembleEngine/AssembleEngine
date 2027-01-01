@@ -84,8 +84,21 @@ impl UnitMirror {
     }
 }
 
+/// The mirror image's levels, each half the size of the one before. The last
+/// is as wide as the water's waves move its look-up at most
+/// (`water_reflect.glsl` REFLECT_SHIFT, 0.08 of the screen's width: 123 texels
+/// of 1,536).
+const MIPS: u32 = 8;
+/// `mirror_mips.comp`'s group, texels a side.
+const MIPS_GROUP: u32 = 8;
+
 pub struct Reflection {
-    pub color: ImageId,
+    /// What the water samples: the mirrored scene and its blurred levels.
+    pub mirror: ImageId,
+    color: ImageId,
+    mips: PipelineId,
+    extent: (u32, u32),
+    levels: u32,
     depth: ImageId,
     leaves: BufferId,
     indirect: BufferId,
@@ -122,6 +135,21 @@ impl Reflection {
             ),
             Class::Transient,
         );
+        let levels = MIPS.min(w.max(h).max(1).ilog2() + 1);
+        let mirror = g.image(
+            "water.reflection.mips",
+            ImageSpec {
+                mip_levels: levels,
+                ..ImageSpec::color_2d(
+                    SCENE_FORMAT,
+                    w,
+                    h,
+                    vk::USAGE_STORAGE | vk::USAGE_SAMPLED | vk::USAGE_TRANSFER_SRC,
+                )
+            },
+            // (A transient image gets no handle per level.)
+            Class::State,
+        );
         let depth = g.image(
             "water.reflection.depth",
             ImageSpec::depth_2d(DEPTH_FORMAT, w, h, vk::USAGE_DEPTH_STENCIL_ATTACHMENT),
@@ -150,6 +178,7 @@ impl Reflection {
         };
         let prepare = compute(g, "cbt prepare mirror", spirv!("cbt_prepare_mirror.comp"));
         let cull = compute(g, "cbt update mirror", spirv!("cbt_update_mirror.comp"));
+        let mips = compute(g, "mirror mips", spirv!("mirror_mips.comp"));
         // Drawn with the winding flipped (`front_face(true)`): the unit
         // models cull back faces as the camera's draw does (units.rs).
         let mirrored = |g: &mut Graph<M>,
@@ -274,8 +303,21 @@ impl Reflection {
                 }
             }));
         }
+        g.add_pass(
+            Pass::compute("mirror mips")
+                .sampled(color, cs)
+                .discard(mirror, Role::StorageImageReadWrite(cs))
+                .executes(move |m: &mut M, r| {
+                    let (x, t, _) = get(m);
+                    x.record_mips(r, t)
+                }),
+        );
         Self {
+            mirror,
             color,
+            mips,
+            extent: (w, h),
+            levels,
             depth,
             leaves,
             indirect,
@@ -329,6 +371,30 @@ impl Reflection {
         t.bind_submesh(r);
         r.front_face(true);
         r.draw_indexed_indirect(self.indirect, 3 * 4, 1, 0);
+    }
+
+    /// The mirrored scene copied to level 0, and each level from the one
+    /// before it.
+    fn record_mips(&self, r: &mut Recorder<'_>, t: &Terrain) {
+        if !t.water_drawn() {
+            return;
+        }
+        let mut push = t.push_block();
+        push.image(0, r.sampled(self.color));
+        r.bind(self.mips);
+        for level in 0..self.levels {
+            let from = match level {
+                0 => NO_INDEX,
+                _ => {
+                    r.barrier(Barrier::compute());
+                    r.storage_image_mip(self.mirror, level - 1)
+                }
+            };
+            let (w, h) = ((self.extent.0 >> level).max(1), (self.extent.1 >> level).max(1));
+            push.words = [r.storage_image_mip(self.mirror, level), from, w, h];
+            r.push(&push);
+            r.dispatch(w.div_ceil(MIPS_GROUP), h.div_ceil(MIPS_GROUP), 1);
+        }
     }
 
     fn record_units(&self, r: &mut Recorder<'_>, u: &Units) {

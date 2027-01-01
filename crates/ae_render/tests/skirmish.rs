@@ -585,7 +585,12 @@ impl App {
 
     /// The first probe's image texels, tightly packed.
     pub fn probed(&mut self) -> Option<Vec<u8>> {
-        self.probes.first_mut()?.buffer.as_mut()?.mapped().map(|d| d.to_vec())
+        self.probed_at(0)
+    }
+
+    /// The `at`th probe's image texels, tightly packed.
+    pub fn probed_at(&mut self, at: usize) -> Option<Vec<u8>> {
+        self.probes.get_mut(at)?.buffer.as_mut()?.mapped().map(|d| d.to_vec())
     }
 
     /// The probe of `name`: its texels or the buffer's bytes.
@@ -15152,7 +15157,8 @@ fn submerged_dart_keeps_paint_and_gets_only_the_requested_outline() {
     assert_eq!(gpu.instance.counters.warnings(), 0);
 }
 
-/// The coast's reflection target before the surface samples it. Draws a
+/// The coast's reflection target before the surface samples it, and that the
+/// surface's copy of it (level 0 of the mirror's levels) is the same. Draws a
 /// tower, and three darts that can be hidden independently by view state
 /// or the water plane.
 #[test]
@@ -15201,6 +15207,7 @@ fn coast_planar_reflection_is_clipped_and_observer_safe() {
     let feed = Arc::new(ae_render::units::RenderLink::new(unit_components()));
     let mut app = App::new(source.clone())
         .with_probe("water.reflection")
+        .with_probe("water.reflection.mips")
         .with_water()
         .with_water_tiers(WaterTiers {
             reflect: true,
@@ -15300,7 +15307,12 @@ fn coast_planar_reflection_is_clipped_and_observer_safe() {
                 last = Some(token);
             }
             executor.wait(last.unwrap()).unwrap();
-            (app.probed().unwrap(), app.readback().unwrap())
+            let mirror = app.probed().unwrap();
+            if app.view().lock().unwrap().water {
+                let levels = app.probed_at(1).unwrap();
+                assert!(levels.starts_with(&mirror), "the surface samples the mirror");
+            }
+            (mirror, app.readback().unwrap())
         };
         publish(1, false);
         render();
