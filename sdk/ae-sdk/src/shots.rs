@@ -77,6 +77,9 @@ pub struct Shot {
     /// metres (the game's: how long it flies follows from them, [`way_out`]).
     pub from: [f32; 3],
     pub reach: f32,
+    /// That range's [`RangeShape`].
+    pub shape: u32,
+    pub reserved: u32,
 }
 
 /// The longest fuse, metres.
@@ -234,11 +237,22 @@ pub fn lead(d: [f32; 3], drift: [f32; 3], speed: f32, gravity: f32, high: bool) 
 
 /// The shape of a weapon's range about where it is fired from. It stands
 /// upright in the world, however the unit that fires turns or leans.
+#[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RangeShape {
-    Cylinder,
+    Cylinder = 0,
     /// As high as it is wide: a sphere.
-    Ellipsoid,
+    Ellipsoid = 1,
+}
+
+impl RangeShape {
+    /// The one a [`Shot::shape`] names.
+    pub fn of(shape: u32) -> Self {
+        match shape {
+            0 => Self::Cylinder,
+            _ => Self::Ellipsoid,
+        }
+    }
 }
 
 /// How far a shot at `at` (from the shape's middle) that flies along `dir` (any

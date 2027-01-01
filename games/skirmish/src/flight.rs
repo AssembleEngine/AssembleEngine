@@ -45,21 +45,32 @@ pub fn domain_of(x: f32, y: f32, up: f32, radius: f32, floats: bool) -> u32 {
     }
 }
 
+/// The middle and the shape of the range a unit at `at` shoots within from its
+/// muzzle at `pos`: that by which its targets are picked. What stands on the
+/// ground picks units by how far they are along the ground (`acquire`): an
+/// upright cylinder about it, taken for as high as it is wide. What `flies`
+/// picks by how far they are from its gun (`air_acquire`), and a shot is picked
+/// so too (`at_shot`): a sphere.
+pub fn range_of(at: &Position, pos: [f32; 3], flies: bool, at_shot: bool) -> ([f32; 3], RangeShape) {
+    let about = [at.x, pos[1], at.y];
+    match (flies, at_shot) {
+        (true, _) => (pos, RangeShape::Ellipsoid),
+        (_, true) => (about, RangeShape::Ellipsoid),
+        _ => (about, RangeShape::Cylinder),
+    }
+}
+
 /// How many ticks `shot`, at `pos` with velocity `vel`, may need in phase `p`,
 /// which steers or flies straight, to get out of its weapon's range the way it
-/// is fired ([`shots::way_out`]): at its target, or straight on. At units the
-/// range is an upright cylinder, as they are picked by how far they are along
-/// the ground, taken for as high as it is wide; at shots it is a sphere. No
+/// is fired ([`shots::way_out`]): at its target, or straight on. The range has
+/// the shape its target was picked by ([`range_of`]). No
 /// less than to its target, which may be further off since it was fired, or
 /// another by then ([`WeaponDef::retarget`]). One that steers may need more: for
 /// a turn, and for the way to the height it keeps and back.
 fn lasts(shot: &Shot, p: &Phase, pos: [f32; 3], vel: [f32; 3]) -> u64 {
     let now = ae_sdk::math::sqrt(dot3(vel, vel));
     let speed = if p.speed > 0.0 { p.speed } else { now.max(1.0) };
-    let shape = match shot.flags & collide::PROJECTILE != 0 {
-        true => RangeShape::Ellipsoid,
-        false => RangeShape::Cylinder,
-    };
+    let shape = RangeShape::of(shot.shape);
     let out = |dir: [f32; 3]| shots::way_out(shape, shot.reach, shot.reach, sub3(pos, shot.from), dir);
     let way = match p.turn_rate > 0.0 {
         true => {

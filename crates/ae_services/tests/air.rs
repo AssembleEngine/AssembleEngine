@@ -349,6 +349,91 @@ fn missiles_hit_a_falling_aircraft() -> Result<()> {
     Ok(())
 }
 
+/// What an aircraft shoots steers till it is out of its range, a sphere about
+/// the muzzle, or has got to a target farther off, with the way of one turn and
+/// no more: the jets' missiles and the gunships' rockets, which fly down at
+/// what is on the ground, get as far as they are fired from, and hit.
+#[test]
+fn aircraft_shots_last_for_their_range() -> Result<()> {
+    use ae_sdk::shots::{RangeShape, Shot, ShotMotion, way_out};
+    // (The weapon, and its content: the range, the speed, the turn rate.)
+    for (weapon, [range, speed, turns], air, units) in [
+        ("air_missile", [400.0, 170.0, 1.4], [8, 0], 1),
+        ("gunship_rockets", [220.0, 120.0, 0.5], [0, 8], 12),
+    ] {
+        let mut sky = Sky::new(units, air[0], air[1], 1)?;
+        sky.tick()?;
+        let orders = (sky.crafts()?.iter())
+            .map(|c| to_base(&sky, c, ae_bot::FIGHT, 1 - c.ally))
+            .collect();
+        sky.give(orders)?;
+        // Each in flight: where it is, its target, and whether it was fired
+        // from near the edge of the range.
+        let mut flying: BTreeMap<u64, ([f32; 3], u64, bool)> = BTreeMap::new();
+        let (mut fired, mut far, mut hit, mut spent, mut steep) = (0, 0, 0, 0, 0.0f32);
+        for t in 0..2400 {
+            sky.tick()?;
+            let (at, ground, crafts) = (sky.rows("Position")?, sky.rows("Ground")?, sky.crafts()?);
+            let place = |e: u64| -> Option<[f32; 3]> {
+                let (p, y): ([f32; 2], f32) = (decode(at.get(&e)?), decode(ground.get(&e)?));
+                let flies = crafts.iter().find(|c| c.id == e);
+                Some([p[0], flies.map_or(y, |c| c.at[1]), p[1]])
+            };
+            let apart = |a: [f32; 3], b: [f32; 3]| {
+                let off = [0, 1, 2].map(|k| a[k] - b[k]);
+                ae_math::sqrt(off.iter().map(|v| v * v).sum())
+            };
+            let (shots, motions) = (sky.rows("Shot")?, sky.rows("ShotMotion")?);
+            flying.retain(|id, (was, target, from_far)| {
+                let there = shots.contains_key(id);
+                if !there && *from_far && place(*target).is_some_and(|p| apart(p, *was) < 20.0) {
+                    hit += 1;
+                }
+                there
+            });
+            for (id, bytes) in &shots {
+                let shot: Shot = decode(bytes);
+                if shot.weapon != name_id(weapon) {
+                    continue;
+                }
+                let m: ShotMotion = decode(&motions[id]);
+                spent += (shot.fuel == 0) as u32;
+                if let Some(f) = flying.get_mut(id) {
+                    (f.0, f.1) = (m.pos, shot.target.0);
+                    continue;
+                }
+                let to = [0, 1, 2].map(|k| shot.aim[k] - m.pos[k]);
+                let long = apart(shot.aim, m.pos);
+                ensure!(shot.reach == range && shot.from == m.pos, "tick {t}: {shot:?} at {m:?}");
+                let edge = way_out(RangeShape::of(shot.shape), shot.reach, shot.reach, [0.0; 3], to);
+                ensure!(
+                    (edge - range).abs() < 0.1,
+                    "{edge} m to the edge of a sphere of {range}"
+                );
+                let (lasts, asks) = (
+                    (shot.fuel - shot.born) as f32 / 30.0,
+                    edge.max(long) / speed + 1.0 / turns,
+                );
+                ensure!((lasts - asks).abs() < 0.1, "tick {t}: {lasts} s for {asks}: {shot:?}");
+                let from_far = long > 0.9 * range;
+                (fired, far) = (fired + 1, far + from_far as u32);
+                steep = steep.max(-to[1] / long);
+                flying.insert(*id, (m.pos, shot.target.0, from_far));
+            }
+        }
+        println!("{weapon}: {fired} fired, {far} from far off, {hit} of them hit, {spent} ticks spent, {steep} down");
+        ensure!(
+            far >= 5 && hit * 4 >= far * 3,
+            "{weapon}: {hit} of {far} of {fired} hit"
+        );
+        ensure!(
+            weapon != "gunship_rockets" || spent == 0,
+            "{weapon}: {spent} ticks spent"
+        );
+    }
+    Ok(())
+}
+
 /// An aircraft that comes down hurts those around, as any unit that blows up
 /// does: here a death's blast kills all within 60 m, and those an aircraft
 /// comes down near are dead right after.

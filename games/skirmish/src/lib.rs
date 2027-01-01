@@ -2645,6 +2645,7 @@ fn fire(run: &Run) {
             let x = &f.x;
             let w = data::weapon(x.weapon);
             let pos = f.muzzle.as_ref().expect("a physical shot has a muzzle").world;
+            let (from, shape) = flight::range_of(&positions[i], pos, air::flies(run, x.owner), f.at_shot);
             let mut shot = Shot {
                 owner: x.owner,
                 target: f.target,
@@ -2660,9 +2661,9 @@ fn fire(run: &Run) {
                 handled: x.handled,
                 health: w.health,
                 aim: f.seen,
-                // The range is about where the unit is, not its muzzle.
-                from: [positions[i].x, pos[1], positions[i].y],
+                from,
                 reach: f.range,
+                shape: shape as u32,
                 ..Shot::default()
             };
             flight::enter(&mut shot, w, 0, tick, pos, l.vel);
