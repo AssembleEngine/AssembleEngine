@@ -986,6 +986,13 @@ fn unit_at(feed: Option<&Feed>, e: u64, alpha: f32) -> Option<(Vec2, Quat)> {
     Some((prev.lerp(Vec2::new(f(ATTR_X), f(ATTR_Y)), alpha), rot))
 }
 
+/// Where the middle of `e`, an aircraft in the air, is in the world and how it is
+/// turned, as drawn ([`unit_at`]).
+pub(crate) fn flier_at(feed: &Feed, e: u64, alpha: f32) -> Option<(Vec3, Quat)> {
+    let (at, rot) = unit_at(Some(feed), e, alpha)?;
+    Some((Vec3::new(at.x, aloft_at(Some(feed), e, alpha)?, at.y), rot))
+}
+
 /// The height of the middle of `e`, an aircraft in the air, as drawn; `None`:
 /// it is none.
 fn aloft_at(feed: Option<&Feed>, e: u64, alpha: f32) -> Option<f32> {

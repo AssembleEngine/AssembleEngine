@@ -47,7 +47,7 @@ impl Seen {
         Self::of(mat(&f.view_proj), f.lod_eye[3], f.ground_range)
     }
 
-    fn of(view_proj: Mat4, pixels: f32, ground: [f32; 2]) -> Self {
+    pub fn of(view_proj: Mat4, pixels: f32, ground: [f32; 2]) -> Self {
         Self {
             planes: frustum_planes(view_proj).map(Vec4::from),
             depth: view_proj.row(3),
@@ -59,7 +59,7 @@ impl Seen {
     /// How many pixels across a thing of `size` m at `pos` is at most (`above`:
     /// `pos` is above the ground); `None`: nothing within `reach` m of it is in
     /// view.
-    fn across(&self, pos: [f32; 3], above: bool, reach: f32, size: f32) -> Option<f32> {
+    pub fn across(&self, pos: [f32; 3], above: bool, reach: f32, size: f32) -> Option<f32> {
         let [low, high] = if above { self.ground } else { [0.0; 2] };
         let ends = [low, high].map(|y| (Vec3::from(pos) + Vec3::Y * y).extend(1.0));
         let out = |p: &Vec4| ends.iter().all(|e| p.dot(*e) < -reach);

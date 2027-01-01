@@ -301,6 +301,23 @@
       },
       "light": {"intensity": 70000.0, "range": 10.0}
     },
+    "exhaust": {
+      "core": {"color": [0.55, 0.8, 1], "nits": 14000, "falloff": 22, "tail": 0.9, "nose": 14},
+      "envelope": {"nits": 9000, "falloff": 2.6, "tail": 0.62, "nose": 12},
+      "corona": {"nits": 3500, "falloff": 1.1, "tail": 0.8, "nose": 14},
+      "hot": [0.12, 0.42, 1],
+      "hot_nits": 5000,
+      "head": 1.4,
+      "head_length": 0.25,
+      "wake": 0.25,
+      "wake_bright": 0.12,
+      "cover": 0.35,
+      "bloom": 0.7,
+      "turbulence": {"amount": 0.7, "along": 0.3, "across": 2.2, "warp": 0.5, "flow": 45},
+      "filaments": {"count": 0, "color": [0.2, 0.5, 1], "nits": 0, "radius": 0.5, "width": 0.065, "pitch": 0.23, "spin": 9, "breakup": 0.8},
+      "diamonds": {"bright": 7, "spacing": 1.9},
+      "light": {"intensity": 0, "range": 8}
+    },
     "slug": {
       "core": {"color": [1, 0.93, 0.82], "nits": 200000, "falloff": 60, "tail": 0.35, "nose": 20},
       "envelope": {"nits": 26000, "falloff": 6, "tail": 0.46, "nose": 16},
@@ -602,6 +619,26 @@
       "halo": {"color": [0.25, 0.035, 1], "nits": 5000, "radius": 1.7},
       "life": {"ignite": 0.03, "flash": 1.3, "settle": 0.3, "shutdown": 0.08, "residual": 0.13},
       "light": {"intensity": 190000, "range": 10, "stir": 0.2}
+    }
+  },
+  "engines": {
+    "jet": {
+      "plasma": "exhaust", "color": [0.03, 0.2, 1], "length": [3, 11], "bright": [0.45, 1],
+      "nozzles": [
+        {"at": [-0.92, -0.01, 0], "radius": 0.19},
+        {"at": [-0.94, -0.048, 0.3], "radius": 0.065},
+        {"at": [-0.94, -0.048, -0.3], "radius": 0.065}
+      ]
+    },
+    "gunship": {
+      "plasma": "exhaust", "color": [0.03, 0.2, 1], "length": [2.5, 8], "bright": [0.45, 1],
+      "nozzles": [
+        {"at": [-0.4, 0.012, 0], "radius": 0.13},
+        {"at": [-0.4, 0.012, 0.165], "radius": 0.13},
+        {"at": [-0.4, 0.012, -0.165], "radius": 0.13},
+        {"at": [-0.22, 0.012, 0.35], "radius": 0.04},
+        {"at": [-0.22, 0.012, -0.35], "radius": 0.04}
+      ]
     }
   },
   "effects": [

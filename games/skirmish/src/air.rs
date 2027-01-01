@@ -40,11 +40,8 @@ use ae_sdk::nav::{Body, Ground, Position, Team, TerrainCrater};
 use ae_sdk::spatial::{VOLUME_WHILE_DYING, Volume};
 use ae_sdk::{Entity, Run, emit, system};
 
-/// One weight, metres a second squared.
-pub const G: f32 = 9.81;
-/// What lift costs a jet: metres a second squared for one weight at 60 m/s, by
-/// the square of the lift and the inverse square of the speed.
-pub const INDUCED: f32 = 0.5;
+pub use ae_skirmish_components::air::{G, INDUCED, ROTOR_DRAG};
+
 /// How fast a jet's roll changes, radians a second squared, and how fast it
 /// closes what it is off by, a second.
 const ROLL_ACCEL: f32 = 14.0;
@@ -59,13 +56,11 @@ const BRAKE: f32 = 7.0;
 /// How far a jet's nose stands over its path at most, radians.
 const ALPHA: f32 = 0.22;
 /// How a gunship's rotors follow what its pilot asks for: the velocity and the
-/// attitude it closes a second, how fast its turn changes, and what the air
-/// takes off its speed a second.
+/// attitude it closes a second, and how fast its turn changes.
 const HOVER_GAIN: f32 = 1.5;
 const LEAN_GAIN: f32 = 4.5;
 const LEAN_RATE: f32 = 1.6;
 const LEAN_ACCEL: f32 = 7.0;
-const ROTOR_DRAG: f32 = 0.12;
 /// What pulls one down that was shot, metres a second squared: more than its
 /// weight, for true falls look slow from the height the game is seen from.
 const FALL: f32 = 2.0 * G;
@@ -173,8 +168,7 @@ fn jet(f: &Airframe, a: &mut Aloft, o: &mut Orientation, want: Vec3, speed: f32,
 /// for `speed` (0: it is dead), what holds it back, and its weight.
 fn push(f: &Airframe, a: &mut Aloft, dir: Vec3, up: Vec3, lift: f32, speed: f32, h: f32) {
     let v = len(a.vel).max(1.0);
-    let (air, load, slow) = (v / f.top, lift / G, 60.0 / v);
-    let drag = f.thrust * air * air + INDUCED * load * load * slow * slow;
+    let drag = f.drag(v, lift / G);
     let engine = match speed > 0.0 {
         true => (drag + G * dir[1] + 1.5 * (speed - v)).clamp(0.0, f.thrust),
         false => 0.0,

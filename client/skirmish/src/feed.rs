@@ -111,6 +111,18 @@ pub struct Air {
     pub height: f32,
     pub prev: f32,
     pub under: f32,
+    /// How hard its engine runs, of its most (`Airframe::burn`); `None`: it is
+    /// dead, and the aircraft falls.
+    pub burn: Option<f32>,
+}
+
+/// An aircraft that is seen with its engine on: its row, its model, and how hard
+/// the engine runs ([`Air::burn`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Flier {
+    pub row: u32,
+    pub model: u64,
+    pub burn: f32,
 }
 
 /// An own unit with a radar: where it is, how far it reaches.
@@ -222,6 +234,8 @@ pub struct Feed {
     pub ground: Vec<f32>,
     /// Per row: how high over the ground or the water it flies (0: it does not).
     pub lift: Vec<f32>,
+    /// By row.
+    pub fliers: Vec<Flier>,
     /// The own units with a radar (every row, not only those drawn).
     pub radars: Vec<Radar>,
     pub columns: [Vec<u32>; ATTRIBUTE_COUNT],
@@ -303,6 +317,7 @@ impl Feed {
         self.dying.clear();
         self.ground.clear();
         self.lift.clear();
+        self.fliers.clear();
         // The columns sized once and written by row (not a push per
         // column and row).
         for c in &mut self.columns {
@@ -352,6 +367,12 @@ impl Feed {
             self.dying.push(r.dead);
             self.ground.push(r.ground.unwrap_or(f32::NAN));
             self.lift.push(r.air.map_or(0.0, |a| (a.height - a.under).max(0.0)));
+            if let (Shown::Own | Shown::Seen, false) = (shown, r.dead)
+                && let (Some(burn), Some(layers)) = (r.air.and_then(|a| a.burn), r.layers)
+            {
+                let (row, model) = (i as u32, layers.model);
+                self.fliers.push(Flier { row, model, burn });
+            }
             let model = self.shape.models.get(class as usize).copied().flatten();
             if let (Some(m), Some(layers)) = (model, r.layers)
                 && m.bones > 0
@@ -784,7 +805,7 @@ pub fn read() -> (Vec<Row<'static>>, Vec<BoneRow<'static>>) {
     use ae_sdk::nav::Ground;
     use ae_sdk::nav::{Body, Sensor, Team};
     use ae_sdk::water::Dive;
-    use ae_skirmish_components::{Aloft, Ghost, Health, Look, Upright, Volume};
+    use ae_skirmish_components::{Airframe, Aloft, Ghost, Health, Look, Upright, Volume, aloft as state};
 
     let (position, position_prev) = ids::<Position>();
     let (orientation, orientation_prev) = ids::<Orientation>();
@@ -882,7 +903,18 @@ pub fn read() -> (Vec<Row<'static>>, Vec<BoneRow<'static>>) {
             height: now.height,
             prev: if prev.height != 0.0 { prev.height } else { now.height },
             under: now.ground,
+            burn: None,
         });
+    });
+    each(&[aloft, aloft_prev, Airframe::ID], &mut |r, c, k| {
+        let (now, prev) = unsafe { (c.column::<Aloft>(0)[k], c.column::<Aloft>(1)[k]) };
+        let frame = unsafe { c.column::<Airframe>(2) }[k];
+        if let Some(air) = r.air.as_mut().filter(|_| now.state == state::FLIES) {
+            // (Its orientation is read above.)
+            let rot = r.rot.map_or(IDENTITY, |(now, _)| now);
+            let nose = Orientation { rot }.to_world([1.0, 0.0, 0.0]);
+            air.burn = Some(frame.burn(&prev, &now, nose, 1.0 / crate::TICKS_PER_SECOND as f32));
+        }
     });
     each(&[Ghost::ID], &mut |r, _, _| r.ghost = true);
     each(&[Health::ID], &mut |r, c, k| {
@@ -926,7 +958,7 @@ pub fn read() -> (Vec<Row<'static>>, Vec<BoneRow<'static>>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use ae_sdk::anim::{Layer, bone_flags};
 
@@ -978,6 +1010,66 @@ mod tests {
             dead: false,
             radar: None,
         }
+    }
+
+    /// The feed of one aircraft of `model` 70 m over the origin, its body 5 m
+    /// in radius, turned by `rot`, its engine at `burn`.
+    pub fn aircraft(model: &str, burn: Option<f32>, rot: [f32; 4]) -> Feed {
+        let layers = Layers::new(ae_sdk::abi::name_id(model));
+        let air = Air {
+            height: 70.0,
+            prev: 70.0,
+            under: 0.0,
+            burn,
+        };
+        let flier = Row {
+            pos: [0.0; 2],
+            prev: [0.0; 2],
+            radius: Some(5.0),
+            rot: Some((rot, rot)),
+            air: Some(air),
+            ..row(7, 0, Some(1), Some(&layers))
+        };
+        let mut f = Feed::new(shape());
+        f.build(5, 0, &[flier], &[], false);
+        f
+    }
+
+    /// An engine shows while it runs on an aircraft in sight: not on one that is
+    /// dead, nor on a blip or where one was last seen.
+    #[test]
+    fn the_fliers_are_the_living_aircraft_in_sight() {
+        let f = aircraft("jet", Some(0.5), IDENTITY);
+        let jet = ae_sdk::abi::name_id("jet");
+        assert_eq!(
+            f.fliers,
+            [Flier {
+                row: 0,
+                model: jet,
+                burn: 0.5
+            }]
+        );
+        let layers = Layers::new(jet);
+        let air = Air {
+            height: 70.0,
+            prev: 70.0,
+            under: 0.0,
+            burn: Some(0.5),
+        };
+        let one = |ally, look| Row {
+            air: Some(air),
+            ..row(7, ally, look, Some(&layers))
+        };
+        let count = |r: Row<'_>| {
+            let mut f = Feed::new(shape());
+            f.build(5, 0, &[r], &[], false);
+            f.fliers.len()
+        };
+        assert_eq!(count(one(1, Some(1))), 1, "another side's, seen");
+        assert_eq!(count(one(1, None)), 0, "a blip");
+        let (dead, ghost) = (one(0, Some(1)), one(1, Some(1)));
+        assert_eq!(count(Row { dead: true, ..dead }), 0);
+        assert_eq!(count(Row { ghost: true, ..ghost }), 0);
     }
 
     #[test]

@@ -3,10 +3,20 @@
 
 use ae_sdk::{Component, Entity};
 
+/// One weight, metres a second squared.
+pub const G: f32 = 9.81;
+/// What lift costs a jet: metres a second squared for one weight at 60 m/s, by
+/// the square of the lift and the inverse square of the speed.
+pub const INDUCED: f32 = 0.5;
+/// What the air takes off a gunship's speed a second.
+pub const ROTOR_DRAG: f32 = 0.12;
+
 /// What an aircraft can do (content data). It flies: it has no `NavAgent`, and
 /// its `Ground` is the height of its middle, level, not the ground under it.
+/// (Who sees one sees how hard its engine burns: [`Airframe::burn`].)
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[component(view = "los")]
 pub struct Airframe {
     /// [`airframe`].
     pub kind: u32,
@@ -32,6 +42,35 @@ pub struct Airframe {
     pub cone_0: f32,
     pub cone_1: f32,
     pub cone_2: f32,
+}
+
+impl Airframe {
+    /// What holds a jet back at `v` metres a second while its wings pull `load`
+    /// weights, metres a second squared.
+    pub fn drag(&self, v: f32, load: f32) -> f32 {
+        let (air, slow) = (v / self.top, 60.0 / v);
+        self.thrust * air * air + INDUCED * load * load * slow * slow
+    }
+
+    /// How hard the engine of one that flies pushed it from `was` to `now`, `h`
+    /// seconds later, of the most it can: what the game's `fly` gave it, found
+    /// again from what it did. A gunship's is how hard it is driven the way its
+    /// `nose` points, whatever holds it up.
+    pub fn burn(&self, was: &Aloft, now: &Aloft, nose: [f32; 3], h: f32) -> f32 {
+        // (One just made was nowhere before.)
+        let was = if was.height != 0.0 { was } else { now };
+        let gain: [f32; 3] = core::array::from_fn(|k| (now.vel[k] - was.vel[k]) / h);
+        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let push = if self.kind == airframe::JET {
+            let v = ae_sdk::math::sqrt(dot(was.vel, was.vel)).max(1.0);
+            dot(gain, was.vel) / v + G * was.vel[1] / v + self.drag(v, now.pull)
+        } else {
+            let level = ae_sdk::math::sqrt(nose[0] * nose[0] + nose[2] * nose[2]).max(0.1);
+            let ahead = |v: [f32; 3]| (v[0] * nose[0] + v[2] * nose[2]) / level;
+            ahead(gain) + ROTOR_DRAG * ahead(was.vel)
+        };
+        (push / self.thrust.max(0.1)).clamp(0.0, 1.0)
+    }
 }
 
 /// [`Airframe::kind`].
