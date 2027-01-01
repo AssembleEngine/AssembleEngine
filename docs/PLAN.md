@@ -15369,7 +15369,7 @@ Every run ended on the replay's digest.
 The sim stored a height a cell and averaged cells into corners at every query; nav compared the heights of
 neighbouring cells. Now (`ae_ground::version`):
 
-- **Stored and hashed**: a height per corner of the cell grid, 16-bit centimetres (`cells + 1` a side), and per cell
+- **Stored and hashed**: a height per corner of the cell grid, `f32` metres since 2027-01-01 (16-bit centimetres before; `cells + 1` a side), and per cell
   its blocked flag and material. The renderer's height texture takes the corners as they are.
 - **Derived, out of the digest**, refreshed around each edit:
   - each corner's slopes (the Sobel the renderer uses, 2 × 16-bit): a unit reads 4 heights and 4 slopes, a ray 4
@@ -15388,7 +15388,7 @@ neighbouring cells. Now (`ae_ground::version`):
   over the step's cost where it is and goes, so a path's cost is its time: 1.25 times on a road (the most), 0.67 in a
   forest, 0.59 in mud, slower uphill, no faster downhill. Uphill it gathers speed more slowly and downhill it brakes
   more slowly, to a quarter at the least. Overlays draw paths only. The reference simulation does the same.
-- **Map files**: `height.png` has a pixel per corner, in centimetres (0..=24000). The generators still make cells; each corner is the mean of those around it.
+- **Map files**: `height.png` has a pixel per corner: 0 to 65535 over `map.json`'s `heights` (lowest and highest, metres, at most 8,192), or centimetres without that field. The generators still make cells; each corner is the mean of those around it.
 
 Passable cells per movement class, before and after, on land maps of 256, 1,024 and 2,560 cells: the same cells in
 number, and the same places reachable. On the water and coast maps they differ by at most 0.2% at 2,560 cells and 1%
@@ -18095,7 +18095,7 @@ With aircraft among the wave the bots' matches stalled more often; as merged 12 
 reshuffles which sizes end, so a difference of a few is within chance: the bots do not use what their scouts see. The jets' bombs on the factory are what ends many: with
 all of the jets sent there at once, none of 8 sizes ended, for they die over the base. Allyteam 1, whose bot attacks in larger
 waves, won all of the decided ones. The golden match starts with 12 units a side (the one of these that ends soonest): allyteam 1 at tick
-13,939, digest `41b9742b…`, the same at 4 and 1 workers.
+13,939, digest `70b3ebb8…` (`41b9742b…` before ground heights were `f32`), the same at 4 and 1 workers.
 
 **Tests.** `cargo test -p ae_services --test air`: idle ones keep about their base, jets shoot each other down, missiles hit what falls, jets bomb what they are told to, gunships
 fight the ground, scouts patrol the whole map and keep clear, the bots' aircraft keep to their army, aircraft go where they are told, and a battle is the same at 1 and 4 workers.
@@ -20218,6 +20218,30 @@ consent.
     skirmish game package, the map package, the Fox model and a texture-heavy library against
     today's deflate; adopt zstd as the default only if the win is clear. "If possible" is the point
     of the item: the format work is small once the numbers ask for it.
+
+## Maps from Recoil (2027-01-01, branch `recoil-maps`)
+
+`ae-tool map-import` turns a Recoil map into a package with a tileset of its own; how, and fourteen results, are in
+`docs/recoil-maps.md`. Materials alone (8 m cells, a dozen tones) lost most of a painting's detail, so a map may now
+bring its ground's colours (`tint.ktx2`, `docs/tilesets.md` § A map's own colours), a prototype: its look is not rated and its cost not measured. At 2 m a texel it lost 30 to 40% of the painting's fine contrast,
+so it is as fine as the painting, and in the painting's format, BC1.
+Cliffs are of Skirmish's own rock: Recoil's textures, laid on from above, are drawn out down a face. Skirmish's other layers work
+under such colours too, as a layer gives them only its brightness; the ground keeps the map's own detail textures.
+
+**Ground heights are `f32` metres** (2027-01-01), for maps higher than the 327 m an `i16` of centimetres holds: 95 of the 121 square maps of at most 1,536 cells at hand.
+The map file keeps 16 bits, over a range it names. What moves a corner (craters, lowering) still counts whole centimetres, and the slopes, the
+steepness and the water's depth derive from the corners to the centimetre in `i16`s as before, so path searches read what they read. On the maps
+there were nothing plays otherwise: hashed as centimetres again, three battles (Mesas, land, water; 600 to 900 ticks) have master's digests, and of the golden
+match's 58 parts only the ground's own changed. It costs 2 bytes a corner in each version of the ground and in snapshots. Not timed.
+
+TODO:
+- A cliff rock for each kind of map: all have the same one.
+- **The map's own colours:** the GPU cost in a fight; whether a crater should fade them to bare earth.
+- The rock on cliffs hundreds of metres high repeats visibly.
+- **Maps that are not square:** 89 of 220. They lie in the middle of a square with closed, darkened sides, which costs memory and
+  sim work for ground nobody can enter; the engine has no other shape.
+- The map's own trees and rocks (`.s3o` models) in place of Skirmish's.
+- The water's and the sun's settings.
 
 ## Not yet researched
 

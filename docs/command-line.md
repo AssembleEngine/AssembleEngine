@@ -75,6 +75,7 @@ cargo run --release --bin ae-effects -- heavy_hit --hits water --depth 2  # 2 m 
 cargo run --release --bin ae-tool -- pictures                            # after a change in games/skirmish/pictures (256x256 PNGs: grey, or alpha for how much is there and grey for how hot)
 cargo run --release --bin ae-client -- --package path/to/map             # Skirmish on another map package (a directory or an .aemap)
 ./target/release/ae-tool map-export coast 768 target/coast                # one of the sim tests' generated maps as a package (land, water or coast; they name no tileset: plain colours)
+./target/release/ae-tool map-import altair_crossing_v4.1.sd7 ~/ae-maps/altair   # a Recoil map (Beyond All Reason's) as a package (docs/recoil-maps.md)
 cargo run --release --bin ae-client -- --capture mesas.ppm               # 300 sim ticks, then an offscreen frame + GPU ms per pass
 cargo run --release --bin ae-client -- --units 0 --camera 7036,1196,22,0.1,-1,28.5 # look up from underwater
 cargo run --release --bin ae-client -- --units 0                         # terrain only
