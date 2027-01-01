@@ -18262,7 +18262,8 @@ from archives (`packages.rs`, `ae-headless`).
 - **In the start menu** the Straits stand beside the Mesas with their picture, to play, to watch or as a battle (`the_start_menu_begins_a_match_and_says_why_it_did_not` picks both maps). The river battle is the Mesas' alone.
 - **The Straits' battle** (`--battle` there, `STRAITS_BASES`): the bases are 3.3 km apart on facing coasts, at the two ends of the south-western
   bar; at the map's own points they are 4.4 km apart. The armies meet on the bar and the fleets beside it. With 50 a side the bots' armies lose their first units
-  63 s in and have lost 248 and 239 after ten minutes, the navies 61 and 52; with 6 a side the ships begin at 79 s and the armies at 139 s.
+  63 s in and have lost 248 and 239 after ten minutes, the navies 61 and 52; with 6 a side the ships begin at 79 s and the armies at 139 s. `--battle3` is this battle: it
+  is read as `--map skirmish-straits --battle`, so the menu and a save know it by those settings.
 - **The Straits** (`tools/maps/straits.py`, package `skirmish-straits`, 768 cells): two coasts, a strait 20 m deep with a harbour by each base, islands,
   and two bars to wade over. The script checks that every movement class gets from its side to the other.
 - **Spray, wakes and bubbles know the hull's length** (`units::Hull`, from the model's bounds). The spray began 0.7 of the body

@@ -84,7 +84,7 @@ cargo run --release --bin ae-client -- --fullscreen --native-resolution # draw w
 cargo run --release --bin ae-client -- --menu --menu-module skirmish_menu # another menu module: a name under client/, or a .wasm file
 AE_INPUT='5:0.5,0.23;6:0.285,0.892;20:escape' cargo run --release --bin ae-client -- --menu --maximized --units 200 --seconds 30 # a run nobody sits at: left presses there (the window's fractions) at 5 and 6 s, Escape at 20 s (`f11` is that key); these are the buttons of a 1536x864 window, another size has them elsewhere
 cargo run --release --bin ae-client -- --map target/coast                # a match on another map: a package's path, or the name of one the start menu lists
-cargo run --release --bin ae-client -- --map games/skirmish/maps/straits --battle --observer all --units 6 # the bots' navies and armies on the Straits, the bases at both ends of a bar, all of it seen (without --battle: at the map's own points)
+cargo run --release --bin ae-client -- --map skirmish-straits            # a match on the Straits, with navies (the bots' battle there: --battle3)
 cargo run --release --bin ae-client -- --load "Mesas 1"                   # go on with a match saved from the menu (a name, or an .aesnap file)
 cargo run --release --bin ae-client -- --menu --saves DIR                # keep the saves in DIR (else assemble-engine/saves/<game>/ in the user's data directory)
 cargo run --release --bin ae-client -- --battle --settings none          # without the settings kept from the runs before (--settings FILE: kept there; else assemble-engine/<game>/settings.json in the user's configuration directory; docs/game-ui.md § The menu)
@@ -100,6 +100,7 @@ cargo run --release --bin ae-client -- --battle                          # 10,00
 cargo run --release --bin ae-client -- --battle --msaa 4 --set tone.compensation=0.5 # half a stop brighter with automatic exposure
 cargo run --release --bin ae-client -- --battle --units 10 --air 12,8,2   # each side starts with 12 fixed-wing aircraft, 8 gunships and 2 scouts (JETS,GUNSHIPS,SCOUTS: bits 16..32, 32..48 and 48..64 of the second game parameter; default one aircraft for 12 units, at most 100, half of them gunships, and a scout for 4 of those, at most 6; 0: none)
 cargo run --release --bin ae-client -- --battle2                         # as --battle, the bases on either side of the causeway over the river
+cargo run --release --bin ae-client -- --battle3                         # as --battle, on the Straits, with navies: --map skirmish-straits --battle (--units 6: small armies beside the same navies)
 cargo run --release --bin ae-client -- --battle2 --crater-scale 10       # killed units' craters 10 times as deep (the second game parameter's crater bits; 0.01 to 655.35, default 1)
 cargo run --release --bin ae-client -- --battle --unit-lod-pixels 0      # every unit at its full model (default 2: a coarser level where its error covers at most 2 px; L tints the levels)
 cargo run --release --bin ae-client -- --battle --unit-lod-budget 1      # also a coarser level while the finer one has more than 1 triangle a pixel of the unit's box (default 0: none)
