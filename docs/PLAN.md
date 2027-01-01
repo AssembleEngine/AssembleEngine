@@ -18019,6 +18019,20 @@ engine added by `tools/aircraft.py`. The drone is Adam Marc Williams' "Anti-Grav
 no animation: `tools/wyvern.py` writes its flight (beats and a glide), its shot and its death, and marks the wings for the
 side's colour.
 
+**Engines (2027-01-01, branch `jet-exhaust`).** A plume of plasma burns behind each nozzle of the jet (one large, two small) and the
+gunship (three in its wide one, and its two slots). The dragon, the drake and the imp have no engine, and the drone no nozzle.
+
+- **Content.** `effects.json` has `engines`, by model: the plasma, its colour, how long (in nozzle radii) and how bright it is with the engine idle and
+  at its most, and the nozzles' places in body radii. The plasma `exhaust` is drawn as the bolts are (`bolts.frag`), with one thing more that any plasma may have:
+  `diamonds`, the bright knots that stand in the core of a fast jet.
+- **How hard an engine runs** is not sent. The client finds it from two ticks of `Aloft` and the aircraft's `Airframe`, which now reaches it in line of
+  sight (`Airframe::burn`: for a jet `air.rs`' own forces solved for the engine, for a gunship what drives it the way it points). About half at cruise, all of it in a fight's turns, next to
+  nothing for a gunship that hovers. The plume follows with a delay of 0.15 s. The sim is as before: the golden match has the same digest.
+- **Where none is drawn** (`client/skirmish/src/engines.rs`): on one shot down, on one not in sight, out of view, and where the aircraft is only its icon or under 3 pixels wide.
+- They give no light to what is round them (`light.intensity` is 0): the 50 jets and 50 gunships of a large match have 400 plumes, whose lights would compete with the shots'.
+
+Not measured: what they cost a frame.
+
 **Bolts at aircraft.** A shot hits in the tick it is fired and its bolts are only drawn, at 350 m/s, so an aircraft has flown on for 0.3 to 0.6 s
 when they get there. The client followed it across the map but not up or down, and let bolts fly on through a unit dead for more than
 0.2 s, though an aircraft shot down is still falling in view. In fights of 6, 12 and 24 a side every shot of the jets' cannon hit an
@@ -18099,6 +18113,8 @@ waves, won all of the decided ones. The golden match starts with 12 units a side
 
 **Tests.** `cargo test -p ae_services --test air`: idle ones keep about their base, jets shoot each other down, missiles hit what falls, jets bomb what they are told to, gunships
 fight the ground, scouts patrol the whole map and keep clear, the bots' aircraft keep to their army, aircraft go where they are told, and a battle is the same at 1 and 4 workers.
+
+The plumes are tested in the client module's host tests (`engines`, `fliers`): their places, what they follow, and who has none.
 
 The shadow levels are tested on ground units (`cargo test -p ae_render --test skirmish -- --ignored shadow`). Bolts at aircraft are tested in the client module's host tests (`aircraft`). No GPU test draws an aircraft: their height, shadows, icons and the bolts' hits were checked in captures. No capture
 shows a bomb run; the test `jets_bomb_what_they_are_told_to` covers what bombs do.
