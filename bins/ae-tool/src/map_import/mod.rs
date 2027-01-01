@@ -10,9 +10,10 @@
 //! - **Water** keeps its shore, and a ford stays one: the 20 m that Beyond All
 //!   Reason's land units wade are 1.9 m here, where land units wade 2. The
 //!   bed under it is as much higher.
-//! - **What stands on it:** a feature whose model the map has, but for
-//!   trees, is a prop of the map's own ([`own`]). Trees, and rocks whose
-//!   model is another's, are Skirmish's. Other features are counted and left out.
+//! - **What stands on it:** a feature whose model the map has is a prop of
+//!   the map's own ([`own`]). A tree whose model it has not is one of the
+//!   engine's firs, which are Recoil's standard trees ([`FIRS`]); a bare tree's or a rock's
+//!   stand-in is Skirmish's, and crystals are made here. Other features are counted and left out.
 //! - **Start points:** the bases come first: the two farthest apart of the
 //!   land with most starts, or of all when no land has two. One that is not on
 //!   open ground is moved there, and said.
@@ -36,16 +37,29 @@ use anyhow::{Context, Result, bail, ensure};
 use look::Look;
 use lua::{Table, Value};
 use smf::{Feature, Files, Smf};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "usage: ae-tool map-import MAP.sd7|DIR OUT_DIR [--name NAME] [--scale S] [--grain G] [--props S] [--gltf DIR] [--sheet FILE.png]";
+const USAGE: &str = "usage: ae-tool map-import MAP.sd7|DIR OUT_DIR [--name NAME] [--scale S] [--grain G] [--props S] [--trees S] [--gltf DIR] [--sheet FILE.png]";
 
 const CELL: f64 = 8.0;
 /// A map's side is a multiple of this many cells (`NavConfig::sector_cells`).
 const SECTOR: usize = 64;
 /// How large a rock is here against Recoil's, whose units are larger.
 const PROPS: f32 = 0.25;
+/// The same of trees and other plants: theirs are 40 to 210 m high.
+const PLANTS: f32 = 0.15;
+/// The engine's package with its standard trees (`packages/standard`): a map they stand on
+/// depends on it.
+const STANDARD: &str = "ae-standard@1";
+/// What Recoil draws for a map's `treetype0` to `treetype15`, in turn: the model, and how much
+/// larger than it is (`features/treetype.lua` in Recoil's `springcontent.sdz`).
+const FIRS: [(&str, f32); 4] = [
+    ("standard_fir_tree_a", 1.0),
+    ("standard_fir_tree_b", 1.0),
+    ("standard_fir_tree_a", 1.3),
+    ("standard_fir_tree_c", 1.0),
+];
 /// The lowest ground's height, metres: what craters have below them.
 const BED: f64 = 5.0;
 /// How deep Beyond All Reason's land units wade, and what that is here.
@@ -72,13 +86,15 @@ pub struct Options {
     pub grain: f32,
     /// How large the models the map brings are drawn against Recoil's.
     pub props: f32,
+    /// The same of plants.
+    pub trees: f32,
     /// Where to keep the glTF files that those models are converted from.
     pub gltf: Option<PathBuf>,
 }
 
 pub fn run(args: &[String]) -> Result<()> {
     let (mut paths, mut name, mut scale, mut sheet) = (Vec::new(), None, 1.0, None);
-    let (mut grain, mut props, mut gltf) = (1.0, PROPS, None);
+    let (mut grain, mut props, mut trees, mut gltf) = (1.0, PROPS, PLANTS, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = || it.next().with_context(|| format!("{a} needs a value\n{USAGE}"));
@@ -87,6 +103,7 @@ pub fn run(args: &[String]) -> Result<()> {
             "--scale" => scale = value()?.parse().context("--scale")?,
             "--grain" => grain = value()?.parse().context("--grain")?,
             "--props" => props = value()?.parse().context("--props")?,
+            "--trees" => trees = value()?.parse().context("--trees")?,
             "--gltf" => gltf = Some(value()?.into()),
             "--sheet" => sheet = Some(value()?.into()),
             _ if a.starts_with("--") => bail!("unknown option {a}\n{USAGE}"),
@@ -105,6 +122,7 @@ pub fn run(args: &[String]) -> Result<()> {
         texels: 1024,
         grain,
         props,
+        trees,
         gltf,
     })
 }
@@ -125,7 +143,9 @@ pub fn import(o: &Options) -> Result<()> {
         o.scale
     );
     ensure!((0.0..=8.0).contains(&o.grain), "--grain {} (0 to 8)", o.grain);
-    ensure!((0.01..=4.0).contains(&o.props), "--props {} (0.01 to 4)", o.props);
+    for (what, size) in [("--props", o.props), ("--trees", o.trees)] {
+        ensure!((0.01..=4.0).contains(&size), "{what} {size} (0.01 to 4)");
+    }
     if o.out.exists() {
         let empty = std::fs::read_dir(&o.out)
             .with_context(|| format!("{}", o.out.display()))?
@@ -241,12 +261,15 @@ pub fn import(o: &Options) -> Result<()> {
         corners,
         types,
     };
+    let (stands, depends) = props(&files, &smf, (scale, o), |x, z| {
+        depth[(z / CELL) as usize * w + (x / CELL) as usize] <= 0
+    })?;
     let mut package = map.files()?;
     let manifest = ae_vfs::Manifest {
         name: name.clone(),
         version: "1".into(),
         kind: "map".into(),
-        depends: Vec::new(),
+        depends,
         client_module: None,
         menu_module: None,
         engine: None,
@@ -255,9 +278,7 @@ pub fn import(o: &Options) -> Result<()> {
         ae_vfs::MANIFEST.into(),
         format!("{}\n", serde_json::to_string_pretty(&manifest)?).into_bytes(),
     );
-    package.extend(props(&files, &smf, (scale, o), |x, z| {
-        depth[(z / CELL) as usize * w + (x / CELL) as usize] <= 0
-    })?);
+    package.extend(stands);
     package.insert("ui/preview.png".into(), preview(&smf)?);
     // (What an earlier import wrote and this one does not.)
     let mut before: Vec<String> = [PROPS_JSON, DECOR_JSON, own::KINDS_JSON].map(String::from).into();
@@ -284,10 +305,23 @@ pub fn import(o: &Options) -> Result<()> {
     }
 
     // What the engine will say to it.
+    let whole = ae_vfs::with_dependencies(
+        &[] as &[PathBuf],
+        &ae_sim::build::engine_packages(),
+        ae_vfs::Package::open(&o.out)?,
+    )?;
     let mut vfs = ae_vfs::Vfs::new();
-    vfs.mount(&o.out)?;
+    vfs.mount_packages(&whole);
     let back = GameMap::load(&vfs)?;
-    Props::load(&vfs, PROPS_JSON, back.extent())?;
+    for kind in Props::load(&vfs, PROPS_JSON, back.extent())?
+        .iter()
+        .flat_map(|p| &p.kinds)
+    {
+        ensure!(
+            KINDS.contains(&&kind[..]) || vfs.exists(&own::model_path(kind)),
+            "no model for the prop {kind}"
+        );
+    }
     ensure!(back == map, "the package does not read back as it was written");
     println!("{}: map {name}", o.out.display());
     Ok(())
@@ -557,16 +591,15 @@ fn features(files: &Files, smf: &Smf) -> Vec<Feature> {
     out
 }
 
-/// Skirmish's props that stand for a map's features.
-const KINDS: [&str; 7] = [
-    "boulder_a",
-    "boulder_b",
-    "boulder_c",
-    "dead_tree_a",
-    "dead_tree_b",
-    "tree_a",
-    "tree_b",
-];
+/// Skirmish's props that stand for a map's features: rocks, then bare trees.
+const KINDS: [&str; 5] = ["boulder_a", "boulder_b", "boulder_c", "dead_tree_a", "dead_tree_b"];
+/// What a feature is, by its name.
+#[derive(Clone, Copy, PartialEq)]
+enum Sort {
+    Rock,
+    Bare,
+    Tree,
+}
 const TREES: [&str; 14] = [
     "tree",
     "pine",
@@ -587,25 +620,27 @@ const DEAD: [&str; 4] = ["dead", "burn", "bare", "stump"];
 const ROCKS: [&str; 3] = ["rock", "boulder", "stone"];
 const OTHERS: [&str; 5] = ["geo", "vent", "metal", "crystal", "wreck"];
 
-/// The first of [`KINDS`] of what `name` is, and how many there are.
-fn kind(name: &str) -> Option<(usize, usize)> {
+fn sort(name: &str) -> Option<Sort> {
     let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
     match () {
         _ if has(&OTHERS) => None,
-        _ if has(&TREES) => Some(if has(&DEAD) { (3, 2) } else { (5, 2) }),
-        _ if has(&ROCKS) => Some((0, 3)),
+        _ if has(&TREES) => Some(if has(&DEAD) { Sort::Bare } else { Sort::Tree }),
+        _ if has(&ROCKS) => Some(Sort::Rock),
         _ => None,
     }
 }
 
+/// Files by their paths in the package.
+type Written = BTreeMap<String, Vec<u8>>;
+
 /// `props.json`, a line a prop, and the files of the map's own kinds; empty:
-/// there are none.
+/// there are none. And the packages that they need.
 fn props(
     files: &Files,
     smf: &Smf,
     (scale, o): (f64, &Options),
     dry: impl Fn(f64, f64) -> bool,
-) -> Result<BTreeMap<String, Vec<u8>>> {
+) -> Result<(Written, Vec<String>)> {
     // Each model's radius and height, from its header.
     let sizes: BTreeMap<&str, (f64, f64)> = (files.ending(".s3o"))
         .filter(|(_, b)| b.len() >= 24 && b.starts_with(b"Spring unit\0"))
@@ -616,68 +651,103 @@ fn props(
         })
         .collect();
     let all = features(files, smf);
-    // The map's own kinds, those with most first.
+    // The models the map's features have, those with most first.
+    let tree = |name: &str| matches!(sort(name), Some(Sort::Bare | Sort::Tree));
     let mut count: BTreeMap<&str, usize> = BTreeMap::new();
     for f in &all {
-        let tree = matches!(kind(&f.name), Some((first, _)) if first > 0);
-        if !tree && is_name(&f.name) {
-            *count.entry(&f.name).or_default() += 1;
+        *count.entry(&f.name).or_default() += 1;
+    }
+    let mut sources: BTreeMap<String, (usize, own::Source)> = BTreeMap::new();
+    // By a feature's name its model's, and for a tree without one which of the firs it is.
+    let (mut named, mut crystals): (BTreeMap<&str, String>, usize) = Default::default();
+    let mut firs: BTreeMap<&str, (&str, f32)> = BTreeMap::new();
+    for (&name, n) in &count {
+        let mut source = match is_name(name) {
+            true => own::source(files, name, tree(name))?,
+            false => None,
+        };
+        if source.is_none() && sort(name) == Some(Sort::Tree) {
+            let number = name.trim_start_matches(|c: char| !c.is_ascii_digit());
+            firs.insert(name, FIRS[number.parse::<usize>().unwrap_or(0) % FIRS.len()]);
+        }
+        if source.is_none() && name.contains("crystal") {
+            source = Some(own::crystal(name));
+            crystals += n;
+        }
+        if let Some(source) = source {
+            named.insert(name, source.name.clone());
+            sources.entry(source.name.clone()).or_insert((0, source)).0 += n;
         }
     }
-    let mut most: Vec<(&str, usize)> = count.into_iter().collect();
-    most.sort_by_key(|&(name, n)| (std::cmp::Reverse(n), name));
-    let mut own: BTreeMap<String, own::Kind> = BTreeMap::new();
-    for (name, _) in most {
-        if own.len() < own::MOST_KINDS
-            && let Some(k) = own::kind(files, name, o.props)?
-        {
-            if let Some(dir) = &o.gltf {
-                std::fs::create_dir_all(dir)?;
-                std::fs::write(dir.join(format!("{name}.glb")), &k.gltf)?;
-            }
-            own.insert(name.into(), k);
+    let mut sources: Vec<(usize, own::Source)> = sources.into_values().collect();
+    sources.sort_by(|a, b| (b.0, &a.1.name).cmp(&(a.0, &b.1.name)));
+    let found = sources.len();
+    let (sources, drawn_as) = {
+        let most = own::MOST_KINDS - firs.values().map(|f| f.0).collect::<BTreeSet<_>>().len();
+        own::fold(sources.into_iter().map(|s| s.1).collect(), most)
+    };
+    let drawn = own::Sizes {
+        props: o.props,
+        plants: o.trees,
+    };
+    let own = own::convert(files, &sources, drawn)?;
+    let standard = standard(firs.values().map(|f| f.0).collect(), drawn)?;
+    if let Some(dir) = &o.gltf {
+        std::fs::create_dir_all(dir)?;
+        for (s, k) in sources.iter().zip(&own) {
+            std::fs::write(dir.join(format!("{}.glb", s.name)), &k.gltf)?;
         }
     }
-    let mut kinds: Vec<&str> = KINDS.to_vec();
-    kinds.extend(own.keys().map(|name| &name[..]));
-    let mut own_rows = 0;
-    let mut rows = Vec::new();
+    let (mut own_rows, mut fir_rows) = (0, 0);
+    // A kind ([`KINDS`], then the map's own, then the firs) and the rest of its row.
+    let mut rows: Vec<(usize, String)> = Vec::new();
     let mut left: BTreeMap<String, u32> = BTreeMap::new();
     for (i, f) in all.iter().enumerate() {
-        let (x, z) = (f.x * scale, f.z * scale);
-        let on = |v: f64, n: usize| (1.0..n as f64 * CELL * scale - 1.0).contains(&(v * scale));
+        // (Recoil puts what its maker moved past the edge on it.)
+        let side = |n: usize| n as f64 * CELL * scale;
+        let [x, z] = [(f.x, smf.w), (f.z, smf.h)].map(|(v, n)| (v * scale).clamp(1.0, side(n) - 1.0));
+        let on = |v: f64, n: usize| (0.0..=side(n)).contains(&(v * scale));
         let turn = (f.heading / 65536.0 * 360.0).rem_euclid(360.0);
-        if let Some(k) = own.get(&f.name)
-            && on(f.x, smf.w)
-            && on(f.z, smf.h)
-        {
-            let of = kinds.iter().position(|n| *n == f.name).unwrap();
-            let (radius, lean) = (k.radius * o.props, k.lean);
-            rows.push(format!("[{of},{x:.1},{z:.1},{turn:.0},{radius:.2},0,{lean}]"));
-            own_rows += 1;
-            continue;
-        }
-        let kind = kind(&f.name);
-        let why = match kind {
-            _ if own.contains_key(&f.name) => "off the map".into(),
-            None => f
+        // Of a model that comes with the map or the engine: its kind, radius and lean.
+        let modelled = match (named.get(&f.name[..]), firs.get(&f.name[..])) {
+            (Some(name), _) => {
+                let (of, larger) = drawn_as[name];
+                Some((KINDS.len() + of, own[of].radius * larger, own[of].lean))
+            }
+            (_, Some(&(name, larger))) => {
+                let of = standard.iter().position(|s| s.name == name).expect("one of those");
+                Some((KINDS.len() + own.len() + of, standard[of].radius * larger, 0.0))
+            }
+            _ => None,
+        };
+        let sort = sort(&f.name);
+        let why = match sort {
+            None if modelled.is_none() => f
                 .name
                 .trim_end_matches(|c: char| c.is_ascii_digit() || c == '_')
                 .to_string(),
-            Some(_) if !on(f.x, smf.w) || !on(f.z, smf.h) => "off the map".into(),
-            Some((first, _)) if first > 0 && !dry(x, z) => "tree in the water".into(),
-            Some((first, n)) => {
+            _ if !on(f.x, smf.w) || !on(f.z, smf.h) => "off the map".into(),
+            Some(Sort::Bare | Sort::Tree) if !dry(x, z) => "tree in the water".into(),
+            _ if let Some((kind, radius, lean)) = modelled => {
+                let row = format!("{x:.1},{z:.1},{turn:.0},{radius:.2},0,{lean}]");
+                rows.push((kind, row));
+                *(if kind < KINDS.len() + own.len() {
+                    &mut own_rows
+                } else {
+                    &mut fir_rows
+                }) += 1;
+                continue;
+            }
+            _ => {
                 let (r, h) = sizes.get(&f.name[..]).copied().unwrap_or((20.0, 100.0));
                 // As large as the Mesas' trees and rocks: a Recoil tree is ten times a tree here.
-                let radius = match first {
-                    0 => (r * 0.25).clamp(1.5, 9.0),
-                    _ => (if h > 0.0 { h } else { 2.0 * r } / 14.0).clamp(3.5, 9.5),
+                let (first, n, radius, lean) = match sort {
+                    Some(Sort::Rock) => (0, 3, (r * 0.25).clamp(1.5, 9.0), 0.3),
+                    _ => (3, 2, (if h > 0.0 { h } else { 2.0 * r } / 14.0).clamp(3.5, 9.5), 0.0),
                 };
-                let (sink, lean) = (0.04 * radius, if first == 0 { 0.3 } else { 0.0 });
-                rows.push(format!(
-                    "[{},{x:.1},{z:.1},{turn:.0},{radius:.2},{sink:.2},{lean}]",
-                    first + i % n
-                ));
+                let sink = 0.04 * radius;
+                let row = format!("{x:.1},{z:.1},{turn:.0},{radius:.2},{sink:.2},{lean}]");
+                rows.push((first + i % n, row));
                 continue;
             }
         };
@@ -687,9 +757,24 @@ fn props(
     left.sort_by(|a, b| b.cmp(a));
     let left: Vec<String> = left.iter().take(8).map(|(n, k)| format!("{n} {k}")).collect();
     println!(
-        "{} trees and rocks of the game's, {own_rows} props of the map's own ({} kinds){}",
-        rows.len() - own_rows,
+        "{} bare trees and rocks of the game's, {own_rows} props of the map's own ({} kinds{}){}{}{}",
+        rows.len() - own_rows - fir_rows,
         own.len(),
+        if found > own.len() {
+            format!(" for its {found}")
+        } else {
+            String::new()
+        },
+        if crystals > 0 {
+            format!("; {crystals} of them crystals of this tool's")
+        } else {
+            String::new()
+        },
+        if fir_rows > 0 {
+            format!("; {fir_rows} of the engine's firs")
+        } else {
+            String::new()
+        },
         if left.is_empty() {
             String::new()
         } else {
@@ -698,18 +783,51 @@ fn props(
     );
     let mut out = BTreeMap::new();
     if rows.is_empty() {
-        return Ok(out);
+        return Ok((out, Vec::new()));
     }
+    // Of the game's and the engine's only those that stand here: each is a class to draw.
+    let mine = KINDS.len()..KINDS.len() + sources.len();
+    let names: Vec<&str> = (KINDS.into_iter())
+        .chain(sources.iter().map(|s| &s.name[..]))
+        .chain(standard.iter().map(|s| s.name))
+        .collect();
+    let used: Vec<usize> = (0..names.len())
+        .filter(|k| mine.contains(k) || rows.iter().any(|r| r.0 == *k))
+        .collect();
+    let kinds: Vec<&str> = used.iter().map(|k| names[*k]).collect();
+    let rows: Vec<String> = (rows.iter())
+        .map(|(k, row)| format!("[{},{row}", used.binary_search(k).unwrap()))
+        .collect();
     let text = format!(
         "{{\n\"version\": 1,\n\"kinds\": {},\n\"props\": [\n{}\n]\n}}\n",
         serde_json::to_string(&kinds).unwrap(),
         rows.join(",\n")
     );
     out.insert(PROPS_JSON.into(), text.into_bytes());
-    if !own.is_empty() {
-        out.extend(own::files(own));
+    let standard: Vec<own::Standard> = (standard.into_iter()).filter(|s| kinds.contains(&s.name)).collect();
+    let depends = (!standard.is_empty()).then(|| STANDARD.into()).into_iter().collect();
+    if !own.is_empty() || !standard.is_empty() {
+        out.extend(own::files(
+            sources.iter().map(|s| s.name.clone()).zip(own).collect(),
+            &standard,
+        ));
     }
-    Ok(out)
+    Ok((out, depends))
+}
+
+/// Those of [`FIRS`] named `names`, from the engine's package.
+fn standard(names: BTreeSet<&'static str>, drawn: own::Sizes) -> Result<Vec<own::Standard>> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let engine = ae_sim::build::engine_packages();
+    let found = ae_vfs::resolve_specs(&[] as &[PathBuf], &engine, &[STANDARD.into()])
+        .context("the engine's standard trees (run from the checkout, or beside `packages`)")?;
+    let mut vfs = ae_vfs::Vfs::new();
+    vfs.mount_packages(&found);
+    (names.into_iter())
+        .map(|name| own::Standard::of(&vfs, name, drawn))
+        .collect()
 }
 
 /// Whether a feature's name may be a file's.

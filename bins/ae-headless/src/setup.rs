@@ -2,7 +2,7 @@
 //!
 //! Content is a stack of mounts ([`ae_vfs`]): the packages named with
 //! `--package SPEC|PATH` (repeatable; each with its dependencies, found in
-//! the `--packages DIR` libraries), then `--content DIR` directories on top.
+//! the `--packages DIR` libraries or among the engine's own), then `--content DIR` directories on top.
 //! The stack decides the rest:
 //! * a `module.wasm` in it is the sim module (else `--game NAME` is built);
 //! * `defs/*.json` are the catalogue, loaded against the module's schema;
@@ -70,7 +70,7 @@ impl Setup {
             );
             specs = p.split(',').map(String::from).collect();
         }
-        let packages = ae_vfs::resolve_specs(&o.package_dirs, &specs)?;
+        let packages = ae_vfs::resolve_specs(&o.package_dirs, &ae_sim::build::engine_packages(), &specs)?;
         let mut vfs = Vfs::new();
         vfs.mount_packages(&packages);
         for dir in &o.content {

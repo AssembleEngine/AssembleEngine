@@ -12,7 +12,7 @@ const BREAK: u32 = u32::MAX;
 
 /// A model as it stands at rest: x east, y up, z south, in Recoil's units,
 /// which are metres here. Counterclockwise from outside.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Mesh {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
@@ -113,7 +113,7 @@ pub fn read(b: &[u8]) -> Result<Mesh> {
 }
 
 /// The triangle with its corners counterclockwise from where its normals point.
-fn outward(at: &[[f32; 3]], normals: &[[f32; 3]], t: [u32; 3]) -> [u32; 3] {
+pub fn outward(at: &[[f32; 3]], normals: &[[f32; 3]], t: [u32; 3]) -> [u32; 3] {
     let [a, b, c] = t.map(|i| at[i as usize]);
     let [p, q] = [b, c].map(|v| [0, 1, 2].map(|i| v[i] - a[i]));
     let face = [0, 1, 2].map(|i| p[(i + 1) % 3] * q[(i + 2) % 3] - p[(i + 2) % 3] * q[(i + 1) % 3]);

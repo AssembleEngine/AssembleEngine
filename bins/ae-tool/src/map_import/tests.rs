@@ -127,6 +127,7 @@ impl Made {
             texels: 16,
             grain: 1.0,
             props: PROPS,
+            trees: PLANTS,
             gltf: Some(self.dir.join("gltf")),
         })?;
         let mut vfs = ae_vfs::Vfs::new();
@@ -208,17 +209,17 @@ fn a_map_keeps_its_ground_its_shore_and_its_starts() {
     let cliffs = t.materials.iter().map(|m| &t.layers[m.cliff as usize].settings);
     assert!(cliffs.clone().count() > 3 && cliffs.into_iter().all(|l| l.name == "rock" && l.strata.0 == 0.0));
 
-    // Two trees and a rock; not the vent, the tree in the sea and the one off the map.
+    // Two of the engine's firs, as the map has no model of its trees, and a rock; not the vent, the tree in the sea and the one off the map.
     let props = Props::load(&vfs, PROPS_JSON, map.extent()).unwrap().unwrap();
     let places: Vec<(&str, f32, f32, f32)> = (props.props.iter())
-        .map(|p| (&props.kinds[p.0 as usize][..4], p.1, p.2, p.3))
+        .map(|p| (props.kinds[p.0 as usize].trim_start_matches("standard_"), p.1, p.2, p.3))
         .collect();
     assert_eq!(
         places,
         [
-            ("tree", 200.0, 300.0, 90.0),
-            ("tree", 400.0, 80.0, 270.0),
-            ("boul", 320.0, 480.0, 0.0)
+            ("fir_tree_a", 200.0, 300.0, 90.0),
+            ("fir_tree_b", 400.0, 80.0, 270.0),
+            ("boulder_a", 320.0, 480.0, 0.0)
         ]
     );
     assert!(vfs.exists("ui/preview.png"));
@@ -485,16 +486,22 @@ fn a_maps_own_models_come_with_it() {
     );
     let (map, vfs) = made.import(1.0).unwrap();
     let props = Props::load(&vfs, PROPS_JSON, map.extent()).unwrap().unwrap();
-    assert_eq!(props.kinds[KINDS.len()..], ["pdrock2", "toadstool1"]);
-    let own: Vec<_> = props.props.iter().filter(|p| p.0 as usize >= KINDS.len()).collect();
-    let n = KINDS.len() as u32;
+    // (After the game's, and of those only what stands here.)
+    let n = props.kinds.iter().position(|k| k == "toadstool1").unwrap() as u32;
+    assert_eq!(
+        props.kinds[n as usize..],
+        ["toadstool1", "pdrock2", "standard_fir_tree_a"],
+        "those with most first, then the engine's"
+    );
+    assert_eq!(n, 0, "none of the game's stands here");
+    let own: Vec<_> = props.props.iter().filter(|p| (n..n + 2).contains(&p.0)).collect();
     use ae_map::props::Prop;
     // The slab's half length, a quarter as large. One stands upright, the other on the slope.
     assert_eq!(
         own,
         [
-            &Prop(n + 1, 400.0, 80.0, 90.0, 1.0, 0.0, 0.0),
-            &Prop(n, 320.0, 480.0, 0.0, 2.0, 0.0, 1.0)
+            &Prop(n, 400.0, 80.0, 90.0, 1.0, 0.0, 0.0),
+            &Prop(n + 1, 320.0, 480.0, 0.0, 2.0, 0.0, 1.0)
         ]
     );
 
@@ -535,8 +542,96 @@ fn a_maps_own_models_come_with_it() {
     );
     assert_eq!(rock["height"], 0.25);
 
-    // Without them it is as it was before.
+    // Without them there are only the game's rock and the engine's fir.
     std::fs::remove_dir_all(made.dir.join("map/objects3d")).unwrap();
-    let (_, vfs) = made.import(1.0).unwrap();
-    assert!(!vfs.exists(own::KINDS_JSON) && !vfs.exists(&own::model_path("toadstool1")));
+    let (map, vfs) = made.import(1.0).unwrap();
+    assert!(vfs.list("models/props", "aemodel").unwrap().is_empty());
+    let props = Props::load(&vfs, PROPS_JSON, map.extent()).unwrap().unwrap();
+    assert_eq!(props.kinds, ["boulder_b", "standard_fir_tree_a"]);
+}
+
+/// A picture of two halves: `left` and `right`.
+fn halves(left: [u8; 4], right: [u8; 4]) -> Vec<u8> {
+    let image = image::RgbaImage::from_fn(8, 8, |x, _| image::Rgba(if x < 4 { left } else { right }));
+    let mut out = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut out, image::ImageFormat::Tga).unwrap();
+    out.into_inner()
+}
+
+#[test]
+fn a_maps_trees_come_with_it() {
+    let made = Made::new("trees", [SIDE; 2], &info(""));
+    let put = |path: &str, bytes: &[u8]| {
+        let path = made.dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    };
+    put("map/unittextures/leaf_1.tga", &halves([30, 40, 15, 0], [0, 0, 0, 0]));
+    put(
+        "map/unittextures/leaf_2.tga",
+        &halves([0, 20, 180, 255], [0, 20, 180, 0]),
+    );
+    put("map/objects3d/cedar1.s3o", &model(40.0, ["leaf_1.tga", "leaf_2.tga"]));
+    put(
+        "map/features/cedar.lua",
+        b"local Cedar1 = {\n\tblocking = true,\n\tupright = true,\n}\n",
+    );
+    // Two that only name Recoil's own, and one of crystals, whose model the map lacks.
+    put(
+        "map/mapconfig/featureplacer/set.lua",
+        br#"return { objectlist = { { name = "cedar1", x = 400, z = 80, rot = 0 }, { name = "cedar1", x = 0, z = 80, rot = 0 },
+            { name = "treetype6", x = 320, z = 480, rot = 0 }, { name = "treetype4", x = 480, z = 80, rot = 0 },
+            { name = "old oak.4", x = 560, z = 80, rot = 0 }, { name = "x_crystal_teal2", x = 320, z = 400, rot = 0 } } }"#,
+    );
+    let (map, vfs) = made.import(1.0).unwrap();
+    let props = Props::load(&vfs, PROPS_JSON, map.extent()).unwrap().unwrap();
+    let of = |name: &str| -> Vec<_> {
+        let k = props
+            .kinds
+            .iter()
+            .position(|k| k == name)
+            .unwrap_or_else(|| panic!("{name}: {:?}", props.kinds)) as u32;
+        props
+            .props
+            .iter()
+            .filter(|p| p.0 == k)
+            .map(|p| (p.1, p.2, p.4))
+            .collect()
+    };
+    // A tree's name has `tree` in it, by which it falls over; one on the map's edge stays.
+    assert_eq!(of("tree_cedar1"), [(400.0, 80.0, 3.0), (1.0, 80.0, 3.0)]);
+    // `treetype6` is as `treetype2`: the first fir, 1.3 times as large.
+    let firs = of("standard_fir_tree_a");
+    assert_eq!(
+        firs.len(),
+        4,
+        "with the one the .smf has, and one whose name is no file's"
+    );
+    let size = |x: f32| firs.iter().find(|f| f.0 == x).unwrap().2;
+    assert!((size(320.0) / size(480.0) - 1.3).abs() < 0.01, "{firs:?}");
+    assert_eq!(of("crystal_teal2").len(), 1);
+
+    let read = |name: &str| ae_model::Model::from_bytes(&vfs.read(&own::model_path(name)).unwrap()).unwrap();
+    let cedar = read("tree_cedar1").materials[0].clone();
+    assert_eq!(cedar.alpha, ae_model::AlphaMode::Mask { cutoff: 0.5 });
+    assert!(cedar.transmission > 0.0 && cedar.metallic_roughness_texture.is_none());
+    // The firs are the engine's: the map names them and depends on their package.
+    assert!(!vfs.exists(&own::model_path("standard_fir_tree_a")));
+    let map = ae_vfs::Package::open(made.dir.join("out")).unwrap();
+    assert_eq!(map.manifest.depends, [STANDARD]);
+    let none: [&Path; 0] = [];
+    let whole = ae_vfs::with_dependencies(&none, &ae_sim::build::engine_packages(), map).unwrap();
+    let mut all = ae_vfs::Vfs::new();
+    all.mount_packages(&whole);
+    let fir = ae_model::Model::from_bytes(&all.read(&own::model_path("standard_fir_tree_a")).unwrap()).unwrap();
+    assert_eq!(fir.materials[0].alpha, ae_model::AlphaMode::Mask { cutoff: 0.5 });
+    assert!(read("crystal_teal2").materials[0].emissive_texture.is_some());
+    let kinds: serde_json::Value = serde_json::from_slice(&vfs.read(own::KINDS_JSON).unwrap()).unwrap();
+    let (cedar, crystal) = (&kinds["kinds"]["tree_cedar1"], &kinds["kinds"]["crystal_teal2"]);
+    assert_eq!(kinds["kinds"]["standard_fir_tree_a"]["burns"], true);
+    assert!(
+        cedar["burns"] == true && cedar["health"] == 4.0 && cedar.get("cover").is_none(),
+        "{cedar}"
+    );
+    assert!(crystal.get("cover").is_some(), "{crystal}");
 }

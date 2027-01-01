@@ -72,10 +72,12 @@ pub struct Props {
     shots: u32,
     /// The decor's first.
     pub decor: u32,
-    /// The classes that cast no shadow ([`FLAT`]), a bit each.
+    /// The decor's first class.
+    pub decor_class: u32,
+    /// Its classes that cast no shadow ([`FLAT`]), a bit each from that one on.
     pub flat: u64,
-    /// The props' classes that fall over, a bit each: the trees.
-    tall: u64,
+    /// The props' classes that fall over: the trees.
+    tall: BTreeSet<u32>,
     /// By a prop's class and how far gone it is (`Felled::degree`), the one
     /// what is left of it is drawn as.
     left: BTreeMap<(u32, u32), u32>,
@@ -147,12 +149,6 @@ impl Props {
             let of = first + kinds;
             kinds += names.len() as u32;
             assert!(kinds <= still, "{file} is not the engine's");
-            // `tall` and `flat` keep a bit for each.
-            assert!(
-                first + kinds <= 64,
-                "{file}: {} classes with the units', of 64",
-                first + kinds
-            );
             Some((rows, names, of))
         };
         let props = read(PROPS);
@@ -161,14 +157,14 @@ impl Props {
             true => read(DECOR),
         };
         if let Some((rows, names, first)) = props {
-            all.tall = bits(&names, first, |n| n.contains("tree"));
+            all.tall = trees(&names, first);
             all.rows = rows;
             all.name(&names, first, &named);
         } else {
             all.name(&[], first, &named);
         }
         if let Some((rows, names, first)) = decor {
-            all.flat = bits(&names, first, |n| FLAT.contains(&n));
+            (all.decor_class, all.flat) = (first, bits(&names, |n| FLAT.contains(&n)));
             all.rows.extend(rows);
         }
         // `wrecks.fit=0`: each wreck lies whole, as its row stands.
@@ -256,11 +252,20 @@ impl Props {
     }
 }
 
-/// The bits of the `kinds` that `are`, kind k being class `first` + k.
-fn bits(kinds: &[String], first: u32, are: impl Fn(&str) -> bool) -> u64 {
+/// The classes of the `kinds` that fall over, kind k being class `first` + k.
+fn trees(kinds: &[String], first: u32) -> BTreeSet<u32> {
     (kinds.iter().zip(first..))
-        .filter(|(kind, _)| are(kind))
-        .fold(0, |bits, (_, class)| bits | 1 << class)
+        .filter(|(kind, _)| kind.contains("tree"))
+        .map(|(_, class)| class)
+        .collect()
+}
+
+/// The bits of the `kinds` that `are`.
+fn bits(kinds: &[String], are: impl Fn(&str) -> bool) -> u64 {
+    assert!(kinds.len() <= 64, "{} kinds of decor, at most 64", kinds.len());
+    (kinds.iter().enumerate())
+        .filter(|(_, kind)| are(kind))
+        .fold(0, |bits, (k, _)| bits | 1 << k)
 }
 
 impl Props {
@@ -277,7 +282,7 @@ impl Props {
             row[7] = self.left.get(&(class, BROKEN)).map_or(row[7], |&c| c as f32);
             return row;
         }
-        let tall = self.tall >> (class & 63) & 1 != 0;
+        let tall = self.tall.contains(&class);
         let falls = if tall { TOPPLE } else { 0 };
         if let Some(&wreck) = self.left.get(&(class, RUBBLE)).filter(|_| age >= falls) {
             row[7] = wreck as f32;
@@ -503,8 +508,8 @@ mod tests {
     #[test]
     fn low_grass_casts_no_shadow() {
         let kinds = ["stone_a", "grass", "dry_bush", "dry_grass"].map(String::from);
-        let flat = bits(&kinds, 30, |n| FLAT.contains(&n));
-        assert_eq!(flat, 1 << 31 | 1 << 33);
+        let flat = bits(&kinds, |n| FLAT.contains(&n));
+        assert_eq!(flat, 1 << 1 | 1 << 3);
         let decor = include_bytes!("../../../games/skirmish/maps/mesas/decor.json");
         let names = Props::parse(decor, 0).unwrap().1;
         assert!(FLAT.iter().all(|f| names.iter().any(|n| n == f)), "{names:?}");
@@ -519,7 +524,7 @@ mod tests {
         let (rows, names) = Props::parse(file, 4).unwrap();
         let props = Props {
             props: 3,
-            tall: bits(&names, 4, |n| n.contains("tree")),
+            tall: trees(&names, 4),
             rows,
             ..Props::default()
         };
@@ -558,7 +563,7 @@ mod tests {
             [[0, 10, 20, 90, 3, 0.5, 0.25], [1, 30, 20, 0, 5, 0.5, 0.0], [2, 50, 20, 0, 3, 0.5, 0.25]]}"#;
         let (rows, names) = Props::parse(file, 4).unwrap();
         let mut props = Props {
-            tall: bits(&names, 4, |n| n.contains("tree")),
+            tall: trees(&names, 4),
             rows,
             ..Props::default()
         };

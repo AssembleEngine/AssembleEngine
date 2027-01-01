@@ -118,8 +118,19 @@ impl Random {
     }
 }
 
+/// The sRGB value, 0 to 255, of a light.
+pub(super) fn srgb(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    255.0
+        * if v <= 0.0031308 {
+            v * 12.92
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        }
+}
+
 /// The light of an sRGB value, 0 to 255.
-fn linear(v: f32) -> f32 {
+pub(super) fn linear(v: f32) -> f32 {
     let v = v.clamp(0.0, 255.0) / 255.0;
     if v <= 0.04045 {
         v / 12.92

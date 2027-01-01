@@ -478,6 +478,15 @@ impl Library {
         Ok(lib)
     }
 
+    /// Those of `dirs`, and of the `engine`'s own ones they have not.
+    fn with_engine(dirs: &[impl AsRef<Path>], engine: &[impl AsRef<Path>]) -> Result<Self> {
+        let mut lib = Self::scan(dirs)?;
+        for (key, package) in Self::scan(engine)?.packages {
+            lib.packages.entry(key).or_insert(package);
+        }
+        Ok(lib)
+    }
+
     pub fn add(&mut self, p: Package) -> Result<()> {
         let key = (p.manifest.name.clone(), p.manifest.version.clone());
         if let Some(old) = self.packages.get(&key) {
@@ -560,16 +569,33 @@ impl Library {
     }
 }
 
+/// `package` and everything it depends on, dependencies first, found in the
+/// libraries `dirs`, else among the `engine`'s own packages.
+pub fn with_dependencies(
+    dirs: &[impl AsRef<Path>],
+    engine: &[impl AsRef<Path>],
+    package: Package,
+) -> Result<Vec<Package>> {
+    if package.manifest.depends.is_empty() {
+        return Ok(vec![package]);
+    }
+    let mut lib = Library::with_engine(dirs, engine)?;
+    // (Another of its name and version may be in `dirs`: this one is meant.)
+    let spec = format!("{}@{}", package.manifest.name, package.manifest.version);
+    lib.packages.insert(
+        (package.manifest.name.clone(), package.manifest.version.clone()),
+        package,
+    );
+    lib.resolve(&spec)
+}
+
 /// The packages `specs` name (package paths, or `name[@version]` found in
-/// the libraries `dirs`), each after its dependencies, each once; one
+/// the libraries `dirs`, else among the `engine`'s own packages), each after
+/// its dependencies, each once; one
 /// name in two versions is an error, and so is a package made for another
 /// engine version ([`Package::check_engine`]).
-pub fn resolve_specs(dirs: &[impl AsRef<Path>], specs: &[String]) -> Result<Vec<Package>> {
-    let mut lib = if dirs.is_empty() {
-        Library::default()
-    } else {
-        Library::scan(dirs)?
-    };
+pub fn resolve_specs(dirs: &[impl AsRef<Path>], engine: &[impl AsRef<Path>], specs: &[String]) -> Result<Vec<Package>> {
+    let mut lib = Library::with_engine(dirs, engine)?;
     let mut out: Vec<Package> = Vec::new();
     for spec in specs {
         let name = if Path::new(spec).exists() {
@@ -795,7 +821,7 @@ mod tests {
         let of = |engine: &str| format!(r#"{{"name":"sample","version":"1","kind":"game"{engine}}}"#);
         let resolve = |name: &str, engine: &str| {
             let base = dir(name, &[(MANIFEST, &of(engine))]);
-            let r = resolve_specs(&[] as &[&Path], &[base.to_string_lossy().into_owned()]);
+            let r = resolve_specs(&[] as &[&Path], &[] as &[&Path], &[base.to_string_lossy().into_owned()]);
             std::fs::remove_dir_all(base).unwrap();
             r
         };
@@ -881,6 +907,28 @@ mod tests {
             v.read_string("who.txt").unwrap(),
             "match",
             "the package overrides what it builds on"
+        );
+        // A map found by its path, its dependency in the given libraries or the engine's.
+        let none: [&Path; 0] = [];
+        let names = |found: Result<Vec<Package>>| -> Vec<(String, PathBuf)> {
+            (found.unwrap().into_iter())
+                .map(|p| (p.manifest.name, p.source))
+                .collect()
+        };
+        let map = || Package::open(root.join("map")).unwrap();
+        let both = [("core".into(), root.join("core")), ("map".into(), root.join("map"))];
+        assert_eq!(names(with_dependencies(&none, &[&root], map())), both);
+        assert_eq!(names(with_dependencies(&[&root], &none, map())), both);
+        assert!(with_dependencies(&none, &none, map()).is_err());
+        let spec = [root.join("map").to_string_lossy().into_owned()];
+        assert_eq!(names(resolve_specs(&none, &[&root], &spec)), both);
+        // One in the given libraries goes before the engine's of its name.
+        let other = root.join("stray");
+        std::fs::create_dir_all(other.join("core")).unwrap();
+        std::fs::write(other.join("core").join(MANIFEST), manifest("core", "library", &[])).unwrap();
+        assert_eq!(
+            names(with_dependencies(&[&other], &[&root], map()))[0].1,
+            other.join("core")
         );
         let e = format!("{:#}", lib.resolve("loop_a").unwrap_err());
         assert!(e.contains("cycle"), "{e}");

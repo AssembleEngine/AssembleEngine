@@ -1292,7 +1292,7 @@ impl Units {
                 self.shape.capacity + self.props.shot_rows().0,
                 self.shots.len() as u32,
                 self.shape.shot_shadows as u32,
-                0,
+                self.props.decor_class,
             ],
             icon_drop: {
                 let px: [f32; MAX_CLASSES] =

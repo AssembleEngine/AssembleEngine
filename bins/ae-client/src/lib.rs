@@ -1140,7 +1140,7 @@ fn complete(given: Given) -> Result<Options> {
     let mut package_names = Vec::new();
     let mut mesas = false;
     if !o.packages.is_empty() {
-        let mut packages = ae_vfs::resolve_specs(&o.package_dirs, &o.packages)?;
+        let mut packages = ae_vfs::resolve_specs(&o.package_dirs, &ae_sim::build::engine_packages(), &o.packages)?;
         if o.map.is_some() {
             packages.retain(|p| p.manifest.kind != "map");
         }
@@ -1236,10 +1236,15 @@ fn complete(given: Given) -> Result<Options> {
     }
     // The bench's scenes load their own, and have cameras of their own.
     if o.loaded_map.is_none() && o.bench.is_none() {
-        let map = load_own_map(&mut o, tileset_given)?;
-        mesas = map.name == MESAS;
+        let added = load_own_map(&mut o, tileset_given)?;
+        mesas = added.iter().any(|p| p.name == MESAS);
         if let Some(online) = &mut o.online {
-            online.packages.push(format!("{}@{}", map.name, map.version));
+            for p in added {
+                let name = format!("{}@{}", p.name, p.version);
+                if !online.packages.contains(&name) {
+                    online.packages.push(name);
+                }
+            }
         }
     }
     // A game opens on the player's own base, looking to the map's middle.
@@ -1527,8 +1532,8 @@ fn skirmish_mounts() -> ae_vfs::Vfs {
 
 /// Play on `--map`'s map, or, for a game whose packages bring none, on the
 /// client's own: the Mesas of the source tree (the checkout, or the SDK).
-/// Returns the package's manifest.
-fn load_own_map(o: &mut Options, tileset_given: bool) -> Result<ae_vfs::Manifest> {
+/// Returns the manifests of its package and of those that one depends on.
+fn load_own_map(o: &mut Options, tileset_given: bool) -> Result<Vec<ae_vfs::Manifest>> {
     let package = match &o.map {
         Some(map) => maps::find(o, map)?,
         None => {
@@ -1546,15 +1551,14 @@ fn load_own_map(o: &mut Options, tileset_given: bool) -> Result<ae_vfs::Manifest
         package.manifest.name,
         package.manifest.kind
     );
-    let package = [package];
+    let packages = ae_vfs::with_dependencies(&o.package_dirs, &ae_sim::build::engine_packages(), package)?;
     // The tileset it names is in Skirmish's content, not in a test guest's.
     let tileset_given = tileset_given || o.game != "skirmish";
     let mut vfs = ae_vfs::Vfs::new();
-    vfs.mount_packages(&package);
+    vfs.mount_packages(&packages);
     load_map(o, &vfs, tileset_given)?;
-    o.mounts.mount_packages(&package);
-    let [package] = package;
-    Ok(package.manifest)
+    o.mounts.mount_packages(&packages);
+    Ok(packages.into_iter().map(|p| p.manifest).collect())
 }
 
 /// Play on the map package in `vfs`, drawn with the tileset it names unless
@@ -1917,7 +1921,7 @@ fn game_package(o: &Options) -> Result<Option<ae_vfs::Package>> {
     if o.packages.is_empty() {
         return Ok(None);
     }
-    let packages = ae_vfs::resolve_specs(&o.package_dirs, &o.packages)?;
+    let packages = ae_vfs::resolve_specs(&o.package_dirs, &ae_sim::build::engine_packages(), &o.packages)?;
     Ok(packages.into_iter().rev().find(|p| p.manifest.kind == "game"))
 }
 
@@ -4444,6 +4448,30 @@ mod tests {
             (9, 9),
             "a factory and 8 units a side"
         );
+    }
+
+    /// A map that depends on one of the engine's own packages has its files
+    /// under the map's, with no `--packages` that names it.
+    #[test]
+    fn a_map_brings_what_it_depends_on() {
+        let dir = std::env::temp_dir().join(format!("ae-map-depends-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mesas = ae_sim::build::repo_root().join("games/skirmish/maps/mesas");
+        for file in ["map.json", "height.png", "types.png"] {
+            std::fs::copy(mesas.join(file), dir.join(file)).unwrap();
+        }
+        let manifest = r#"{"name":"wooded","version":"1","kind":"map","depends":["ae-standard@1"]}"#;
+        std::fs::write(dir.join(ae_vfs::MANIFEST), manifest).unwrap();
+        let mut o = Options {
+            map: Some(dir.to_string_lossy().into()),
+            ..Options::default()
+        };
+        let added = load_own_map(&mut o, true).unwrap();
+        let names: Vec<&str> = added.iter().map(|p| &p.name[..]).collect();
+        assert_eq!(names, ["ae-standard", "wooded"]);
+        assert!(o.mounts.exists("models/props/standard_fir_tree_a.aemodel") && o.loaded_map.is_some());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A match (both bots) from the bases of `AE_CENSUS_START` (`battle`,
