@@ -15801,8 +15801,8 @@ user, 2026-12-19): **props** are the sim's, **decor** is the client's.
 |---|---|---|
 | What | rocks, trees, fallen trunks, crashed ships; wrecks | stones under 1.5 m in radius; grass, bushes, branches, tumbleweeds |
 | In the sim | an entity with health, solid or crushed; a rock stops shots | nothing: units walk over it, shots pass through it |
-| Named in | the map's `props.json`, what each kind is like in `content/data/props.json` | the map's `decor.json`, which the sim never reads |
-| Models in | `content/models/props/` | `content/client/decor/`, which the lockstep hash leaves out |
+| Named in | the map's `props.json`, what each kind is like in `content/data/props.json`, or the map's own `data/map_props.json` | the map's `decor.json`, which the sim never reads |
+| Models in | `content/models/props/`, or the map's `models/props/` | `content/client/decor/`, which the lockstep hash leaves out |
 | Placed by | the map, one by one; a death script (wrecks) | the map, one by one |
 | Drawn by | `client/skirmish/src/props.rs`: rows after the units' | the same, the last rows; it shrinks away where it is too small to see, and `decor=0` leaves it out |
 | How many | 13,098 on the Mesas | 116,638 on the Mesas |
@@ -20246,7 +20246,12 @@ TODO:
 - A cliff rock for each kind of map: all have the same one.
 - **The map's own colours:** the GPU cost in a fight; whether a crater should fade them to bare earth.
 - The rock on cliffs hundreds of metres high repeats visibly.
-- The map's own trees and rocks (`.s3o` models) in place of Skirmish's.
+- The map's own trees (`.s3o` models) in place of Skirmish's: their leaves are cut out by the second texture's alpha, one map has 77
+  kinds where the client keeps a bit for each of 64 classes, and a prop falls as a tree by its name (`tree`).
+- **The Mesas' long props stand in the way across themselves.** What `content/data/props.json` says of where a kind stands (`at`, `turn`, `cover`) was
+  measured on the models' corners before the root bone's quarter turn, and so does the `props` test, but the client draws them after it. A
+  log that lies north to south is an obstacle from west to east (seen from above at (4814, 2698)). All of the game's kinds are so; to mend it is
+  to turn the data and the test, and to pin the matches anew.
 - The water's and the sun's settings.
 
 ## Not yet researched

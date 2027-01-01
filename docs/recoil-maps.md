@@ -17,7 +17,7 @@ ae-client --map ~/ae-maps/altair                                 # or straight o
 **A converted map is its authors' work.** Their licence holds for the package as for the map, and it is not known to
 the tool. No converted map is in this repository.
 
-Code: `bins/ae-tool/src/map_import/`: `smf.rs` (the archive, `.smf`, `.smt`), `lua.rs`, `picture.rs` (DDS, DXT1), `look.rs`
+Code: `bins/ae-tool/src/map_import/`: `smf.rs` (the archive, `.smf`, `.smt`), `lua.rs`, `picture.rs` (DDS, DXT1), `s3o.rs` and `own.rs` (the map's own models), `look.rs`
 (the tileset and the colours), `tint.rs` (their file), `mod.rs` (the land, types, starts, props).
 
 ## What becomes of what
@@ -31,7 +31,8 @@ Code: `bins/ae-tool/src/map_import/`: `smf.rs` (the archive, `.smf`, `.smt`), `l
 | terrain types: speeds, hardness, `maphardness` | a type's `cost` (the slower of tanks and bots) and `hardness` (100 there is 1 here) |
 | the texture over the map, its normals, four detail textures and their distribution | the map's own colours, `tint.ktx2`, as fine as there, and a tileset of its own for what is finer |
 | start points | the same, the bases first: the two farthest apart on the land with most starts, or of all when no land has two. One not on open ground is moved there |
-| trees and rocks, from the `.smf`, `featureplacer/set.lua` or SpringBoard's `model.lua` | Skirmish's trees and boulders in their places, a tenth and a quarter as large (Recoil's trees are 100 to 190 m high) |
+| what stands on it (`.smf`, `featureplacer/set.lua`, SpringBoard's `model.lua`) and whose model the map has, but for trees | props of the map's own (below), a quarter as large (`--props`) |
+| trees, and rocks whose model is Beyond All Reason's | Skirmish's trees and boulders in their places, a tenth and a quarter as large (Recoil's trees are 100 to 190 m high) |
 | the minimap | the menu's picture |
 
 Left out: metal and geothermal vents (Skirmish has no economy), other features (counted in the output), the water's, sky's and
@@ -89,17 +90,29 @@ Fourteen maps of <https://www.beyondallreason.info/maps> (2027-01-01; 24 to 110 
 | Hide and Seek 2.2.3 | 896 | 5 to 408 | dry | connected |
 | Argent Strata 1.1 | 1,024 | 5 to 359 | 27% | connected |
 | Angel Crossing 1.5.1 | 1,024 | 5 to 563 | 26% | connected |
-| All That Glitters 2.2.3 | 768 by 1,280 (converted that day in a square of 1,280, before maps could have two sides) | 5 to 384 | dry | connected |
+| All That Glitters 2.2.3 | 768 by 1,280 | 5 to 384 | dry | connected |
 | Ascendancy 2.2 | 1,536 | 5 to 4,217 | 11% | connected |
 
-All were drawn in the client, with no validation messages. The sim's digests are the same at 1 and 4
-workers on Altair Crossing, Evad River and All That Glitters (200 ticks), and on Ascendancy and Angel Crossing (300), at about 5,000 units a
-side. No match was played on any of them.
+All were converted once more with their sides and props as they are now, and drawn in the client, with no validation messages. The sim's digests
+are the same at 1 and 4 workers on Altair Crossing, Evad River, Quicksilver, Red Triangle, Hide and Seek and All That Glitters (200 ticks), and on
+Ascendancy and Angel Crossing (300), at about 5,000 units a side. No match was played on any of them.
 
 Four that are not square were converted to check that (2027-01-01) and drawn, with no validation messages: Great Divide V1 (384
 by 512 cells), Coast To Coast 1.0 (768 by 512), All That Glitters 2.2.3 (768 by 1,280) and Speed Metal 2 (1,664 by 256). On the
 first three, 900 ticks of two bots with 500 units a side have the same digest at 1 and 4 workers.
 
+**Props of the map's own.** A prop's kind is the game's or the map's. The game's are in `content/data/props.json` with models in
+`content/models/props/`; a map may bring `data/map_props.json`, of the same form, and `models/props/<kind>.aemodel`. Its kinds come after
+the game's, and one with the name of a game's is refused. The importer writes both (`s3o.rs`, `own.rs`): it makes a model and its textures a binary glTF,
+with the glow, metalness and roughness of Recoil's second texture, converts that as `ae-tool model convert` does (`--gltf DIR` keeps the files), and measures what stands in units' way and what stops shots on the
+model as it is drawn. What its definition calls `blocking = false` any land unit flattens (hovercraft steer around it, as around trees); the rest is as strong as Skirmish's boulders. At most 32
+kinds, those with most first. So come Evad River's 105 mushrooms and 75 rocks, Altair Crossing's 32 rocks, Quicksilver's 42
+and Red Triangle's 128.
+
+The models that maps only name are Beyond All Reason's own, under a licence (CC BY-NC-ND) that keeps them out of other games, so they
+are not taken: the crystals of Argent Strata (341) and Hide and Seek (112), and the rocks of All That Glitters and Ascendancy, for which
+Skirmish's boulders stand.
+
 **Known.** Metal spots
 are in the maps' textures, so they show. On cliffs hundreds of metres high (Ascendancy) the rock's
-tile repeats visibly. Crystals (337 on Argent Strata) are left out.
+tile repeats visibly. Six of the maps have tree models of their own (up to 77 kinds on one), which are not taken yet.
