@@ -2438,7 +2438,7 @@ pub(crate) mod tests {
         let (mut hud, _) = hearing(&source)?;
         let target = ae_render::module::DeclareTarget {
             width: 1280,
-            height: 1400,
+            height: 1700,
             color_format: ash::vk::Format::B8G8R8A8_SRGB,
             flags: 0,
             encoding: ae_render::encode::OutputEncoding::Sdr,
@@ -2453,7 +2453,7 @@ pub(crate) mod tests {
         )?;
         let step = |hud: &mut Rig| {
             for _ in 0..3 {
-                hud.update([1280, 1400], None, None);
+                hud.update([1280, 1700], None, None);
             }
         };
         let is = |hud: &Rig, field: &str| hud.context.get("stage", field).unwrap_or(Value::Null);
