@@ -121,7 +121,18 @@ void main() {
     vec4 scene = texelFetch(AE_S2D(12, 0), pixel, 0);
     bool sub = scene.a == 0.5;
     float path = sub ? min(depth * u.subWater.x, u.subWater.z) : depth;
+    // An eye under the water sees a unit through what is between them, and
+    // not through the water over it (water_volume.frag).
+    if (sub && u.camPos.y < u.water.x) path = 0.0;
     vec4 t = transmissionAt(path);
+    // The light that reaches what drifts in the water (a torpedo) was dimmed on
+    // its way down too, as its bubbles' is (particles_underwater.frag). The
+    // bed's tint has that in it, and so has what lies on it. (t.a is of the
+    // mean absorption: src/params.rs.)
+    uint row = visObject(vis);
+    if (visKind(vis) == VIS_KIND_MODEL && row >= u.shotRows.x && row < u.shotRows.y && u.camPos.y >= u.water.x) {
+        t.rgb *= pow(1.0 - t.a, 1.0 / 0.3);
+    }
     vec3 keep = sub ? max(t.rgb, vec3(u.subWater.y)) : t.rgb;
     bool wide = u.photometry.y > 0.5;
     vec3 water = aeToWorking(mix(u.shallowWater.rgb, u.deepWater.rgb, t.a), wide);
@@ -218,5 +229,6 @@ void main() {
         }
         color += water * u.photometry.x * smoothstep(0.0, 3.0, edge) * 0.45;
     }
-    outColor = vec4(color, 1.0);
+    // (The surface thins over a unit: water.frag.)
+    outColor = vec4(color, sub ? 2.0 : 1.0);
 }

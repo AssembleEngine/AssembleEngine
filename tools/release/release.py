@@ -236,7 +236,7 @@ def bundle(platform, bins, game, notice, out_dir):
     if windows:
         for name in WINDOWS_RUNTIME:
             files[name] = ((bins / name).read_bytes(), False)
-    for name in ["skirmish.aegame", "mesas.aemap"]:
+    for name in ["skirmish.aegame", "mesas.aemap", "straits.aemap"]:
         files[name] = ((game / name).read_bytes(), False)
     # The engine's own packages, where the programs look for them (`ae_modules::engine_packages`).
     for package in sorted((game / "packages").iterdir()):

@@ -53,10 +53,10 @@ impl Default for WaterParams {
             foam: 0.9,
             // terrain.frag's caustic noise scale.
             caustics: 0.12,
-            // The prototype's submerged-unit limits (its shaders/common.glsl);
-            // M7 has no submerged units, so these are the M16 values.
-            sub_tint: 4.0,
-            sub_keep: 0.6,
+            // A unit is seen through the water over it, but keeps this much
+            // of its paint however deep it is.
+            sub_tint: 1.0,
+            sub_keep: 0.4,
             sub_tint_max: 24.0,
             outline: false,
         }
@@ -101,7 +101,7 @@ mod tests {
         assert_eq!(p.swell_length, 48.0);
         assert_eq!(p.foam, 0.9);
         assert_eq!(p.caustics, 0.12);
-        assert_eq!((p.sub_tint, p.sub_keep, p.sub_tint_max), (4.0, 0.6, 24.0));
+        assert_eq!((p.sub_tint, p.sub_keep, p.sub_tint_max), (1.0, 0.4, 24.0));
         assert!(!p.outline);
     }
 }

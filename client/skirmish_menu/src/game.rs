@@ -5,9 +5,10 @@
 
 use ae_ui_sdk::{Command, Map, Setting, Type, Value, json};
 
-/// The map whose fords and bridge the bots' two battles are laid out on
-/// (`ae-client`'s `--battle` and `--battle2`).
-const MESAS: &str = "skirmish-mesas";
+/// The maps the bots' battle is laid out on (`ae-client`'s `--battle`), and the
+/// one whose bridge the other is (`--battle2`).
+const BATTLES: &[&str] = &["skirmish-mesas", "skirmish-straits"];
+const BRIDGES: &[&str] = &["skirmish-mesas"];
 /// Units a side to choose from. The first is the game's own start: a factory
 /// and a handful to build up from.
 const ARMIES: [&str; 6] = ["6", "50", "200", "1000", "5000", "10000"];
@@ -15,26 +16,26 @@ const ARMIES: [&str; 6] = ["6", "50", "200", "1000", "5000", "10000"];
 const SIDES: [&str; 2] = ["Mechs", "Monsters"];
 
 /// What is played: its name in the document, its label, a word on it, and
-/// whether it needs the Mesas.
-const KINDS: [(&str, &str, &str, bool); 4] = [
-    ("play", "Play", "You against the computer.", false),
+/// the maps it needs (none: it goes with any).
+const KINDS: [(&str, &str, &str, &[&str]); 4] = [
+    ("play", "Play", "You against the computer.", &[]),
     (
         "watch",
         "Watch",
         "The computer plays both sides, from their own bases.",
-        false,
+        &[],
     ),
     (
         "battle",
         "Battle",
         "The computer plays both sides, their bases close: it begins at once.",
-        true,
+        BATTLES,
     ),
     (
         "battle2",
         "River battle",
         "The computer plays both sides, across the river.",
-        true,
+        BRIDGES,
     ),
 ];
 
@@ -66,6 +67,11 @@ pub fn fields() -> [(&'static str, Type); 6] {
         ("sides", Type::list(choice.clone())),
         ("armies", Type::list(choice)),
     ]
+}
+
+/// Whether what needs one of `maps` goes with `map`.
+fn goes(maps: &[&str], map: &str) -> bool {
+    maps.is_empty() || maps.contains(&map)
 }
 
 /// A map's name for the player: `skirmish-mesas` as "Mesas".
@@ -122,7 +128,7 @@ impl Game {
 
     /// A battle needs its map.
     fn fit(&mut self) {
-        if self.map != MESAS && KINDS.iter().any(|k| k.0 == self.kind && k.3) {
+        if KINDS.iter().any(|k| k.0 == self.kind && !goes(k.3, &self.map)) {
             self.kind = "watch";
         }
     }
@@ -172,7 +178,7 @@ impl Game {
                 })
             })
             .collect();
-        let kinds: Vec<Value> = (KINDS.iter().filter(|k| !k.3 || self.map == MESAS))
+        let kinds: Vec<Value> = (KINDS.iter().filter(|k| goes(k.3, &self.map)))
             .map(|k| choice(k.0, k.1, k.0 == self.kind))
             .collect();
         let sides: Vec<Value> = (SIDES.iter().enumerate())

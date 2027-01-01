@@ -155,7 +155,7 @@ mod tests {
             (names, chosen)
         };
         let (names, on) = chosen(&o);
-        assert_eq!(names, ["shelf", crate::MESAS]);
+        assert_eq!(names, ["shelf", crate::MESAS, "skirmish-straits"]);
         assert_eq!(on, [crate::MESAS]);
         let maps = list(&o, "skirmish");
         assert_eq!(maps[0].0.picture.as_deref(), Some("maps/shelf.png"));

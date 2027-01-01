@@ -699,8 +699,10 @@ fn workflows_of(name: &str) -> &'static [&'static str] {
         "george" | "leela" | "mike" | "stan" | "jet" | "gunship" | "drone" => {
             &["robot_deformation", "robot_shred_to_pieces"]
         }
-        "station" => &["metal_building_damaged", "metal_building_destroyed"],
+        "station" | "shipyard" | "wharf" => &["metal_building_damaged", "metal_building_destroyed"],
         "altar" => &["stone_building_damaged", "stone_building_destroyed"],
+        // They sink, and leave no wreck.
+        "battleship" | "crab" | "crawler" | "galleon" | "shark" | "submarine" => &[],
         _ => panic!("{name}: say here what it is made of"),
     }
 }

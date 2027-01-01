@@ -2,11 +2,11 @@
 //! has fired or has lost its target, a function each. ([`deaths`] has what
 //! follows, [`damage`](mod@damage) what a hurt one shows meanwhile.)
 
-use crate::{AIM_COS, ARM_FADE_MS, LOST, Names, RELEASE_MS, SHOOT_LAYER, air_script, damage, deaths, names_of};
+use crate::{AIM_COS, ARM_FADE_MS, LOST, Names, RELEASE_MS, Rig, SHOOT_LAYER, air_script, damage, deaths, names_of};
 use ae_sdk::aim::{Orientation, Weapons, bone_world};
 use ae_sdk::anim::{self, Axis, Layers, aim_angle, deg};
 use ae_sdk::nav::{Body, Ground, Position};
-use ae_sdk::script::{Unit, callin, on, parallel};
+use ae_sdk::script::{AimRequest, Unit, callin, on, parallel};
 use ae_sdk::weapons::Arms;
 
 /// How often a gun with no target looks whether its beam has gone off, ms.
@@ -20,8 +20,7 @@ pub async fn unit(u: Unit) {
         return air_script::aircraft(u).await;
     }
     let n = names_of(u);
-    let shoot = n.shoot;
-    let recoils = on! { callin::FIRED => on_fired(u, shoot) };
+    let recoils = on! { callin::FIRED => on_fired(u, n) };
     if deaths::is_machine(u) {
         parallel!(recoils, fights(u, n), damage::damaged(u, n)).await;
     } else {
@@ -42,13 +41,15 @@ async fn fights(u: Unit, n: Names) {
     // bones.
     u.update(|w: &mut Weapons| {
         w.aim_from = [n.chest; ae_sdk::aim::WEAPONS];
-        w.fire_from = [n.arm.map_or(n.head, |a| a.palm); ae_sdk::aim::WEAPONS];
+        let muzzle = n.arm.map_or(n.head, |a| a.palm);
+        w.fire_from = [n.rack.unwrap_or(muzzle); ae_sdk::aim::WEAPONS];
+        w.fire_from[0] = muzzle;
     });
     on! {
         // Before the aim: `face` may have asked for the target just lost.
         LOST => on_lost(u, n),
         callin::AIM => on_aim(u, n),
-        callin::HIT if !holds_aim(u, n) => on_hit(u, n),
+        callin::HIT if n.rig == Rig::Walker && !holds_aim(u, n) => on_hit(u, n),
     }
     .await;
 }
@@ -58,10 +59,17 @@ fn holds_aim(u: Unit, n: Names) -> bool {
     anim::is_custom(u.entity(), n.chest)
 }
 
-/// The recoil of a shot, clip `shoot` added over the gait (an arm the aim holds keeps its
-/// aim).
-async fn on_fired(u: Unit, shoot: u16) {
-    let _ = u.anim().play(SHOOT_LAYER, shoot).additive().once();
+/// The recoil of a shot, clip `Shoot` added over the gait (an arm the aim holds keeps its
+/// aim). The next shot is another turret's, where there are more.
+async fn on_fired(u: Unit, n: Names) {
+    let _ = u.anim().play(SHOOT_LAYER, n.shoot).additive().once();
+    let muzzles = || core::iter::once(n.head).chain(n.turrets.iter().flatten().map(|t| t[2]));
+    if n.turrets[0].is_some() {
+        u.update(|w: &mut Weapons| {
+            let next = muzzles().skip_while(|&m| m != w.fire_from[0]).nth(1);
+            w.fire_from[0] = next.unwrap_or(n.head);
+        });
+    }
 }
 
 /// The head jerked up and back, then given back to the clips.
@@ -86,15 +94,26 @@ async fn on_lost(u: Unit, n: Names) {
         u.sleep(BEAM_WAIT_MS).await;
     }
     let anim = u.anim();
+    let unanswered = || {
+        u.update(|w: &mut Weapons| {
+            w.asked[0] = 0;
+            w.aimed[0] = 0;
+        })
+    };
     if let Some(a) = n.arm {
         for bone in [n.chest, a.upper, a.lower] {
             anim.release(bone, RELEASE_MS);
         }
-        u.update(|w: &mut Weapons| {
-            w.asked[0] = 0;
-            w.aimed[0] = 0;
-        });
+        unanswered();
         return;
+    }
+    if n.rig == Rig::Hull {
+        unanswered();
+        return;
+    }
+    // The other turrets rest as the clips have them, one looking aft.
+    for bone in n.turrets.iter().flatten().flat_map(|t| [t[0], t[1]]) {
+        anim.release(bone, TURRET_FADE_MS);
     }
     for bone in [n.chest, n.neck, n.head] {
         if anim::is_custom(u.entity(), bone) {
@@ -117,13 +136,28 @@ async fn on_lost(u: Unit, n: Names) {
 /// with its lower arm held as at rest.
 async fn on_aim(u: Unit, n: Names) {
     let request = u.aim_request(0);
+    if n.rig == Rig::Hull {
+        return on_aim_hull(u, n, request);
+    }
+    let speed = match n.rig {
+        Rig::Turret => TURRET_SPEED,
+        _ => deg(180.0),
+    };
     // (Again, if its body turned meanwhile.)
     while !points_along(u, n, request.to) {
         let anim = u.anim();
         let to = u.to_unit(request.to);
         let yaw = aim_angle(Axis::UP, Axis::FORWARD, to);
-        anim.turn(n.chest, Axis::UP, yaw, deg(180.0)).ramp(deg(720.0));
+        anim.turn(n.chest, Axis::UP, yaw, speed).ramp(4.0 * speed);
         let to = anim::after_turn(Axis::UP, yaw, to);
+        for &[turret, barrel, _] in n.turrets.iter().flatten() {
+            anim.turn(turret, Axis::UP, yaw, speed)
+                .ramp(4.0 * speed)
+                .fade_in(TURRET_FADE_MS);
+            anim.turn_toward(barrel, Axis::FORWARD, to, speed)
+                .ramp(4.0 * speed)
+                .fade_in(TURRET_FADE_MS);
+        }
         let carried = if let Some(a) = n.arm {
             if !anim::is_custom(u.entity(), a.lower) {
                 let _ = anim.turn(a.lower, Axis::UP, 0.0, deg(720.0)).fade_in(ARM_FADE_MS);
@@ -141,6 +175,33 @@ async fn on_aim(u: Unit, n: Names) {
             n.neck
         };
         parallel!(u.turned(n.chest), u.turned(carried)).await;
+    }
+    u.aimed(request);
+}
+
+/// How fast a turret turns.
+const TURRET_SPEED: f32 = deg(100.0);
+/// How long a turret after the first fades between its clips and its aim, ms.
+const TURRET_FADE_MS: u32 = 600;
+/// How far off its bow or its side a [`Rig::Hull`]'s target may be for it to
+/// fire: the cosine of 50°.
+const HULL_COS: f32 = 0.642_787_6;
+
+/// What aims with its whole body turns by itself (`face`) and says only
+/// whether it points well enough: ahead, or to either side, from which its
+/// shots then leave. If not, it is asked again.
+fn on_aim_hull(u: Unit, n: Names, request: AimRequest) {
+    let to = u.to_unit(request.to);
+    let flat = ae_sdk::math::sqrt(to[0] * to[0] + to[2] * to[2]);
+    let off = match n.sides {
+        Some(_) => to[2].abs(),
+        None => to[0],
+    };
+    if off < HULL_COS * flat {
+        return;
+    }
+    if let Some([port, starboard]) = n.sides {
+        u.update(|w: &mut Weapons| w.fire_from[0] = if to[2] > 0.0 { starboard } else { port });
     }
     u.aimed(request);
 }

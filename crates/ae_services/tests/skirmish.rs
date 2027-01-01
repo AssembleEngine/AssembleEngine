@@ -591,8 +591,10 @@ fn defs_spawn_with_their_values_and_team() -> Result<()> {
         ["factory", "scout", "heavy", "amphibian", "gunner"],
         ["den", "alien", "orc", "frog", "demon"],
     ];
+    // (Their navies: `navies_start_in_deep_water_and_fight`.)
+    const NAVAL: usize = 8;
     ensure!(
-        game.catalog.defs.len() == factions.len() * (factions[0].len() + AIRCRAFT),
+        game.catalog.defs.len() == factions.len() * (factions[0].len() + AIRCRAFT) + NAVAL,
         "the factories and the unit kinds (the rest are abstract): {:?}",
         game.catalog.defs.values().map(|d| &d.name).collect::<Vec<_>>()
     );
@@ -971,11 +973,13 @@ fn a_bot_match_plays_out_to_its_golden() -> Result<()> {
         seen.shots == seen.flashes + seen.kept_on && hits.iter().sum::<u64>() == seen.shots,
         "a flash and an outcome a shot: {seen:?}"
     );
+    // (A wreck that comes to lie in a line of fire in the tick of the shot takes
+    // it: one shot of this match.)
     ensure!(
         seen.flown > 100
             && seen.hit_target * 10 > (seen.shots - seen.flown - seen.beams) * 9
             && seen.hit_ally == 0
-            && seen.hit_neutral == 0,
+            && seen.hit_neutral * 1000 < seen.shots,
         "shots along rays hit their targets ({} of {}), no ally: {seen:?}",
         seen.hit_target,
         seen.shots - seen.flown - seen.beams
@@ -1045,7 +1049,7 @@ fn the_bot_match_is_the_same_at_one_worker() -> Result<()> {
 const MATCH_PARAM: u64 = EXTENT << 24 | MATCH_UNITS << 40;
 /// Its units a side at the start. The bots leave most matches
 /// undecided at [`MATCH_CAP`], whatever the size: this one ends.
-const MATCH_UNITS: u64 = 12;
+const MATCH_UNITS: u64 = 11;
 
 /// A factory makes its units inside it, and they walk out: each unit seen in a
 /// factory came into the world there, is out within 10 s, and none comes in
@@ -1128,7 +1132,7 @@ fn at_the_golden(winner: u32, at: u64, d: u128, parts: &Parts) -> Result<()> {
         parts_table(parts)
     );
     ensure!(
-        (winner, at, d) == (1, 13872, 0xe066_0881_a953_ffef_2850_ea1b_23e3_9d97),
+        (winner, at, d) == (1, 14771, 0x11e6_a225_8d59_0667_662d_62ac_13ad_ddf2),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     Ok(())
@@ -1139,64 +1143,67 @@ type Parts = Vec<(String, u128, u64)>;
 
 /// The golden bot match's digest parts, in digest order.
 const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
-    ("Stance", 0x5f5190adb628fd5635229c36277f1b19, 85),
-    ("Arms", 0x0a785336cb6f2ada3c5a27c402103e70, 85),
-    ("Fx", 0xaeb78b9e080e671994582b66ddfae0ee, 11),
-    ("BoneId", 0xfa173fc95ae2e5adcc1dc00c0b8dfdc7, 27),
-    ("NavAgent", 0x60f91099d64c2b72569984bae1017ff7, 73),
-    ("Attacked", 0xac63f5add7e9797f807deb7ca3c300f3, 87),
-    ("Airframe", 0x926c52906be9df3de464a5d458a08c21, 12),
-    ("NavMode", 0x5573e23419a36f6f5e9b6f4cdf1a1ebc, 73),
-    ("Team", 0x2bbac810cf3100da47309530d52381ae, 87),
-    ("BoneAnim", 0x0cd6c25e44def428eeccafd2851ebd96, 27),
-    ("Orientation", 0x785ec5ffbd2947e74d09068d3c5523fb, 85),
-    ("Aloft", 0x35c9eeb695ac183168261712e2e9a8e1, 12),
-    ("Look", 0x41d8252b572b91d1b42f82acfdc0ac40, 87),
-    ("Seek", 0xaaa494f05c0695fff970eaaafb1f9d32, 85),
-    ("Volume", 0xd756dfa620af4de02cbf5668256c1a43, 87),
-    ("Weapons", 0xf91cf8a79dc1b0f25de2952be9264b6c, 85),
-    ("ShotLook", 0x102faa2a0897b005524a9eda2fee2a68, 11),
+    ("Stance", 0x92003523174d8e17a92094ed3a2af2c3, 91),
+    ("Arms", 0xdc3ca79b1810276adf4cfc0699b87a0a, 91),
+    ("Fx", 0xf4f065249a6b07b70711cad4e1fe1578, 12),
+    ("BoneId", 0x2d185af86e89fe764b953f41cdc8cd55, 39),
+    ("NavAgent", 0x04dd98a05222db80e1cf6b84899795d1, 81),
+    ("Attacked", 0xb9a6394385916ebebe9b0a405fc73753, 93),
+    ("Airframe", 0x3e9ed204a6a6957c9cb9e665a8645044, 10),
+    ("NavMode", 0x06abf025eb44b2e22abad60e8d317dfd, 81),
+    ("Team", 0x91fb4452775e390656051463c8b538af, 93),
+    ("Helm", 0x00000000000000000000000000000000, 0),
+    ("BoneAnim", 0xd66af9f6d1e1890ee63f459e00fcd902, 39),
+    ("Orientation", 0x065c0bdc6e03f5578b33c56f24bb0286, 91),
+    ("Aloft", 0xf4ecc070ac5371194f6f8e24d8af4fff, 10),
+    ("Look", 0x2254be71c43c7008bc86262c210a68fd, 93),
+    ("Sinking", 0x00000000000000000000000000000000, 0),
+    ("Seek", 0x0fe4f98205d13a4d7884715cf94a6d6a, 91),
+    ("Volume", 0xd4bac995ef6b8b2ae540b7ff7af4b929, 93),
+    ("Weapons", 0x5f8ea9225a96407d9fe566b27a78be0c, 91),
+    ("ShotLook", 0x5cf86e3532e50ecb813b16a0bf18b044, 15),
     ("Cover", 0x00000000000000000000000000000000, 0),
-    ("Obstacle", 0x5a69263bef31de842a97d45ad5d69a37, 31),
-    ("Shot", 0x04eb80da1ae69b8e453cebe097ce25dd, 11),
+    ("Obstacle", 0x881e29ea24a10b40dee981f704530830, 35),
+    ("Shot", 0x2dc145b5b58af9550aa231f048bebb02, 23),
     ("Felled", 0x00000000000000000000000000000000, 0),
-    ("Upright", 0xf4737d1a8f8082f1f60f9b74e46905be, 73),
-    ("FxSlots", 0xe862a4f5b33d7b6a180b0af916c92ac2, 119),
-    ("Script", 0x169fbe39dc04521941530128f682e5f5, 121),
-    ("Wreck", 0x927c73a02341d20df0e9766a3dea0bf2, 34),
-    ("Ground", 0xa6317999ff6769327f82f9b14837eb3b, 121),
-    ("Beam", 0x8ed95a789b2ddaa0e65dd863e77e3db3, 2),
+    ("Upright", 0x60bc06f83d02e35ea3fde3bb51a51486, 81),
+    ("FxSlots", 0x5eef7606325fa7b2ee70d67c3ce0c280, 133),
+    ("Script", 0x5831abe41c97544bf66c3dd238bc8741, 135),
+    ("Wreck", 0x3a726ca96272638b46bae555adc8121d, 42),
+    ("Ground", 0x49bf8e2f3ea5f67ccd392d156bb31c9e, 135),
+    ("Beam", 0x61236f889fae17dc4a0cd5eee5ccec8b, 1),
     ("Stand", 0x00000000000000000000000000000000, 0),
     ("Prop", 0x00000000000000000000000000000000, 0),
-    ("Callins", 0x10477e3fe4265e5c4f074821a99d1b3f, 121),
-    ("Death", 0x3a8a8ac1ea513a0877de9a46f3dcf710, 87),
-    ("Health", 0x958d692ae7974cbd0eb2bf0d629c43d7, 121),
-    ("BeamLine", 0x4343ccce45a895c0b61af7cb95f41cc6, 2),
-    ("Position", 0xfb13c7556725ff2175284ae81993f536, 121),
-    ("Remains", 0x81bacb921d4b03298ce389312c83785d, 87),
+    ("Callins", 0xf87cd00df1995bfefa0f2032fc91ad67, 135),
+    ("Death", 0x9ae8452b8ee3a0b9aea60e1fabfc727f, 93),
+    ("Health", 0x2613139a27ec9ac4678998e0673c579e, 133),
+    ("BeamLine", 0x1b67db44a400ed044cf22f1d7e9d61e1, 1),
+    ("Position", 0xd233049ffb2c2b3ca0fb52c7f3bf3332, 135),
+    ("Remains", 0x967bd0b839a802c983f51ea557641566, 93),
     ("Goal", 0x00000000000000000000000000000000, 0),
-    ("Queue", 0x5fa9c16c435fb469308dee56d685c26f, 85),
-    ("Factory", 0x9139846b956977fba3f165bbfe4e2072, 2),
-    ("Sensor", 0x3de06b508435a63b29fbdee1a5e5daa9, 87),
-    ("Expires", 0x00000000000000000000000000000000, 0),
-    ("Layers", 0x81f1a304df7526672573a822f1a4fbba, 85),
-    ("Def", 0x8ffe43eb788ced91e1e7180f501cba7e, 87),
-    ("Engage", 0xdaa37326b68a3547793a095542a51a71, 85),
-    ("Pilot", 0xb34349a01b0a68b0121fa070e77d5420, 12),
-    ("Dying", 0xa3b21097a07d5594c8b3402b43cab21a, 1),
-    ("Loadout", 0xf277bf3feb3c4a3104cbc197e1423d3c, 82),
-    ("Blow", 0xdbcdfd12d80d61d19ad0f7588f4a3cba, 1),
-    ("Armor", 0xa22bfc68100f757364c94c29f5fcfd17, 87),
-    ("Body", 0x3bbb56e01c449f2359c302c793e5ae6f, 87),
-    ("ShotMotion", 0xf64ec4dd1a1e6e40a812598533ef205e, 11),
-    ("Visibility", 0x975853ed32d6a583bd027504d4f7b169, 1),
-    ("Match", 0xe742cf756575054a5927bb5e680c4c13, 1),
-    ("Patrols", 0x56b6d0011d81f3fbbcd5e8a0cbf92ae3, 1),
-    ("(hierarchy)", 0xfea2c376ba958a2bbd64db245b661be9, 27),
-    ("(events)", 0x41e29a2b6554117d7cba25b053dd2b58, 0),
-    ("(host catalog_spawn)", 0x96444b8207fe97ced31ed8d345bc11db, 5),
-    ("(host ground)", 0xc7d39ea7de57b197412d0d8b74e95570, 6),
-    ("(host nav)", 0xe13a8c5c5c308123a137fe882ea1b6cf, 8),
+    ("Queue", 0x9e951707c8166313303eea734ba87751, 91),
+    ("Factory", 0xd41d44121c4d193497516e6c9903665b, 2),
+    ("Sensor", 0x79ad7d0ae99f70ee4ef4d46bf3b3c3aa, 93),
+    ("Expires", 0xb41274a1c8ad7a251777950c8fd4251e, 3),
+    ("Layers", 0x7bad92a523e2ad19f45890dba18385e5, 91),
+    ("Def", 0x344762df1f5bcacafb63fe39664c7242, 93),
+    ("Engage", 0xfce603618b3aa90dcdcdbee28037748f, 91),
+    ("Pilot", 0x45306215cb0ac35d4c18832aade36948, 10),
+    ("Dying", 0x370ad5291a50d117156fe6158bb8c091, 1),
+    ("Loadout", 0xd5f3b0c023a4a8b21c48ae96fad4e352, 88),
+    ("Blow", 0xa5125a37a40b38501e91ba75ba9a5cd6, 1),
+    ("Armor", 0xbe88ce57dfb3c2b17aca5a63db55130e, 93),
+    ("Dive", 0x00000000000000000000000000000000, 0),
+    ("Body", 0x5008220d02c4854e8455d584ff3e6b1a, 93),
+    ("ShotMotion", 0x812a3e6852e22f089e8c8b71a7b30e7c, 23),
+    ("Visibility", 0xe4873cf4a66d33341036acdf0620ecf4, 1),
+    ("Match", 0xaab359d8d651ee94eb377d7d2018c6b1, 1),
+    ("Patrols", 0x0bb830376f7df78adc3d1d2e51a9dd26, 1),
+    ("(hierarchy)", 0x5a33e5f5c002d05833fcea9165288247, 39),
+    ("(events)", 0x46f77d61b5b5a4e83314da46b50922da, 1),
+    ("(host catalog_spawn)", 0x7dcaa1d2d9eb11ab5c191fb1a46ebede, 5),
+    ("(host ground)", 0xf0d862d9d7266bc7c0970e368e8028cb, 6),
+    ("(host nav)", 0xe6fc0bb6be198194fd5946abc75eeabd, 8),
 ];
 
 /// One line for each part of `parts` that differs from `pinned`, by
@@ -1641,12 +1648,17 @@ impl Fight {
 
     /// Every shot of fighter `who`'s slot 0: the tick, what it hit.
     fn shots(&self, who: usize) -> Vec<(usize, u32)> {
-        let mut was = self.start[who].arms.shots[0];
+        self.shots_of(who, 0)
+    }
+
+    /// [`Fight::shots`], of slot `s`.
+    fn shots_of(&self, who: usize, s: usize) -> Vec<(usize, u32)> {
+        let mut was = self.start[who].arms.shots[s];
         let mut out = Vec::new();
         for (k, t) in self.ticks.iter().enumerate() {
-            if t[who].health > 0 && t[who].arms.shots[0] != was {
-                was = t[who].arms.shots[0];
-                out.push((k, t[who].arms.outcome[0]));
+            if t[who].health > 0 && t[who].arms.shots[s] != was {
+                was = t[who].arms.shots[s];
+                out.push((k, t[who].arms.outcome[s]));
             }
         }
         out
@@ -3724,8 +3736,8 @@ fn rockets_follow_a_target_that_turns() -> Result<()> {
     for turn in [3.0, 0.0] {
         let game = Game::with_weapons(if turn > 0.0 { "rockets" } else { "rockets_blind" }, |w| {
             let second = match turn > 0.0 {
-                true => serde_json::json!({"speed": 60.0, "accel": 80.0, "turn_rate": turn, "fuel": 6.0}),
-                false => serde_json::json!({"speed": 60.0, "time": 6.0}),
+                true => serde_json::json!({"speed": 60.0, "accel": 80.0, "turn_rate": turn}),
+                false => serde_json::json!({"speed": 60.0}),
             };
             rockets(
                 w,
@@ -3770,7 +3782,7 @@ fn rockets_climb_over_a_hill() -> Result<()> {
         Game::with_weapons("rockets_over", |w| {
             rockets(
                 w,
-                serde_json::json!([{"speed": 40.0, "accel": 40.0, "turn_rate": 2.5, "fuel": 10.0, "height": 15.0, "gravity": 20.0}]),
+                serde_json::json!([{"speed": 40.0, "accel": 40.0, "turn_rate": 2.5, "height": 15.0, "gravity": 20.0}]),
                 serde_json::json!({"damage": 30}),
             )
         })
@@ -3801,7 +3813,7 @@ fn rockets_take_another_target() -> Result<()> {
             |w| {
                 rockets(
                     w,
-                    serde_json::json!([{"speed": 40.0, "turn_rate": 2.0, "fuel": 10.0}]),
+                    serde_json::json!([{"speed": 40.0, "turn_rate": 2.0}]),
                     // Two kill; four or five fly at once, out of reach of any
                     // but the first.
                     serde_json::json!({"damage": 120, "reload": 0.6, "range": 130.0, "retarget": retarget}),
@@ -3846,7 +3858,7 @@ fn torpedoes_and_depth_charges_reach_a_target_under_water() -> Result<()> {
     let torpedo = |height: f32| {
         serde_json::json!([
             {"speed": 30.0, "gravity": 15.0},
-            {"medium": "water", "speed": 25.0, "accel": 20.0, "turn_rate": 2.0, "fuel": 12.0, "height": height, "fuse": 2.0}
+            {"medium": "water", "speed": 25.0, "accel": 20.0, "turn_rate": 2.0, "height": height, "fuse": 2.0}
         ])
     };
     let charge = serde_json::json!([
@@ -3897,33 +3909,296 @@ fn torpedoes_and_depth_charges_reach_a_target_under_water() -> Result<()> {
     Ok(())
 }
 
-/// Out of fuel a rocket falls short of a target it would else reach.
+/// Where a weapon is fired from and at what follows from what its shots go through,
+/// whatever its kind: from where they start, at what is where they end.
 #[test]
-fn rockets_fall_when_their_fuel_is_out() -> Result<()> {
-    for fuel in [0.5, 10.0] {
-        let game = Game::with_weapons(&format!("rockets_fuel_{}", fuel as u32), |w| {
+fn a_weapons_shots_start_and_end_in_their_own_medium() -> Result<()> {
+    let shell = serde_json::json!({"speed": 60.0, "gravity": 20.0});
+    // (Its fields, whether it starts in the water, and ends there.)
+    let kinds = [
+        ("gun", serde_json::json!({}), false, false),
+        ("certain", serde_json::json!({"target_only": true}), false, false),
+        (
+            "beam",
+            serde_json::json!({"family": "beam", "duration": 1.0, "sweep": 1.0, "reload": 0.0}),
+            false,
+            false,
+        ),
+        (
+            "shell",
+            serde_json::json!({"family": "projectile", "phases": [shell]}),
+            false,
+            false,
+        ),
+        (
+            "rocket",
+            serde_json::json!({"family": "projectile", "phases": [{"speed": 60.0, "turn_rate": 2.0, "height": 10.0}]}),
+            false,
+            false,
+        ),
+        (
+            "charge",
+            serde_json::json!({"family": "projectile", "phases": [
+                shell, {"medium": "water", "gravity": 6.0, "drag": 1.5, "fuse": 4.0, "time": 8.0}
+            ]}),
+            false,
+            true,
+        ),
+        (
+            "torpedo",
+            serde_json::json!({"family": "projectile", "phases": [{"medium": "water", "speed": 25.0, "fuse": 2.0}]}),
+            true,
+            true,
+        ),
+        (
+            "missile",
+            serde_json::json!({"family": "projectile", "arc": "high", "phases": [
+                {"medium": "water", "speed": 60.0, "gravity": 20.0}, {"gravity": 20.0}
+            ]}),
+            true,
+            false,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (kind, fields, starts_wet, ends_wet) in &kinds {
+        for (from_wet, at_wet) in [(false, false), (false, true), (true, false), (true, true)] {
+            let game = Game::with_weapons(&format!("path_{kind}"), |w| {
+                w["weapons"]["amphibian_rockets"]["range"] = serde_json::json!(0.0);
+                let gun = w["weapons"]["amphibian_gun"].as_object_mut().unwrap();
+                gun["range"] = serde_json::json!(170.0);
+                gun["explosion"] = serde_json::json!({"radius": 5.0});
+                gun.remove("trace");
+                gun.extend(fields.as_object().unwrap().clone());
+            })?;
+            let y = |wet: bool| if wet { 120.0 } else { 0.0 };
+            let who = [
+                Fighter::new("amphibian_gun", 0, (-30.0, y(from_wet))).rooted(),
+                Fighter::new("amphibian_gun", 1, (30.0, y(at_wet))).passive(),
+            ];
+            let f = fight(game, Spot::Lake(0.0, 0.0, 150), &who, false, 240)?;
+            let can = (from_wet, at_wet) == (*starts_wet, *ends_wet);
+            let (shots, muted) = (f.shots(0).len(), f.last(0).arms.muted(0));
+            let has = f.when(0, |f| f.arms.target_kind[0] != 0).is_some();
+            println!("{kind} from {from_wet} at {at_wet}: {shots} shots, muted {muted}, a target {has}");
+            // It neither waits for what it cannot hit nor gives up on it: that is no target.
+            if (shots > 0) != can || has != can || muted != (from_wet != *starts_wet) {
+                wrong.push((*kind, from_wet, at_wet, shots, has, muted));
+            }
+        }
+    }
+    ensure!(
+        wrong.is_empty(),
+        "(from the water, at it, shots, a target, muted): {wrong:?}"
+    );
+    Ok(())
+}
+
+/// A beam that is on goes off as its gun comes under the water, and on again once
+/// that is out.
+#[test]
+fn a_beam_goes_off_under_the_water() -> Result<()> {
+    let game = Game::with_weapons("beam_wades", |w| {
+        w["weapons"]["amphibian_rockets"]["range"] = serde_json::json!(0.0);
+        w["weapons"]["amphibian_gun"] = serde_json::json!({
+            "family": "beam", "duration": 30.0, "sweep": 2.0, "range": 250.0, "damage": 1, "reload": 0.0
+        });
+    })?;
+    let who = [
+        Fighter::new("amphibian_gun", 0, (0.0, 0.0)),
+        Fighter::new("gunner_gun", 1, (60.0, 0.0)).passive(),
+    ];
+    let f = fight_with(
+        game,
+        Spot::Lake(0.0, 0.0, 150),
+        &who,
+        false,
+        1500,
+        &mut |seen| match seen.ticks.len() {
+            60 => vec![Order::Move(0, (0.0, 110.0))],
+            500 => vec![Order::Move(0, (0.0, 0.0))],
+            _ => Vec::new(),
+        },
+    )?;
+    let muted: Vec<usize> = (0..f.ticks.len()).filter(|&k| f.ticks[k][0].arms.muted(0)).collect();
+    let lit: Vec<usize> = (0..f.ticks.len()).filter(|&k| !f.beams[k].is_empty()).collect();
+    let (Some(&under), Some(&out)) = (muted.first(), muted.last()) else {
+        anyhow::bail!("it never went under");
+    };
+    println!(
+        "under from {under} to {out}, lit {} ticks, last before {:?}, first after {:?}",
+        lit.len(),
+        lit.iter().rfind(|&&k| k < under),
+        lit.iter().find(|&&k| k > out)
+    );
+    ensure!(
+        lit.iter().any(|&k| k + 2 >= under && k < under),
+        "it is on until it goes under"
+    );
+    // (A tick for the beam's row to go.)
+    ensure!(!lit.iter().any(|k| (under + 1..=out).contains(k)), "on under the water");
+    ensure!(lit.iter().any(|&k| k > out), "on again");
+    Ok(())
+}
+
+/// A unit that wades to its knees shoots as on land, though its gun hangs in the
+/// water until it is raised.
+#[test]
+fn a_wading_unit_raises_its_gun_and_shoots() -> Result<()> {
+    for (weapon, team) in [("scout_gun", 0), ("scout_gun", 1), ("heavy_gun", 0), ("heavy_gun", 1)] {
+        let who = [
+            Fighter::new(weapon, team, (0.0, 60.0)).rooted(),
+            Fighter::new("gunner_gun", 1 - team, (0.0, -20.0)).passive(),
+        ];
+        let f = fight(Game::of_rays()?, Spot::Lake(0.0, 0.0, 14), &who, false, 240)?;
+        println!("{weapon} of {team}: {} shots", f.shots(0).len());
+        ensure!(
+            !f.shots(0).is_empty() && !f.hurts(1).is_empty(),
+            "{weapon} of {team} does not shoot"
+        );
+    }
+    Ok(())
+}
+
+/// Told on the bed to attack one on land that is in range, a unit does not
+/// stop there, where its gun is under the water: it comes out and shoots.
+#[test]
+fn a_unit_told_to_attack_comes_out_of_the_water_to_shoot() -> Result<()> {
+    for told in [true, false] {
+        let who = [
+            Fighter::new("amphibian_gun", 0, (0.0, 120.0)),
+            Fighter::new("gunner_gun", 1, (0.0, -20.0)).passive(),
+        ];
+        let f = fight_with(
+            Game::of_rays()?,
+            Spot::Lake(0.0, 0.0, 150),
+            &who,
+            false,
+            900,
+            &mut |seen| match seen.ticks.len() {
+                1 if told => vec![Order::Target(0, 1, false)],
+                1 => vec![Order::Attack(0, (0.0, -60.0))],
+                _ => Vec::new(),
+            },
+        )?;
+        let first = f.shots(0).first().map(|s| s.0);
+        println!(
+            "told {told}: first shot {first:?}, from {:?}",
+            first.map(|k| f.ticks[k][0].at)
+        );
+        ensure!(f.ticks[10][0].arms.muted(0), "it starts under the water");
+        ensure!(
+            first.is_some_and(|k| !f.ticks[k][0].arms.muted(0)) && !f.hurts(1).is_empty(),
+            "told {told}: it shoots once it is out: {first:?}"
+        );
+    }
+    Ok(())
+}
+
+/// On the bed the Amphibian and the frog fight with their torpedoes, where they
+/// stand, told to attack and on an attack-move, which stops in range of an
+/// enemy as one on land does; on land these stay where they are.
+#[test]
+fn amphibians_fight_on_the_bed_with_torpedoes() -> Result<()> {
+    const TORPEDOES: usize = 2;
+    let mut wrong = Vec::new();
+    for team in [0, 1] {
+        for how in ["stands", "told", "attack-move", "on land"] {
+            let y = if how == "on land" { -20.0 } else { 110.0 };
+            let who = [
+                Fighter::new("amphibian_gun", team, (-70.0, y)),
+                Fighter::new("amphibian_gun", 1 - team, (70.0, y)).passive(),
+            ];
+            let game = Game::new()?;
+            let f = fight_with(game, Spot::Lake(0.0, 0.0, 150), &who, false, 420, &mut |seen| match (
+                seen.ticks.len(),
+                how,
+            ) {
+                (1, "told") => vec![Order::Target(0, 1, false)],
+                (1, "attack-move") => vec![Order::Attack(0, (70.0, y))],
+                _ => Vec::new(),
+            })?;
+            let (gun, torpedoes) = (f.shots(0).len(), f.shots_of(0, TORPEDOES).len());
+            let hits = f.hurts(1).len();
+            let strayed = (0..f.ticks.len()).map(|k| f.strayed(0, k)).fold(0.0, f32::max);
+            println!("{team} {how}: {gun} of its gun, {torpedoes} torpedoes, {hits} hits, {strayed} m on");
+            let wet = how != "on land";
+            if (torpedoes > 1) != wet || (gun > 0) == wet || hits == 0 || strayed > 20.0 {
+                wrong.push((team, how, gun, torpedoes, hits, strayed));
+            }
+        }
+    }
+    ensure!(wrong.is_empty(), "{wrong:?}");
+    Ok(())
+}
+
+/// How long a rocket steers follows from its weapon's range: one of any speed,
+/// that gathers it slowly or climbs first, gets to a target near the end of it.
+#[test]
+fn rockets_reach_as_far_as_their_range() -> Result<()> {
+    for (k, phases) in [
+        serde_json::json!([{"speed": 15.0, "turn_rate": 2.0}]),
+        serde_json::json!([{"speed": 120.0, "turn_rate": 2.0}]),
+        serde_json::json!([{"speed": 5.0, "time": 0.5}, {"speed": 40.0, "accel": 8.0, "turn_rate": 2.0}]),
+        serde_json::json!([{"speed": 10.0, "time": 0.5}, {"speed": 60.0, "accel": 20.0, "turn_rate": 2.0}]),
+        serde_json::json!([{"speed": 25.0, "turn_rate": 2.0, "height": 25.0}]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let game = Game::with_weapons(&format!("rockets_far_{k}"), |w| {
             rockets(
                 w,
-                serde_json::json!([{"speed": 60.0, "turn_rate": 2.0, "fuel": fuel, "gravity": 20.0}]),
-                serde_json::json!({"damage": 20}),
+                phases.clone(),
+                serde_json::json!({"damage": 10, "range": 180.0, "reload": 2.0}),
             )
         })?;
         let who = [
-            Fighter::new("heavy_gun", 0, (-80.0, 0.0)).rooted(),
-            Fighter::new("gunner_gun", 1, (90.0, 0.0)).passive(),
+            Fighter::new("heavy_gun", 0, (-88.0, 0.0)).rooted(),
+            Fighter::new("gunner_gun", 1, (88.0, 0.0)).passive(),
         ];
-        let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 240)?;
-        let far: Vec<f32> = f.flights().iter().map(|f| f.1[0] - f.0[0]).collect();
-        println!("fuel {fuel}: hurt at {:?}, flew {far:?}", f.hurts(1));
-        ensure!(far.len() >= 3, "{far:?}");
-        match fuel < 1.0 {
-            true => ensure!(
-                f.hurts(1).is_empty() && far.iter().all(|x| (30.0..110.0).contains(x)),
-                "{far:?}"
-            ),
-            false => ensure!(!f.hurts(1).is_empty(), "{far:?}"),
-        }
+        let f = fight(game, Spot::Level(0.0, 0.0), &who, false, 900)?;
+        let (over, hurts) = (f.flights().len(), f.hurts(1).len());
+        println!("{phases}: {over} flew, {hurts} hit");
+        ensure!(hurts >= 3 && hurts + 1 >= over, "{phases}: {over} flew, {hurts} hit");
     }
+    Ok(())
+}
+
+/// A target that runs from a slow rocket gets away: the rocket goes no further
+/// than its weapon reaches, and falls.
+#[test]
+fn rockets_fall_past_their_range() -> Result<()> {
+    let game = Game::with_weapons("rockets_outrun", |w| {
+        rockets(
+            w,
+            serde_json::json!([{"speed": 22.0, "turn_rate": 2.0, "gravity": 20.0}]),
+            serde_json::json!({"damage": 20, "range": 100.0}),
+        )
+    })?;
+    let who = [
+        Fighter::new("heavy_gun", 0, (-120.0, 0.0)).rooted().passive(),
+        Fighter::new("gunner_gun", 1, (-80.0, 0.0)).passive(),
+    ];
+    let f = fight_with(
+        game,
+        Spot::Level(0.0, 0.0),
+        &who,
+        false,
+        450,
+        &mut |seen| match seen.ticks.len() {
+            0 => vec![Order::Move(1, (140.0, 0.0))],
+            15 => vec![Order::Stance(0, Stance::AT_WILL, Stance::HOLD_POSITION)],
+            _ => Vec::new(),
+        },
+    )?;
+    let far: Vec<f32> = f.flights().iter().map(|f| f.1[0] - f.0[0]).collect();
+    println!("hurt at {:?}, flew {far:?}", f.hurts(1));
+    // Its range, what it has over for a turn it need not make, and its fall.
+    ensure!(
+        !far.is_empty() && f.hurts(1).is_empty() && far.iter().all(|x| (100.0..145.0).contains(x)),
+        "{far:?}, hurt at {:?}",
+        f.hurts(1)
+    );
     Ok(())
 }
 
@@ -4103,7 +4378,7 @@ fn a_second_gun_raises_the_arm_before_it_shoots() -> Result<()> {
 /// An attack-move goes on past an enemy its gun does not pick.
 #[test]
 fn an_attack_order_goes_past_what_its_gun_does_not_pick() -> Result<()> {
-    for picks in ["underwater", "ground"] {
+    for picks in ["air", "ground"] {
         let game = Game::with_weapons(&format!("picks_{picks}"), |w| {
             of_rays(w);
             w["weapons"]["heavy_mg"]["range"] = serde_json::json!(0.0);
@@ -4821,7 +5096,7 @@ fn an_attack_on_one_it_cannot_get_near_ends() -> Result<()> {
     let game = Game::with_weapons("told_afloat", |w| {
         let gun = &mut w["weapons"]["scout_gun"];
         gun["range"] = serde_json::json!(40.0);
-        gun["targets"] = serde_json::json!(["ground", "surface", "underwater"]);
+        gun["targets"] = serde_json::json!(["ground", "surface"]);
     })?;
     let who = [
         Fighter::new("scout_gun", 0, (0.0, -30.0)).passive(),
@@ -4830,7 +5105,8 @@ fn an_attack_on_one_it_cannot_get_near_ends() -> Result<()> {
     ];
     let f = fight_with(
         game,
-        Spot::Lake(0.0, 0.0, 150),
+        // (Deep for it, and the other stands out of it.)
+        Spot::Lake(0.0, 0.0, 60),
         &who,
         false,
         900,
@@ -4868,7 +5144,7 @@ fn an_ordered_target_is_left_only_to_certain_death() -> Result<()> {
             match rocket {
                 true => rockets(
                     w,
-                    serde_json::json!([{"speed": 60.0, "turn_rate": 3.0, "fuel": 10.0}]),
+                    serde_json::json!([{"speed": 60.0, "turn_rate": 3.0}]),
                     serde_json::json!({"health": health}),
                 ),
                 false => shells(w),
@@ -4915,7 +5191,7 @@ fn rockets_are_shot_down() -> Result<()> {
         let game = Game::with_weapons(&format!("intercept_{by}"), |w| {
             rockets(
                 w,
-                serde_json::json!([{"speed": 50.0, "turn_rate": 2.0, "fuel": 10.0}]),
+                serde_json::json!([{"speed": 50.0, "turn_rate": 2.0}]),
                 serde_json::json!({"damage": 30, "health": 20}),
             );
             let guard = &mut w["weapons"]["amphibian_gun"];
@@ -4933,7 +5209,7 @@ fn rockets_are_shot_down() -> Result<()> {
                     guard["family"] = serde_json::json!("projectile");
                     guard["damage"] = serde_json::json!(20);
                     guard["reload"] = serde_json::json!(0.5);
-                    guard["phases"] = serde_json::json!([{"speed": 90.0, "turn_rate": 6.0, "fuel": 4.0, "fuse": 3.0}]);
+                    guard["phases"] = serde_json::json!([{"speed": 90.0, "turn_rate": 6.0, "fuse": 3.0}]);
                     guard["explosion"]["radius"] = serde_json::json!(3.0);
                     guard["explosion"]["edge"] = serde_json::json!(1.0);
                 }
@@ -4945,7 +5221,7 @@ fn rockets_are_shot_down() -> Result<()> {
                     guard["reload"] = serde_json::json!(0.2);
                     guard["speed"] = serde_json::json!(250.0);
                 }
-                _ => guard["targets"] = serde_json::json!(["underwater"]),
+                _ => guard["targets"] = serde_json::json!(["air"]),
             }
         })?
         .with_own_bases();
@@ -5560,7 +5836,7 @@ fn a_dead_target_ends_its_block() -> Result<()> {
 #[test]
 fn an_ally_is_in_the_way_only_of_shots_that_would_hit_it() -> Result<()> {
     let hits_allies = |w: &mut serde_json::Value| {
-        w["weapons"]["scout_gun"]["collide"] = serde_json::json!(["enemy", "ally", "neutral", "ground", "water"]);
+        w["weapons"]["scout_gun"]["collide"] = serde_json::json!(["enemy", "ally", "neutral", "ground"]);
     };
     let who = [
         Fighter::new("scout_gun", 0, (-50.0, 0.0)).rooted(),
@@ -5619,8 +5895,8 @@ fn an_ally_is_in_the_way_only_of_shots_that_would_hit_it() -> Result<()> {
 
 /// A unit on a bank and an amphibian in the lake. Standing out of the water,
 /// the amphibian is hit (its chest is under it). With all of it under the
-/// surface neither can shoot the other through it: both hold their fire and
-/// give up within a moment, and the unit stays where it is.
+/// surface neither is a target to the other through it: both hold their fire,
+/// and the unit stays where it is.
 #[test]
 fn the_water_stops_shots_both_ways() -> Result<()> {
     let who = [
@@ -5643,14 +5919,9 @@ fn the_water_stops_shots_both_ways() -> Result<()> {
     );
     let f = fight(Game::of_rays()?, Spot::Bank(130), &who, false, 150)?;
     for k in 0..2 {
-        let blocked_at = f.when(k, |f| f.arms.blocked[0] == blocked::WATER);
-        let gave_up_at = f.when(k, |f| f.arms.given_up_until[0] != 0);
-        println!("under: {k} blocked at {blocked_at:?}, gave up at {gave_up_at:?}");
         ensure!(
-            blocked_at
-                .zip(gave_up_at)
-                .is_some_and(|(b, g)| g - b <= 2 * ticks_of(SETTLE)),
-            "fighter {k} gives up at once: {:?}",
+            f.when(k, |f| f.arms.target_kind[0] != 0).is_none(),
+            "fighter {k} has no target: {:?}",
             f.last(k)
         );
         ensure!(
@@ -5723,6 +5994,9 @@ fn bad_weapon_files_stop_the_first_tick() -> Result<()> {
         (3, "spread_h", serde_json::json!(0.6)),
         (4, "avoid", serde_json::json!(["enemy"])),
         (5, "collide", serde_json::json!(["trees"])),
+        // What its path says, and what that does not reach.
+        (8, "collide", serde_json::json!(["enemy", "water"])),
+        (9, "targets", serde_json::json!(["ground", "underwater"])),
         (6, "homing", serde_json::json!(true)),
         // It lasts.
         (7, "trace", serde_json::json!("explosion")),
@@ -5828,7 +6102,7 @@ fn bad_weapon_files_stop_the_first_tick() -> Result<()> {
     let flies = |name: &str, phases: serde_json::Value, more: serde_json::Value| {
         first_tick(name, &|w| rockets(w, phases.clone(), more.clone()))
     };
-    let steers = serde_json::json!({"speed": 60.0, "turn_rate": 2.0, "fuel": 5.0});
+    let steers = serde_json::json!({"speed": 60.0, "turn_rate": 2.0});
     let none = serde_json::json!({});
     flies(
         "good_rocket",
@@ -5840,28 +6114,41 @@ fn bad_weapon_files_stop_the_first_tick() -> Result<()> {
         "good_sample",
         serde_json::json!([
             { "speed": 25.0, "time": 0.4 },
-            { "speed": 80.0, "accel": 60.0, "turn_rate": 2.0, "fuel": 5.0, "height": 25.0, "gravity": 20.0 }
+            { "speed": 80.0, "accel": 60.0, "turn_rate": 2.0, "height": 25.0, "gravity": 20.0 }
         ]),
         serde_json::json!({ "range": 260.0, "health": 20, "retarget": 60.0 }),
     )?;
     for (k, (phases, more)) in [
         (serde_json::json!([]), none.clone()),
         (serde_json::json!([steers]), serde_json::json!({"speed": 5.0})),
-        (serde_json::json!([{"speed": 20.0, "turn_rate": 2.0}]), none.clone()),
+        // How long it flies is the range's to say.
+        (
+            serde_json::json!([{"speed": 20.0, "turn_rate": 2.0, "fuel": 5.0}]),
+            none.clone(),
+        ),
+        (
+            serde_json::json!([{"speed": 20.0, "turn_rate": 2.0, "time": 5.0}]),
+            none.clone(),
+        ),
+        (serde_json::json!([{"speed": 20.0, "time": 5.0}]), none.clone()),
+        (
+            serde_json::json!([{"speed": 20.0, "turn_rate": 2.0, "drag": 0.5}]),
+            none.clone(),
+        ),
         (serde_json::json!([{"speed": 20.0, "height": 5.0}]), none.clone()),
         (serde_json::json!([{"speed": 20.0, "drag": 0.5}]), none.clone()),
         (serde_json::json!([{"speed": 20.0, "fuse": 7.0}]), none.clone()),
         // Nothing ends the first.
         (serde_json::json!([{"speed": 20.0}, steers]), none.clone()),
         (
-            serde_json::json!([{"speed": 20.0}, {"medium": "water"}]),
-            serde_json::json!({"collide": ["enemy", "ground"]}),
+            serde_json::json!([{"speed": 20.0}, {"medium": "water", "gravity": 5.0}]),
+            serde_json::json!({"targets": ["ground"]}),
         ),
         (serde_json::json!([steers]), serde_json::json!({"targets": ["birds"]})),
         (serde_json::json!([steers]), serde_json::json!({"retarget": -1.0})),
         // It would swim under its target for good.
         (
-            serde_json::json!([{"speed": 20.0}, {"medium": "water", "speed": 20.0, "turn_rate": 2.0, "fuel": 5.0}]),
+            serde_json::json!([{"speed": 20.0}, {"medium": "water", "speed": 20.0, "turn_rate": 2.0}]),
             serde_json::json!({"targets": ["surface"]}),
         ),
     ]
@@ -6728,5 +7015,651 @@ fn line_move_nav_cost() -> Result<()> {
     );
     println!("{variant}: nav per tick over {AFTER}: {}", summary(&mut nav_ms));
     println!("{variant}: tick over {AFTER}: {}", summary(&mut tick_ms));
+    Ok(())
+}
+
+/// The map with water, with a lake as deep as it goes, 600 m in radius, between the
+/// bases: a navy can start in it.
+fn with_a_lake(mut game: Game) -> Game {
+    const CELL: f32 = 8.0;
+    let cells = (EXTENT / 8) as i32;
+    let plain = NavPlugin::new(Map::WaterCrossing, cells);
+    let start = plain.start_terrain();
+    let level = start.ground.water_level as i32;
+    let mut patch = ae_nav::terrain::TerrainPatch::new();
+    for (x, y) in (0..cells).flat_map(|y| (0..cells).map(move |x| (x, y))) {
+        let mid = 0.5 * cells as f32;
+        let off = (apart([x as f32 + 0.5, y as f32 + 0.5], [mid, mid]) - 600.0 / CELL) as i32;
+        patch.push(ae_nav::terrain::CellEdit {
+            x,
+            y,
+            blocked: Some(false),
+            height: Some((level + 10 + (50 * off).clamp(-210, 0)) as i16),
+            lower: None,
+            cost: Some(10),
+            material: None,
+        });
+    }
+    patch.finish();
+    game.nav = NavPlugin {
+        terrain: Some(Arc::new(start.with_patch(patch).0)),
+        ..NavPlugin::new(Map::WaterCrossing, cells)
+    };
+    game
+}
+
+/// A side by deep water has its navy: each builds it in a yard on the water,
+/// ships are on the surface, submarines at their depth, crawlers on the bed.
+/// Told to attack, the fleets meet and fire shells, depth charges (the
+/// battleship; nothing that dives comes near enough to the galleon here, see
+/// [`depth_charges_hurt_a_submarine`]) and torpedoes; some of them sink. No ship and no
+/// submarine backs off, stern first, from what it outranges. The same at 1 and
+/// 4 workers.
+#[test]
+fn navies_start_in_deep_water_and_fight() -> Result<()> {
+    let _turn = turn();
+    let game = with_a_lake(Game::new()?);
+    let run = |workers: usize| -> Result<u128> {
+        let cfg = RuntimeConfig {
+            max_workers: workers,
+            range_rows: 2,
+            parallel_min_rows: 1,
+            ..RuntimeConfig::default()
+        };
+        let fx = FxTap::new(&game.vfs)?;
+        let mut rt = game.runtime(cfg, Some(&fx))?;
+        let mut world = rt.world_for(EXTENT << 24 | UNITS << 40, workers)?;
+        for _ in 0..40 {
+            rt.tick(&mut world, workers)?;
+        }
+        let names = [
+            "shipyard",
+            "battleship",
+            "submarine",
+            "crawler",
+            "wharf",
+            "galleon",
+            "shark",
+            "crab",
+        ];
+        let of: BTreeMap<u64, &str> = names.iter().map(|n| (def_id(n), *n)).collect();
+        let mut navy: BTreeMap<u64, (&str, u32)> = BTreeMap::new();
+        for (e, b) in rt.rows(&world, "Def")? {
+            if let Some(name) = of.get(&decode::<u64>(&b)) {
+                let team = rt.rows(&world, "Team")?.into_iter().find(|r| r.0 == e).unwrap().1;
+                navy.insert(e, (name, decode(&team)));
+            }
+        }
+        let count = |n: &str| navy.values().filter(|v| v.0 == n).count();
+        ensure!(names.map(count) == [1, 1, 1, 2, 1, 1, 1, 2], "{navy:?}");
+        let surface = game.nav.start_terrain().ground.water_level as f32 / 10.0;
+        let deep = game.nav.start_terrain().ground.depth(128, 128) as f32 / 10.0;
+        let grounds: BTreeMap<u64, Vec<u8>> = rt.rows(&world, "Ground")?.into_iter().collect();
+        for (e, (name, _)) in &navy {
+            let under = surface - decode::<f32>(&grounds[e]);
+            let want = match *name {
+                "submarine" | "shark" => 8.0,
+                "crawler" | "crab" => deep,
+                _ => 0.0,
+            };
+            ensure!((under - want).abs() < 0.2, "a {name} {under} m under the water");
+        }
+        // Every one of them to the middle of the lake, fighting.
+        let stream = rt.schema.components.iter().find(|c| c.name == "Order").unwrap().id;
+        let mid = 0.5 * EXTENT as f32;
+        let mut bundle = TickBundle::new(world.tick);
+        for (&e, &(name, team)) in &navy {
+            if !["shipyard", "wharf"].contains(&name) {
+                bundle
+                    .commands
+                    .push(ae_bot::unit_command(team, stream, e, ae_bot::FIGHT, false, mid, mid));
+            }
+        }
+        rt.tick_with(&mut world, workers, &bundle)?;
+        let mut shots: BTreeMap<(&str, usize), u32> = BTreeMap::new();
+        let mut last: BTreeMap<u64, u32> = BTreeMap::new();
+        let mut log = Vec::new();
+        // The ticks each backs off in, facing what it outranges.
+        let mut backs: BTreeMap<&str, u32> = BTreeMap::new();
+        // What the blasts showed: on a unit, in the air (over the water), else.
+        let mut blasts: BTreeMap<(&str, &str), u32> = BTreeMap::new();
+        // The wrecks there were: how deep each was, a tick each.
+        let mut wrecks: BTreeMap<u64, (&str, Vec<f32>)> = BTreeMap::new();
+        for _ in 0..3600 {
+            rt.tick(&mut world, workers)?;
+            wreck_depths(&rt, &world, &names, surface, &mut wrecks)?;
+            for r in fx.channel.take_sent() {
+                let word = |at: usize| decode::<u32>(&r[at..]);
+                let name = fx.names[word(80) as usize].as_str();
+                if ["_hit", "_splash"].iter().any(|e| name.ends_with(e)) && name != "laser_hit" {
+                    let place = match word(88) {
+                        f if f & 2 != 0 => "on a unit",
+                        f if f & 256 != 0 => "over the water",
+                        _ => "in the water",
+                    };
+                    *blasts.entry((name, place)).or_default() += 1;
+                }
+            }
+            for (e, q) in rt.rows(&world, "Queue")? {
+                // (kind[32], x[32], y[32], units[32], len, state.)
+                if let Some(&(name, _)) = navy.get(&e)
+                    && decode::<u32>(&q[644..]) == 8
+                {
+                    *backs.entry(name).or_default() += 1;
+                }
+            }
+            let health: BTreeMap<u64, u32> = (rt.rows(&world, "Health")?.into_iter())
+                .map(|(e, b)| (e, decode(&b)))
+                .collect();
+            for (e, b) in rt.rows(&world, "Arms")? {
+                let Some(&(name, _)) = navy.get(&e) else { continue };
+                let a: Arms = decode(&b);
+                for s in 0..a.count as usize {
+                    let n = shots.entry((name, s)).or_default();
+                    *n = (*n).max(a.shots[s]);
+                }
+            }
+            for (&e, &(name, _)) in &navy {
+                let now = health.get(&e).copied().unwrap_or(0);
+                let was = last.insert(e, now).unwrap_or(now);
+                if now < was {
+                    log.push((world.tick, name, was - now));
+                }
+            }
+        }
+        let left: Vec<_> = navy.iter().map(|(e, v)| (v.0, last[e])).collect();
+        println!("{workers}: shots {shots:?}\nleft {left:?}\nhurt {log:?}\nback {backs:?}\nblasts {blasts:?}");
+        // What dies leaves its wreck: it starts where the body was, goes down
+        // and never up, not at once, and lies on the bed.
+        for name in names {
+            let sunk = left.iter().filter(|l| *l == &(name, 0)).count();
+            let lie: Vec<_> = wrecks.values().filter(|w| w.0 == name).map(|w| &w.1).collect();
+            // (The last to die may be on their way still.)
+            ensure!(
+                lie.len() <= sunk && sunk - lie.len() <= 1,
+                "{sunk} of {name}, {} wrecks",
+                lie.len()
+            );
+            for depths in lie {
+                goes_down(name, depths, deep)?;
+            }
+        }
+        ensure!(
+            wrecks.values().all(|w| w.0 != "another"),
+            "{:?}",
+            wrecks.values().map(|w| w.0)
+        );
+        for name in ["battleship", "crawler", "crab"] {
+            ensure!(wrecks.values().any(|w| w.0 == name), "no wreck of a {name}");
+        }
+        // A shell bursts on the ship it strikes, or splashes: never both.
+        ensure!(blasts.keys().all(|k| k.1 != "on a unit"), "shown twice: {blasts:?}");
+        for shows in [
+            ("ship_shell_hit", "over the water"),
+            ("ship_shell_splash", "in the water"),
+        ] {
+            ensure!(blasts.contains_key(&shows), "no {shows:?}: {blasts:?}");
+        }
+        ensure!(
+            !blasts.contains_key(&("ship_shell_splash", "over the water")),
+            "{blasts:?}"
+        );
+        // (They went up from the bed and burst at the surface.)
+        ensure!(
+            !blasts.contains_key(&("amphibian_splash", "in the water")),
+            "a crab on the bed shot its rockets: {blasts:?}"
+        );
+        for hull in ["battleship", "galleon", "submarine", "shark"] {
+            ensure!(!backs.contains_key(hull), "a {hull} went astern: {backs:?}");
+        }
+        let fired = |n: &str, s: usize| shots.get(&(n, s)).copied().unwrap_or(0) > 0;
+        for (n, s) in [
+            ("battleship", 0),
+            ("battleship", 1),
+            ("submarine", 0),
+            ("crawler", 1),
+            ("galleon", 0),
+            ("shark", 0),
+            ("crab", 1),
+        ] {
+            ensure!(fired(n, s), "weapon {s} of the {n} never fired: {shots:?}");
+        }
+        ensure!(left.iter().any(|l| l.1 == 0), "none was sunk: {left:?}");
+        Ok(rt.digest(&world)?.total)
+    };
+    ensure!(run(1)? == run(4)?, "1 and 4 workers differ");
+    Ok(())
+}
+
+/// Adds how deep each wreck lies now to `wrecks`, by the names of what left them.
+fn wreck_depths<'a>(
+    rt: &Runtime,
+    world: &World,
+    names: &[&'a str],
+    surface: f32,
+    wrecks: &mut BTreeMap<u64, (&'a str, Vec<f32>)>,
+) -> Result<()> {
+    let lies = rt.rows(world, "Wreck")?;
+    if lies.is_empty() {
+        return Ok(());
+    }
+    let grounds: BTreeMap<u64, Vec<u8>> = rt.rows(world, "Ground")?.into_iter().collect();
+    let solid: BTreeSet<u64> = rt.rows(world, "Obstacle")?.into_iter().map(|r| r.0).collect();
+    for (e, b) in lies {
+        let model = decode::<Wreck>(&b).model;
+        let Some(name) = names.iter().find(|n| name_id(n) == model) else {
+            continue;
+        };
+        let of = wrecks.entry(e).or_insert((name, Vec::new()));
+        of.1.push(surface - decode::<f32>(&grounds[&e]));
+        ensure!(!solid.contains(&e), "a wreck is in the ships' way");
+    }
+    Ok(())
+}
+
+/// Checks a wreck's `depths`, a tick each, in water `deep` m deep: it starts where
+/// the body was, its lowest point at the body's; it goes down and never up, not
+/// at once, and comes to lie on the bed.
+fn goes_down(name: &str, depths: &[f32], deep: f32) -> Result<()> {
+    let (first, last) = (depths[0], depths[depths.len() - 1]);
+    let down = depths.iter().position(|d| (d - last).abs() < 0.1).unwrap();
+    println!(
+        "{name}: from {first} m down to {last} m of {deep} in {down} ticks of {}",
+        depths.len()
+    );
+    // (Its depth, and `keel` in `wrecks.json` of its radius.)
+    let start = match name {
+        "battleship" => 0.64 * 10.0,
+        "galleon" => 0.75 * 10.0,
+        "submarine" => 8.0 + 0.58 * 8.0,
+        "shark" => 8.0 + 1.0 * 4.5,
+        "crawler" | "crab" => deep,
+        _ => first.min(6.0),
+    };
+    ensure!(
+        (first - start).abs() < 0.5,
+        "a {name} started {first} m down, not {start}"
+    );
+    // (A crater beside it lifts the bed under it a little.)
+    let rose = depths.windows(2).map(|d| d[0] - d[1]).fold(0.0, f32::max);
+    ensure!(rose < 0.2, "a {name} rose by {rose} m");
+    let fastest = depths.windows(2).map(|d| 30.0 * (d[1] - d[0])).fold(0.0, f32::max);
+    // (The larger, the faster: a yard is 20 m in radius.)
+    ensure!(fastest < 4.0, "a {name} fell at {fastest} m/s through the water");
+    ensure!(
+        depths.len() < 900 || (last - deep).abs() < 0.5,
+        "a {name} hangs {last} m down"
+    );
+    Ok(())
+}
+
+/// Checks the `depths` of a wreck that fell from 15 m over the water: fast through
+/// the air, held back by the water, onto the bed.
+fn falls_in(name: &str, depths: &[f32], deep: f32) -> Result<()> {
+    let speeds: Vec<f32> = depths.windows(2).map(|d| 30.0 * (d[1] - d[0])).collect();
+    let fastest = speeds.iter().copied().fold(0.0, f32::max);
+    let end = depths
+        .iter()
+        .position(|d| (d - depths[depths.len() - 1]).abs() < 0.1)
+        .unwrap();
+    let slow = speeds[end.saturating_sub(5)..end].iter().copied().fold(0.0, f32::max);
+    let last = depths[depths.len() - 1];
+    println!(
+        "{name}: from {} m, {fastest} m/s in the air, {slow} at the bed, {end} ticks",
+        depths[0]
+    );
+    ensure!(
+        depths[0] < -14.0 && (last - deep).abs() < 0.5,
+        "a {name} from {} to {last}",
+        depths[0]
+    );
+    // (17.1 m/s at the water; a yard, 16 m high, gains a little more as it goes in.)
+    ensure!((14.0..19.0).contains(&fastest), "a {name} fell at {fastest} m/s");
+    ensure!(slow < 0.6 * fastest, "the water did not hold a {name}: {slow} m/s");
+    Ok(())
+}
+
+/// What a submarine, a shark and the yards on the water leave goes down to the bed
+/// as the ships' wrecks do. The same at 1 and 4 workers.
+#[test]
+fn what_dives_and_the_yards_sink_as_well() -> Result<()> {
+    let _turn = turn();
+    let game = with_a_lake(Game::new()?);
+    let (ships, victims) = (["battleship", "galleon"], ["submarine", "shark", "shipyard", "wharf"]);
+    let run = |workers: usize, dropped: bool| -> Result<u128> {
+        let mut rt = game.runtime(match_config(), None)?;
+        let mut world = rt.world_for(EXTENT << 24 | UNITS << 40, workers)?;
+        for _ in 0..40 {
+            rt.tick(&mut world, workers)?;
+        }
+        let ground = &game.nav.start_terrain().ground;
+        let (surface, deep) = (ground.water_level as f32 / 10.0, ground.depth(128, 128) as f32 / 10.0);
+        // Those that die, nearly dead, in the middle, and the ships round them.
+        let mid = 0.5 * EXTENT as f32;
+        for (e, b) in rt.rows(&world, "Def")? {
+            let def = decode::<u64>(&b);
+            let place = |of: &[&str]| of.iter().position(|n| def_id(n) == def);
+            let (x, y) = match (place(&victims), place(&ships)) {
+                (Some(k), _) => (mid, mid + 70.0 * (k as f32 - 1.5)),
+                (_, Some(k)) => (mid + 90.0 * (2 * k as i32 - 1) as f32, mid),
+                _ => continue,
+            };
+            rt.poke(&mut world, e, "Position", "x", x.to_bits())?;
+            rt.poke(&mut world, e, "Position", "y", y.to_bits())?;
+            if place(&victims).is_some() {
+                rt.poke(&mut world, e, "Health", "hp", 5)?;
+            }
+        }
+        let mut wrecks = BTreeMap::new();
+        let mut up = BTreeSet::new();
+        for _ in 0..2400 {
+            rt.tick(&mut world, workers)?;
+            wreck_depths(&rt, &world, &victims, surface, &mut wrecks)?;
+            for &e in wrecks.keys().filter(|_| dropped) {
+                if up.insert(e) {
+                    let y = surface + 15.0;
+                    ensure!(rt.poke(&mut world, e, "Sinking", "y", y.to_bits())?, "it sinks");
+                }
+            }
+        }
+        for name in victims {
+            let mut of = wrecks.values().filter(|w| w.0 == name).peekable();
+            ensure!(of.peek().is_some(), "no wreck of a {name}");
+            for (_, depths) in of {
+                if dropped {
+                    falls_in(name, &depths[1..], deep)?;
+                    continue;
+                }
+                goes_down(name, depths, deep)?;
+            }
+        }
+        Ok(rt.digest(&world)?.total)
+    };
+    ensure!(run(1, false)? == run(4, false)?, "1 and 4 workers differ");
+    // From the air it falls into the water.
+    run(2, true)?;
+    Ok(())
+}
+
+/// A ship sunk where others cannot pass over it is in their way once it lies on
+/// the bed, not before.
+#[test]
+fn a_wreck_in_shallow_water_is_in_the_ships_way() -> Result<()> {
+    let _turn = turn();
+    let game = with_a_lake(Game::new()?);
+    let mut rt = game.runtime(match_config(), None)?;
+    let mut world = rt.world_for(EXTENT << 24 | UNITS << 40, 2)?;
+    for _ in 0..40 {
+        rt.tick(&mut world, 2)?;
+    }
+    // By the shore, 9 m deep, one that dies at the first hit.
+    let ground = &game.nav.start_terrain().ground;
+    let (x, y) = (1604.0f32, 0.5 * EXTENT as f32);
+    let (surface, deep) = (ground.water_level as f32 / 10.0, ground.depth(200, 128) as f32 / 10.0);
+    ensure!(deep == 9.0, "{deep} m deep");
+    for (e, b) in rt.rows(&world, "Def")? {
+        let def = decode::<u64>(&b);
+        let x = match () {
+            _ if def == def_id("battleship") => x,
+            _ if def == def_id("galleon") => x - 120.0,
+            _ => continue,
+        };
+        rt.poke(&mut world, e, "Position", "x", x.to_bits())?;
+        rt.poke(&mut world, e, "Position", "y", y.to_bits())?;
+        if def == def_id("battleship") {
+            rt.poke(&mut world, e, "Health", "hp", 5)?;
+        }
+    }
+    let (mut depths, mut beds, mut start) = (Vec::new(), Vec::new(), 0.0);
+    for _ in 0..900 {
+        rt.tick(&mut world, 2)?;
+        let wreck = (rt.rows(&world, "Wreck")?.into_iter())
+            .find(|(_, b)| decode::<Wreck>(b).model == name_id("battleship"))
+            .map(|r| r.0);
+        let Some(e) = wreck else { continue };
+        let of = |name: &str| -> Result<Option<Vec<u8>>> {
+            Ok(rt.rows(&world, name)?.into_iter().find(|r| r.0 == e).map(|r| r.1))
+        };
+        depths.push(surface - decode::<f32>(&of("Ground")?.expect("its height")));
+        // (Its height, the metres over the bed, ..)
+        let (sinks, solid) = (of("Sinking")?, of("Obstacle")?.is_some());
+        let over = sinks.map_or(0.0, |s| decode::<[f32; 4]>(&s)[1]);
+        if beds.is_empty() {
+            let at = decode::<[f32; 2]>(&of("Position")?.expect("its place"));
+            start = surface - ae_ground::sample::height(ground, 8.0, at[0], at[1]);
+        }
+        beds.push(depths[depths.len() - 1] + over);
+        ensure!(solid == (over <= 0.0), "{over} m over the bed, in the way: {solid}");
+    }
+    ensure!(!depths.is_empty(), "it was not sunk");
+    // (Its first tick has the bed from the map as it starts; the shells that sank
+    // it have dug there since.)
+    ensure!((beds[0] - start).abs() < 0.3, "the bed at {} m, not {start}", beds[0]);
+    goes_down("battleship", &depths, deep)
+}
+
+/// Both bots send their navies off at the start, though neither army is a wave
+/// yet: each to the enemy's shipyard and then on to its base.
+#[test]
+fn the_bots_navies_leave_for_the_enemys_yard() -> Result<()> {
+    let _turn = turn();
+    let game = with_a_lake(Game::new()?);
+    let mut rt = game.runtime(RuntimeConfig::default(), None)?;
+    let mut world = rt.world_for(EXTENT << 24 | UNITS << 40, 2)?;
+    let bots = SkirmishBot::pair(&rt)?;
+    let run = |rt: &mut Runtime, world: &mut World, ticks: u32| -> Result<()> {
+        for _ in 0..ticks {
+            let mut bundle = TickBundle::new(world.tick);
+            for b in &bots {
+                b.commands(rt, world, &mut bundle.commands)?;
+            }
+            rt.tick_with(world, 2, &bundle)?;
+        }
+        Ok(())
+    };
+    // Each naval unit's side and how far it is from the enemy's yard.
+    let off = |rt: &Runtime, world: &World| -> Result<BTreeMap<u64, (u32, f32)>> {
+        let yards = ae_bot::yards(rt, world)?.map(|y| y.expect("a yard"));
+        let teams: BTreeMap<u64, Vec<u8>> = rt.rows(world, "Team")?.into_iter().collect();
+        let places: BTreeMap<u64, Vec<u8>> = rt.rows(world, "Position")?.into_iter().collect();
+        let mut out = BTreeMap::new();
+        for (e, b) in rt.rows(world, "NavAgent")? {
+            if ae_bot::NAVY.contains(&decode::<[u32; 2]>(&b)[1]) {
+                let ally = decode::<u32>(&teams[&e]);
+                let foe = yards[1 - ally as usize];
+                out.insert(e, (ally, apart(decode(&places[&e]), foe.into())));
+            }
+        }
+        Ok(out)
+    };
+    run(&mut rt, &mut world, 60)?;
+    let before = off(&rt, &world)?;
+    for ally in 0..2 {
+        ensure!(before.values().filter(|v| v.0 == ally).count() == 4, "{before:?}");
+    }
+    run(&mut rt, &mut world, 240)?;
+    let after = off(&rt, &world)?;
+    for (e, &(ally, was)) in &before {
+        let Some(&(_, now)) = after.get(e) else { continue };
+        ensure!(
+            now < was - 40.0,
+            "unit {e} of {ally}: {was} m from the yard, then {now}"
+        );
+    }
+    Ok(())
+}
+
+/// Torpedoes get as far as their range says: those of a submarine and of a crawler
+/// on the bed hurt a shark near the end of it, each of them. They are not guided:
+/// each keeps the way it was fired.
+#[test]
+fn torpedoes_reach_as_far_as_their_range() -> Result<()> {
+    let _turn = turn();
+    let game = with_a_lake(Game::new()?);
+    for (name, off) in [("submarine", 270.0), ("crawler", 210.0)] {
+        let mut rt = game.runtime(RuntimeConfig::default(), None)?;
+        let mut world = rt.world_for(EXTENT << 24 | UNITS << 40, 1)?;
+        for _ in 0..40 {
+            rt.tick(&mut world, 1)?;
+        }
+        let find = |rt: &Runtime, w: &World, def: &str| -> Result<u64> {
+            let rows = rt.rows(w, "Def")?;
+            Ok(rows
+                .into_iter()
+                .find(|r| decode::<u64>(&r.1) == def_id(def))
+                .context("a unit")?
+                .0)
+        };
+        let (boat, shark) = (find(&rt, &world, name)?, find(&rt, &world, "shark")?);
+        let stream = rt.schema.components.iter().find(|c| c.name == "Order").unwrap().id;
+        let mid = 0.5 * EXTENT as f32;
+        let tell = |rt: &mut Runtime, w: &mut World, commands: Vec<_>| -> Result<()> {
+            let mut bundle = TickBundle::new(w.tick);
+            bundle.commands.extend(commands);
+            rt.tick_with(w, 1, &bundle).map(drop)
+        };
+        tell(
+            &mut rt,
+            &mut world,
+            vec![
+                ae_bot::stance_command(1, stream, shark, Stance::HOLD, 0),
+                ae_bot::stance_command(0, stream, boat, Stance::HOLD, 0),
+                ae_bot::unit_command(0, stream, boat, ae_bot::MOVE, false, mid - 0.5 * off, mid),
+                ae_bot::unit_command(1, stream, shark, ae_bot::MOVE, false, mid + 0.5 * off, mid),
+            ],
+        )?;
+        for _ in 0..1800 {
+            rt.tick(&mut world, 1)?;
+        }
+        let row = |rt: &Runtime, w: &World, of: &str, e: u64| -> Result<Option<Vec<u8>>> {
+            Ok(rt.rows(w, of)?.into_iter().find(|r| r.0 == e).map(|r| r.1))
+        };
+        let at = |e: u64| -> Result<[f32; 2]> { Ok(decode(&row(&rt, &world, "Position", e)?.context("alive")?)) };
+        let apart = apart(at(boat)?, at(shark)?);
+        ensure!((apart - off).abs() < 10.0, "the {name} is {apart} m off");
+        let go = ae_bot::stance_command(0, stream, boat, Stance::AT_WILL, Stance::HOLD_POSITION);
+        tell(&mut rt, &mut world, vec![go])?;
+        // Those in the water, those that were, and what they did.
+        let (mut wet, mut over, mut hurt, mut was) = (BTreeSet::new(), 0, 0, 700u32);
+        let mut ways = BTreeMap::new();
+        for _ in 0..1000 {
+            rt.tick(&mut world, 1)?;
+            for (e, b) in rt.rows(&world, "ShotMotion")? {
+                let vel = decode::<[[f32; 3]; 2]>(&b)[1];
+                let first = *ways.entry(e).or_insert(vel);
+                ensure!(
+                    vel == first,
+                    "{name}: a torpedo fired along {first:?} turned to {vel:?}"
+                );
+            }
+            let now: BTreeSet<u64> = rt.rows(&world, "Shot")?.into_iter().map(|r| r.0).collect();
+            over += wet.difference(&now).count();
+            wet = now;
+            let Some(b) = row(&rt, &world, "Health", shark)? else {
+                break;
+            };
+            let hp: u32 = decode(&b);
+            hurt += usize::from(hp < was);
+            was = hp;
+            if hp == 0 {
+                break;
+            }
+        }
+        println!("{name} at {apart} m: {over} torpedoes over, {hurt} hit, {was} health left");
+        ensure!(over >= 3 && hurt == over, "{name}: {over} torpedoes over, {hurt} hit");
+    }
+    Ok(())
+}
+
+/// Each side's ship reaches the other's submarine at its depth with its depth
+/// charges, standing or under way.
+#[test]
+fn depth_charges_hurt_a_submarine() -> Result<()> {
+    let _turn = turn();
+    let game = with_a_lake(Game::new()?);
+    for (team, ship, sub, moves) in [
+        (0, "battleship", "shark", false),
+        (0, "battleship", "shark", true),
+        (1, "galleon", "submarine", false),
+        (1, "galleon", "submarine", true),
+    ] {
+        let (name, foe) = (ship, 1 - team);
+        // The side of the middle it comes from.
+        let side = if team == 0 { -80.0 } else { 80.0 };
+        let mut rt = game.runtime(RuntimeConfig::default(), None)?;
+        let mut world = rt.world_for(EXTENT << 24 | UNITS << 40, 1)?;
+        for _ in 0..40 {
+            rt.tick(&mut world, 1)?;
+        }
+        let find = |rt: &Runtime, w: &World, def: &str| -> Result<u64> {
+            let rows = rt.rows(w, "Def")?;
+            Ok(rows
+                .into_iter()
+                .find(|r| decode::<u64>(&r.1) == def_id(def))
+                .context("a unit")?
+                .0)
+        };
+        let (ship, sub) = (find(&rt, &world, ship)?, find(&rt, &world, sub)?);
+        let stream = rt.schema.components.iter().find(|c| c.name == "Order").unwrap().id;
+        let mid = 0.5 * EXTENT as f32;
+        let tell = |rt: &mut Runtime, w: &mut World, commands: Vec<_>| -> Result<()> {
+            let mut bundle = TickBundle::new(w.tick);
+            bundle.commands.extend(commands);
+            rt.tick_with(w, 1, &bundle).map(drop)
+        };
+        tell(
+            &mut rt,
+            &mut world,
+            vec![
+                ae_bot::stance_command(foe, stream, sub, Stance::HOLD, 0),
+                ae_bot::stance_command(team, stream, ship, Stance::HOLD, 0),
+                ae_bot::unit_command(team, stream, ship, ae_bot::MOVE, false, mid + side, mid),
+                ae_bot::unit_command(foe, stream, sub, ae_bot::MOVE, false, mid - side, mid),
+            ],
+        )?;
+        for _ in 0..1800 {
+            rt.tick(&mut world, 1)?;
+        }
+        let mut go = vec![ae_bot::stance_command(
+            team,
+            stream,
+            ship,
+            Stance::AT_WILL,
+            Stance::HOLD_POSITION,
+        )];
+        if moves {
+            go.push(ae_bot::unit_command(
+                foe,
+                stream,
+                sub,
+                ae_bot::MOVE,
+                false,
+                mid - side,
+                mid + 300.0,
+            ));
+        }
+        tell(&mut rt, &mut world, go)?;
+        let mut hurt = Vec::new();
+        let mut was = 700u32;
+        for _ in 0..400 {
+            rt.tick(&mut world, 1)?;
+            let row = |name: &str, e: u64| {
+                rt.rows(&world, name)
+                    .unwrap()
+                    .into_iter()
+                    .find(|r| r.0 == e)
+                    .map(|r| r.1)
+            };
+            let Some(now) = row("Health", sub).map(|b| decode::<u32>(&b)) else {
+                break;
+            };
+            if now < was {
+                hurt.push(was - now);
+            }
+            was = now;
+        }
+        println!("{name} moves {moves}: hurt {hurt:?}");
+        ensure!(hurt.len() >= 3, "{name} moves {moves}: hurt {hurt:?}");
+    }
     Ok(())
 }

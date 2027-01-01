@@ -276,7 +276,8 @@ to the sim's synced chain and to `Segment::distance`.
 
 ## Shots in flight
 
-A shot can be drawn as a model of its own (Skirmish: the Amphibian's rockets). It takes a glTF, one
+A shot can be drawn as a model of its own (Skirmish: the Amphibian's rockets, the ships' shells, torpedoes
+and depth charges). It takes a glTF, one
 command and two entries of `games/skirmish/content/data/effects.json`; the sim's data does not change.
 
 ```text
@@ -306,8 +307,9 @@ and `"flies": "missile"` on the gun's `fire` effect (`flies` names a shot, or an
   `ae-client --battle --units 20 --camera 1500,1500,14,0.6,0.35 --set shots.show=5`.
 - The model stands at its rest pose: clips do not play. A `KHR_lights_punctual` light of it does not shine.
 
-`tools/shot_models.py` writes the three shots (`assets/models/shots/`, no textures): the Amphibian's `rocket`
-(464 triangles, seven materials), the aircraft's `missile` (512, eight) and the jet's `bomb` (496, five; no `exhaust`).
+`tools/shot_models.py` writes the six shots (`assets/models/shots/`, no textures): the Amphibian's `rocket`
+(464 triangles, seven materials), the aircraft's `missile` (512, eight), the jet's `bomb` (496, five; no `exhaust`),
+and the ships' `shell`, `fish`, the torpedo, and `charge`.
 
 The engine reads `models/shots/*.aemodel` as classes of their own (`add_still`, `bins/ae-client/src/lib.rs`),
 with 2,048 rows for all of them together. The module writes a row a shot each frame (`client/skirmish/src/shells.rs`:

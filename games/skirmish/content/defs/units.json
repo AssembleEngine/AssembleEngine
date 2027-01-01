@@ -70,7 +70,8 @@
         },
         "Loadout": {
           "w0": "amphibian_gun",
-          "w1": "amphibian_rockets"
+          "w1": "amphibian_rockets",
+          "w2": "crawler_torpedoes"
         },
         "Look": {
           "class": 3
@@ -82,6 +83,147 @@
         "Remains": {
           "blast": "unit_death",
           "wreck": "george"
+        }
+      }
+    },
+    "battleship": {
+      "extends": "unit",
+      "components": {
+        "Armor": {
+          "value": 12
+        },
+        "Body": {
+          "radius": 10.0
+        },
+        "Death": {
+          "script": "machine"
+        },
+        "Health": {
+          "hp": 1800,
+          "max": 1800
+        },
+        "Helm": {
+          "faces": 2,
+          "turn_rate": 0.5
+        },
+        "Layers": {
+          "model": "battleship"
+        },
+        "Loadout": {
+          "w0": "ship_guns",
+          "w1": "depth_charges",
+          "w2": "heavy_mg"
+        },
+        "Look": {
+          "class": 17
+        },
+        "NavAgent": {
+          "max_speed": 14.0,
+          "profile": 2
+        },
+        "Remains": {
+          "wreck": "battleship"
+        },
+        "Sensor": {
+          "los": 480.0,
+          "radar": 0.0
+        },
+        "Upright": {
+          "u": 1.0
+        }
+      }
+    },
+    "crab": {
+      "extends": "unit",
+      "components": {
+        "Armor": {
+          "value": 9
+        },
+        "Body": {
+          "radius": 4.5
+        },
+        "Death": {
+          "script": "beast"
+        },
+        "Health": {
+          "hp": 620,
+          "max": 620
+        },
+        "Helm": {
+          "faces": 0,
+          "turn_rate": 2.2
+        },
+        "Layers": {
+          "model": "crab"
+        },
+        "Loadout": {
+          "w0": "amphibian_rockets",
+          "w1": "crawler_torpedoes"
+        },
+        "Look": {
+          "class": 23
+        },
+        "NavAgent": {
+          "max_speed": 14.0,
+          "profile": 6
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "crab"
+        },
+        "Sensor": {
+          "los": 350.0,
+          "radar": 0.0
+        },
+        "Upright": {
+          "u": 0.0
+        }
+      }
+    },
+    "crawler": {
+      "extends": "unit",
+      "components": {
+        "Armor": {
+          "value": 9
+        },
+        "Body": {
+          "radius": 4.5
+        },
+        "Death": {
+          "script": "machine"
+        },
+        "Health": {
+          "hp": 620,
+          "max": 620
+        },
+        "Helm": {
+          "faces": 2,
+          "turn_rate": 1.6
+        },
+        "Layers": {
+          "model": "crawler"
+        },
+        "Loadout": {
+          "w0": "crawler_gun",
+          "w1": "crawler_torpedoes"
+        },
+        "Look": {
+          "class": 19
+        },
+        "NavAgent": {
+          "max_speed": 14.0,
+          "profile": 6
+        },
+        "Remains": {
+          "blast": "unit_death",
+          "wreck": "crawler"
+        },
+        "Sensor": {
+          "los": 350.0,
+          "radar": 0.0
+        },
+        "Upright": {
+          "u": 0.0
         }
       }
     },
@@ -273,6 +415,52 @@
         "Remains": {
           "blast": "unit_death",
           "wreck": "frog"
+        }
+      }
+    },
+    "galleon": {
+      "extends": "unit",
+      "components": {
+        "Armor": {
+          "value": 12
+        },
+        "Body": {
+          "radius": 10.0
+        },
+        "Death": {
+          "script": "machine"
+        },
+        "Health": {
+          "hp": 1800,
+          "max": 1800
+        },
+        "Helm": {
+          "faces": 1,
+          "turn_rate": 0.6
+        },
+        "Layers": {
+          "model": "galleon"
+        },
+        "Loadout": {
+          "w0": "broadside",
+          "w1": "depth_charges"
+        },
+        "Look": {
+          "class": 21
+        },
+        "NavAgent": {
+          "max_speed": 14.0,
+          "profile": 2
+        },
+        "Remains": {
+          "wreck": "galleon"
+        },
+        "Sensor": {
+          "los": 480.0,
+          "radar": 0.0
+        },
+        "Upright": {
+          "u": 1.0
         }
       }
     },
@@ -494,6 +682,88 @@
         }
       }
     },
+    "shark": {
+      "extends": "unit",
+      "components": {
+        "Armor": {
+          "value": 6
+        },
+        "Body": {
+          "radius": 4.5
+        },
+        "Death": {
+          "script": "beast"
+        },
+        "Dive": {
+          "depth": 8.0,
+          "target": 8.0
+        },
+        "Health": {
+          "hp": 700,
+          "max": 700
+        },
+        "Helm": {
+          "faces": 0,
+          "turn_rate": 1.6
+        },
+        "Layers": {
+          "model": "shark"
+        },
+        "Loadout": {
+          "w0": "torpedoes"
+        },
+        "Look": {
+          "class": 22
+        },
+        "NavAgent": {
+          "max_speed": 14.0,
+          "profile": 5
+        },
+        "Remains": {
+          "wreck": "shark"
+        },
+        "Sensor": {
+          "los": 420.0,
+          "radar": 0.0
+        },
+        "Upright": {
+          "u": 1.0
+        }
+      }
+    },
+    "shipyard": {
+      "extends": "factory",
+      "components": {
+        "Dive": {
+          "depth": 0.0,
+          "target": 0.0
+        },
+        "Factory": {
+          "build_ticks": 120,
+          "builds": "battleship",
+          "builds_10": 0,
+          "builds_11": 0,
+          "builds_2": "submarine",
+          "builds_3": "crawler",
+          "builds_4": 0,
+          "builds_5": 0,
+          "builds_6": 0,
+          "builds_7": 0,
+          "builds_8": 0,
+          "builds_9": 0,
+          "cost": 1500,
+          "income": 10,
+          "metal": 0,
+          "start_tick": 1800
+        },
+        "Look": {
+          "class": 16
+        },
+        "Remains": {
+          "wreck": "shipyard"
+        }
+      }
+    },
     "structure": {
       "abstract": true,
       "components": {
@@ -514,6 +784,55 @@
           "radar": 0.0
         },
         "Volume": {}
+      }
+    },
+    "submarine": {
+      "extends": "unit",
+      "components": {
+        "Armor": {
+          "value": 6
+        },
+        "Body": {
+          "radius": 8.0
+        },
+        "Death": {
+          "script": "machine"
+        },
+        "Dive": {
+          "depth": 8.0,
+          "target": 8.0
+        },
+        "Health": {
+          "hp": 700,
+          "max": 700
+        },
+        "Helm": {
+          "faces": 0,
+          "turn_rate": 0.7
+        },
+        "Layers": {
+          "model": "submarine"
+        },
+        "Loadout": {
+          "w0": "torpedoes"
+        },
+        "Look": {
+          "class": 18
+        },
+        "NavAgent": {
+          "max_speed": 13.0,
+          "profile": 5
+        },
+        "Remains": {
+          "wreck": "submarine"
+        },
+        "Sensor": {
+          "los": 420.0,
+          "radar": 0.0
+        },
+        "Upright": {
+          "u": 1.0
+        }
       }
     },
     "unit": {
@@ -549,6 +868,39 @@
         },
         "Volume": {},
         "Weapons": {}
+      }
+    },
+    "wharf": {
+      "extends": "factory",
+      "components": {
+        "Dive": {
+          "depth": 0.0,
+          "target": 0.0
+        },
+        "Factory": {
+          "build_ticks": 120,
+          "builds": "galleon",
+          "builds_10": 0,
+          "builds_11": 0,
+          "builds_2": "shark",
+          "builds_3": "crab",
+          "builds_4": 0,
+          "builds_5": 0,
+          "builds_6": 0,
+          "builds_7": 0,
+          "builds_8": 0,
+          "builds_9": 0,
+          "cost": 1500,
+          "income": 10,
+          "metal": 0,
+          "start_tick": 1800
+        },
+        "Look": {
+          "class": 20
+        },
+        "Remains": {
+          "wreck": "wharf"
+        }
       }
     }
   }

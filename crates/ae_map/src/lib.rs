@@ -126,10 +126,10 @@ impl WaterLook {
             swell_length: 48.0,
             foam: 0.9,
             caustics: 0.12,
-            // The prototype's submerged-unit limits (shaders/common.glsl);
-            // M7 has no submerged units.
-            sub_tint: 4.0,
-            sub_keep: 0.6,
+            // A unit is seen through the water over it, but keeps this much
+            // of its paint however deep it is.
+            sub_tint: 1.0,
+            sub_keep: 0.4,
             sub_tint_max: 24.0,
             outline: false,
         }

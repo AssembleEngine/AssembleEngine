@@ -15,7 +15,8 @@
 //   fine ripples over all the water;
 // * foam: the swell's crests breaking on the shore, timed by the shore
 //   field's travel time; the simulated waves breaking in the shallows; an
-//   impact's whitewater, breaking into lace as it thins.
+//   impact's whitewater: a cloud of bubbles in the water's own colour, and
+//   froth on it in drifts that shrink as it thins.
 //
 // The water draw binds (renderer.rs record_wave_surface): image 2 the shore
 // field, 3 the churn, 4 the ripple loop, 5 the static map, 9 the foam; the
@@ -143,12 +144,37 @@ const float CHURN_ANGLE[3] = float[](0.6, 2.3, 4.1);
 const vec2 CHURN_FLOW[3] = vec2[](vec2(0.0084, -0.0049), vec2(-0.0119, 0.0084), vec2(0.0168, 0.014));
 const float CHURN_FINE_FREQ = 0.1;
 
+// The rms of the static map's and the ripple loop's slopes (the engine's
+// water/detail.rs makes both; its test holds them to it).
+const float DETAIL_RMS = 0.1;
+// A mip of the static map keeps this much less of its slope than the one before
+// it, as an exponent of 2. The shading gives it back (the sparkle stays as the
+// camera goes away); the mirror's look-up does not, and counts it as `unseen`.
+const float DETAIL_LOSS = 0.45;
+
+// What the mirror's look-up takes of a layer of detail: the slope the pixel
+// resolves, and the square of the rms of what is finer than it.
+struct Seen {
+    vec2 slope;
+    float unseen;
+};
+
+// A layer of the static map read at mip `lod` and never under `floorLod`:
+// `n` as shaded (times `gain` and the loss given back to level 5), `gain`
+// the layer's strength, which goes down with `resolved`.
+Seen seenDetail(vec2 n, float lod, float floorLod, float gain, float resolved) {
+    float kept = exp2(-DETAIL_LOSS * (lod - floorLod)) * resolved;
+    float rms = DETAIL_RMS * gain;
+    return Seen(n * exp2(DETAIL_LOSS * (floorLod - min(lod, 5.0))), rms * rms * (1.0 - kept * kept));
+}
+
 // The churn's slope at p, its frequencies times `scale`, the map's mip at
 // least `minLod`; `lost` the amplitude in octaves finer than the pixel.
-vec2 churnSlope(vec2 p, vec2 dpx, vec2 dpy, float t, float pix, float scale, float minLod, out float lost) {
+vec2 churnSlope(vec2 p, vec2 dpx, vec2 dpy, float t, float pix, float scale, float minLod, out float lost, out Seen seen) {
     float texSize = float(textureSize(staticTex, 0).x);
     vec2 slope = vec2(0.0), warp = vec2(0.0);
     lost = 0.0;
+    seen = Seen(vec2(0.0), 0.0);
     for (int i = 0; i < CHURN_OCTAVES; ++i) {
         float freq = CHURN_FREQ[i] * scale;
         float c = cos(CHURN_ANGLE[i]), s = sin(CHURN_ANGLE[i]);
@@ -160,7 +186,12 @@ vec2 churnSlope(vec2 p, vec2 dpx, vec2 dpy, float t, float pix, float scale, flo
         float lod = max(log2(max(footprint, 1e-6)) + 0.5, minLod);
         vec2 n = untiledNormal(uv, lod);
         float resolved = 1.0 - smoothstep(0.12, 0.3, freq * pix);
-        slope += n * exp2(0.45 * min(lod, 5.0)) * 0.9 * CHURN_AMP[i] * resolved;
+        float gain = 0.9 * CHURN_AMP[i];
+        vec2 shaded = n * exp2(DETAIL_LOSS * min(lod, 5.0)) * gain * resolved;
+        slope += shaded;
+        Seen octave = seenDetail(shaded, lod, minLod, gain, resolved);
+        seen.slope += octave.slope;
+        seen.unseen += octave.unseen;
         lost += CHURN_AMP[i] * (1.0 - resolved);
         warp += n * (0.12 / freq);
     }
@@ -170,31 +201,41 @@ vec2 churnSlope(vec2 p, vec2 dpx, vec2 dpy, float t, float pix, float scale, flo
 // As the churn ages its pattern doubles every CHURN_AGE_STEP seconds and
 // eases off: two fixed scales cross-faded (scaling the position by the age
 // would stretch the pattern wherever the age changes).
-vec2 agedChurnSlope(vec2 p, vec2 dpx, vec2 dpy, float t, float pix, float age, out float lost) {
+vec2 agedChurnSlope(vec2 p, vec2 dpx, vec2 dpy, float t, float pix, float age, out float lost, out Seen seen) {
     float level = clamp(age / CHURN_AGE_STEP, 0.0, CHURN_MAX_LEVEL);
     float l0 = floor(level), f = level - l0;
     float lost0, lost1;
-    vec2 s0 = churnSlope(p, dpx, dpy, t, pix, exp2(-l0), CHURN_MIN_LOD + l0, lost0);
+    vec2 s0 = churnSlope(p, dpx, dpy, t, pix, exp2(-l0), CHURN_MIN_LOD + l0, lost0, seen);
     vec2 s1 = s0;
     lost1 = lost0;
     if (f > 0.0) {
-        s1 = churnSlope(p, dpx, dpy, t, pix, exp2(-l0 - 1.0), CHURN_MIN_LOD + l0 + 1.0, lost1);
+        Seen older;
+        s1 = churnSlope(p, dpx, dpy, t, pix, exp2(-l0 - 1.0), CHURN_MIN_LOD + l0 + 1.0, lost1, older);
+        seen = Seen(mix(seen.slope, older.slope, f), mix(seen.unseen, older.unseen, f));
     }
     lost = mix(lost0, lost1, f);
-    return mix(s0, s1, f) * pow(0.6, level);
+    float eased = pow(0.6, level);
+    seen = Seen(seen.slope * eased, seen.unseen * eased * eased);
+    return mix(s0, s1, f) * eased;
 }
 
 // Fine ripples (0.3-0.45 m) over all the water, stronger in patches.
-vec2 fineSlope(vec2 p, vec2 dpx, vec2 dpy, float t, float pix) {
+const float FINE_GAIN = 0.8;
+const float FINE_MIN_LOD = 3.5;
+vec2 fineSlope(vec2 p, vec2 dpx, vec2 dpy, float t, float pix, out Seen seen) {
     float resolved = 1.0 - smoothstep(0.12, 0.3, CHURN_FINE_FREQ * pix);
+    // (Patches where there is no more to see: their mean.)
+    seen = Seen(vec2(0.0), DETAIL_RMS * DETAIL_RMS * FINE_GAIN * FINE_GAIN * 0.56);
     if (resolved <= 0.0) return vec2(0.0);
     float m = valueNoise(p * 0.15 + vec2(0.0, t * 0.03)) * 0.65 + valueNoise(p * 0.4 + vec2(17.0, -t * 0.05)) * 0.35;
     float patches = mix(0.5, 1.0, smoothstep(0.45, 0.75, m));
     float texSize = float(textureSize(staticTex, 0).x);
     float footprint = max(length(dpx), length(dpy)) * CHURN_FINE_FREQ * texSize;
-    float lod = max(log2(max(footprint, 1e-6)) + 0.5, 3.5);
+    float lod = max(log2(max(footprint, 1e-6)) + 0.5, FINE_MIN_LOD);
     vec2 uv = p * CHURN_FINE_FREQ + vec2(-0.021, 0.035) * t;
-    return untiledNormal(uv, lod) * exp2(0.45 * min(lod, 5.0)) * 0.8 * patches * resolved;
+    vec2 shaded = untiledNormal(uv, lod) * exp2(DETAIL_LOSS * min(lod, 5.0)) * FINE_GAIN * patches * resolved;
+    seen = seenDetail(shaded, lod, FINE_MIN_LOD, FINE_GAIN * patches, resolved);
+    return shaded;
 }
 
 // The swell breaking on the shore (after Recoil's shore waves and 0 A.D.'s
@@ -300,14 +341,30 @@ vec2 swellShadeGrad(Swell s, vec2 p, float t, float pix, out float lost) {
     return grad;
 }
 
+// What a blast or a wake leaves on the water at `p`, `white` how much of it:
+// x the bubbles under the surface, y the foam on it, both with torn edges.
+vec2 whitewater(vec2 p, vec2 dpx, vec2 dpy, float white, float t) {
+    vec3 big = valueNoise3(p * 0.11 + vec2(0.011, -0.007) * t), mid = valueNoise3(p * 0.31 - vec2(0.02, 0.013) * t),
+         small = valueNoise3(p * 0.9 + vec2(0.03, 0.02) * t);
+    float billow = big.x * 0.45 + mid.x * 0.35 + small.x * 0.2;
+    float cloud = smoothstep(0.0, 1.0, white * 1.5) * smoothstep(0.1, 0.75, billow + 0.45 * white);
+    float left = clamp(white * 1.4 - 0.7 * big.y, 0.0, 1.0);
+    // The froth's own grain.
+    float grain = textureGrad(foamTex, p / 9.0 + small.yz * 0.02, dpx / 9.0, dpy / 9.0).r
+        + textureGrad(foamTex, p.yx / 5.3, dpx.yx / 5.3, dpy.yx / 5.3).r;
+    // In drifts, which shrink as it thins.
+    float foam = smoothstep(0.0, 0.4, mid.y * 0.5 + small.x * 0.5 - mix(0.9, 0.3, left));
+    foam *= smoothstep(0.2, 1.0, grain * 0.65 + foam * 0.45) * smoothstep(0.0, 0.3, left);
+    return vec2(cloud, foam * 0.72);
+}
+
 struct Ocean {
     vec3 N;        // world normal
     float rough;   // 0..1: unresolved and churned detail widening the highlight
-    vec2 ripples;  // the wind ripples' tilt (breaks up the reflection)
-    vec2 churnN;   // the churn's and fine ripples' slope
-    float churn;   // 0..1
-    float bubbles; // 0..1: the young churn's bubbles, lightening its facets
     float foam;    // 0..0.95
+    float cloud;   // 0..1: a blast's or a wake's bubbles under the surface
+    float dull;    // 0..1: how much of the glints fresh churn takes
+    Seen mirror;   // the tilt and the unresolved waves the mirror's look-up takes
 };
 
 // The surface at P (displaced), with `water` metres of water under it.
@@ -355,10 +412,15 @@ Ocean oceanSurface(vec3 P, float t, float water, float waveWeight) {
     float churnAge = (wakeChurn * churnSample.g / max(churnSample.r, 1e-5) + surf * SURF_AGE) / max(wakeChurn + surf, 1e-5);
     float rough = max(0.4 * smoothstep(0.03, 0.15, CHURN_FINE_FREQ * pix), clamp(sqrt(swellLost) * 4.0, 0.0, 1.0));
     float calmFine = 0.5 * mix(0.2, 1.0, wind);
-    vec2 churnN = fineSlope(P.xz, dpx, dpy, t, pix) * mix(calmFine, mix(1.0, 0.5, smoothstep(0.0, 10.0, churnAge)), churn);
+    float fineShare = mix(calmFine, mix(1.0, 0.5, smoothstep(0.0, 10.0, churnAge)), churn);
+    Seen seen;
+    vec2 churnN = fineSlope(P.xz, dpx, dpy, t, pix, seen) * fineShare;
+    seen = Seen(seen.slope * fineShare, seen.unseen * fineShare * fineShare);
     if (churn > 0.001) {
         float lost;
-        churnN += agedChurnSlope(P.xz, dpx, dpy, t, pix, churnAge, lost) * churn;
+        Seen churned;
+        churnN += agedChurnSlope(P.xz, dpx, dpy, t, pix, churnAge, lost, churned) * churn;
+        seen = Seen(seen.slope + churned.slope * churn, seen.unseen + churned.unseen * churn * churn);
         // Churned water is rough at every scale: a wide highlight, never a
         // pinpoint glint.
         rough = max(rough, clamp(churn * (0.5 + 0.6 * lost), 0.0, 1.0));
@@ -368,13 +430,10 @@ Ocean oceanSurface(vec3 P, float t, float water, float waveWeight) {
     vec2 tilt = CHURN_TILT * churnN + RIPPLE_TILT * ripples - slope;
     o.N = normalize(vec3(tilt.x, 1.0, tilt.y));
     o.rough = rough;
-    o.ripples = ripples;
-    o.churnN = churnN;
-    o.churn = churn;
-    // Fresh churn is full of bubbles; they rise out within seconds, and
-    // older churn shows only its broken surface. Lightening all of it laid
-    // a flat pale sheet over a convoy's overlapping wakes.
-    o.bubbles = churn * exp(-churnAge / 2.5);
+    // (The ripple loop's mips are not given their loss back: its tilt is the
+    // resolved one as it is, and the rest is small beside the fine ripples'.)
+    o.mirror = Seen(CHURN_TILT * seen.slope + RIPPLE_TILT * ripples - slope,
+                    CHURN_TILT * CHURN_TILT * seen.unseen + SWELL_TILT * SWELL_TILT * swellLost);
 
     // Foam: the shore, the simulated waves breaking, whitewater.
     float ca2 = cos(1.1), sa2 = sin(1.1);
@@ -389,22 +448,14 @@ Ocean oceanSurface(vec3 P, float t, float water, float waveWeight) {
     float shoreFoam = clamp(max(surfFoam, max(simBreak, simEdge) * waveWeight)
         * (0.3 + foamTexel * 0.6), 0.0, 0.92);
     float white = smoothstep(0.0, 1.0, churnSample.b);
-    // As it thins it breaks up into lace: what is left is where the foam's
-    // pattern is densest.
     float impactFoam = 0.0;
+    o.cloud = 0.0;
+    // Its broken facets each throw the sun about: seen from above a sheen, no sparks.
+    o.dull = churn * exp(-churnAge / 8.0);
     if (white > 0.002) {
-        float fine = textureGrad(foamTex, P.xz / 3.7 + nudge, dpx / 3.7, dpy / 3.7).r;
-        float finer = textureGrad(foamTex, P.zx / 1.6 - nudge, dpx.yx / 1.6, dpy.yx / 1.6).r;
-        // Threads of bubbles with water between them, and a thin froth.
-        // (From afar the small tiles would show as a grid of dots: there the two large
-        // ones, turned from each other, have it alone.)
-        float afar = smoothstep(0.03, 0.12, max(length(dpx), length(dpy)));
-        float lace = 0.2 * foamTexel + mix(0.4 * fine + 0.4 * finer, 0.4 * foamTexel, afar);
-        // However many blasts and wakes lie over one another, it never closes, and
-        // where it is thick it is in drifts: from afar the threads are too fine to see.
-        float drifts = texture(foamTex, P.zx / 41.0 - nudge).r;
-        float bare = max(0.8 - 0.9 * white, 0.27 - 0.6 * (drifts - 0.4));
-        impactFoam = smoothstep(bare, bare + 0.35, lace) * smoothstep(0.0, 0.3, white) * 0.95 + 0.12 * white;
+        vec2 left = whitewater(P.xz, dpx, dpy, white, t);
+        o.cloud = left.x;
+        impactFoam = left.y;
     }
     o.foam = clamp(max(shoreFoam, impactFoam), 0.0, 0.95);
     return o;

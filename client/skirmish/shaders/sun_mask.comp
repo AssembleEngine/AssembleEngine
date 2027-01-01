@@ -31,6 +31,8 @@
 #define GRAPHICS
 // The frame block's inverse view-projection.
 #define RESOLVE
+// Tells what shades the water from what is under it (unit_shadows.glsl).
+#define SHADOW_WATER
 #include "terrain_common.glsl"
 #include "terrain_shading.glsl"
 #include "visibility.glsl"
@@ -110,14 +112,22 @@ void main() {
         vec3 p = worldAt(q, size, z);
         vec3 n = visNormal(vis);
         vec3 receiver = kind == VIS_KIND_TERRAIN ? unitShadowReceiver(p) : p;
+        vec3 sun = normalize(u.sun.xyz);
+        bool before = false;
+        if (u.water.y > 0.5 && u.camPos.y > u.water.x) {
+            shadowWater = max(u.water.x - receiver.y, 0.0) / max(sun.y, 0.08);
+            // (Half a metre: the bed at the waterline is none of it.)
+            before = kind != VIS_KIND_TERRAIN || receiver.y > u.water.x + 0.5;
+        }
         float radius;
         uint status;
         vec4 weights;
         float lit = unitShadowAt(AE_IMAGE(7), AE_SAMPLER(4), AE_IMAGE(8), AE_SAMPLER(3), u.unitShadowAxes,
-                                 u.unitShadowOrigin, u.unitShadowScale, u.unitShadowLod, normalize(u.sun.xyz),
+                                 u.unitShadowOrigin, u.unitShadowScale, u.unitShadowLod, sun,
                                  receiver, (u.viewProj * vec4(receiver, 1.0)).w, n, true, tint, radius, status,
                                  weights);
         mask = sunMaskPack(lit, radius, n);
+        if (shadowSunk || before) mask.y |= SUN_MASK_SPARES;
 #ifdef SHADOW_DEBUG
         // Fallbacks (a picked level without backing, another answering)
         // and misses (none answering), a few atomics a subgroup, and the

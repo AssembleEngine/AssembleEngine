@@ -29,7 +29,7 @@
 
 use ae_render_sdk::scene::Env;
 use ae_sdk::abi::name_id;
-use ae_skirmish_components::{BROKEN, RUBBLE, Wreck};
+use ae_skirmish_components::{BROKEN, RUBBLE, Sinking, Wreck};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const PROPS: &str = "props.json";
@@ -371,6 +371,11 @@ pub struct Wrecks {
     /// Each row's tick to break at, as the shader counts ticks (0: none, or
     /// it lies broken).
     breaks: Vec<u32>,
+    /// The rows of those on their way down to the ground: how far over it each
+    /// is, and how far it came down in the tick ([`Self::fall`]).
+    falling: Vec<(usize, Sinking)>,
+    /// How many lie under water ([`wrecks_under`]).
+    pub under: u32,
 }
 
 impl Wrecks {
@@ -383,9 +388,11 @@ impl Wrecks {
         props: &Props,
         tick: u64,
         mut seen: Vec<(u64, Wreck, [f32; 2])>,
+        sinking: &BTreeMap<u64, Sinking>,
         whole: bool,
         out: &mut Vec<(u32, [f32; 8])>,
     ) {
+        let fell = std::mem::take(&mut self.falling);
         let rows = props.wreck_rows().1 as usize;
         if whole {
             *self = Self::default();
@@ -422,7 +429,8 @@ impl Wrecks {
         let rows = self.rows.iter_mut().zip(&mut self.breaks);
         for (k, ((was, breaks), next)) in rows.zip(next).enumerate() {
             let now = (next.map(|n| n.0), next.map_or(EMPTY, |n| row(n.1)));
-            if now.1 != was.1 {
+            // (One that has come down was last drawn on its way.)
+            if now.1 != was.1 || fell.iter().any(|f| f.0 == k) {
                 out.push((props.props + k as u32, now.1));
             }
             // The sim says when it flies apart.
@@ -433,6 +441,20 @@ impl Wrecks {
                 _ => 0,
             };
             *was = now;
+            if let Some(s) = now.0.and_then(|e| sinking.get(&e)) {
+                self.falling.push((k, *s));
+            }
+        }
+    }
+
+    /// The rows of those on their way down, as a frame `alpha` of the way
+    /// through the tick has them: a wreck over the ground is sunk into it by
+    /// less than nothing.
+    pub fn fall(&self, props: &Props, alpha: f32, out: &mut Vec<(u32, [f32; 8])>) {
+        for &(k, s) in &self.falling {
+            let mut row = self.rows[k].1;
+            row[3] -= s.over + s.fell * (1.0 - alpha.clamp(0.0, 1.0));
+            out.push((props.props + k as u32, row));
         }
     }
 }
@@ -456,6 +478,33 @@ pub fn wrecks() -> Vec<(u64, Wreck, [f32; 2])> {
         out.extend(rows.map(|(&e, (w, p))| (e, *w, [p.x, p.y])));
     }
     out
+}
+
+/// Those of the frame's wrecks that are on their way down.
+pub fn sinking() -> BTreeMap<u64, Sinking> {
+    use ae_sdk::Component;
+    let mut out = BTreeMap::new();
+    for chunk in ae_render_sdk::world::Query::new(&[Wreck::ID, Sinking::ID]).chunks() {
+        // SAFETY: the column holds this component (the sim's layout).
+        let sinking = unsafe { chunk.column::<Sinking>(1) };
+        out.extend(chunk.entities().iter().copied().zip(sinking.iter().copied()));
+    }
+    out
+}
+
+/// How many of the frame's wrecks lie under water that stands at `level`.
+pub fn wrecks_under(level: Option<f32>) -> u32 {
+    use ae_sdk::Component;
+    use ae_sdk::nav::Ground;
+    let Some(level) = level else { return 0 };
+    let mut under = 0;
+    for chunk in ae_render_sdk::world::Query::new(&[Wreck::ID, Ground::ID]).chunks() {
+        // SAFETY: the column holds this component (the sim's layout).
+        let grounds = unsafe { chunk.column::<Ground>(1) };
+        // (The keel of one that floods at the surface is in the water.)
+        under += grounds.iter().filter(|g| g.y < level + 0.05).count() as u32;
+    }
+    under
 }
 
 /// The frame's felled props: each one's place in `props.json`, when it was
@@ -638,7 +687,7 @@ mod tests {
         let mut step = |tick: u64, seen: &[(u64, u64)], whole: bool| {
             let mut out = Vec::new();
             let seen = seen.iter().map(|&(e, t)| at(e, t)).collect();
-            all.update(&props, tick, seen, whole, &mut out);
+            all.update(&props, tick, seen, &BTreeMap::new(), whole, &mut out);
             out
         };
         assert_eq!(step(10, &[(30, 10)], true), [(5, drawn(30, 0.0))]);
@@ -658,8 +707,30 @@ mod tests {
         let mut other = at(50, 900);
         other.1.model = 78;
         let mut out = Vec::new();
-        Wrecks::default().update(&props, 900, vec![other], true, &mut out);
+        Wrecks::default().update(&props, 900, vec![other], &BTreeMap::new(), true, &mut out);
         assert!(out.is_empty());
+        // One on its way down is drawn over the ground, between its ticks'
+        // heights, and on it in the first frame after it came down.
+        let mut all = Wrecks::default();
+        let falls = BTreeMap::from([(
+            60,
+            Sinking {
+                y: 0.0,
+                over: 4.0,
+                fell: 0.5,
+                air: 0.0,
+            },
+        )]);
+        all.update(&props, 20, vec![at(60, 20)], &falls, true, &mut Vec::new());
+        for (alpha, over) in [(0.0, 4.5), (0.5, 4.25), (1.0, 4.0)] {
+            let mut out = Vec::new();
+            all.fall(&props, alpha, &mut out);
+            assert_eq!(out, [(5, drawn(60, -over))]);
+        }
+        let mut out = Vec::new();
+        all.update(&props, 21, vec![at(60, 20)], &BTreeMap::new(), false, &mut out);
+        all.fall(&props, 0.5, &mut out);
+        assert_eq!(out, [(5, drawn(60, 0.0))]);
     }
 
     /// The committed map's files read.

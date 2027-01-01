@@ -13,7 +13,10 @@
 //! aircraft fly with a wave ([`SkirmishBot::fly`]), and make up for up to a
 //! third of its units: gunships guard units at its front, jets units further
 //! back, and now and then some of the jets bomb who shoots at it, or the
-//! enemy's factory once the wave is there. Scouts patrol on their own.
+//! enemy's factory once the wave is there. Scouts patrol on their own. Its
+//! navy is a fleet of its own: it waits for `fleet` idle units, and fights its
+//! way to the enemy's shipyard and then on to the base, as near as each can
+//! get.
 
 use ae_sim::input::Command;
 use ae_sim::runtime::{Runtime, World};
@@ -26,6 +29,8 @@ pub struct SkirmishBot {
     pub ally: u32,
     /// Idle units it waits for before it attacks.
     pub wave: usize,
+    /// The same of its navy ([`NAVY`]).
+    pub fleet: usize,
     /// Ticks between decisions (each bot decides at its own phase).
     pub every: u64,
     team_ally: usize,
@@ -37,7 +42,14 @@ pub struct SkirmishBot {
     health: usize,
     place: [usize; 2],
     attacked: [usize; 2],
+    profile: usize,
 }
+
+/// The movement classes (`games/skirmish`'s `MOVERS`) of what a shipyard
+/// builds: ships, submarines and crawlers.
+pub const NAVY: [u32; 3] = [2, 5, 6];
+/// As many as a side starts with, so that both navies leave at the start.
+const FLEET: usize = 4;
 
 /// `games/skirmish`'s `airframe::JET`.
 const JET: u32 = 1;
@@ -216,6 +228,21 @@ pub fn bases(rt: &Runtime, world: &World) -> Result<Option<[(f32, f32); 2]>> {
         .map(|(_, m)| [(f32_at(m, bx), f32_at(m, by)), (f32_at(m, bx + 4), f32_at(m, by + 4))]))
 }
 
+/// The shipyards the sides start with, from the game's `Match` as [`bases`];
+/// `None` for a side without.
+pub fn yards(rt: &Runtime, world: &World) -> Result<[Option<(f32, f32)>; 2]> {
+    let (has, x, y) = (
+        field(rt, "Match", "yards")?,
+        field(rt, "Match", "yard_x")?,
+        field(rt, "Match", "yard_y")?,
+    );
+    let rows = rt.rows(world, "Match")?;
+    let Some((_, m)) = rows.first() else {
+        return Ok([None; 2]);
+    };
+    Ok([0, 1].map(|a| (u32_at(m, has) >> a & 1 == 1).then(|| (f32_at(m, x + 4 * a), f32_at(m, y + 4 * a)))))
+}
+
 impl SkirmishBot {
     pub fn new(rt: &Runtime, ally: u32, wave: usize) -> Result<Self> {
         rt.schema
@@ -226,6 +253,7 @@ impl SkirmishBot {
         Ok(Self {
             ally,
             wave,
+            fleet: FLEET,
             every: 30,
             team_ally: field(rt, "Team", "ally")?,
             queue_len: field(rt, "Queue", "len")?,
@@ -236,11 +264,12 @@ impl SkirmishBot {
             health: field(rt, "Health", "hp")?,
             place: [field(rt, "Position", "x")?, field(rt, "Position", "y")?],
             attacked: [field(rt, "Attacked", "at")?, field(rt, "Attacked", "by")?],
+            profile: field(rt, "NavAgent", "profile")?,
         })
     }
 
     /// The standard pair: allyteam 0 attacks in waves of 8, allyteam 1 in
-    /// waves of 16 (`ae-headless --script bot`, the client's opponent, the
+    /// waves of 16, their navies alike (`ae-headless --script bot`, the client's opponent, the
     /// golden match).
     pub fn pair(rt: &Runtime) -> Result<[Self; 2]> {
         Ok([Self::new(rt, 0, 8)?, Self::new(rt, 1, 16)?])
@@ -264,25 +293,41 @@ impl SkirmishBot {
             .filter(|(e, b)| own.binary_search(e).is_ok() && u32_at(b, self.queue_state) != NEW)
             .collect();
         let frames: BTreeMap<u64, Vec<u8>> = rt.rows(world, "Airframe")?.into_iter().collect();
-        let Some(bases) = bases(rt, world)? else { return Ok(()) };
-        let foe = bases[(self.ally as usize + 1) % 2];
-        let armed = self.fly(rt, world, foe, &own, &queues, &frames, out)?;
-        let idle: Vec<u64> = queues
+        let navy: BTreeSet<u64> = rt
+            .rows(world, "NavAgent")?
+            .into_iter()
+            .filter(|(_, b)| NAVY.contains(&u32_at(b, self.profile)))
+            .map(|(e, _)| e)
+            .collect();
+        let foe = (self.ally as usize + 1) % 2;
+        let Some(base) = bases(rt, world)?.map(|b| b[foe]) else {
+            return Ok(());
+        };
+        let armed = self.fly(rt, world, base, &own, &queues, &frames, &navy, out)?;
+        let (fleet, army): (Vec<u64>, Vec<u64>) = queues
             .iter()
             .filter(|(e, b)| u32_at(b, self.queue_len) == 0 && !frames.contains_key(e))
             .map(|(&e, _)| e)
-            .collect();
-        if idle.len() + armed.min(self.wave / 3) < self.wave {
-            return Ok(());
-        }
-        let (x, y) = foe;
-        let spec = Spec {
+            .partition(|e| navy.contains(e));
+        let fight = |(x, y): (f32, f32), options: u32| Spec {
             kind: FIGHT,
+            options,
             x,
             y,
             ..Spec::default()
         };
-        out.extend(order(self.ally, 0, spec, &idle, &[]));
+        if army.len() + armed.min(self.wave / 3) >= self.wave {
+            out.extend(order(self.ally, 0, fight(base, 0), &army, &[]));
+        }
+        if fleet.len() >= self.fleet {
+            // (Orders with parts differ in their `seq`.)
+            let yard = yards(rt, world)?[foe];
+            if let Some(yard) = yard {
+                out.extend(order(self.ally, 1, fight(yard, 0), &fleet, &[]));
+            }
+            let after = if yard.is_some() { options::APPEND } else { 0 };
+            out.extend(order(self.ally, 2, fight(base, after), &fleet, &[]));
+        }
         Ok(())
     }
 
@@ -294,7 +339,8 @@ impl SkirmishBot {
     /// side sees that), or, with a unit within [`SIEGE`] of the enemy's base, its
     /// factory (matches seldom end without: 0 of 26 against 11), and then guards
     /// again. All of the jets at once die there. With no unit on its way
-    /// they stay where they are. Returns how many there are.
+    /// they stay where they are. The `navy` is no army of theirs: what is
+    /// under water they cannot shoot at. Returns how many there are.
     #[allow(clippy::too_many_arguments)]
     fn fly(
         &self,
@@ -304,6 +350,7 @@ impl SkirmishBot {
         own: &[u64],
         queues: &BTreeMap<u64, Vec<u8>>,
         frames: &BTreeMap<u64, Vec<u8>>,
+        navy: &BTreeSet<u64>,
         out: &mut Vec<Command>,
     ) -> Result<usize> {
         let armed: BTreeSet<u64> = rt
@@ -321,19 +368,21 @@ impl SkirmishBot {
             .filter(|(_, b)| u32_at(b, self.health) > 0)
             .map(|(e, _)| e)
             .collect();
+        // How far what is at a `Position` is from the enemy's base, squared.
+        let off = |b: &[u8]| {
+            let at = self.place.map(|o| f32_at(b, o));
+            let (dx, dy) = (at[0] - foe.0, at[1] - foe.1);
+            dx * dx + dy * dy
+        };
         // Its units on their way, the foremost first.
         let mut wards: Vec<(f32, u64)> = rt
             .rows(world, "Position")?
             .into_iter()
             .filter(|(e, _)| {
                 let goes = queues.get(e).is_some_and(|q| u32_at(q, self.queue_len) > 0);
-                goes && !frames.contains_key(e) && alive.contains(e)
+                goes && !frames.contains_key(e) && !navy.contains(e) && alive.contains(e)
             })
-            .map(|(e, b)| {
-                let at = self.place.map(|o| f32_at(&b, o));
-                let (dx, dy) = (at[0] - foe.0, at[1] - foe.1);
-                (dx * dx + dy * dy, e)
-            })
+            .map(|(e, b)| (off(&b), e))
             .collect();
         wards.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         if wards.is_empty() {
@@ -375,9 +424,20 @@ impl SkirmishBot {
                 .collect(),
             false => BTreeMap::new(),
         };
-        // At the enemy's base, its factory.
+        // At the enemy's base, its factory (not its shipyard).
         let factory = match strike && wards[0].0 < SIEGE * SIEGE {
-            true => (rt.rows(world, "Factory")?.into_iter().map(|(e, _)| e)).find(|e| own.binary_search(e).is_err()),
+            true => {
+                let theirs = |e: &u64| own.binary_search(e).is_err();
+                let all: BTreeSet<u64> = (rt.rows(world, "Factory")?.into_iter().map(|(e, _)| e))
+                    .filter(theirs)
+                    .collect();
+                rt.rows(world, "Position")?
+                    .into_iter()
+                    .filter(|(e, _)| all.contains(e))
+                    .map(|(e, b)| (off(&b), e))
+                    .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+                    .map(|(_, e)| e)
+            }
             false => None,
         };
         let target = factory.or_else(|| wards.iter().find_map(|w| hit.get(&w.1)).copied());

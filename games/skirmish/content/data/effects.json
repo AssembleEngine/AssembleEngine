@@ -86,7 +86,7 @@
         0.92,
         0.96,
         1.0,
-        0.47
+        0.4
       ],
       "color_end": [
         0.65,
@@ -95,21 +95,21 @@
         0.0
       ],
       "size": [
-        0.9,
-        1.5
+        0.2,
+        0.8
       ],
       "life": [
-        0.25,
-        0.55
+        0.3,
+        0.7
       ],
       "speed": [
-        2.0,
-        6.0
+        3.0,
+        8.0
       ],
       "up": 0.74,
-      "spread": 0.4,
+      "spread": 0.3,
       "gravity": 11.0,
-      "drag": 2.8,
+      "drag": 1.2,
       "emissive": false,
       "emission": [
         0.0,
@@ -251,7 +251,31 @@
         "light": {"intensity": 40000.0, "range": 8.0}
       }
     },
-    "bomb": {"model": "bomb", "length": 2.4}
+    "bomb": {"model": "bomb", "length": 2.4},
+    "shell": {
+      "model": "shell",
+      "length": 2.05,
+      "exhaust": {
+        "flame": "shell",
+        "smoke": "vapor",
+        "color": [1.0, 0.45, 0.12],
+        "light": {"intensity": 9000.0, "range": 6.0}
+      }
+    },
+    "fish": {
+      "model": "fish",
+      "length": 4.2,
+      "exhaust": {
+        "flame": "bubble",
+        "smoke": "bubble",
+        "color": [0.6, 0.8, 0.9],
+        "light": {"intensity": 0.0, "range": 1.0}
+      }
+    },
+    "charge": {
+      "model": "charge",
+      "length": 1.36
+    }
   },
   "plasmas": {
     "blaster": {
@@ -875,6 +899,27 @@
       ]
     },
     {
+      "name": "wreck_bubbles",
+      "life": 0.0,
+      "layers": [
+        {"piece": "air_rising", "sized_for": 5, "on": ["underwater"]}
+      ]
+    },
+    {
+      "name": "wreck_froth",
+      "life": 0.0,
+      "layers": [
+        {"blast": 0.035, "on": ["water"]}
+      ]
+    },
+    {
+      "name": "wreck_lands",
+      "life": 0.0,
+      "layers": [
+        {"piece": "mud_cloud", "sized_for": 5, "on": ["underwater"]}
+      ]
+    },
+    {
       "name": "wreck_burst",
       "life": 0.0,
       "layers": [
@@ -919,7 +964,7 @@
       "life": 0.0,
       "sounds": "impact",
       "layers": [
-        {"piece": "torpedo_blast", "sized_for": 6, "on": ["ground", "water"]},
+        {"piece": "torpedo_blast", "sized_for": 6, "on": ["ground", "water", "air"]},
         {"piece": "water_burst", "sized_for": 7, "on": ["water"]},
         {"piece": "deep_blast", "sized_for": 6, "on": ["underwater"]},
         {"piece": "water_burst", "sized_for": 6, "on": ["underwater"]}
@@ -1038,6 +1083,70 @@
       "layers": [
         {"piece": "cannon_blast", "sized_for": 3},
         {"piece": "cook_off", "sized_for": 3}
+      ]
+    },
+    {
+      "name": "ship_gun",
+      "life": 0.0,
+      "flies": "shell",
+      "sounds": "muzzle_flash",
+      "layers": [
+        {"piece": "gun_flash", "sized_for": 6}
+      ]
+    },
+    {
+      "name": "ship_shell_hit",
+      "life": 0.0,
+      "sounds": "impact",
+      "layers": [
+        {"piece": "cannon_blast", "sized_for": 6, "on": ["ground", "water", "air"]},
+        {"piece": "water_burst", "sized_for": 7, "on": ["water"]},
+        {"piece": "deep_blast", "sized_for": 6, "on": ["underwater"]},
+        {"piece": "water_burst", "sized_for": 6, "on": ["underwater"]}
+      ]
+    },
+    {
+      "name": "ship_shell_splash",
+      "life": 0.0,
+      "sounds": "water_hit",
+      "layers": [
+        {"piece": "water_burst", "sized_for": 6}
+      ]
+    },
+    {
+      "name": "torpedo_launch",
+      "life": 0.0,
+      "flies": "fish",
+      "sounds": "water_hit",
+      "layers": [
+        {"piece": "steam", "sized_for": 8, "on": ["underwater"]}
+      ]
+    },
+    {
+      "name": "torpedo_hit",
+      "life": 0.0,
+      "sounds": "rocket_hit",
+      "layers": [
+        {"piece": "deep_blast", "sized_for": 5, "on": ["underwater"]},
+        {"piece": "water_burst", "sized_for": 5}
+      ]
+    },
+    {
+      "name": "charge_throw",
+      "life": 0.0,
+      "flies": "charge",
+      "sounds": "rocket_launch",
+      "layers": [
+        {"piece": "gun_flash", "sized_for": 14}
+      ]
+    },
+    {
+      "name": "charge_hit",
+      "life": 0.0,
+      "sounds": "rocket_hit",
+      "layers": [
+        {"piece": "deep_blast", "sized_for": 5, "on": ["underwater"]},
+        {"piece": "water_burst", "sized_for": 4}
       ]
     }
   ],
@@ -1274,6 +1383,26 @@
           "name": "steam", "picture": "puff", "count": 3, "y": 0.3, "size": [1.2, 4.5], "life": [0.6, 1.6], "speed": [1, 4],
           "up": 0.9, "spread": 0.8, "gravity": -1.6, "drag": 1.4, "emissive": false, "emission": [0, 0],
           "bright_vary": 0.2, "color_start": [0.9, 0.94, 0.96, 0.4], "color_end": [0.85, 0.89, 0.92, 0], "fade_in": 0.06
+        }
+      ]
+    },
+    "air_rising": {
+      "layers": [
+        {
+          "name": "bubbles", "picture": "puff", "count": 6, "size": [0.25, 0.8], "life": [0.8, 1.5],
+          "speed": [0.2, 1], "up": 0.8, "spread": 3, "gravity": -1.6, "drag": 0.8, "emissive": false,
+          "emission": [0, 0], "size_vary": 0.5, "bright_vary": 0.2, "color_start": [0.64, 0.84, 0.93, 0.5],
+          "color_end": [0.56, 0.72, 0.82, 0], "fade_in": 0.08
+        }
+      ]
+    },
+    "mud_cloud": {
+      "layers": [
+        {
+          "name": "mud", "picture": "puff", "count": 16, "size": [2, 7], "life": [2.5, 5], "speed": [0.6, 3],
+          "up": 0.2, "spread": 4, "gravity": 0.1, "drag": 1.4, "emissive": false, "emission": [0, 0],
+          "size_vary": 0.3, "bright_vary": 0.2, "color_start": [0.36, 0.28, 0.19, 0.5],
+          "color_end": [0.42, 0.34, 0.24, 0], "fade_in": 0.25
         }
       ]
     },

@@ -44,8 +44,8 @@ void main() {
     // Its units' width against a single icon's: 0 where they are fade_start
     // times as wide, 1 at fade_end (src/icons.rs, shown).
     uint shape = icon.kind & 0xffu;
-    const float SCALES[7] = float[7](1.0, 1.0, 1.1, 1.3, 1.5, 1.1, 1.1);
-    float full = u.screen.w * SCALES[min(shape, 6u)];
+    const float SCALES[10] = float[10](1.0, 1.0, 1.1, 1.3, 1.5, 1.1, 1.1, 1.0, 1.5, 1.3);
+    float full = u.screen.w * SCALES[min(shape, 9u)];
     float smaller = log2(full * metres / max(2.0 * icon.radius, 1e-3));
     float span = u.look.y - u.look.z;
     float shown = FLAG(HARD) || span < 1e-4 ? step(-u.look.z, smaller) : clamp((smaller + u.look.y) / span, 0.0, 1.0);

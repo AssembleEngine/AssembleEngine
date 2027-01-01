@@ -7,13 +7,13 @@
 
 use crate::{
     ACQUIRE, Aloft, Armor, BEAM_FELT, BEAM_SHOWN, BLOW_BEAM, BLOW_BLAST, BLOW_SHOT, Blow, HOLD_WITHIN, Health, LEASH,
-    PATIENCE, beam_shows, damage, data, effect, names,
+    PATIENCE, SHIP, SUBMARINE, beam_shows, damage, data, effect, names,
 };
 use ae_sdk::aim::Orientation;
 use ae_sdk::anim::Layers;
 use ae_sdk::fx;
 use ae_sdk::life::{self, Dying};
-use ae_sdk::nav::{Body, Position, Push, Team};
+use ae_sdk::nav::{Body, NavAgent, Position, Push, Team};
 use ae_sdk::script::{Callins, callin};
 use ae_sdk::weapons::{Arms, Attacked, Ctx, Engage, Explosion, Hit, UnitHooks, collide, medium, tick_share};
 use ae_sdk::{Entity, add, emit};
@@ -31,14 +31,21 @@ impl UnitHooks for Standard {
     /// [`ACQUIRE`] times it. A target out of the line of fire is kept for
     /// [`PATIENCE`] (`fire` doubles it while the unit is on its way to a
     /// clear one); with no orders the unit goes up to [`LEASH`] for one. All
-    /// kite: whom, their reaches say (`orders`).
-    fn engage(&self, _ctx: Ctx, arms: &Arms) -> Engage {
+    /// kite but ships and submarines: whom, their reaches say (`orders`). A
+    /// long hull that glides astern as it fires looks pushed by its own guns.
+    ///
+    /// The calling system (`engage`) declares `get(NavAgent)`.
+    fn engage(&self, ctx: Ctx, arms: &Arms) -> Engage {
         if arms.count == 0 {
             return Engage::default();
         }
         let range = data::reach(arms, 0);
+        let class = ctx.run.get_of::<NavAgent>(ctx.entity).map(|n| n.profile as usize);
         Engage {
-            mode: Engage::KITE,
+            mode: match class {
+                Some(SHIP | SUBMARINE) => Engage::HOLD_AT,
+                _ => Engage::KITE,
+            },
             a: range * HOLD_WITHIN,
             b: range * ACQUIRE,
             patience: PATIENCE,
@@ -141,7 +148,13 @@ impl UnitHooks for Standard {
             let [vx, vy] = push;
             emit(&Push { entity: e, vx, vy });
         }
-        let effect = first.and_then(|(_, _, weapon, _)| data::weapon(weapon).explosion.effect(medium::GROUND));
+        // (In the water a blast shows only where it goes off, `blasts`: a splash by
+        // a ship and a fireball on it would be two hits.)
+        let wet = run.get_of::<Aloft>(e).is_none() && crate::flight::water_at(p.x, p.y).1.is_some();
+        let effect = first
+            .map(|(_, _, weapon, _)| &data::weapon(weapon).explosion)
+            .filter(|x| !(wet && x.radius > 0.0))
+            .and_then(|x| x.effect(medium::GROUND));
         let dir = first.map_or([0.0; 3], |f| effect::came(run, Entity(f.3), [p.x, p.y]));
         // (A building has no chest to show it at.)
         if let (Some(l), Some(o)) = (run.get_of::<Layers>(e), run.get_of::<Orientation>(e))

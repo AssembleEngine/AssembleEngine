@@ -1,0 +1,35 @@
+#version 460
+// The water's mirror image with blurred levels (src/reflect.rs): level 0 is the
+// mirrored scene as drawn (the mean of its samples), each further one the mean of 2x2 texels of the one
+// before. water.frag reads the level whose texel is as wide as what one pixel
+// of rippled water mirrors.
+//
+// Push words: the storage index of the level written, that of the one read
+// (NONE: the scene, words2.x its sampled index), and the written level's size.
+#extension GL_EXT_samplerless_texture_functions : require
+#include "bindless.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba16f, set = AE_BINDLESS_SET, binding = AE_STORAGE_IMAGES) uniform image2D ae_mirror_images[];
+
+layout(set = AE_BINDLESS_SET, binding = 0) uniform texture2DMS ae_MirrorSamples[];
+
+// The mirrored scene's samples a pixel: 2 or more (reflect.rs).
+layout(constant_id = 0) const int SAMPLES = 8;
+const uint NONE = 0xffffffffu;
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(at, ivec2(ae.words.zw)))) return;
+    vec4 mean = vec4(0.0);
+    if (ae.words.y == NONE) {
+        for (int i = 0; i < SAMPLES; ++i) {
+            mean += texelFetch(ae_MirrorSamples[ae.words2.x], at, i) / float(SAMPLES);
+        }
+    } else {
+        ivec2 last = imageSize(ae_mirror_images[ae.words.y]) - 1;
+        for (int i = 0; i < 4; ++i) {
+            mean += 0.25 * imageLoad(ae_mirror_images[ae.words.y], min(2 * at + ivec2(i & 1, i >> 1), last));
+        }
+    }
+    imageStore(ae_mirror_images[ae.words.x], at, mean);
+}

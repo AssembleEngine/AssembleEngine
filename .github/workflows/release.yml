@@ -84,7 +84,7 @@ jobs:
         with:
           name: glslc
           path: glslc
-      - name: Pack Skirmish and its map
+      - name: Pack Skirmish and its maps
         run: |
           mkdir -p out/game/packages
           chmod +x out/bins/ae-tool glslc/glslc
@@ -93,6 +93,7 @@ jobs:
           out/bins/ae-tool pack games/skirmish/content out/game/skirmish.aegame \
             --module skirmish --client-module skirmish --menu-module skirmish_menu
           out/bins/ae-tool pack games/skirmish/maps/mesas out/game/mesas.aemap
+          out/bins/ae-tool pack games/skirmish/maps/straits out/game/straits.aemap
           out/bins/ae-tool pack packages/standard out/game/packages/ae-standard.aepkg
       - name: The SDK and the third-party notices
         run: |

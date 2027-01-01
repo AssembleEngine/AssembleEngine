@@ -20,7 +20,9 @@
 //! is solid as any other, but a unit added inside it has a pass
 //! ([`crate::collision::Pass`]): the first two layers leave that one obstacle
 //! out for it, and its routes start outside, until the unit is clear of it.
-use crate::math::{WorldGeometry, WorldPos};
+use crate::math::WorldPos;
+use crate::nav::MovementProfile;
+use crate::terrain::Terrain;
 use std::ops::{Add, Sub};
 use std::sync::{Arc, OnceLock};
 
@@ -472,26 +474,49 @@ impl Obstacles {
     }
 
     /// The cells (`x0, y0, x1, y1`, inclusive) whose passability may differ
-    /// between `self` and `next`, for classes of these `(radius, crush)`, a
-    /// rect for each obstacle that came, went, or is solid to others now.
+    /// between `self` and `next` for units of `classes`, a rect for each
+    /// obstacle that came, went, or is solid to others now. A class that needs
+    /// water widens only the rects with water deep enough for it: a wreck on
+    /// land costs no more for the ships there are.
     pub fn changed_cells(
         &self,
         next: &Self,
-        classes: &[(f32, u32)],
-        geom: &WorldGeometry,
+        classes: &[MovementProfile],
+        terrain: &Terrain,
     ) -> Vec<(i32, i32, i32, i32)> {
-        let widest = classes.iter().fold(0.0f32, |m, c| m.max(c.0));
+        let geom = &terrain.geom;
+        // The cells whose way between `s` and another a unit of `radius` may
+        // not fit through.
+        let about = |s: &Shape, radius: f32| {
+            let b = s.bounds(2.0 * radius + geom.cell_size);
+            let cell = |v: f32| ae_math::floor(v / geom.cell_size) as i32;
+            let (x0, y0) = (cell(b[0]).max(0), cell(b[1]).max(0));
+            let (x1, y1) = (cell(b[2]).min(geom.cells_x - 1), cell(b[3]).min(geom.cells_y - 1));
+            (x0 <= x1 && y0 <= y1).then_some((x0, y0, x1, y1))
+        };
+        let afloat = |c: &&MovementProfile| c.medium.min_depth > 0;
+        let ashore = classes.iter().filter(|c| !afloat(c));
+        let ashore = ashore.fold(0.0f32, |m, c| m.max(c.unit_radius));
+        let widest = |s: &Shape| {
+            classes.iter().filter(afloat).fold(ashore, |m, c| {
+                let deep = |(x0, y0, x1, y1): (i32, i32, i32, i32)| {
+                    (y0..=y1).any(|y| (x0..=x1).any(|x| terrain.depth(x, y) >= c.medium.min_depth))
+                };
+                let wider = c.unit_radius > m && terrain.has_water() && about(s, c.unit_radius).is_some_and(deep);
+                if wider {
+                    c.unit_radius
+                } else {
+                    m
+                }
+            })
+        };
         let mut out = Vec::new();
         let mut note = |s: &Shape, in_: &Self, was: Option<u32>, is: Option<u32>| {
             let stops = |hp: Option<u32>, crush: u32| hp.is_some_and(|hp| hp >= crush);
-            let differs = classes.iter().any(|&(_, crush)| stops(was, crush) != stops(is, crush));
-            if differs && in_.closes(s, widest) {
-                let b = s.bounds(2.0 * widest + geom.cell_size);
-                let cell = |v: f32| ae_math::floor(v / geom.cell_size) as i32;
-                let (x0, y0) = (cell(b[0]).max(0), cell(b[1]).max(0));
-                let (x1, y1) = (cell(b[2]).min(geom.cells_x - 1), cell(b[3]).min(geom.cells_y - 1));
-                if x0 <= x1 && y0 <= y1 {
-                    out.push((x0, y0, x1, y1));
+            if classes.iter().any(|c| stops(was, c.crush) != stops(is, c.crush)) {
+                let widest = widest(s);
+                if in_.closes(s, widest) {
+                    out.extend(about(s, widest));
                 }
             }
         };
@@ -646,9 +671,9 @@ impl Solids<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nav::{default_profiles, MovementProfile, ProfileGrid};
+    use crate::nav::{default_profiles, ProfileGrid};
     use crate::rng::Rng;
-    use crate::terrain::{Terrain, TestTerrain};
+    use crate::terrain::{Medium, TestTerrain};
     use std::collections::BTreeSet;
 
     fn disc(id: u64, x: f32, y: f32, radius: f32) -> Shape {
@@ -802,11 +827,25 @@ mod tests {
         }
     }
 
-    fn flat(cells: i32, obstacles: Obstacles) -> Terrain {
-        let mut t = TestTerrain::new(cells, cells).into_terrain(1);
+    /// 60 by 60 cells of land, those that `wet` picks a lake 5 m deep.
+    fn by_a_lake(wet: impl Fn(usize, usize) -> bool) -> Terrain {
+        let mut cells = TestTerrain::new(60, 60);
+        for (i, h) in cells.height.iter_mut().enumerate() {
+            *h = if wet(i % 60, i / 60) { 40 } else { 100 };
+        }
+        let mut cells = cells.into_cells(1);
+        cells.flood(90);
+        let mut t = cells.finish();
         t.geom.cell_size = 8.0;
-        t.obstacles = Some(Arc::new(obstacles));
         t
+    }
+
+    /// The widest class there is, for water 3 m deep.
+    fn ship() -> MovementProfile {
+        MovementProfile {
+            medium: Medium::ship(30),
+            ..class(10.0, 0)
+        }
     }
 
     fn closed(o: &Obstacles, radius: f32, crush: u32) -> BTreeSet<(i32, i32)> {
@@ -864,11 +903,13 @@ mod tests {
     fn a_local_repair_gives_what_a_full_build_does() {
         let mut rng = Rng::new(21);
         let mut all = scattered(160, 480.0, 8);
-        let classes = [class(3.0, 60), class(5.0, 400), class(3.8, 150)];
-        let sizes: Vec<(f32, u32)> = classes.iter().map(|c| (c.unit_radius, c.crush)).collect();
+        // A ship too, the widest: a quarter of the map is water deep enough for it.
+        let classes = [class(3.0, 60), class(5.0, 400), class(3.8, 150), ship()];
         let mut now = Obstacles::new(all.clone());
-        let mut t = flat(60, now.clone());
+        let mut t = by_a_lake(|x, y| x < 30 && y < 30);
+        t.obstacles = Some(Arc::new(now.clone()));
         let mut grids: Vec<ProfileGrid> = classes.iter().map(|c| ProfileGrid::build(&t, c)).collect();
+        assert!(grids[3].passable_count > 200, "{}", grids[3].passable_count);
         let mut changed = 0;
         for round in 0..30 {
             let next = if round % 5 == 4 {
@@ -891,7 +932,7 @@ mod tests {
             };
             // The digest knows the gone from the rest, not how they went.
             assert_eq!(next.digest(), Obstacles::new(all.clone()).digest());
-            let rects = now.changed_cells(&next, &sizes, &t.geom);
+            let rects = now.changed_cells(&next, &classes, &t);
             changed += rects.len();
             t.obstacles = Some(Arc::new(next.clone()));
             for (g, c) in grids.iter_mut().zip(&classes) {
@@ -906,5 +947,21 @@ mod tests {
             now = next;
         }
         assert!(changed > 40, "{changed}");
+    }
+
+    /// A wreck on land is no more to repair for the ships there are.
+    #[test]
+    fn a_ship_widens_only_the_rects_by_water() {
+        let t = by_a_lake(|x, _| x < 30);
+        let (walkers, all) = ([class(5.0, 60)], [class(5.0, 60), ship()]);
+        let (none, wrecks) = (Obstacles::new(vec![]), |x: f32| {
+            Obstacles::new(vec![(disc(1, x, 240.0, 5.0), 100)])
+        });
+        let rects = |x: f32, classes: &[MovementProfile]| none.changed_cells(&wrecks(x), classes, &t);
+        assert_eq!(rects(400.0, &walkers).len(), 1);
+        assert_eq!(rects(400.0, &walkers), rects(400.0, &all));
+        assert_ne!(rects(120.0, &walkers), rects(120.0, &all));
+        // On the shore, within a ship's reach of the lake.
+        assert_ne!(rects(255.0, &walkers), rects(255.0, &all));
     }
 }

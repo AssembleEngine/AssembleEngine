@@ -979,7 +979,7 @@ impl Terrain {
         }
         push.image(14, ix.sampled(r.decal_normals));
         push.image(15, ix.sampled(r.decal_cones));
-        for s in 0..7 {
+        for s in 0..8 {
             push.sampler(s, self.samplers.index(ix, s));
         }
         push.table(ix.uniform(self.table));

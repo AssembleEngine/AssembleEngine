@@ -117,10 +117,22 @@ the orders ground units take. The scout's gun, the heavy's machine gun and the a
 units, at most 100, half jets and half gunships, and up to six scouts; `ae-client --air 12,8,3` sets the three numbers. The
 bots' gunships and jets fly with the army, and some of the jets bomb who shoots at it and the enemy's factory.
 
+Where a base has deep water within 1 km, its side also gets a shipyard there and a navy. Allyteam 0 has a
+battleship (shells, depth charges, a machine gun that shoots rockets down), a submarine (torpedoes) and a
+crawler, a tank that drives on the sea bed and on land (a gun ashore, torpedoes under water); allyteam 1 has a
+galleon that fires broadsides, a shark and a crab with rockets and torpedoes. Ships and submarines keep to deep water;
+only depth charges and torpedoes reach what is under it, and only torpedoes are fired from there. The Amphibious and
+the frog carry torpedoes too, for the sea bed. The map for it is the Straits
+(`ae-client --map skirmish-straits`, also in the start menu's list): two coasts, a strait 20 m deep between them, and
+two bars in it that armies can wade over. The Mesas' river is too shallow, so there is no navy there.
+What is sunk floods, goes down to the bed in a trail of bubbles, and lies there as a wreck.
+A side is beaten when both its factory and its yard are gone. A bot's navy leaves at the start, for the enemy's yard and then its base.
+
 `ae-client --battle` starts 10,000 a side on one bank of the Mesas' river, 3.1 km apart;
+with `--map skirmish-straits` at the two ends of a bar over the strait, 3.3 km apart;
 `ae-client --battle2` starts them on either side of its causeway (80 m wide; two fords are 2 km to
-either side). Headless on this
-map, the 3,000 ticks in which 10,000 a side meet took 12.6 to 12.8 ms at the median and 25 to 26 ms at
+either side); `ae-client --battle3` is the battle on the Straits.
+Headless on the Mesas, the 3,000 ticks in which 10,000 a side meet took 12.6 to 12.8 ms at the median and 25 to 26 ms at
 the 99th percentile (8 workers, Ryzen 9 5900X, 2026-12-21); the tick budget at 30 Hz is 33 ms.
 
 ## Rendering

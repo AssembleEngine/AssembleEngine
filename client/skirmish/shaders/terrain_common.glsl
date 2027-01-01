@@ -71,6 +71,7 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame
     vec4 deepWater;
     vec4 subWater;     // tint path multiplier, minimum transmission, path cap, outline toggle
     vec4 waterTransmission[129]; // RGB transmission and deep-water mix at each metre
+    uvec4 shotRows;    // the units' rows that are shots in flight: the first, the one past the last
 #endif
 } ae_FrameUBO[];
 #define u ae_FrameUBO[AE_BUF(0)]

@@ -63,6 +63,18 @@ float shape(uint role, vec2 p) {
         float r = length(p);
         return min(abs(r - 0.72) - 0.17, r - 0.26);
     }
+    if (role == 8u) { // ship: a hull from above, its bow up
+        vec2 q = vec2(abs(p.x), p.y);
+        const vec2 BOW = vec2(0.0, -1.0), SIDE = vec2(0.52, -0.15), STERN = vec2(0.52, 0.92);
+        float edge = min(min(segment(q, BOW, SIDE), segment(q, SIDE, STERN)), segment(q, STERN, vec2(0.0, STERN.y)));
+        vec2 e = SIDE - BOW;
+        bool inside = q.x < SIDE.x && q.y < STERN.y && (q.x - BOW.x) * e.y < (q.y - BOW.y) * e.x;
+        return inside ? -edge : edge;
+    }
+    if (role == 9u) { // submarine: a long hull with its sail
+        float hull = segment(p, vec2(-0.58, 0.22), vec2(0.58, 0.22)) - 0.42;
+        return min(hull, box(p - vec2(0.08, -0.32), vec2(0.22, 0.30)));
+    }
     // A building: a square with a notch in its roof.
     return max(box(p, vec2(0.80)), -box(p - vec2(0.0, -0.80), vec2(0.28, 0.34)));
 }

@@ -43,10 +43,12 @@ mod tests {
     fn each_observer_has_its_own_outcome() {
         let ended = |winner| Match {
             winner,
-            reserved: 0,
+            yards: 0,
             ended_at: 900,
             base_x: [0.0; 2],
             base_y: [0.0; 2],
+            yard_x: [0.0; 2],
+            yard_y: [0.0; 2],
         };
         let of = |winner| [0, 1, SPECTATOR].map(|o| outcome(&ended(winner), o).map(|(o, _)| o));
         use Outcome::*;

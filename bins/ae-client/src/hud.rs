@@ -1124,9 +1124,9 @@ pub(crate) mod tests {
                 }
                 f.push(entity, &values).expect("a test row");
             }
-            // `Match`: the winner, padding, the tick, the bases.
+            // `Match`: the winner, the yards, the tick, the bases, the yards' places.
             let (winner, at) = self.ended.unwrap_or((u32::MAX, 0));
-            let row = [winner, 0, at as u32, (at >> 32) as u32, 0, 0, 0, 0];
+            let row = [winner, 0, at as u32, (at >> 32) as u32, 0, 0, 0, 0, 0, 0, 0, 0];
             f.set_single(id("Match"), bytes(&row)).expect("the match");
             f.publish_as(tick, Duration::ZERO, ally);
             Some(UiView { ally, epoch, tick })
@@ -1852,7 +1852,7 @@ pub(crate) mod tests {
                  (func (export "ae_ui_init") (result i64) i64.const {})
                  (func (export "ae_ui_update") (result i64) i64.const {})
                  (func (export "ae_render_version") (result i32) i32.const {})
-                 (func (export "ae_render_declare_input") (result i32) i32.const 4096)
+                 (func (export "ae_render_declare_input") (param i32) (result i32) i32.const 4096)
                  (func (export "ae_render_input") (result i32) i32.const 8192)
                  (func (export "ae_render_declare") (result i32) i32.const 0)
                  (func (export "ae_render_frame") (result i32) i32.const 0))"#,
@@ -2438,7 +2438,7 @@ pub(crate) mod tests {
         let (mut hud, _) = hearing(&source)?;
         let target = ae_render::module::DeclareTarget {
             width: 1280,
-            height: 1400,
+            height: 1700,
             color_format: ash::vk::Format::B8G8R8A8_SRGB,
             flags: 0,
             encoding: ae_render::encode::OutputEncoding::Sdr,
@@ -2453,7 +2453,7 @@ pub(crate) mod tests {
         )?;
         let step = |hud: &mut Rig| {
             for _ in 0..3 {
-                hud.update([1280, 1400], None, None);
+                hud.update([1280, 1700], None, None);
             }
         };
         let is = |hud: &Rig, field: &str| hud.context.get("stage", field).unwrap_or(Value::Null);

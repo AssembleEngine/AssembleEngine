@@ -206,10 +206,28 @@ float shadowSoft(uint image, uint samplerIndex, int level, vec2 uv, float depth,
 // where they settle the pixel (nothing nearer the sun in reach: lit; every
 // texel nearer: umbra) and where the search finds no blocker. Negative
 // when the level cannot answer.
+//
+// SHADOW_WATER (the mask's builds): the receiver may lie under water. The
+// includer sets `shadowWater`, the metres from it up the sun's ray to the
+// surface (0: none), and gets `shadowSunk`: whether all that shades it lies
+// under the surface, so that the surface on that ray is lit.
+#ifdef SHADOW_WATER
+float shadowWater = 0.0;
+bool shadowSunk = false;
+
+// Whether nothing nearer the sun than `depth` shades the hard lookup.
+bool shadowOpen(uint image, uint samplerIndex, int level, vec2 uv, float depth) {
+    return shadowPcf(image, samplerIndex, level, uv, depth) >= 1.0;
+}
+#endif
 float shadowPenumbra(uint image, uint samplerIndex, int level, vec2 uv, float depth, float tanHalf, float texel,
                      float perMetre, ivec2 cells, vec2 lean, float softest, out float radius) {
     radius = 0.0;
     float reach = shadowSoftReach(tanHalf, texel);
+#ifdef SHADOW_WATER
+    float surface = depth + shadowWater * perMetre;
+    if (reach < 1.0 && shadowWater > 0.0) shadowSunk = shadowOpen(image, samplerIndex, level, uv, surface);
+#endif
     if (reach < 1.0) return shadowPcf(image, samplerIndex, level, uv, depth);
     vec2 at = uv * float(SHADOW_LEVEL_SIZE) - 0.5;
     vec2 plane = lean * (texel * perMetre);
@@ -240,13 +258,26 @@ float shadowPenumbra(uint image, uint samplerIndex, int level, vec2 uv, float de
         }
     }
     if (nearest <= depth) return 1.0;
-    if (farthest > depth + reach * length(plane)) return 0.0;
+    bool umbra = farthest > depth + reach * length(plane);
+#ifdef SHADOW_WATER
+    if (shadowWater > 0.0) {
+        shadowSunk = nearest <= surface;
+        // Some of what the tiles hold is over the water, maybe not here.
+        if (umbra && !shadowSunk && farthest <= surface) {
+            shadowSunk = shadowOpen(image, samplerIndex, level, uv, surface);
+        }
+    }
+#endif
+    if (umbra) return 0.0;
 
     // 2. The blockers: within the nearest caster's penumbra.
     float turn = 6.2831853 * shadowHash(ivec2(floor(at * 4.0)) + cells);
     float search = clamp((nearest - depth) / perMetre * tanHalf / texel, 1.0, reach);
     float sum = 0.0;
     float count = 0.0;
+#ifdef SHADOW_WATER
+    float highest = 0.0;
+#endif
     int blockerTaps = search < 3.0 ? 4 : 8;
     for (int i = 0; i < blockerTaps; ++i) {
         vec2 o = shadowVogel(i, blockerTaps, turn) * search;
@@ -257,7 +288,13 @@ float shadowPenumbra(uint image, uint samplerIndex, int level, vec2 uv, float de
         vec4 blocks = vec4(greaterThan(d, vec4(depth + dot(o, plane))));
         sum += dot(blocks, d);
         count += dot(blocks, vec4(1.0));
+#ifdef SHADOW_WATER
+        highest = max(highest, max(max(d.x, d.y), max(d.z, d.w)));
+#endif
     }
+#ifdef SHADOW_WATER
+    if (shadowWater > 0.0 && count > 0.0 && highest <= surface) shadowSunk = true;
+#endif
     float lit = shadowPcf(image, samplerIndex, level, uv, depth);
     if (count > 0.0 && lit >= 0.0) {
         radius = min(min((sum / count - depth) / perMetre * tanHalf, softest), reach * texel);

@@ -8562,8 +8562,8 @@ Still open here:
 - The mirrored draw does not ride the waves: its `MIRROR,RIDE_WAVES` variants are built but
   unused, so a floating hull's reflection would sit on the flat level.
 - `REFLECT_SHIFT` is a screen fraction, so from far enough (about 12 km over this map) water
-  within 0.17 NDC of an army keeps it in the reflection again. Bounding the shift by distance
-  changes far water's look, so it is not done.
+  within 0.17 NDC of an army keeps it in the reflection again. Since 2027-01-01 the look-up moves by
+  metres, far less than that from afar (docs/water.md § The mirror from afar), so the cull could take a bound by distance.
 
 ## Unit levels of detail: a ladder to 40 triangles (2026-12-05)
 
@@ -8582,6 +8582,13 @@ model, and the levels share vertices.
   with the smallest measured deviation: it picked pruned and sloppy levels that drop whole parts
   and whose corners mostly found no wedge (38–70%), and the user saw a pale, thinned Mike at
   `--unit-lod-pixels 4`. The plain simplifier now gives every level of every content model.
+- **No level of what the simplifier cannot take away** (2027-01-01). Asked for 478 triangles of the battleship, the simplifier
+  stopped at 515: its guns and house go no further, and everything else had gone, the decks first. That level was within the window and
+  lost 41% of what is seen from above (the stern was a hole from about 1,000 m), while its deviation, 4% of the ship, said nothing of it:
+  the deck lies close over the hull. A result above its target is not kept now, nor a pruned or sloppy one in its place, and the
+  level before is the coarsest. Seven models changed: the battleship ends at 1,093 triangles (515 before), the crawler at 354 (208), the shark at
+  158 (70), the imp at 75 (32), the dragon at 1,246 (710), the rocket at 74 (48); George's last level has 39 triangles for 47 and lost
+  75% of it for 98%. Wrecks, which are loose parts, keep the old rule. What the larger levels cost a frame is not measured.
 - **Shared vertices** (`transfer`): each corner takes one of the full mesh's own wedges at its
   position (the face around it nearest a point 2% inside the level triangle, among faces within
   60° of it); corners with the same wedge and skin share a vertex. Vertices a triangle: 0.8–2.5
@@ -9926,7 +9933,8 @@ whole reconcile 0.31 → 0.05 ms.
 
 ## MSAA on the visibility buffer (2026-12-08)
 
-`ae-client --msaa N` (1, 2, 4 or 8; default 1, no MSAA) reaches the module as the option
+`ae-client --msaa N` (1, 2, 4 or 8; default 4 since 2027-01-01, no MSAA before; a benchmark has 1 unless told, as the
+baseline's records) reaches the module as the option
 `msaa=N` (`settings::msaa`). With N above 1:
 
 - **Prepass at N samples.** The depth prepass draws into `depth.ms` and `visibility.ms`
@@ -14005,9 +14013,9 @@ damage (`fire` emits a `DamageRequest`, then `armor`, `apply`, `react`), `range`
   last attacker, which `return` fire uses.
 - No unit tags and no priority weights: target choice is scripted.
 - A weapon's **`targets`** is a domain mask: ground, surface (on water), underwater, air, projectile.
-  A unit's domain is worked out each tick from its movement class and the water at its aim point.
-  Any medium may target any other (air to underwater, surface to underwater); where a weapon may
-  fire from is its first phase's medium.
+  A unit's domain is worked out each tick from its movement class, its height and the water where it is.
+  A weapon picks only what its path reaches, and fires only from where its path starts
+  (§ Navies, "A weapon's path").
 
 ### Weapons
 
@@ -14153,8 +14161,8 @@ radius, a crater per impact, effects by medium, the weapon data) changes behavio
   (`flags`) and the medium. Its point is the target's aim point in 3D (`acquire` stores the
   chest's world height, refreshed on a new target, on an aim tick and while the slot is off
   cooldown). The `fire` hook gets the explosion before it is emitted (`&mut Explosion`) and may
-  change it. A direct hit takes the medium the target stands in (its ground: a ship on the
-  surface, a walker on the bed); other points by height: under water, on the water within
+  change it. A direct hit takes the medium the target stands in (its ground), or the air where
+  it struck above the water's surface (since the navies); other points by height: under water, on the water within
   `max(radius, 1 m)` of the surface, in the air above that over the ground, else ground. The
   surface and water come from the map's start (`start_ground`, `start_water`) until stage 2's
   ground query.
@@ -14483,13 +14491,13 @@ weapons physical and re-pins.
   - The golden match keeps its course (no bot gives the order); only `Queue`'s digest part changed, with
     its layout.
 - **Phases** (`phases` in `weapons.json`; the format is described at the top of
-  `games/skirmish/src/data.rs`): each with a medium, `speed`, `accel`, `gravity`, `drag`, `turn_rate`
-  with `fuel`, `height`, `fuse` and `time`. One ends by its time or at the water's surface. `impacts` puts
+  `games/skirmish/src/data.rs`): each with a medium, `speed`, `accel`, `gravity`, `drag`, `turn_rate`,
+  `height`, `fuse` and `time`. How long a shot steers is worked out from the weapon's `range` (§ Navies). One ends by its time or at the water's surface. `impacts` puts
   a shot into its next phase in place, or turns it into its explosion.
 - **Guidance.** `guide` (before `host(shots)`) turns each steering shot toward where it will meet its
   target, by at most its turn rate. With a `height` it cruises above the ground (or under the surface) and
   comes down at the end. With `retarget`, one whose target is gone takes the nearest enemy near that place;
-  without, it comes down there. Out of fuel it falls.
+  without, it comes down there. Once it has gone its range it falls.
 - **Interception.** A weapon's `health` makes its shots targets; a weapon that `targets` `projectile`
   takes them before units: the nearest in the open that its shots can meet. A shot along rays always hits
   one; a flying one must come within 0.5 m, or its fuse. Such a turn at a shot stops the clock of a block
@@ -14541,14 +14549,14 @@ weapons physical and re-pins.
     the first is hidden (0.6 ms less). And it allocated its lists anew for each unit and tick, every time
     waiting for the guest heap's one lock (another 0.7). Neither changes a result: the battle's
     digest is the same before and after, with either data.
-- **`targets`**: `ground`, `surface`, `underwater`, `projectile`. `acquire` and an attack-move pass by
-  what the weapon does not pick.
+- **`targets`**: `ground`, `surface`, `underwater`, `air`, `projectile`. `acquire` and an attack-move pass by
+  what the weapon does not pick. One the weapon's path does not reach is an error as the match loads (§ Navies).
 - **Engine**: `Shot` has `drag`, `fuse`, `health`, `aim` and `fuel`; `host(shots)` does the drag, the fuse
   (it goes off where the shot passes nearest the middle of a unit, or leaves the fuse's reach) and shots
   that meet shots. `ae_spatial`'s `Solid::grown` and `Solid::leave` are for the fuse.
 - **Content**: the Amphibious carries `marsh_fox_rockets` in slot 1 (240 m, 45 damage, every 3 s, 15 m up,
-  16 health, 40 since 2026-12-29, retargeting within 60 m), and the Heavy's machine gun also picks rockets. Torpedoes,
-  depth charges and flying interceptors are in tests only.
+  16 health, 40 since 2026-12-29, retargeting within 60 m; torpedoes in slot 2 since § Navies), and the Heavy's machine gun also picks rockets. Torpedoes,
+  depth charges and flying interceptors are in tests only (torpedoes and depth charges until § Navies).
 - **Against the design**:
   - Content: the agreed list gives the Amphibious a depth charge, the Hover guided rockets and the Ship a
     torpedo. There are no Hover and Ship units, and no unit in the matches is under water, so the
@@ -17827,7 +17835,7 @@ The HUD and the menus were laid out in pixels, so they shrank on a larger screen
   at 125% the compositor enlarges the window's picture; `--native-resolution` (2026-12-31, also in the menu, in place of
   `maximized`) gives a sharper UI and 56% more pixels to draw. The window has `SDL_WINDOW_HIGH_PIXEL_DENSITY` always; the
   swapchain's size decides.
-- **A declared setting may take effect at once** (`at_once`). `ui.scale` is the only one so far.
+- **A declared setting may take effect at once** (`at_once`). `ui.scale` was the first, `water.units` (§ Navies) the second.
 
 At a scale of 1 the HUD (1280x720 and 1920x1080) and the menu's 15 pages were byte for byte what the sheets in pixels
 gave. Tried in X11 windows of 1280x720 on a desktop at 125%, before the setting took effect at once: the start menu, and a
@@ -18131,11 +18139,11 @@ Bot matches of 26 sizes (4 to 29 units a side at the start), and how many were d
 With aircraft among the wave the bots' matches stalled more often; as merged 12 of 26 end, against 15 with none (before deaths hurt). Any change
 reshuffles which sizes end, so a difference of a few is within chance: the bots do not use what their scouts see. The jets' bombs on the factory are what ends many: with
 all of the jets sent there at once, none of 8 sizes ended, for they die over the base. Allyteam 1, whose bot attacks in larger
-waves, won all of the decided ones. The golden match starts with 12 units a side (the one of these that ended soonest): allyteam 1 at tick
-13,872, digest `e0660881…` (`b7ee76be…` before ground heights were `f32`), the same at 4 and 1 workers (13,939 before the engines' effects; the sizes were not played again with them).
+waves, won all of the decided ones. The golden match starts with the size of these that ends soonest: 11 units a side since the navies were joined
+(§ Navies, where its digest is), 12 before, which ended at tick 13,939, and at 13,872 with the engines' effects.
 
 **Tests.** `cargo test -p ae_services --test air`: idle ones keep about their base, jets shoot each other down, missiles hit what falls, jets bomb what they are told to, gunships
-fight the ground, scouts patrol the whole map and keep clear, the bots' aircraft keep to their army, aircraft go where they are told, and a battle is the same at 1 and 4 workers.
+fight the ground, scouts patrol the whole map and keep clear, the bots' aircraft keep to their army, aircraft go where they are told, their shots last for their range, and a battle is the same at 1 and 4 workers.
 
 `engines_burn_until_their_aircraft_is_killed` (the same file) has the script's part of the plumes: on from the first ticks, on one in flames too, and off once it is killed. The client module's host tests
 (`engines`, `fliers`) have the rest: their places, what they follow, how they come on and go out, and who has none.
@@ -18167,6 +18175,205 @@ Not built yet:
 - A bot that uses what its scouts see.
 - Sounds of engines and rotors.
 - Aircraft in formation.
+
+## Navies (2026-12-31)
+
+Ships, submarines and amphibians that drive on the sea bed, with shells, torpedoes and depth charges, and a map where
+they matter. Where a base has open deep water within 1 km (`YARD_REACH`), `start` puts a shipyard there and four naval units; with
+none, as on the Mesas (7 m deep at most, in pools), a match is as it was: with the shots' times as they were set before (below) the
+golden match ended at the same tick, 13,939. Its digest differed, as scripts' states have another size and `Match` says where the yards
+are, and the shots' times moved its end to 17,761.
+
+As merged with the Recoil maps and the exhaust plumes (2027-01-01), the 26 sizes of § Aircraft were played again: 8 are decided by tick 45,000 (8, 9,
+11, 12, 13, 15, 20 and 24 a side, all by allyteam 1), against 13 before the merge, which is within what any change reshuffles. 12 a side ends at
+tick 42,152 there, so the golden match starts with 11: tick 14,771, allyteam 1, digest `11e6a225…`, the same at 4 and 1 workers, and `e4228b5e…` for the match
+from archives (`packages.rs`, `ae-headless`).
+
+| | Allyteam 0 | Allyteam 1 | Weapons |
+|---|---|---|---|
+| Ship, 1,800 health | `battleship`: turrets, fires all round | `galleon`: turns a side to its target | shells (420 and 380 m), depth charges (240 m); the battleship also `heavy_mg`, which shoots rockets down |
+| Submarine, 700 | `submarine` | `shark` | torpedoes (280 m), at ships and what is under water |
+| Amphibian, 620 | `crawler`: a turret | `crab` | ashore a gun (230 m) or the Amphibian's rockets, in the water torpedoes (220 m) |
+| Yard, 2,000 | `shipyard` | `wharf` | builds the three above |
+
+- **Depth is the game's.** `Dive` says how far under the surface a submarine is; the system `depths` puts that into `Ground.y`
+  after `host(ground_fixed)`, so shots, cover and the picture need no rule of their own. Nav gives submarines a class of
+  their own (12 m of water at least), and `Crawler` walks any depth.
+- **A yard is a factory**: it has an income and a queue of its own, and a side loses only when its factory and its yard are both gone.
+- **The bots' navies are fleets of their own.** A bot sent its navy off with its army: allyteam 0's once 8 units stood idle, allyteam
+  1's once 16 did, and with 6 a side the monsters' lay at their yard for 90 s, while the robots' crossed the strait. Neither was ever sent to the enemy's yard, only to
+  the base on land. Now each navy leaves in fours, as many as a side starts with, for the enemy's shipyard and then on to the base; where the
+  yards are is in `Match`, for every player. A match of 15 minutes on the Straits with 6 a side: both leave in the first seconds, they meet
+  after 90 s, and from the 13th minute the monsters' stands 300 to 400 m from the robots' yard.
+- **Nav: a wreck on land costs no more for the ships.** An obstacle that comes or goes has the cells about it repaired, as far as the
+  widest movement class reaches. With ships of 10 m that was twice as far as before for every wreck on every map, and the golden match
+  ended 449 ticks later. `Obstacles::changed_cells` now counts a class that needs water only where there is water deep enough.
+- **A weapon's path** is what its shots go through: its phases' media from first to last, and the air for one without phases
+  (`data::path`). The rest about water follows from it for every weapon, and no field says it again:
+  - Its muzzle must be where the path starts (`WeaponDef::fires_from`), or it does not fire; a beam goes off.
+  - It reaches what is where the path ends (`WeaponDef::reaches`): in the air what is on land, wades, floats or flies, in the
+    water what floats or is under it. `targets` picks among those, by default all of them but aircraft and shots; one out of reach is an error
+    as the match loads. Where a unit is goes by its model's height and the water there (`flight::domain_of`).
+  - The water's surface stops its shots, unless the path goes through the water (`WeaponDef::surface_stops`). So `water` in `collide` is an
+    error too.
+
+  A slot that cannot shoot from where it is has no target (`blocked::MEDIUM`, `Arms::muted`), and orders know: a unit told to attack
+  does not stop in range with such a slot but goes on until it can shoot, and gives up when it comes no closer. An arm hangs
+  down at rest, so a wading unit's muzzle can be under water until it aims: the slot takes a target when its muzzle or the
+  height it aims from is in the right medium, and the shot goes by where the muzzle then is.
+  An attack-move stops for what the first slot that can shoot from there picks, in that weapon's range: on the bed the torpedoes of a
+  crawler or an Amphibian, on land its gun. It went by slot 0 alone at first, and walked past everything under the water.
+  What only the unit knows (it unfolds, a hatch is shut) is for the hook `UnitHooks::can_fire`, which Skirmish does not use yet.
+- **What the weapons pick**: shells the ground and the surface, depth charges only what is
+  under water, torpedoes both the surface and under it. The depth charge's range is under the torpedo's, so a
+  submarine shoots first and a ship has to close in.
+- **A weapon says its range, never how long its shots fly.** A torpedo had 11 s of `fuel` at 18 m/s, 198 m, and a range of 280 m. A submarine
+  stops at 0.9 of its range, so a submarine and a shark stood 250 m apart and shot for good: no torpedo got there, and nothing told them, as
+  a line of fire was all that could be in a shot's way. In a match of 9,000 ticks on the Straits 183 of the 210 torpedoes fired from
+  200 m or more ran out. `fuel` is gone from the format. A shot has the middle and the size of its slot's range (`Shot::from`, `reach`),
+  and as it begins to steer, or to fly straight, `flight::enter` works out the time to get out of that range along the way it
+  is fired (`ae_sdk::shots::way_out`), by the phase's speeds, with what the height it keeps and one turn may add. The range stands
+  upright in the world, whichever way the unit leans, and has the shape its target was picked by (`flight::range_of`, `Shot::shape`): at units
+  an upright cylinder about the unit, as they are picked by their distance along the ground (it has no top there; for the time it is as high
+  as it is wide); at shots a sphere, and for an aircraft's missiles and rockets a sphere about the muzzle, as `air_acquire` measures from there
+  and in the air (its bombs fall, and need no such time). `way_out` knows ellipsoids too, but no weapon can have a shape or a height of its own yet (§ Weapons, `range_up`, `range_down`, `shape`). It goes by the range and not by the distance to
+  the target, which moves; one further off, as after a `retarget`, is flown to all the same. The last phase's `time` is
+  left as a fuse for what falls or sinks. In the same match none of 206 torpedoes (guided then) runs out, and 6 sharks and 7 submarines are
+  lost, where it was 3 and none. A submarine that meets a shark sinks it from 246 m.
+  The Amphibians' rockets flew up to 480 m for a range of 240 m, so this moves the golden match: the same side wins, at tick 17,761 and not
+  13,939. Of the bots' matches of 26 sizes (§ Aircraft, Balance) 13 end with it; 12 did before the navies and it.
+- **The aircraft's shots** had `fuel` too: 4 s for the jet's missile, 2.5 s for the gunship's rockets. By the range they steer 3.1 s and 3.9 s, which
+  has one turn at their turn rates in it (121 m and 240 m). In fights of 6, 12 and 20 jets a side 330 of 363 missiles end at their target, with the
+  set times 330 of 362; two ran out, on aircraft that fell, and hit them all the same. No rocket ran out of 180, with either.
+- **Torpedoes are not guided** (the user, 2027-01-01; they were at first). One is aimed once, ahead of a target that moves (`lead`), and swims straight at 18 m/s
+  until it meets something or is out of its range. It is fired where its way is clear, so the bed can be in the way.
+  A weapon whose shots start in the water (`WeaponDef::swims`) is aimed 1 m under the surface at most: a ship's middle is over it, and a
+  straight torpedo at that leaves the water on its way. In a match of the bots on the Straits (12,000 ticks), of those whose target was still there, by speed:
+
+  | | Guided, 18 m/s | Straight, 18 m/s | 30 m/s | 45 m/s |
+  |---|---|---|---|---|
+  | A submarine's or shark's, target standing | 39 of 39 | 34 of 34 | 48 of 53 | 39 of 40 |
+  | The same, target moving | 37 of 38 | 17 of 34 | 37 of 68 | 44 of 55 |
+  | A crawler's or crab's, standing | 19 of 19 | 14 of 19 | 16 of 18 | 14 of 15 |
+  | The same, target moving | 32 of 32 | 27 of 34 | 32 of 41 | 43 of 47 |
+
+  Both sides lose about as many ships and submarines with each. More than half are still on their way when another sinks
+  their target; a guided one took the next target within 80 m, a straight one swims on.
+- **Three rigs.** `Walker` (arms, as before), `Turret` (a `Turret` bone; more of them follow the first, and its muzzles fire by turns) and
+  `Hull` (the whole body aims: a shark its nose, the galleon its nearer side). `Helm` says how fast a unit turns and what
+  it turns to its target.
+- **Ships and submarines do not back off** from what they outrange, as walkers and crawlers do (`docs/COMMANDS.md` § Kiting).
+  They went astern at full speed with their guns on the enemy, which looked as if each salvo pushed them over ice: in the
+  test's fight of the two navies the battleship for 524 of 2,400 ticks. They stand and shoot now
+  (`navies_start_in_deep_water_and_fight` checks it). No naval weapon has an `impulse`. The heavy's gun, the amphibian's rockets and
+  deaths have one, and nothing exempts a ship from it.
+- **A shot hits the ship or the water.** A hit took the medium its target stands in, and a ship stands on the surface: each shell that struck
+  one splashed beside it too, and a blast that only reached a ship showed a fireball on it besides its splash. What strikes a unit over
+  the water goes off in the air now (`go_off`), and in the water a blast shows only where it goes off (`Standard::on_hit`). In the test's
+  fight 33 of 42 splashes of the ships' shells had been hits. On land a blast still shows on each unit it hurts as well.
+- **The crawler and the crab leave wrecks**, on land and on the bed (`tools/wrecks/make.sh`; the crawler's cooks off, under water as a burst of
+  bubbles with no fire). They lie for a minute, with 110 health. An obstacle has no height, so a wreck that lies where a ship floats (3 m of
+  water) is in nobody's way, or one on the bed would stop the ships over it (`Kind::stops`): crawlers drive through those.
+- **What dies on or in the water sinks to the bed** (`sink_wrecks`, after `depths`). Ships, submarines, the shark and the yards leave
+  wrecks too, which start where the body was, their lowest point at the body's (`keel` in `wrecks.json`, printed by the wreck tool).
+  `Sinking` has a wreck's height and speed for as long as it falls. Each tick adds up its weight, the lift of the part that is in the water, and the
+  water's drag. A hull starts with as much air in it as keeps it up; the air goes (`FLOODS`, 1.8 s), and it then weighs 8% more than
+  the water it takes the place of. A wreck that starts over the water falls into it by the same sum (17 m/s at the water from 15 m up); only the test drops one so far. It never comes up again. In 16.8 m of
+  water a battleship is down in 10 s, a submarine from its 8 m in 6 s, a yard in 6 s.
+  - It breaks up when it cooks off or strikes the bed (`STRIKES`), slowly (the gentle `Break` clip), and lifts mud there.
+  - Bubbles come up from it all the way down, spread over the water above it, with froth at the surface; on the bed it leaks
+    fewer and fewer for 25 s more. The crawler's and the crab's wrecks leak too. They are effects without a sound.
+  - A wreck is in the ships' way only once it lies, and only where less than 3 m of water is left over it. One on
+    its way down is in nobody's.
+  - The bed's height comes from `ground_fixed`, which slopes; the first tick of a wreck, which has no row there yet, takes it from the
+    map as it starts (`bed_at`), so over a fresh crater, or where a map's slope
+    changes sharply (0.2 m in the test), a wreck may be drawn off its height for that one tick.
+  - The shark's clip from Quaternius turns back to its first pose in its last two frames, so it flipped upright as it died, and
+    its wreck was made upright: `naval.py` leaves those frames off.
+- **No shots from the bed but torpedoes.** Crabs under water shot their rockets at ships, and the Amphibians their rail guns: where the
+  muzzle is was asked only of weapons with a phase in the water, then only of those with phases. Every weapon goes by its path now. In a match of the
+  bots on the Straits (9,000 ticks) no shot or beam starts or ends under the water.
+- **The Amphibian and the frog carry the crawler's torpedoes** too (`crawler_torpedoes`, slot 2, the user's choice): their rail guns and rockets are under water for
+  45% of the time on the Straits (44% for the frogs'), and they could shoot at nothing there. In the match above one fired up to 8 torpedoes.
+  The golden match ended as before (17,761, the same side) with another digest, as each has a slot more.
+- **Models**: four from Quaternius (CC0) and two under CC BY 3.0 (`content/models/naval.LICENSE.md`), painted and
+  given bones by `tools/blender/naval.py`; the yards are our own (`tools/blender/yards.py`). A dead yard goes down and leaves its
+  own wreck on the bed. Icons have a shape for ships and one for submarines.
+- **The render settings have no size of their own.** With 24 looks a side, each in its own and in the enemy's look, the text the client gives the scene
+  module passed the 8 KB set aside for it, so a match played as one side began on no map ("8793 bytes of render settings"); one watched
+  (`--observer all`, `--battle`) has half of it and did. The module makes room for as much as it is told now (render contract 14;
+  `long_settings_reach_the_module`).
+- **In the start menu** the Straits stand beside the Mesas with their picture, to play, to watch or as a battle (`the_start_menu_begins_a_match_and_says_why_it_did_not` picks both maps). The river battle is the Mesas' alone.
+- **The Straits' battle** (`--battle` there, `STRAITS_BASES`): the bases are 3.3 km apart on facing coasts, at the two ends of the south-western
+  bar; at the map's own points they are 4.4 km apart. The armies meet on the bar and the fleets beside it. With 50 a side the bots' armies lose their first units
+  63 s in and have lost 248 and 239 after ten minutes, the navies 61 and 52; with 6 a side the ships begin at 79 s and the armies at 139 s. `--battle3` is this battle: it
+  is read as `--map skirmish-straits --battle`, so the menu and a save know it by those settings.
+- **The Straits** (`tools/maps/straits.py`, package `skirmish-straits`, 768 cells): two coasts, a strait 20 m deep with a harbour by each base, islands,
+  and two bars to wade over. The script checks that every movement class gets from its side to the other.
+- **Spray, wakes and bubbles know the hull's length** (`units::Hull`, from the model's bounds). The spray began 0.7 of the body
+  radius ahead of a ship's middle, 7 m where the battleship's bow is 16 m out, and came up through its deck as white puffs. It is
+  thrown to both sides of the bow now, every tick, along the ship's heading. No ship had laid a wake: what one afloat stands on
+  is the water's surface, and `stirs` took that for no depth.
+- **Units under water keep 40% of their paint** (`water.units`, in the menu at once; docs/water.md § Refraction and submerged units), what walks the bed too:
+  only a unit with a `Dive` depth had, and a crawler in the strait hardly showed. So do units' wrecks (`rowSceneAlpha`), which were tinted as the bed at first.
+  An eye under the water sees them so too (`water_volume.frag`): there they had faded over the distance as the bed does, to 4% at 40 m,
+  and showed as flat shapes.
+- **Bubbles and torpedoes are tinted by the water over them.** The particles under the surface are drawn after the pass that
+  tints what is there, and had a slight dimming of their own and none of the water's colour, so a torpedo's trail showed as white as in
+  the air. They go by the map's water and their depth now (docs/water.md § Surface dynamics).
+- **No ghosts on the water.** The surface takes its unit shadows from the bed's (§ The water's unit shadow from the sun mask), so a
+  submarine and a crawler shaded the surface over them, to their sunward side, and a ship's own shading showed as a second
+  ship on the water behind it. The sun mask now marks both and the surface leaves them out (`docs/water.md` § Surface). What it costs the
+  `sun mask` pass is not measured.
+- **No flicker at the yards as the camera zooms.** From 880 m a pixel is half a metre: the shipyard's lamps were about one pixel high and hit
+  or missed the pixels' centres, and their bloom went up and down with them. The lamps and the wharf's fires are larger and as much dimmer now
+  (the wharf's emission follows from their area, `light` in `yards.py`; the wrecks are made anew). The water showed the yards' and the ships' mirror images as
+  specks (docs/water.md § The mirror from afar). Measured on 60 frames of a zoom with 6 a side, the bloom's light around the yard from one frame to the next, and
+  the pixels near the yard that stand out of their surroundings:
+
+  | | glow, mean step (worst) before | after | specks a frame before | after |
+  |---|---|---|---|---|
+  | shipyard, 882 to 800 m | 10.5% (41%) | 3.0% (12%) | 314 | 132 |
+  | shipyard, 1,100 to 1,000 m | 11.5% (49%) | 4.0% (18%) | 249 | 121 |
+  | wharf, 882 to 800 m | 9.6% (39%) | 3.9% (17%) | 466 | 355 |
+
+  With no mirror at all 125 are left at the shipyard (882 m): the yard's own edges. The wharf's are mostly its ribs and planks. What `mirror mips` costs a frame is not measured.
+- **The flicker again, at its two sources** (2027-01-01). It was still to be seen, and the lamps, as pale as white paint by day, were not:
+  - The shipyard's lamps are a strong orange over dark glass now, and brighter.
+  - The bloom's first step kept the brightest of four 2x2 means, so a small lamp's halo depended on where it lay in its 4x4 block. It is an
+    overlapping mean now, limited after the blur (docs/lighting.md § Glow and bloom). The light the bloom adds at the yard changes by 1.5% a frame
+    with MSAA 4 where it was 3.7% (worst 5.9%, was 11.2%).
+  - The water's mirror had one sample a pixel, and its waves moved the image by a share of the screen. It has eight, and they move it by metres
+    (docs/water.md § The mirror from afar): 3.0% a frame where it was 7.1%.
+  - Water glints are not part of it. With the sun behind, as at the yard's default view, no pixel changes by more than 1 of 255 without their bloom; facing
+    the sun their bloom adds about a quarter to the light of the sun's path, and the light changes from frame to frame as much without it.
+- **A ship's wake follows its bow** (2027-01-01): a ship that turns slides, and its wake lay along the slide, with the foam of one long crest beside it as a pale
+  line (docs/water.md § Wakes, silt and blasts).
+- **Defaults** (2027-01-01): the bloom's strength is 0.5 (`ToneParams`, the one place it is set), about the light it had before the mean, and the scene has
+  4 samples a pixel.
+- **The battleship keeps its decks from afar** (§ Unit levels of detail: a ladder to 40 triangles, "No level of what the simplifier cannot take away").
+- **Not measured**: what the mirror's samples, the bloom's mean and MSAA by default cost a frame.
+- **Checked**: `torpedoes_reach_as_far_as_their_range`, `rockets_reach_as_far_as_their_range`, `rockets_fall_past_their_range`,
+  `navies_start_in_deep_water_and_fight`, `what_dives_and_the_yards_sink_as_well`, `a_wreck_in_shallow_water_is_in_the_ships_way` (one worker
+  count), `the_bots_navies_leave_for_the_enemys_yard` and `depth_charges_hurt_a_submarine` (`ae_services`, the same digest at 1
+  and 4 workers). So had a match of the bots on the Straits with 6 units and 19 aircraft a side, every 3,000 ticks up to 24,000. For the weapons' paths: `a_weapons_shots_start_and_end_in_their_own_medium` (eight kinds of weapon, shooter and target
+  each in and out of the water), `a_beam_goes_off_under_the_water`, `a_wading_unit_raises_its_gun_and_shoots`,
+  `a_unit_told_to_attack_comes_out_of_the_water_to_shoot` and `amphibians_fight_on_the_bed_with_torpedoes`.
+  A match of the bots with 6 units a side, seen at 11 and at 25 minutes: the fleets fight in the strait, the
+  armies go round by the bars, and neither side had won. No validation message in any capture.
+  - `publishing_the_ground_leaves_the_world_unchanged` ends at the first tick from 3,000 on where a new unit has a removed one's index, in place of a fixed tick that each change to a
+    fight could spoil (at 4,500 there was none this time). The packing bound of `the_games_models_pack_within_their_bounds` is 15% of level 1's error, no longer 10%:
+    the battleship has 12.8% at any size, as its level 1 is that near to the full mesh.
+- **Not measured**: what a navy costs a tick or a frame, what nav's two more classes cost on a map without one, and what the weapons' paths cost a tick.
+- **Run after the weapons' paths came in** (2027-01-01): the workspace suites, the client module's host tests, the model conversions and all GPU tests (20 and 99) pass.
+- **Not run**: arm64.
+
+Not built yet, or known:
+
+- Ships do not slow down to turn, so they slide a little sideways.
+- Ships and submarines stand in each other's way, though they are at different depths.
+- Everyone sees a submarine as they see a ship: no sonar.
+- A submarine keeps to one depth (`Dive.target` exists, nothing changes it).
 
 ## Layers a pixel in place of the effects' lists (MLAB), tried and not kept (2027-01-01)
 
@@ -18209,11 +18416,11 @@ Not seen: a battle in motion (the pictures are single frames). Not tried: anothe
 ## TODO (open, not a priority now)
 
 - **The menu** (§ The start menu, a match's menu and the settings):
-  - The game's own settings take effect with the next match, not at once, but for `ui.scale`.
+  - The game's own settings take effect with the next match, not at once, but for `ui.scale` and `water.units`.
   - The sim's module declares no settings: what a match is made of (`--units`, `--battle`, `--param`) is the
     client's table, though `--battle` and `--battle2` are Skirmish's setups.
   - Multiplayer is a page of text: no hosting, joining or lobby from the menu.
-  - A start menu belongs to one game; nothing chooses between games. Only one map ships with Skirmish.
+  - A start menu belongs to one game; nothing chooses between games.
   - Burn marks on the ground are not in a save.
   - The menu has no sounds: its module gets no audio imports.
   - With vsync off a scene that stands still is presented as often as the GPU can.
@@ -18324,8 +18531,7 @@ Not seen: a battle in motion (the pictures are single frames). Not tried: anothe
   - The render thread could also skip effects off the screen, and look burns up by place.
   - Lasers, not built: refraction about beams and flares; flares from painted flipbooks (there are none); heat on
     units; shadows from their light.
-  - Multi-phase weapons use their declared range; nothing checks that their fuel lasts for it.
-  - Ship and Hover units, for the torpedo and the rockets.
+  - A Hover unit (ships and submarines: § Navies).
   - A shot that meets a shot is looked up by its target alone: no shot hits another by chance.
   - Shots cruise over the ground as the map starts, not over what craters have made of it.
   - Not measured (with the user's consent): `incoming`, `guide`, `shoot_down`, and `acquire`'s looks at
@@ -18350,8 +18556,6 @@ Not seen: a battle in motion (the pictures are single frames). Not tried: anothe
   - While wary (up to 15 s after giving up), an attack-moving unit does not chase enemies out of its
     range.
   - With no clear place, an attack-moving amphibian's 32 m closer may be into a lake.
-  - A weapon of the default `targets` still takes a wholly submerged target, is blocked by the water and
-    gives up on it after 0.5 s.
   - A falling shot's path far from the map's origin is as coarse as f32 there: a high arc at 20 km may
     end up to 1 m off (the flat one 10 cm).
   - `auto` goes back to the flat arc only with a new target.
@@ -18404,7 +18608,8 @@ Not seen: a battle in motion (the pictures are single frames). Not tried: anothe
   - the unit-shadow mask is read at sample 0, so an edge sample can take its neighbour's shadow;
   - `visibility.samples` is full size (about 100 MB at 1080p 4x): store only the edge samples;
   - interior pixels shade at sample 0's position, not the pixel centre;
-  - `ae-client` does not check the device's supported sample counts;
+  - `ae-client` does not check the device's supported sample counts, and 4 is the default: Vulkan promises 4 for colour and depth,
+    not for the visibility buffer's integers (the desktop drivers have them);
   - time 1x against 2x, 4x and 8x, and check units close up.
 
 - **Thread pools and serial work.** Measured above (§ Parallel sections and thread pools

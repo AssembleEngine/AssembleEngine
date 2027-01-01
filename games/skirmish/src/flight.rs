@@ -10,7 +10,7 @@ use crate::{
 };
 use ae_sdk::life::Dying;
 use ae_sdk::nav::{Body, CELL_SIZE, Ground, Position, start_ground, start_water};
-use ae_sdk::shots::{self, SHOT_RADIUS, Shot, ShotImpact, ShotMotion};
+use ae_sdk::shots::{self, RangeShape, SHOT_RADIUS, Shot, ShotImpact, ShotMotion};
 use ae_sdk::spatial::{HIT_COVER, HIT_NONE, HIT_SHOT, HIT_UNIT, HIT_WATER};
 use ae_sdk::weapons::{Explosion, amount, collide, domain, falloff, medium};
 use ae_sdk::{Entity, Run, despawn, emit, fx, system};
@@ -30,39 +30,107 @@ pub(crate) fn water_at(x: f32, y: f32) -> (f32, Option<f32>) {
     ((top - depth) as f32 / 10.0, (depth > 0).then_some(top as f32 / 10.0))
 }
 
-/// Whether a point is under the water's surface.
-pub fn submerged(p: [f32; 3]) -> bool {
-    water_at(p[0], p[2]).1.is_some_and(|s| p[1] < s)
+/// Whether the map has no water at `(x, y)` as it starts.
+pub fn dry(x: f32, y: f32) -> bool {
+    let cell = |v: f32| ae_sdk::math::floor(v / CELL_SIZE) as i32;
+    start_water(cell(x), cell(y)) <= 0
 }
 
-/// Where a unit is (`ae_sdk::weapons::domain`): `floats` on the water, its
-/// ground at `up` and its height twice its `radius`.
-pub fn domain_of(x: f32, y: f32, up: f32, radius: f32, floats: bool) -> u32 {
+/// What a point is in: under the water's surface, or out of it.
+pub fn medium_at(p: [f32; 3]) -> Medium {
+    match water_at(p[0], p[2]).1 {
+        Some(s) if p[1] < s => Medium::Water,
+        _ => Medium::Air,
+    }
+}
+
+/// How far out of the water a target's aim point must be, metres, to be
+/// shot at from above it.
+pub const WADE: f32 = 0.1;
+
+/// Whether enough of a unit that reaches up to `top` is out of the water, its
+/// surface at `surface`, to be shot at from above it.
+pub fn stands_out(top: f32, surface: f32) -> bool {
+    top > surface + 2.0 * WADE
+}
+
+/// Where a unit is (`ae_sdk::weapons::domain`): `floats` on the water, or how
+/// far up it reaches, asked only in water.
+pub fn domain_of(x: f32, y: f32, floats: bool, top: impl Fn() -> f32) -> u32 {
     match water_at(x, y).1 {
         Some(_) if floats => domain::SURFACE,
-        Some(s) if up + 2.0 * radius < s => domain::UNDERWATER,
+        Some(s) if !stands_out(top(), s) => domain::UNDERWATER,
         _ => domain::GROUND,
     }
 }
 
-/// Put `shot` (at `pos`, going up at `rise`) into phase `k` of its weapon in
+/// The middle and the shape of the range a unit at `at` shoots within from its
+/// muzzle at `pos`: that by which its targets are picked. What stands on the
+/// ground picks units by how far they are along the ground (`acquire`): an
+/// upright cylinder about it, taken for as high as it is wide. What `flies`
+/// picks by how far they are from its gun (`air_acquire`), and a shot is picked
+/// so too (`at_shot`): a sphere.
+pub fn range_of(at: &Position, pos: [f32; 3], flies: bool, at_shot: bool) -> ([f32; 3], RangeShape) {
+    let about = [at.x, pos[1], at.y];
+    match (flies, at_shot) {
+        (true, _) => (pos, RangeShape::Ellipsoid),
+        (_, true) => (about, RangeShape::Ellipsoid),
+        _ => (about, RangeShape::Cylinder),
+    }
+}
+
+/// How many ticks `shot`, at `pos` with velocity `vel`, may need in phase `p`,
+/// which steers or flies straight, to get out of its weapon's range the way it
+/// is fired ([`shots::way_out`]): at its target, or straight on. The range has
+/// the shape its target was picked by ([`range_of`]). No
+/// less than to its target, which may be further off since it was fired, or
+/// another by then ([`WeaponDef::retarget`]). One that steers may need more: for
+/// a turn, and for the way to the height it keeps and back.
+fn lasts(shot: &Shot, p: &Phase, pos: [f32; 3], vel: [f32; 3]) -> u64 {
+    let now = ae_sdk::math::sqrt(dot3(vel, vel));
+    let speed = if p.speed > 0.0 { p.speed } else { now.max(1.0) };
+    let shape = RangeShape::of(shot.shape);
+    let out = |dir: [f32; 3]| shots::way_out(shape, shot.reach, shot.reach, sub3(pos, shot.from), dir);
+    let way = match p.turn_rate > 0.0 {
+        true => {
+            let to = sub3(shot.aim, pos);
+            let cruise = if p.height > 0.0 {
+                to[1].abs() + 2.0 * p.height
+            } else {
+                0.0
+            };
+            out(to).max(ae_sdk::math::sqrt(dot3(to, to))) + cruise + speed / p.turn_rate
+        }
+        false => out(vel),
+    };
+    // While it gains speed it falls behind one that has it from the start.
+    let late = match p.accel > 0.0 {
+        true => (speed - now).max(0.0) * (speed - now) / (2.0 * p.accel * speed),
+        false => 0.0,
+    };
+    data::ticks(way / speed + late) + 1
+}
+
+/// Put `shot` (at `pos`, with velocity `vel`) into phase `k` of its weapon in
 /// tick `tick`: the fields the phase decides.
-pub fn enter(shot: &mut Shot, w: &WeaponDef, k: usize, tick: u64, pos: [f32; 3], rise: f32) {
+pub fn enter(shot: &mut Shot, w: &WeaponDef, k: usize, tick: u64, pos: [f32; 3], vel: [f32; 3]) {
     let p = &w.phases[k];
     let steers = p.turn_rate > 0.0;
+    let lasts = lasts(shot, p, pos, vel);
     shot.phase = k as u32;
     shot.gravity = if steers { 0.0 } else { p.gravity };
     shot.drag = p.drag;
     shot.fuse = p.fuse;
-    shot.fuel = if steers { tick + p.fuel } else { 0 };
+    shot.fuel = if steers { tick + lasts } else { 0 };
     shot.ends = tick
         + match (p.time, steers) {
-            (0, true) if p.gravity > 0.0 => p.fuel + data::ticks(SPENT),
-            (0, true) => p.fuel,
+            (0, true) if p.gravity > 0.0 => lasts + data::ticks(SPENT),
+            (0, true) => lasts,
             // It lands, or has left the map and fallen past all ground.
             (0, false) if p.gravity > 0.0 && p.drag == 0.0 => {
-                data::ticks(shots::fall_time(rise, p.gravity, pos[1] + SKY).min(600.0)) + 1
+                data::ticks(shots::fall_time(vel[1], p.gravity, pos[1] + SKY).min(600.0)) + 1
             }
+            (0, false) if p.gravity == 0.0 && p.drag == 0.0 => lasts,
             (0, false) => data::ticks(SPENT),
             (time, _) => time,
         };
@@ -237,6 +305,15 @@ pub fn guide(run: &Run) {
             if let Some((_, s)) = next(&|s| s.due >= DOOMED).or_else(|| next(&|_| false)) {
                 shot.target = s.entity;
                 seen = place(s.entity, false);
+                // Which may be out of its weapon's range.
+                if let Some((at, _)) = seen {
+                    shot.aim = at;
+                    let more = (tick + lasts(shot, p, m.pos, m.vel)).saturating_sub(shot.fuel);
+                    shot.fuel += more;
+                    if p.time == 0 {
+                        shot.ends += more;
+                    }
+                }
             }
         }
         if seen.is_none() && shot.target != Entity(0) {
@@ -337,7 +414,7 @@ pub fn impacts(run: &Run) {
                 if next.speed > 0.0 && next.turn_rate == 0.0 {
                     m.vel = shots::steer(m.vel, m.vel, 0.0, next.speed);
                 }
-                enter(shot, w, n + 1, tick, m.pos, m.vel[1]);
+                enter(shot, w, n + 1, tick, m.pos, m.vel);
                 continue;
             }
         }

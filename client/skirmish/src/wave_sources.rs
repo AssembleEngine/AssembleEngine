@@ -11,9 +11,12 @@
 //! them and a frame uploads only what is new ([`Slots`]).
 
 use crate::feed::{
-    ATTR_CLASS, ATTR_PREV_X, ATTR_PREV_Y, ATTR_RADIUS, ATTR_VIEW, ATTR_WATER, ATTR_X, ATTR_Y, Feed, VIEW_SEEN,
+    ATTR_CLASS, ATTR_PREV_ROT_X, ATTR_PREV_X, ATTR_PREV_Y, ATTR_RADIUS, ATTR_ROT_X, ATTR_VIEW, ATTR_WATER, ATTR_X,
+    ATTR_Y, Feed, VIEW_SEEN,
 };
-use glam::Vec2;
+use crate::units::Hull;
+use glam::{Quat, Vec2, Vec3};
+use std::array;
 use std::f32::consts::TAU;
 
 /// The most of each kind at once, and of units under way.
@@ -54,6 +57,9 @@ pub const FAR_STRETCH_RADII: f32 = 4.0 * STRETCH_RADII;
 const SILT_LIFE: f32 = 11.0;
 /// Slower than this (m/s), a unit lays no wake.
 const LEAST_SPEED: f32 = 0.6;
+/// A wake goes on over ticks that no frame saw (the sim runs faster than the frames
+/// come), up to this many seconds of them.
+const LONGEST_GAP: f32 = 2.0;
 /// A turn this far (its cosine) ends a stretch early.
 const TURN: f32 = 0.94;
 /// The same for the long ones: the cosine of 40 degrees. (Units in a crowd sway.)
@@ -163,6 +169,8 @@ struct Track {
     from: Mark,
     end: Mark,
     radius: f32,
+    /// How far ahead of its place its bow is, metres.
+    bow: f32,
 }
 
 /// A place on a wake.
@@ -178,10 +186,10 @@ struct Mark {
 }
 
 /// The stretch between two marks.
-fn segment(a: &Mark, b: &Mark, radius: f32, seed: f32, share: f32) -> Segment {
+fn segment(a: &Mark, b: &Mark, radius: f32, bow: f32, seed: f32, share: f32) -> Segment {
     [
         a.at.x, a.at.y, b.at.x, b.at.y, a.way.x, a.way.y, b.way.x, b.way.y, a.time, b.time, a.speed, b.speed, a.wave,
-        b.wave, a.silt, b.silt, radius, seed, share, 0.0,
+        b.wave, a.silt, b.silt, radius, seed, share, bow,
     ]
 }
 
@@ -193,15 +201,33 @@ fn segment_life(a: &Mark, radius: f32, share: f32) -> f32 {
     wave.max(silt) * share + 1.0
 }
 
+/// The way a unit turned by `rot` points, on the ground (of length 1).
+fn facing(rot: [f32; 4]) -> Vec2 {
+    let ahead = Quat::from_array(rot) * Vec3::X;
+    Vec2::new(ahead.x, ahead.z).try_normalize().unwrap_or(Vec2::X)
+}
+
+/// How much of its bow wave a hull of `radius` has that goes `on` metres ahead
+/// while it turns by `turned` radians, 0 to 1: on the spot it parts no water.
+/// (And where its turning circle is no wider than its wake, the stretches of that
+/// would lie across each other.)
+fn parted(on: f32, turned: f32, radius: f32) -> f32 {
+    let circle = on.max(0.0) / turned.abs().max(1e-5);
+    ((circle / radius - 0.5) / 1.5).clamp(0.0, 1.0)
+}
+
 /// What a unit of `radius` at `speed` does to water `depth` deep: how high its
 /// waves are and how much silt it stirs. `floats`: it is on the surface.
 pub fn stirs(radius: f32, speed: f32, depth: f32, floats: bool) -> (f32, f32) {
-    if depth <= 0.05 || speed < LEAST_SPEED {
+    // (What one afloat stands on is the water's surface: no depth.)
+    if !floats && depth <= 0.05 || speed < LEAST_SPEED {
         return (0.0, 0.0);
     }
     let fast = (speed / 10.0).clamp(0.2, 1.3);
     // It is some two radii tall: over its head the surface hardly moves.
-    let draft = if floats { 0.6 } else { (depth / radius).min(1.0) };
+    // (A hull is far narrower than the circle it steers by: with waves of a
+    // walker's height its own wake washed over its deck.)
+    let draft = if floats { 0.1 } else { (depth / radius).min(1.0) };
     let over = if floats { 0.0 } else { (depth / radius - 2.0).max(0.0) };
     let wave = WAVE_HEIGHT * radius * fast * draft.sqrt() * (-1.6 * over).exp();
     let silt = if floats {
@@ -300,14 +326,14 @@ impl Sources {
 
     /// The wakes of the units in `feed` the observer owns or sees, once a tick,
     /// where they show (`stretch`: how long the stretches there are, in radii, 0: none
-    /// are laid): `floats` says which classes are on the
-    /// surface, the rest walk the bed, `level` is the water's. The frame draws
+    /// are laid): `hulls` says which classes are on the
+    /// surface, the rest walk the bed, and where their bows are; `level` is the water's. The frame draws
     /// `alpha` of a tick of `dt` seconds after the tick's start at `time`. Then
     /// the dead go. A new observer starts with still water.
     pub fn update(
         &mut self,
         feed: &Feed,
-        floats: &[bool],
+        hulls: &[Hull],
         level: f32,
         stretch: impl Fn(Vec2) -> f32,
         (time, alpha, dt): (f32, f32, f32),
@@ -315,25 +341,41 @@ impl Sources {
         self.heads_new = false;
         if feed.tick != 0 && self.last.map(|l| l.1) != Some(feed.tick) {
             let known = self.last.filter(|l| l.0 == feed.observer);
-            // (A stream missed: the units went on for that long.)
-            let missed = known.is_none_or(|l| feed.tick != l.1 + 1);
             if known.is_none() {
                 self.points.clear();
                 self.rings.clear();
                 self.segments.clear();
             }
-            if missed {
-                self.tracks.clear();
+            // Several ticks since the last frame: the units went on for that long.
+            let gap = known.and_then(|l| feed.tick.checked_sub(l.1)).map(|n| n as f32 * dt);
+            match gap {
+                Some(gap) if gap <= LONGEST_GAP => {}
+                // What they had laid stays.
+                Some(_) => {
+                    let share = self.segments.share();
+                    for t in std::mem::take(&mut self.tracks) {
+                        self.close(t, share);
+                    }
+                }
+                None => self.tracks.clear(),
             }
             self.last = Some((feed.observer, feed.tick));
-            self.lay(feed, floats, level, stretch, time - alpha * dt, dt);
+            self.lay(feed, hulls, level, stretch, (time - alpha * dt, dt, gap.unwrap_or(dt)));
         }
         self.points.expire(time);
         self.rings.expire(time);
         self.segments.expire(time);
     }
 
-    fn lay(&mut self, feed: &Feed, floats: &[bool], level: f32, stretch: impl Fn(Vec2) -> f32, start: f32, dt: f32) {
+    /// The tick that starts at `start` and lasts `dt`, `gap` seconds after the last one laid.
+    fn lay(
+        &mut self,
+        feed: &Feed,
+        hulls: &[Hull],
+        level: f32,
+        stretch: impl Fn(Vec2) -> f32,
+        (start, dt, gap): (f32, f32, f32),
+    ) {
         self.heads.clear();
         self.heads_new = true;
         self.next.clear();
@@ -349,7 +391,7 @@ impl Sources {
             if c[ATTR_VIEW][row] > VIEW_SEEN || feed.dying[row] || f(ATTR_WATER, row) > 0.0 {
                 continue;
             }
-            let floats = floats.get(c[ATTR_CLASS][row] as usize).copied().unwrap_or(false);
+            let Hull { floats, bow, .. } = hulls.get(c[ATTR_CLASS][row] as usize).copied().unwrap_or_default();
             // (One afloat stands at the water's level.)
             if floats && ground > level + 0.05 || !floats && (ground.is_nan() || ground >= level) {
                 continue;
@@ -357,17 +399,30 @@ impl Sources {
             let now = Vec2::new(f(ATTR_X, row), f(ATTR_Y, row));
             let was = Vec2::new(f(ATTR_PREV_X, row), f(ATTR_PREV_Y, row));
             let path = now - was;
-            let speed = path.length() / dt;
+            let moved = path.length() / dt;
+            // A walker goes where its wake says. A hull turns more slowly than it
+            // changes its way, and parts the water only with its bow: it is the
+            // way it points that counts, and how fast it goes that way.
+            let radius = f(ATTR_RADIUS, row).clamp(0.8, 35.0);
+            let (way, speed, parts) = match floats {
+                true => {
+                    let points = |attr: usize| facing(array::from_fn(|k| f(attr + k, row)));
+                    let (ahead, before) = (points(ATTR_ROT_X), points(ATTR_PREV_ROT_X));
+                    let on = path.dot(ahead);
+                    (ahead, on / dt, parted(on, before.angle_to(ahead), radius))
+                }
+                false => (path.normalize_or_zero(), moved, 1.0),
+            };
             let longest = stretch(now);
             if speed < LEAST_SPEED || longest <= 0.0 {
                 continue;
             }
             let entity = feed.entities[row];
-            let radius = f(ATTR_RADIUS, row).clamp(0.8, 35.0);
             let (wave, silt) = stirs(radius, speed, level - ground, floats);
+            let wave = wave * parts;
             let mark = |at: Vec2, time: f32| Mark {
                 at,
-                way: path / path.length(),
+                way,
                 time,
                 speed,
                 wave,
@@ -378,18 +433,22 @@ impl Sources {
                 self.close(self.tracks[old], share);
                 old += 1;
             }
-            let mut from = match self.tracks.get(old).filter(|t| t.entity == entity) {
-                Some(t) => {
-                    old += 1;
-                    t.from
-                }
+            let known = self.tracks.get(old).copied().filter(|t| t.entity == entity);
+            old += usize::from(known.is_some());
+            // (Further than it can have gone: it was carried, and its wake ends where it was.)
+            let went_on = |t: &Track| now.distance(t.end.at) <= 2.0 * moved.max(t.end.speed) * gap;
+            let mut from = match known {
+                Some(t) if went_on(&t) => t.from,
                 // (It comes into the water, or into sight: from nothing.)
-                None => Mark {
+                _ => Mark {
                     wave: 0.0,
                     silt: 0.0,
                     ..mark(was, start)
                 },
             };
+            if let Some(t) = known.filter(|t| !went_on(t)) {
+                self.close(t, share);
+            }
             let seed = hash01(entity as u32, 5);
             let long = from.at.distance(end.at) >= longest * radius;
             let track = Track {
@@ -397,13 +456,14 @@ impl Sources {
                 from,
                 end,
                 radius,
+                bow: bow * radius,
             };
             let turn = if longest > STRETCH_RADII { FAR_TURN } else { TURN };
             if long || from.way.dot(end.way) < turn {
                 self.close(track, share);
                 from = end;
             } else if self.heads.len() < MAX_HEADS {
-                self.heads.push(segment(&from, &end, radius, seed, share));
+                self.heads.push(segment(&from, &end, radius, track.bow, seed, share));
             }
             self.next.push(Track { from, ..track });
         }
@@ -421,7 +481,7 @@ impl Sources {
             return;
         }
         let life = segment_life(&t.from, t.radius, share);
-        let words = segment(&t.from, &t.end, t.radius, hash01(t.entity as u32, 5), share);
+        let words = segment(&t.from, &t.end, t.radius, t.bow, hash01(t.entity as u32, 5), share);
         self.segments.push(words, t.end.time + life);
     }
 }
@@ -463,7 +523,13 @@ mod tests {
         for k in from..from + ticks {
             let x = |k: u64| k as f32 * speed * DT;
             let feed = walks(k, [x(k - 1), 0.0], [x(k), 0.0], ground);
-            s.update(&feed, &[false], 10.0, |_| STRETCH_RADII, (k as f32 * DT, 0.0, DT));
+            s.update(
+                &feed,
+                &[Hull::default()],
+                10.0,
+                |_| STRETCH_RADII,
+                (k as f32 * DT, 0.0, DT),
+            );
         }
     }
 
@@ -481,7 +547,13 @@ mod tests {
         // It stops: what it was laying is closed, and in time all of it goes.
         walk(&mut s, 56, 1, 0.0, 9.0);
         assert_eq!((s.segments.len(), s.heads.len()), (3, 0));
-        s.update(&Feed::default(), &[false], 10.0, |_| STRETCH_RADII, (60.0, 0.0, DT));
+        s.update(
+            &Feed::default(),
+            &[Hull::default()],
+            10.0,
+            |_| STRETCH_RADII,
+            (60.0, 0.0, DT),
+        );
         assert_eq!(s.segments.len(), 0);
     }
 
@@ -496,7 +568,7 @@ mod tests {
                 let now = [was[0] + 6.0 * DT, was[1] + side * 6.0 * DT];
                 s.update(
                     &walks(k, was, now, 9.0),
-                    &[false],
+                    &[Hull::default()],
                     10.0,
                     |_| longest,
                     (k as f32 * DT, 0.0, DT),
@@ -518,7 +590,13 @@ mod tests {
             change(&mut feed);
             s.update(
                 &feed,
-                &[false, true],
+                &[
+                    Hull::default(),
+                    Hull {
+                        floats: true,
+                        ..Hull::default()
+                    },
+                ],
                 10.0,
                 |_| if near { STRETCH_RADII } else { 0.0 },
                 (DT, 0.0, DT),
@@ -541,17 +619,131 @@ mod tests {
     }
 
     #[test]
-    fn a_missed_tick_or_another_observer_joins_no_wakes() {
+    fn the_wake_of_a_long_ship_starts_at_its_bow() {
+        let mut s = Sources::default();
+        let ship = Hull {
+            floats: true,
+            bow: 1.6,
+            stern: 1.6,
+        };
+        for k in 1..=45 {
+            let x = |k: u64| k as f32 * 6.0 * DT;
+            let feed = walks(k, [x(k - 1), 0.0], [x(k), 0.0], 10.0);
+            s.update(&feed, &[ship], 10.0, |_| STRETCH_RADII, (k as f32 * DT, 0.0, DT));
+        }
+        assert!(s.heads[0][13] > 0.1, "it makes waves: {:?}", s.heads[0]);
+        // 1.6 radii of 2 m, in the stretch laid and in the one being laid.
+        assert_eq!((s.segments.words[0][19], s.heads[0][19]), (3.2, 3.2));
+    }
+
+    /// The feed of a ship that went from `was` to `now` in `tick`, and turned
+    /// from `a` to `b` radians.
+    fn sails(tick: u64, was: [f32; 2], now: [f32; 2], (a, b): (f32, f32)) -> Feed {
+        let mut feed = walks(tick, was, now, 10.0);
+        for (attr, turn) in [(ATTR_PREV_ROT_X, a), (ATTR_ROT_X, b)] {
+            // (Towards +y on the map, +z in the world, as the angle grows.)
+            for (k, v) in Quat::from_rotation_y(-turn).to_array().into_iter().enumerate() {
+                feed.columns[attr + k][0] = v.to_bits();
+            }
+        }
+        feed
+    }
+
+    #[test]
+    fn a_ships_wake_starts_at_its_bow_whichever_way_it_slides() {
+        let ship = Hull {
+            floats: true,
+            bow: 1.6,
+            stern: 1.6,
+        };
+        // Points by `turn` off +x, turning by `by` a tick, and goes along +x at 14 m/s.
+        let lays = |turn: f32, by: f32| {
+            let mut s = Sources::default();
+            for k in 1..=10 {
+                let x = |k: u64| k as f32 * 14.0 * DT;
+                let feed = sails(k, [x(k - 1), 0.0], [x(k), 0.0], (turn - by, turn));
+                s.update(&feed, &[ship], 10.0, |_| STRETCH_RADII, (k as f32 * DT, 0.0, DT));
+            }
+            s.heads.first().copied()
+        };
+        let straight = lays(0.0, 0.0).unwrap();
+        let slides = lays(1.0, 0.0).unwrap();
+        assert!(
+            (slides[6] - 1f32.cos()).abs() < 1e-4 && (slides[7] - 1f32.sin()).abs() < 1e-4,
+            "{slides:?}"
+        );
+        assert!(
+            (slides[11] - 14.0 * 1f32.cos()).abs() < 0.01,
+            "as fast as it goes ahead"
+        );
+        assert!(slides[13] < straight[13]);
+        assert!(lays(1.6, 0.0).is_none(), "abeam it parts nothing");
+        assert!(lays(3.0, 0.0).is_none(), "nor astern");
+        // 0.5 rad/s is a circle of 28 m, 14 of its radii; on the spot there is no wave.
+        assert_eq!(lays(0.0, 0.5 * DT).unwrap()[13], straight[13]);
+        assert!(lays(1.4, 2.0 * DT).unwrap()[13] < 0.3 * straight[13]);
+    }
+
+    #[test]
+    fn a_sim_faster_than_the_frames_lays_the_same_wake() {
+        // One frame in every `every` ticks, for 20 s.
+        let lays = |every: u64| {
+            let mut s = Sources::default();
+            for k in (every..=600).step_by(every as usize) {
+                walk(&mut s, k, 1, 6.0, 9.0);
+            }
+            s
+        };
+        let slow = lays(1);
+        for every in [2, 4, 8, 30] {
+            let fast = lays(every);
+            // Stretches that meet, from where it was first seen to where it is.
+            let live = &fast.segments.words[..fast.segments.head as usize];
+            assert!(live.len() >= 10, "{every}: {} stretches", live.len());
+            for w in live.windows(2) {
+                assert_eq!((w[0][2], w[0][9]), (w[1][0], w[1][8]), "every {every}");
+            }
+            let last = |s: &Sources| {
+                s.heads
+                    .first()
+                    .copied()
+                    .unwrap_or(s.segments.words[s.segments.head as usize - 1])
+            };
+            assert_eq!((last(&fast)[2], last(&fast)[9]), (last(&slow)[2], last(&slow)[9]));
+        }
+    }
+
+    #[test]
+    fn a_long_gap_a_carried_unit_or_another_observer_joins_no_wakes() {
         let mut s = Sources::default();
         walk(&mut s, 1, 10, 6.0, 9.0);
-        // Ticks 11 to 29 never came: no stretch from there to here.
-        walk(&mut s, 30, 1, 6.0, 9.0);
+        // Ticks 11 to 99 never came: no stretch from there to here, and the one
+        // it was laying stays.
+        walk(&mut s, 100, 1, 6.0, 9.0);
         assert!((s.heads[0][2] - s.heads[0][0]).abs() < 0.3, "{:?}", s.heads[0]);
+        assert_eq!(s.segments.len(), 1);
+        // Two ticks later it is 50 m away.
+        let carried = walks(102, [70.0, 0.0], [70.2, 0.0], 9.0);
+        s.update(
+            &carried,
+            &[Hull::default()],
+            10.0,
+            |_| STRETCH_RADII,
+            (102.0 * DT, 0.0, DT),
+        );
+        assert!((s.heads[0][2] - s.heads[0][0]).abs() < 0.3, "{:?}", s.heads[0]);
+        s = Sources::default();
         walk(&mut s, 31, 60, 6.0, 9.0);
         assert!(s.segments.len() > 1);
         let mut other = walks(91, [0.0, 0.0], [0.2, 0.0], 9.0);
         other.observer = 2;
-        s.update(&other, &[false], 10.0, |_| STRETCH_RADII, (91.0 * DT, 0.0, DT));
+        s.update(
+            &other,
+            &[Hull::default()],
+            10.0,
+            |_| STRETCH_RADII,
+            (91.0 * DT, 0.0, DT),
+        );
         assert_eq!(s.segments.len(), 0, "still water for a new observer");
     }
 

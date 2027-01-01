@@ -86,6 +86,7 @@ cargo run --release --bin ae-client -- --fullscreen --native-resolution # draw w
 cargo run --release --bin ae-client -- --menu --menu-module skirmish_menu # another menu module: a name under client/, or a .wasm file
 AE_INPUT='5:0.5,0.23;6:0.285,0.892;20:escape' cargo run --release --bin ae-client -- --menu --maximized --units 200 --seconds 30 # a run nobody sits at: left presses there (the window's fractions) at 5 and 6 s, Escape at 20 s (`f11` is that key); these are the buttons of a 1536x864 window, another size has them elsewhere
 cargo run --release --bin ae-client -- --map target/coast                # a match on another map: a package's path, or the name of one the start menu lists
+cargo run --release --bin ae-client -- --map skirmish-straits            # a match on the Straits, with navies (the bots' battle there: --battle3)
 cargo run --release --bin ae-client -- --load "Mesas 1"                   # go on with a match saved from the menu (a name, or an .aesnap file)
 cargo run --release --bin ae-client -- --menu --saves DIR                # keep the saves in DIR (else assemble-engine/saves/<game>/ in the user's data directory)
 cargo run --release --bin ae-client -- --battle --settings none          # without the settings kept from the runs before (--settings FILE: kept there; else assemble-engine/<game>/settings.json in the user's configuration directory; docs/game-ui.md § The menu)
@@ -93,14 +94,15 @@ cargo run --release --bin ae-client -- --client-module skirmish          # the c
 cargo run --release --bin ae-client -- --tileset NAME                    # the map drawn with another set of the content's tilesets/ (none: plain colours; M: the same, B: blend weights)
 cargo run --release --bin ae-client -- --units 0 --camera 4096,4096,450,0.6,0.45 # the river and its causeway: waves, glints, foam (O: water)
 cargo run --release --bin ae-client -- --units 0 --camera 3100,2684,900,0.6,0.45 # mesas casting the sun's shadows (H: shadows)
-cargo run --release --bin ae-client -- --msaa 4                         # 4x MSAA on the terrain's and the units' edges (1, 2, 4 or 8; default 1: none)
-cargo run --release --bin ae-client -- --battle --sun-lux 500 --sky-lux 500 --ev100 12.5 --bloom 0.8 # night: dim sun and sky (lux; defaults 100,000 and 10,000), manual exposure, stronger bloom (default 0.3)
+cargo run --release --bin ae-client -- --msaa 1                         # no MSAA on the terrain's and the units' edges (1, 2, 4 or 8; default 4, in a benchmark 1)
+cargo run --release --bin ae-client -- --battle --sun-lux 500 --sky-lux 500 --ev100 12.5 --bloom 0.8 # night: dim sun and sky (lux; defaults 100,000 and 10,000), manual exposure, stronger bloom (default 0.5)
 cargo run --release --bin ae-client -- --battle --sun-angle 0            # hard shadows: a point sun (default 5 degrees across; up to 30)
 cargo run --release --bin ae-client -- --battle --shadow-blend 0.5       # the units' shadows blend two levels over half of each level's step (0.01 to 1; default 0.125)
 cargo run --release --bin ae-client -- --battle                          # 10,000 a side on one bank of the river, 3.1 km apart, both bots, both armies in view
 cargo run --release --bin ae-client -- --battle --msaa 4 --set tone.compensation=0.5 # half a stop brighter with automatic exposure
 cargo run --release --bin ae-client -- --battle --units 10 --air 12,8,2   # each side starts with 12 fixed-wing aircraft, 8 gunships and 2 scouts (JETS,GUNSHIPS,SCOUTS: bits 16..32, 32..48 and 48..64 of the second game parameter; default one aircraft for 12 units, at most 100, half of them gunships, and a scout for 4 of those, at most 6; 0: none)
 cargo run --release --bin ae-client -- --battle2                         # as --battle, the bases on either side of the causeway over the river
+cargo run --release --bin ae-client -- --battle3                         # as --battle, on the Straits, with navies: --map skirmish-straits --battle (--units 6: small armies beside the same navies)
 cargo run --release --bin ae-client -- --battle2 --crater-scale 10       # killed units' craters 10 times as deep (the second game parameter's crater bits; 0.01 to 655.35, default 1)
 cargo run --release --bin ae-client -- --battle --unit-lod-pixels 0      # every unit at its full model (default 2: a coarser level where its error covers at most 2 px; L tints the levels)
 cargo run --release --bin ae-client -- --battle --unit-lod-budget 1      # also a coarser level while the finer one has more than 1 triangle a pixel of the unit's box (default 0: none)

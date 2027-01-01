@@ -1,0 +1,203 @@
+{
+  "cells": 768,
+  "description": "Two coasts, a deep strait and its islands (tools/maps/straits.py)",
+  "materials": [
+    "sand",
+    "rippled sand",
+    "stony ground",
+    "rock",
+    "broken rock",
+    "road",
+    "verge",
+    "meadow",
+    "thin meadow",
+    "tufts"
+  ],
+  "seed": 11,
+  "starts": [
+    [
+      1500.0,
+      1500.0
+    ],
+    [
+      4644.0,
+      4644.0
+    ]
+  ],
+  "tileset": "mars",
+  "types": [
+    {
+      "cost": 10,
+      "material": "sand",
+      "name": "sand",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "material": "sand",
+      "name": "sand cliff",
+      "solid": true
+    },
+    {
+      "cost": 10,
+      "material": "rippled sand",
+      "name": "rippled sand",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "material": "rippled sand",
+      "name": "rippled sand cliff",
+      "solid": true
+    },
+    {
+      "cost": 10,
+      "material": "stony ground",
+      "name": "stony ground",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "material": "stony ground",
+      "name": "stony ground cliff",
+      "solid": true
+    },
+    {
+      "cost": 10,
+      "material": "broken rock",
+      "name": "broken rock",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "material": "broken rock",
+      "name": "broken rock cliff",
+      "solid": true
+    },
+    {
+      "cost": 8,
+      "material": "road",
+      "name": "road",
+      "solid": false
+    },
+    {
+      "cost": 8,
+      "material": "road",
+      "name": "road cliff",
+      "solid": true
+    },
+    {
+      "cost": 10,
+      "material": "verge",
+      "name": "verge",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "material": "verge",
+      "name": "verge cliff",
+      "solid": true
+    },
+    {
+      "cost": 10,
+      "material": "meadow",
+      "name": "meadow",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "material": "meadow",
+      "name": "meadow cliff",
+      "solid": true
+    },
+    {
+      "cost": 10,
+      "material": "thin meadow",
+      "name": "thin meadow",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "material": "thin meadow",
+      "name": "thin meadow cliff",
+      "solid": true
+    },
+    {
+      "cost": 10,
+      "material": "tufts",
+      "name": "tufts",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "material": "tufts",
+      "name": "tufts cliff",
+      "solid": true
+    },
+    {
+      "cost": 10,
+      "hardness": 20,
+      "material": "sand",
+      "name": "hard sand",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "hardness": 20,
+      "material": "rippled sand",
+      "name": "hard rippled sand",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "hardness": 20,
+      "material": "stony ground",
+      "name": "hard stony ground",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "hardness": 20,
+      "material": "broken rock",
+      "name": "hard broken rock",
+      "solid": false
+    },
+    {
+      "cost": 8,
+      "hardness": 20,
+      "material": "road",
+      "name": "hard road",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "hardness": 20,
+      "material": "verge",
+      "name": "hard verge",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "hardness": 20,
+      "material": "meadow",
+      "name": "hard meadow",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "hardness": 20,
+      "material": "thin meadow",
+      "name": "hard thin meadow",
+      "solid": false
+    },
+    {
+      "cost": 10,
+      "hardness": 20,
+      "material": "tufts",
+      "name": "hard tufts",
+      "solid": false
+    }
+  ],
+  "version": 2,
+  "water_level": 260
+}

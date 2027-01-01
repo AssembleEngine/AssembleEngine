@@ -118,6 +118,27 @@ impl Blow {
     }
 }
 
+/// How a hull is steered (a def without it turns as a walker does:
+/// `TURN_RATE`, its front to its target).
+#[repr(C)]
+#[derive(Clone, Copy, Component)]
+pub struct Helm {
+    /// How fast it turns, radians a second.
+    pub turn_rate: f32,
+    /// What it turns to its target as it stands ([`helm`]).
+    pub faces: u32,
+}
+
+/// [`Helm::faces`].
+pub mod helm {
+    /// Its bow.
+    pub const BOW: u32 = 0;
+    /// The nearer of its sides.
+    pub const SIDE: u32 = 1;
+    /// Nothing: its turrets turn.
+    pub const NONE: u32 = 2;
+}
+
 /// The channel the effects go to the client on (`ae_sdk::channel`).
 pub const FX_CHANNEL: u64 = ae_sdk::abi::name_id("fx");
 
@@ -524,6 +545,24 @@ pub struct Wreck {
     pub lean: f32,
 }
 
+/// A [`Wreck`] on its way down to the ground under it, through the air and the
+/// water (the game's `sink_wrecks`): it has this for as long as it falls.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[component(view = "los")]
+pub struct Sinking {
+    /// The height of its lowest point.
+    pub y: f32,
+    /// Metres that is over the ground there, which slopes, and may have a crater
+    /// since the last tick.
+    pub over: f32,
+    /// How far it came down in the last tick, metres: a frame `t` of the way
+    /// through the tick draws it `(1 - t) * fell` higher.
+    pub fell: f32,
+    /// What the air still in it lifts, of its weight (all of it under water).
+    pub air: f32,
+}
+
 /// A factory with its own economy. Only its owner sees it: what it builds
 /// is content, which every player knows from its `Def`.
 #[repr(C)]
@@ -828,17 +867,21 @@ pub struct UnitOrder {
 }
 
 /// The match: the winning allyteam (`NO_WINNER` until decided) and when,
-/// and where each allyteam's base is (every player knows). The world has
-/// one once `start` ran.
+/// and where each allyteam's base is, and its shipyard if it starts with one
+/// (every player knows). The world has one once `start` ran.
 #[repr(C)]
 #[derive(Clone, Copy, Component)]
 #[component(singleton, view = "always")]
 pub struct Match {
     pub winner: u32,
-    pub reserved: u32,
+    /// The allyteams that start with a shipyard, a bit each.
+    pub yards: u32,
     pub ended_at: u64,
     pub base_x: [f32; ALLIES as usize],
     pub base_y: [f32; ALLIES as usize],
+    /// Where the shipyards of `yards` are (0 for a side without).
+    pub yard_x: [f32; ALLIES as usize],
+    pub yard_y: [f32; ALLIES as usize],
 }
 
 pub const NO_WINNER: u32 = u32::MAX;

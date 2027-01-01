@@ -18,12 +18,14 @@
 //! |---|---|---|
 //! | `memory` | memory | |
 //! | [`EXPORT_VERSION`] | `() -> u32` ([`CONTRACT_VERSION`]) | at load |
-//! | [`EXPORT_DECLARE_INPUT`] | `() -> u32` | at load: where the host writes [`DeclareInput`] and the settings |
+//! | [`EXPORT_DECLARE_INPUT`] | `(bytes: u32) -> u32` | before each `declare`: where the host writes that many bytes, [`DeclareInput`] and the settings |
 //! | [`EXPORT_DECLARE`] | `() -> u32` | at load, on reload, resize or a display change: the address of [`DeclareOutput`], 0 to decline |
 //! | [`EXPORT_INPUT`] | `() -> u32` | at load: where the host writes [`FrameData`] |
 //! | [`EXPORT_FRAME`] | `() -> u32` | once per frame: the address of [`FrameOutput`] |
 //!
-//! The declare input area is [`DECLARE_AREA_BYTES`]: [`DeclareInput`] at 0
+//! The declare input area is as long as the settings need (their length goes
+//! with the units' models, which a game has as many of as it likes):
+//! [`DeclareInput`] at 0
 //! (the target's size and colour format, the [`DECLARE_UNITS`]... flags,
 //! the output's display spec), then at [`SETTINGS_OFFSET`] a `u32` length
 //! and that many bytes of UTF-8 settings (`key=value` lines; their meaning
@@ -69,6 +71,8 @@ pub const LARGE_BUFFER: u64 = 512 << 20;
 /// (`GL_KHR_shader_subgroup_quad`, `GL_EXT_shader_quad_control` and
 /// `GL_EXT_maximal_reconvergence`).
 pub const DECLARE_FRAGMENT_QUADS: u32 = 1 << 12;
+/// Colour and depth targets may have 8 samples a pixel (every device has 4).
+pub const DECLARE_SAMPLES_8: u32 = 1 << 13;
 
 /// How the output image encodes the display's light ([`DeclareInput::encoding`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -250,11 +254,10 @@ pub const SHADOW_CASCADES: u32 = 4;
 /// `single` (the render world's singletons), version 11 doubled the declare
 /// input area, version 12 added music ([`audio::Playlist`],
 /// [`audio::Music`]) and the user's volumes ([`audio::MASTER`]), version 13
-/// the fourth of [`SHADOW_CASCADES`] (the template's layout).
-pub const CONTRACT_VERSION: u32 = 13;
-pub const DECLARE_AREA_BYTES: usize = 8192;
+/// the fourth of [`SHADOW_CASCADES`] (the template's layout), version 14 a
+/// declare input area of the length the host asks for.
+pub const CONTRACT_VERSION: u32 = 14;
 pub const SETTINGS_OFFSET: usize = 64;
-pub const MAX_SETTINGS_BYTES: usize = DECLARE_AREA_BYTES - SETTINGS_OFFSET - 4;
 
 /// What `declare` returns the address of (version 6).
 #[repr(C)]

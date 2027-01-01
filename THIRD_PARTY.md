@@ -265,6 +265,9 @@ Each has a file beside it with the authors, the pages it came from and what was 
 | Jet, gunship, drake, imp | Quaternius | CC0 | [aircraft](games/skirmish/content/models/aircraft.LICENSE.md) |
 | Dragon | na3ee1 | CC BY 3.0 | [aircraft](games/skirmish/content/models/aircraft.LICENSE.md) |
 | Drone | Adam Marc Williams | CC BY 3.0 | [aircraft](games/skirmish/content/models/aircraft.LICENSE.md) |
+| Battleship | angelo raffaele Catalano | CC BY 3.0 | [naval](games/skirmish/content/models/naval.LICENSE.md) |
+| Submarine | Poly by Google | CC BY 3.0 | [naval](games/skirmish/content/models/naval.LICENSE.md) |
+| Crawler, galleon, shark, crab | Quaternius | CC0 | [naval](games/skirmish/content/models/naval.LICENSE.md) |
 | Rocks, trees, grass | Poly Haven's artists | CC0 | [props](games/skirmish/content/models/props.LICENSE.md) |
 | Wrecks | made from the models above | CC0 | [wrecks](games/skirmish/content/models/wrecks.LICENSE.md) |
 | Ground textures | Poly Haven's artists | CC0 | [mars](games/skirmish/content/tilesets/mars/LICENSE.md) |

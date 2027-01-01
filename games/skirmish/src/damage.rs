@@ -4,7 +4,7 @@
 //! then after. Its script starts and stops them ([`damaged`], next to the one
 //! it fights by).
 
-use crate::{Health, Names, data, deaths, effect};
+use crate::{Health, Names, Rig, data, deaths, effect};
 use ae_sdk::anim::Axis;
 use ae_sdk::nav::Body;
 use ae_sdk::script::{Unit, callin, first};
@@ -136,6 +136,12 @@ fn on(u: Unit, n: Names, name: &str, spot: u32) -> (u32, effect::At) {
     // the armour of every machine (it is 0.05 to 0.45 off these joints), and on
     // the hide of a beast (within 0.17 of where each of them has it).
     let (bone, [forward, up, right]) = match (spot, n.arm) {
+        // Along a hull, and on what stands on it.
+        (0, _) if n.rig != Rig::Walker => (n.chest, [0.0, 0.3, 0.0]),
+        (1, _) if n.rig != Rig::Walker => (n.spine, [0.7, 0.25, 0.1]),
+        (2, _) if n.rig != Rig::Walker => (n.spine, [-0.7, 0.25, -0.1]),
+        (3, _) if n.rig != Rig::Walker => (n.spine, [0.3, 0.25, -0.15]),
+        (_, _) if n.rig != Rig::Walker => (n.spine, [-0.35, 0.25, 0.15]),
         (0, _) if !deaths::is_machine(u) => (n.chest, [-0.33, 0.15, 0.0]),
         (1, _) if !deaths::is_machine(u) => (n.chest, [0.0, 0.0, 0.48]),
         (2, _) if !deaths::is_machine(u) => (n.spine, [0.5, 0.15, 0.0]),

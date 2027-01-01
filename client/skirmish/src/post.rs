@@ -14,7 +14,6 @@ use ae_render_sdk::abi::table::vk as tvk;
 use ae_render_sdk::scene::*;
 use ae_render_sdk::{spirv, vk};
 
-pub const BLOOM_STRENGTH: f32 = 0.3;
 pub const BLOOM_FORMAT: u32 = vk::FORMAT_R16G16B16A16_SFLOAT;
 pub const EXPOSURE_FORMAT: u32 = vk::FORMAT_R32G32B32A32_SFLOAT;
 pub const EXPOSURE_BINS: u32 = 128;

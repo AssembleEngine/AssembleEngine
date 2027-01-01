@@ -420,7 +420,7 @@ const NO_SCENE: &str = "the module has no scene";
 struct SceneExports {
     declare: TypedFunc<(), u32>,
     frame: TypedFunc<(), u32>,
-    declare_input: u32,
+    declare_input: TypedFunc<u32, u32>,
     input: u32,
 }
 
@@ -1072,7 +1072,6 @@ impl SceneExports {
                 .with_context(|| format!("export `{name}`"))
         };
         let version = get(abi::EXPORT_VERSION)?;
-        let declare_input = get(abi::EXPORT_DECLARE_INPUT)?;
         let declare = get(abi::EXPORT_DECLARE)?;
         let input = get(abi::EXPORT_INPUT)?;
         let frame = get(abi::EXPORT_FRAME)?;
@@ -1086,8 +1085,11 @@ impl SceneExports {
             abi::CONTRACT_VERSION
         );
         Ok(Self {
-            declare_input: call(declare_input, "render module declaration input")?,
             input: call(input, "render module frame input")?,
+            declare_input: instance
+                .get_typed_func(&mut *store, abi::EXPORT_DECLARE_INPUT)
+                .map_err(anyhow::Error::from)
+                .with_context(|| format!("export `{}`", abi::EXPORT_DECLARE_INPUT))?,
             declare,
             frame,
         })
@@ -1202,11 +1204,9 @@ impl SceneWasm {
             worker: None,
             loaded: Instant::now(),
         };
-        if let Some((declare_input, input)) = m.scene.as_ref().map(|s| (s.declare_input, s.input)) {
+        if let Some(input) = m.scene.as_ref().map(|s| s.input) {
             m.bytes(input, abi::FRAME_DATA_BYTES as u32)
                 .context("the frame input is outside the module's memory")?;
-            m.bytes(declare_input, abi::DECLARE_AREA_BYTES as u32)
-                .context("the declaration input is outside the module's memory")?;
         }
         Ok(m)
     }
@@ -1407,12 +1407,6 @@ impl SceneWasm {
     /// and the frames in flight (each has its own `Upload` buffers); `None`
     /// if the module declines.
     pub fn declare(&mut self, target: &DeclareTarget, settings: &str, frames: u32) -> Result<Option<SceneDeclared>> {
-        ensure!(
-            settings.len() <= abi::MAX_SETTINGS_BYTES,
-            "{} bytes of render settings (at most {})",
-            settings.len(),
-            abi::MAX_SETTINGS_BYTES
-        );
         let mut area = vec![0u8; abi::SETTINGS_OFFSET + 4 + settings.len()];
         let mut input = target.to_abi();
         input.reserved[0] = frames;
@@ -1420,10 +1414,14 @@ impl SceneWasm {
         area[abi::SETTINGS_OFFSET..abi::SETTINGS_OFFSET + 4].copy_from_slice(&(settings.len() as u32).to_le_bytes());
         area[abi::SETTINGS_OFFSET + 4..].copy_from_slice(settings.as_bytes());
         let scene = self.scene.as_ref().context(NO_SCENE)?;
-        let (declare, at) = (scene.declare.clone(), scene.declare_input);
-        self.write(at, &area)?;
+        let (declare, declare_input) = (scene.declare.clone(), scene.declare_input.clone());
         self.indices = None;
         guard(&mut self.store);
+        let at = declare_input
+            .call(&mut self.store, area.len() as u32)
+            .map_err(|e| self.failed(e.into()))
+            .context("render module declaration input")?;
+        self.write(at, &area)?;
         let ptr = declare
             .call(&mut self.store, ())
             .map_err(|e| self.failed(e.into()))
@@ -1513,7 +1511,7 @@ mod tests {
                  (import "env" "ae_pages_alloc" (func $pages (param i32) (result i32)))
                  (global $heap (export "heap") (mut i32) (i32.const 0))
                  (func (export "ae_render_version") (result i32) i32.const {version})
-                 (func (export "ae_render_declare_input") (result i32) i32.const 0)
+                 (func (export "ae_render_declare_input") (param i32) (result i32) i32.const 0)
                  (func (export "ae_render_input") (result i32) i32.const 8192)
                  (func (export "ae_render_declare") (result i32) {body} i32.const 0)
                  (func (export "ae_render_frame") (result i32) i32.const 0))"#,

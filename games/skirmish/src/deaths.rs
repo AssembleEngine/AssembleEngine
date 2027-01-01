@@ -186,7 +186,10 @@ async fn fall(u: Unit, n: Names) -> Fate {
         ae_sdk::add(u.entity(), &obstacle);
     }
     let anim = u.anim();
-    for bone in [n.chest, n.neck, n.head] {
+    for bone in [n.chest, n.neck, n.head]
+        .into_iter()
+        .chain(n.turrets.iter().flatten().flat_map(|t| [t[0], t[1]]))
+    {
         anim.release(bone, RELEASE_MS);
     }
     let l = u.get::<Layers>();
@@ -220,7 +223,11 @@ async fn fall(u: Unit, n: Names) -> Fate {
 fn in_the_way(u: Unit) -> Option<Obstacle> {
     let left = u.get_of::<Remains>(u.entity())?;
     let turn = untilted(u.get::<Orientation>()).rot;
-    wrecks::in_the_way(&left, u.get::<Body>().radius, [turn[1], turn[3]])
+    let (at, y) = (
+        u.get::<Position>(),
+        u.get_of::<Ground>(u.entity()).unwrap_or_default().y,
+    );
+    wrecks::in_the_way(&left, at, y, u.get::<Body>().radius, [turn[1], turn[3]])
 }
 
 /// `u` gives way to its wreck when its def leaves one ([`Remains`]; `None`:
@@ -247,8 +254,8 @@ fn leave(u: Unit, how: How) -> Option<()> {
         turn,
         lean: 1.0 - u.get_of::<Upright>(u.entity()).map_or(1.0, |u| u.u.clamp(0.0, 1.0)),
     };
+    let smoke = effect::At::new(low, r, u.seed()).over(place.ground.y);
     wrecks::leave(u.tick(), &left, place, how);
-    let smoke = effect::At::new(low, r, u.seed());
     effect::spawn(u.tick(), data::effect_id(WRECK_SMOKE), smoke);
     Some(())
 }

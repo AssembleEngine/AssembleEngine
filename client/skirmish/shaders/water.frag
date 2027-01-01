@@ -26,7 +26,7 @@
 #extension GL_EXT_maximal_reconvergence : require
 #endif
 #define GRAPHICS
-#ifdef RICH
+#if defined(RICH) || defined(REFRACT)
 #define UNDERWATER
 #endif
 #include "terrain_common.glsl"
@@ -61,11 +61,14 @@
 // not in it: the sun's ray through `P` goes on to the bed, and what shades
 // the surface shades the bed there, so the mask is read at that point's
 // pixel (the reverse of the caustics' way up from the bed,
-// water_underwater.frag). Where a unit stands in front of that point the
-// mask has the unit's own shadow. Where the point is off the screen the
-// mask has nothing of it and the surface is lit, the shadow fading out
-// over the screen's last MASK_EDGE pixels (deep water on the screen's side
-// away from the sun: 1.1 m a metre of depth under the default sun).
+// water_underwater.frag). What is under water (a submarine, what walks the
+// bed) shades the bed and not the surface, and where a unit stands in front
+// of that point the mask has the unit's own shadow: the mask marks both
+// (sun_mask.glsl's SUN_MASK_SPARES), and the surface is lit there. Where the
+// point is off the screen the mask has nothing of it and the surface is lit,
+// the shadow fading out over the screen's last MASK_EDGE pixels (deep water
+// on the screen's side away from the sun: 1.1 m a metre of depth under the
+// default sun).
 const float MASK_EDGE = 16.0;
 float unitSunMaskAt(vec3 P, float depth, out vec3 tint) {
     tint = vec3(1.0);
@@ -87,7 +90,9 @@ float unitSunMaskAt(vec3 P, float depth, out vec3 tint) {
         tint = mix(tint, texelFetch(AE_S2D(11, 0), pixel, 0).rgb, known);
     }
     // The mask's lit fraction (sun_mask.glsl's texel, x).
-    return mix(1.0, uintBitsToFloat(texelFetch(AE_US2D(10, 0), pixel, 0).x), known);
+    uvec2 m = texelFetch(AE_US2D(10, 0), pixel, 0).xy;
+    bool spared = (m.y & 0x8000u) != 0u;
+    return spared ? 1.0 : mix(1.0, uintBitsToFloat(m.x), known);
 }
 
 #ifdef LIGHTS_QUAD
@@ -266,14 +271,12 @@ void main()
 #ifdef REFLECT
     // Points on the water plane project to the same UV in both views.
     vec4 clip = u.viewProj * vec4(P, 1.0);
-    vec2 shift = 0.025 * N.xz;
 #ifdef WATER_MESH
-    // Churned water breaks the reflection into fragments.
-    shift += ocean.ripples * 0.035 + ocean.churnN * 0.03;
+    vec4 planar = mirrored(P, E, clip, ocean.mirror.slope, ocean.mirror.unseen);
+#else
+    // (`lost` is the trains' full steepness: a sine's mean square is half.)
+    vec4 planar = mirrored(P, E, clip, -slope, 0.5 * lost);
 #endif
-    // Bounded: the units' mirror cull keeps only what this can reach.
-    vec2 uv = clip.xy / clip.w * 0.5 + 0.5 + clamp(shift, -REFLECT_SHIFT, REFLECT_SHIFT);
-    vec4 planar = texture(AE_S2D(12, 1), clamp(uv, vec2(0.0), vec2(1.0)));
     // The clear alpha is zero, so open sky keeps the analytic hemisphere.
     reflection = reflection * (1.0 - planar.a) + planar.rgb / max(u.photometry.x, 1e-6);
 #endif
@@ -289,7 +292,7 @@ void main()
     // What they light the foam and the bubbles with, asked for where there are any.
     vec3 lit = vec3(0.0);
 #ifdef WATER_MESH
-    bool white = ocean.foam > 0.0 || ocean.bubbles > 0.0;
+    bool white = ocean.foam > 0.0 || ocean.cloud > 0.0;
 #else
     const bool white = true;
 #endif
@@ -301,6 +304,19 @@ void main()
 #endif
     }
     vec3 glint = spec * WATER_SPECULAR_GAIN;
+#ifdef WATER_MESH
+    glint *= 1.0 - 0.9 * ocean.dull;
+#endif
+#ifdef REFRACT
+    // Over a unit under the water the surface's own light thins, for it to
+    // be seen (the copy's alpha is 2 there, deepWater.w how much stays).
+    vec2 pixel = gl_FragCoord.xy / vec2(textureSize(AE_S2D(13, 1), 0));
+    vec4 center = texture(AE_S2D(13, 1), pixel);
+    float stays = mix(1.0, u.deepWater.w, clamp(center.a - 1.0, 0.0, 1.0));
+    glint *= stays;
+#else
+    const float stays = 1.0;
+#endif
     // The bloom's light sources on the water: only the crisp glints (RA3's
     // `glint * (1 - soft)`). Unresolved waves widen the lobe into a sheen:
     // many glints averaged over a pixel are not points of light, and
@@ -320,7 +336,7 @@ void main()
     const vec3 ENV_COLOR = vec3(0.15, 0.24, 0.24);
     float skyLuminance = dot(sky, wide ? AE_LUMA_2020 : AE_LUMA_709);
     float shade = min(sunAt(P.xz, P.y), units);
-    vec3 sheen = skyLuminance * aeToWorking(ENV_COLOR, wide) * (sheenWeight * shade);
+    vec3 sheen = skyLuminance * aeToWorking(ENV_COLOR, wide) * (sheenWeight * shade * stays);
 #ifdef REFLECT
     sheen += planar.rgb / max(u.photometry.x, 1e-6) * (0.3 * min(sheenWeight, 1.0));
 #endif
@@ -367,11 +383,18 @@ void main()
         foamColor += foamTint * lit / (1.0 + max(lit.r, max(lit.g, lit.b)) / most) / AE_PI;
     }
 #ifdef WATER_MESH
-    // Churned water is full of bubbles just under its facets: the facets
-    // turned to the sun lighten (what shows the churn from above, where the
-    // reflection hardly changes).
+    // The bubbles under a blast's or a wake's foam: the water's own colour,
+    // lighter, on the facets turned to the sun most.
     float facing = clamp(dot(N, L) * 0.5 + 0.5, 0.0, 1.0);
-    rgb += foamColor * (ocean.bubbles * 0.13 * facing * facing * facing);
+    float bubbly = 0.42 * ocean.cloud * (0.75 + 0.25 * facing);
+#ifdef REFRACT
+    vec3 shallow = u.shallowWater.rgb / max(max(u.shallowWater.r, u.shallowWater.g), max(u.shallowWater.b, 1e-3));
+#else
+    // (No map's colour in this tier: the default's, params.rs.)
+    vec3 shallow = aeToWorking(vec3(0.38, 0.9, 1.0), wide);
+#endif
+    rgb = rgb * (1.0 - bubbly) + foamColor * shallow * (0.6 * bubbly);
+    alpha = alpha * (1.0 - bubbly) + bubbly;
 #endif
     rgb = rgb * (1.0 - foam) + foamColor * foam;
     alpha = alpha * (1.0 - foam) + foam;
@@ -394,8 +417,6 @@ void main()
 #ifdef REFRACT
     // The copy carries a water mask. Require a completely wet filtering
     // footprint and reject colour jumps across foreground silhouettes.
-    vec2 pixel = gl_FragCoord.xy / vec2(textureSize(AE_S2D(13, 1), 0));
-    vec4 center = texture(AE_S2D(13, 1), pixel);
     vec2 offset = refractionOffset(N.xz, depth);
     vec2 wetUv = clamp(pixel + offset, vec2(0.0), vec2(1.0));
     vec4 bent = texture(AE_S2D(13, 1), wetUv);

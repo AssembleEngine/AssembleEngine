@@ -133,8 +133,8 @@
 //! `--capture`, `--gpu-profile` prints the same table for the captured
 //! frames.
 //!
-//! `--msaa 1|2|4|8` sets the scene's samples a pixel (1, the default, is
-//! none): the depth prepass and the shading of the terrain and the units
+//! `--msaa 1|2|4|8` sets the scene's samples a pixel (default 4, and 1 in a
+//! benchmark; 1 is none): the depth prepass and the shading of the terrain and the units
 //! are multisampled; the water, the particles and the overlays are not.
 //!
 //! `--render-scale S` renders the scene at the window's size times S (0.5 to
@@ -184,12 +184,13 @@
 //! `--air JETS,GUNSHIPS,SCOUTS` its aircraft: what each side starts with)
 //! is played as allyteam 0 against allyteam 1's bot
 //! (`ae_bot::SkirmishBot`; with `--observer all` the two bots play each
-//! other; `--battle` has both bots play a closer start on the Mesas, the
-//! bases on one bank of the river ([`BATTLE_BASES`]), with the camera on both
-//! armies, as `--observer all` unless `--observer K` keeps a player's view,
+//! other; `--battle` has both bots play a closer start, on the Mesas the
+//! bases on one bank of the river ([`BATTLE_BASES`]), on the Straits at both ends
+//! of a bar ([`STRAITS_BASES`]), with the camera on both armies, as `--observer all` unless `--observer K` keeps a player's view,
 //! whose side a bot then plays too; `--battle2` does the same with the bases
 //! on either side of the causeway ([`BRIDGE_BASES`]); on another map
-//! `--battle` starts at the map's own points): left
+//! `--battle` starts at the map's own points; `--battle3` is `--battle` on the
+//! Straits, navies and all): left
 //! click selects your units near the clicked ground (white), right click
 //! moves them there, right click on an enemy attacks it, ctrl+right click attack-moves, and with
 //! shift any of them is queued after their current commands. New units gather
@@ -358,7 +359,8 @@ struct Options {
     reflection_scale: u32,
     /// The scene's depth prepass's samples a pixel (`--msaa N`: 1, 2, 4 or
     /// 8; 1 is none): the terrain's and the units' edges are antialiased.
-    msaa: u32,
+    /// None: [`MSAA`], and 1 in a benchmark.
+    msaa: Option<u32>,
     /// The sun's shadows.
     shadows: bool,
     /// The sun's angular diameter in degrees (`--sun-angle`).
@@ -548,7 +550,7 @@ impl Default for Options {
             materials: ae_map::MATERIALS.map(String::from).to_vec(),
             tileset_of_map: false,
             reflection_scale: 2,
-            msaa: 1,
+            msaa: None,
             shadows: true,
             sun_angle: ae_render::terrain::sun::ANGLE.to_degrees(),
             shadow_lod: String::new(),
@@ -622,7 +624,11 @@ impl Default for Options {
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 1.0;
 
-const USAGE: &str = "ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--music DIR|off] [--mailbox] [--maximized] [--fullscreen] [--native-resolution] [--frames-in-flight N] [--prepare-early never|tick|always] [--units N] [--workers N] [--ticks N] [--menu] [--client-module NAME|FILE.wasm] [--menu-module NAME|FILE.wasm] [--quake TICK] [--tileset NAME|none] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure|--no-auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE [--trust-images]] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--map NAME|PATH] [--load NAME|FILE] [--saves DIR] [--settings FILE|none] [--param N] [--param2 N] [--crater-scale X] [--air JETS,GUNSHIPS,SCOUTS] [--model [CLASS=]FILE.aemodel ...] [--capture FILE.ppm]
+/// The scene's samples a pixel where `--msaa` names none: a lamp, a mast or a
+/// gun seen from afar is a pixel wide, and with one sample comes and goes.
+const MSAA: u32 = 4;
+
+const USAGE: &str = "ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--music DIR|off] [--mailbox] [--maximized] [--fullscreen] [--native-resolution] [--frames-in-flight N] [--prepare-early never|tick|always] [--units N] [--workers N] [--ticks N] [--menu] [--client-module NAME|FILE.wasm] [--menu-module NAME|FILE.wasm] [--quake TICK] [--tileset NAME|none] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure|--no-auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2|--battle3] [--connect ADDR --invite INVITE [--trust-images]] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--map NAME|PATH] [--load NAME|FILE] [--saves DIR] [--settings FILE|none] [--param N] [--param2 N] [--crater-scale X] [--air JETS,GUNSHIPS,SCOUTS] [--model [CLASS=]FILE.aemodel ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full] [--bench-shadow-pages] [--bench-vision]";
 
 /// What a command line says, before anything it names is loaded.
@@ -673,6 +679,7 @@ fn read_args(mut args: impl Iterator<Item = String>) -> Result<Given> {
     let value = |name: &str, args: &mut dyn Iterator<Item = String>| {
         args.next().with_context(|| format!("{name} needs a value"))
     };
+    let mut battle3 = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--camera" => {
@@ -797,10 +804,11 @@ fn read_args(mut args: impl Iterator<Item = String>) -> Result<Given> {
                 }
             }
             "--msaa" => {
-                o.msaa = value("--msaa", &mut args)?.parse().context("--msaa")?;
-                if !matches!(o.msaa, 1 | 2 | 4 | 8) {
-                    bail!("--msaa {}: expected 1 (none), 2, 4 or 8", o.msaa);
+                let n = value("--msaa", &mut args)?.parse().context("--msaa")?;
+                if !matches!(n, 1 | 2 | 4 | 8) {
+                    bail!("--msaa {n}: expected 1 (none), 2, 4 or 8");
                 }
+                o.msaa = Some(n);
             }
             "--water-quality" => {
                 o.water_quality = match value("--water-quality", &mut args)?.as_str() {
@@ -1076,6 +1084,7 @@ fn read_args(mut args: impl Iterator<Item = String>) -> Result<Given> {
             "--invite" => *invite = Some(value("--invite", &mut args)?.parse().context("--invite")?),
             "--battle" => *battle = true,
             "--battle2" => *battle2 = true,
+            "--battle3" => battle3 = true,
             "--model" => o.models.push(models::parse_arg(&value("--model", &mut args)?)?),
             "--observer" => {
                 *observer_given = true;
@@ -1112,6 +1121,16 @@ fn read_args(mut args: impl Iterator<Item = String>) -> Result<Given> {
             other => bail!("unknown argument {other:?}\n{USAGE}"),
         }
     }
+    if battle3 {
+        // Short for other options, so that the menu and a save know it as those.
+        anyhow::ensure!(
+            o.map.is_none(),
+            "--battle3 is on the Straits: --battle goes with another --map"
+        );
+        anyhow::ensure!(!*battle2, "--battle2 and --battle3 are two setups: pick one");
+        o.map = Some(STRAITS.into());
+        *battle = true;
+    }
     Ok(given)
 }
 
@@ -1138,6 +1157,8 @@ fn complete(given: Given) -> Result<Options> {
     }
     let mut game_package = false;
     let mut package_names = Vec::new();
+    // The battle laid out on the map played, and whether that is the Mesas.
+    let mut laid_out = None;
     let mut mesas = false;
     if !o.packages.is_empty() {
         let mut packages = ae_vfs::resolve_specs(&o.package_dirs, &ae_sim::build::engine_packages(), &o.packages)?;
@@ -1161,6 +1182,7 @@ fn complete(given: Given) -> Result<Options> {
         if vfs.exists(ae_map::MAP_JSON) {
             load_map(&mut o, &vfs, tileset_given)?;
             mesas = packages.iter().any(|p| p.manifest.name == MESAS);
+            laid_out = packages.iter().find_map(|p| battle_on(&p.manifest.name));
         }
         package_names = packages
             .iter()
@@ -1238,6 +1260,7 @@ fn complete(given: Given) -> Result<Options> {
     if o.loaded_map.is_none() && o.bench.is_none() {
         let added = load_own_map(&mut o, tileset_given)?;
         mesas = added.iter().any(|p| p.name == MESAS);
+        laid_out = added.iter().find_map(|p| battle_on(&p.name));
         if let Some(online) = &mut o.online {
             for p in added {
                 let name = format!("{}@{}", p.name, p.version);
@@ -1252,7 +1275,7 @@ fn complete(given: Given) -> Result<Options> {
         && o.camera.is_none()
         && o.bench.is_none()
         && o.online.is_none()
-        && !(mesas && (battle || battle2))
+        && !((battle && laid_out.is_some()) || (battle2 && mesas))
         && let Some(&[x, z]) = starts.get(o.observer.unwrap_or(0) as usize)
     {
         let (w, h) = (terrain.geom.world_width(), terrain.geom.world_height());
@@ -1285,12 +1308,12 @@ fn complete(given: Given) -> Result<Options> {
         o.param = Some((o.units as u64).min(0xFFFF) << 40);
         o.own_bot = true;
         // A network game starts at the map's own.
-        if mesas && o.online.is_none() {
-            let (bases, camera) = if battle {
-                (BATTLE_BASES, BATTLE_CAMERA)
-            } else {
-                (BRIDGE_BASES, BRIDGE_CAMERA)
-            };
+        let setup = if battle {
+            laid_out
+        } else {
+            Some((BRIDGE_BASES, BRIDGE_CAMERA))
+        };
+        if let (Some((bases, camera)), None) = (setup, &o.online) {
             o.starts = bases.to_vec();
             o.camera.get_or_insert(camera);
         }
@@ -1415,6 +1438,28 @@ const BATTLE_BASES: [[f32; 2]; 2] = [[1604.0, 2084.0], [4676.0, 2084.0]];
 /// both bases in view.
 const BATTLE_CAMERA: [f32; 5] = [3140.0, 2084.0, 3600.0, 0.0, 0.95];
 
+/// The Straits' package name.
+const STRAITS: &str = "skirmish-straits";
+
+/// `--battle` on the Straits: the bases on facing coasts, 3.3 km apart, at the
+/// two ends of the south-western bar, by which the armies get to each other.
+/// Both have deep water within 800 m, on the same side of the bar (ships do not
+/// pass it). At least 95% of a disc of 10,000's ground is dry and open.
+const STRAITS_BASES: [[f32; 2]; 2] = [[1198.0, 2612.0], [3532.0, 4946.0]];
+/// `--battle`'s camera there: over the bar and the water by it, both bases in view.
+const STRAITS_CAMERA: [f32; 5] = [2365.0, 3779.0, 3600.0, -0.785, 0.95];
+
+/// `--battle`'s bases and camera on the map named `map`; `None`: none are laid
+/// out there, and it starts at the map's own points. (Skirmish's menu module
+/// offers the battle on the same maps.)
+fn battle_on(map: &str) -> Option<([[f32; 2]; 2], [f32; 5])> {
+    match map {
+        MESAS => Some((BATTLE_BASES, BATTLE_CAMERA)),
+        STRAITS => Some((STRAITS_BASES, STRAITS_CAMERA)),
+        _ => None,
+    }
+}
+
 /// `--battle2`: the bases on the Mesas, a half turn of each other, with the
 /// river between them and its causeway (80 m wide) in the middle. The discs
 /// of 10,000 start about 2.8 km apart. Cliffs take 5% of their ground for the
@@ -1429,7 +1474,7 @@ const BRIDGE_CAMERA: [f32; 5] = [4096.0, 4096.0, 4200.0, -0.55, 0.95];
 /// (`content/defs/units.json`) and, for the units, its `Layers.model` (the
 /// buildings have none: nothing poses them). Enemies' looks are the own
 /// ones plus [`OWN_LOOKS`] (with an observer).
-const LOOK_MODELS: [(&str, u32); 16] = [
+const LOOK_MODELS: [(&str, u32); 24] = [
     ("station", 0),
     ("leela", 1),
     ("mike", 2),
@@ -1446,6 +1491,14 @@ const LOOK_MODELS: [(&str, u32); 16] = [
     ("drake", 13),
     ("drone", 14),
     ("imp", 15),
+    ("shipyard", 16),
+    ("battleship", 17),
+    ("submarine", 18),
+    ("crawler", 19),
+    ("wharf", 20),
+    ("galleon", 21),
+    ("shark", 22),
+    ("crab", 23),
 ];
 const OWN_LOOKS: u32 = sim::SKIRMISH_LOOKS.len() as u32;
 
@@ -2502,7 +2555,7 @@ fn scene_inputs(source: Arc<TerrainSource>, o: &Options, readback: bool) -> Resu
     if let Some(dir) = &o.music {
         inputs.options += &format!("audio.music={dir}\n");
     }
-    inputs.options += &format!("msaa={}\n", o.msaa);
+    inputs.options += &format!("msaa={}\n", o.msaa.unwrap_or(MSAA));
     inputs.options += &format!("clouds.cover={}\n", o.clouds);
     inputs.options += &o.shadow_lod;
     // The module's own bursts and test lights (the engine gathers none).
@@ -2860,7 +2913,7 @@ fn run(mut o: Options, settings: Option<Settings>) -> Result<ExitCode> {
         return bench::run(&bench::BenchOptions {
             record_threads: o.record_threads,
             particles_full: o.particles_full,
-            msaa: o.msaa,
+            msaa: o.msaa.unwrap_or(1),
             particle_checkerboard: o.particle_checkerboard,
             particle_blend: o.particle_blend,
             unit_lod_pixels: o.unit_lod_pixels,
@@ -4406,6 +4459,26 @@ mod tests {
         assert_eq!(air("--units 60 --air 5,6,7")?, [5, 6, 7]);
         assert_eq!(air("--units 60 --bench live-mech")?, [0; 3]);
         assert!(air("--air 1,2,3,4").is_err() && air("--air x").is_err());
+        Ok(())
+    }
+
+    /// `--battle3` is `--battle` on the Straits, in any order with the options
+    /// that change it.
+    #[test]
+    fn the_third_battle_is_the_straits() -> Result<()> {
+        let of = |args: &str| parse(args.split_whitespace().map(String::from));
+        let o = of("--battle3")?;
+        assert_eq!((o.map.as_deref(), o.units), (Some(STRAITS), Options::default().units));
+        assert_eq!((&o.starts[..], o.camera), (&STRAITS_BASES[..], Some(STRAITS_CAMERA)));
+        assert_eq!((o.observer, o.own_bot), (None, true));
+        assert_eq!(o.param, Some((o.units as u64) << 40));
+        for args in ["--battle3 --units 50 --observer 1", "--observer 1 --units 50 --battle3"] {
+            let o = of(args)?;
+            assert_eq!((o.units, o.param, o.observer), (50, Some(50 << 40), Some(1)));
+        }
+        for args in ["--battle3 --battle2", "--battle3 --map skirmish-mesas"] {
+            assert!(of(args).is_err(), "{args}");
+        }
         Ok(())
     }
 

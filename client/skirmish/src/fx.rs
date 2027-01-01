@@ -33,6 +33,7 @@ use crate::feed::{
 use crate::flares::{Shot, Site};
 use crate::particles::{Burst, Toward};
 use crate::rays;
+use crate::units::Hull;
 use ae_skirmish_components::{
     FX_AIR, FX_ATTACHED, FX_BONE_SHIFT, FX_CHANNEL, FX_HELD, FX_JOINT, FX_LINE, FX_MISSED, FX_RADAR, FX_WATER,
     FxRecord, fx_read, fx_write,
@@ -52,6 +53,11 @@ const SPLASH_HEIGHT: f32 = 4.0;
 const SHELL_BLAST: f32 = 6.0;
 /// Ticks between water-motion bursts (master's 0.16 s).
 pub const MOTION_TICKS: u64 = 5;
+/// Ticks between a floating hull's sprays: one goes metres in the time
+/// between two bursts of bubbles, and its spray would come in puffs.
+pub const SPRAY_TICKS: u64 = 1;
+/// How far out a bow meets the water, of how far out its deck ends.
+const RAKE: f32 = 0.9;
 
 pub use ae_render_sdk::abi::module::SHELL_WATER;
 
@@ -398,6 +404,7 @@ pub struct Fx {
     now: f32,
     /// The tick of the last water motion.
     motion: Option<u64>,
+    sprayed: Option<u64>,
     bubble: Option<u32>,
     bow_spray: Option<u32>,
     explosion: Option<u32>,
@@ -460,6 +467,7 @@ impl Fx {
             sounded: Default::default(),
             now: 0.0,
             motion: None,
+            sprayed: None,
             bubble: cat.kind("bubble"),
             bow_spray: cat.kind("bow_spray"),
             explosion: cat.effect(EXPLOSION),
@@ -868,23 +876,29 @@ impl Fx {
             !done
         });
     }
-    /// Every [`MOTION_TICKS`] of `feed`'s ticks, the rows the observer
-    /// owns or sees that moved: a floating hull (`floats`, by class)
-    /// throws spray at its bow, a diving one (its `Dive` depth) bubbles
-    /// behind it. Only on a map with water (`water`, its level).
-    pub fn motion(&mut self, feed: &Feed, floats: &[bool], water: Option<f32>, out: &mut Started) {
+    /// The rows the observer owns or sees that moved: every
+    /// [`SPRAY_TICKS`] of `feed`'s ticks a floating hull (`hulls`, by class)
+    /// throws spray to both sides of its bow, every [`MOTION_TICKS`] a diving
+    /// one (its `Dive` depth) bubbles at its stern. Only on a map with water
+    /// (`water`, its level).
+    pub fn motion(&mut self, feed: &Feed, hulls: &[Hull], water: Option<f32>, out: &mut Started) {
         let Some(level) = water else { return };
         let (Some(bubble), Some(bow_spray)) = (self.bubble, self.bow_spray) else {
             return;
         };
-        if feed.tick == 0
-            || self
-                .motion
-                .is_some_and(|last| last <= feed.tick && feed.tick - last < MOTION_TICKS)
-        {
+        let due = |last: Option<u64>, every: u64| {
+            feed.tick != 0 && last.is_none_or(|last| last > feed.tick || feed.tick - last >= every)
+        };
+        let (sprays, bubbles) = (due(self.sprayed, SPRAY_TICKS), due(self.motion, MOTION_TICKS));
+        if sprays {
+            self.sprayed = Some(feed.tick);
+        }
+        if bubbles {
+            self.motion = Some(feed.tick);
+        }
+        if !sprays && !bubbles {
             return;
         }
-        self.motion = Some(feed.tick);
         const MIN_TRAVEL_SQ: f32 = 0.01;
         let c = &feed.columns;
         let f = |attr: usize, row: usize| f32::from_bits(c[attr][row]);
@@ -900,28 +914,53 @@ impl Fx {
                 continue;
             }
             let depth = f(ATTR_WATER, r);
-            let floats = floats.get(c[ATTR_CLASS][r] as usize).copied().unwrap_or(false);
+            let hull = hulls.get(c[ATTR_CLASS][r] as usize).copied().unwrap_or_default();
             let radius = f(ATTR_RADIUS, r).clamp(1.0, 12.0);
-            let bow = travel.normalize() * radius;
-            let (at, y, kind, ground) = if depth > 0.0 {
-                (p - bow * 0.75, level - depth, bubble, false)
-            } else if floats {
-                (p + bow * 0.7, 0.65, bow_spray, true)
-            } else {
-                continue;
-            };
-            out.bursts.push(Burst {
+            let burst = |at: Vec2, y: f32| Burst {
                 pos: [at.x, y, at.y],
-                ground,
+                ground: false,
                 ground_at: None,
-                effect: kind,
+                effect: bubble,
                 count: 3,
                 scale: (radius / 3.0).clamp(0.7, 1.8),
                 seed: feed.tick as u32 ^ at.x.to_bits().rotate_left(13) ^ at.y.to_bits(),
                 age: 0.0,
                 toward: Toward::default(),
                 vel: [0.0; 3],
-            });
+            };
+            // Where it points, not where it drifts: a long hull slides in a turn.
+            let turned = Quat::from_xyzw(
+                f(ATTR_ROT_X, r),
+                f(ATTR_ROT_X + 1, r),
+                f(ATTR_ROT_X + 2, r),
+                f(ATTR_ROT_X + 3, r),
+            );
+            let nose = turned * Vec3::X;
+            let ahead = (Vec2::new(nose.x, nose.z).try_normalize()).unwrap_or_else(|| travel.normalize());
+            if depth > 0.0 {
+                if bubbles {
+                    out.bursts.push(burst(p - ahead * (radius * hull.stern), level - depth));
+                }
+            } else if hull.floats && sprays && travel.dot(ahead) > 0.0 {
+                // (The stem rakes back from the deck to the water.)
+                let bow = p + ahead * (radius * RAKE * hull.bow);
+                for side in [ahead.perp(), -ahead.perp()] {
+                    // Off the stem and low: what goes up falls on the deck.
+                    let way = Vec3::new(side.x * 0.8 + ahead.x * 0.35, 0.42, side.y * 0.8 + ahead.y * 0.35);
+                    let b = burst(bow + side * (0.05 * radius), 0.2);
+                    out.bursts.push(Burst {
+                        ground: true,
+                        effect: bow_spray,
+                        count: 5,
+                        scale: (radius / 8.0).clamp(0.6, 1.2),
+                        toward: Toward {
+                            way: way.normalize().to_array(),
+                            cone: Some([0.0, 16.0]),
+                        },
+                        ..b
+                    });
+                }
+            }
         }
     }
 }
@@ -2279,31 +2318,59 @@ pub mod tests {
             feed.shown.push(Shown::Own);
             feed.dying.push(false);
         }
+        // (The hull is long: 1.5 of its radii ahead of its place.)
+        let hulls = [
+            Hull::default(),
+            Hull {
+                floats: true,
+                bow: 1.5,
+                stern: 1.5,
+            },
+        ];
         let mut fx = Fx::with(cat());
         let mut out = Started::default();
-        fx.motion(&feed, &[false, true], Some(0.0), &mut out);
-        let kinds: Vec<(u32, bool)> = out.bursts.iter().map(|b| (b.effect, b.ground)).collect();
-        assert_eq!(
-            kinds,
-            [
-                (cat().kind("bow_spray").unwrap(), true),
-                (cat().kind("bubble").unwrap(), false)
-            ]
-        );
-        assert!(out.bursts[0].pos[0] > 10.0, "spray at the bow");
+        fx.motion(&feed, &hulls, Some(0.0), &mut out);
+        let (spray, bubble) = (cat().kind("bow_spray").unwrap(), cat().kind("bubble").unwrap());
+        let kinds = |out: &Started| -> Vec<(u32, bool)> { out.bursts.iter().map(|b| (b.effect, b.ground)).collect() };
+        assert_eq!(kinds(&out), [(spray, true), (spray, true), (bubble, false)]);
+        for (b, side) in [(0, 1.0), (1, -1.0)] {
+            let b = &out.bursts[b];
+            assert_eq!(b.pos[0], 10.0 + 6.0 * RAKE, "at the bow, not on the deck");
+            assert!(
+                b.toward.way[2] * side > 0.5 && b.pos[2] * side > 0.0,
+                "a side each: {b:?}"
+            );
+        }
         assert!(
-            out.bursts[1].pos[0] < 20.0 && out.bursts[1].pos[1] == -3.0,
+            out.bursts[2].pos[0] == 17.0 && out.bursts[2].pos[1] == -3.0,
             "bubbles behind, at depth"
         );
-        // Not again until MOTION_TICKS later; never on a dry map.
+        // No bubbles again until MOTION_TICKS later; nothing twice in a tick,
+        // nor on a dry map.
         out.clear();
+        fx.motion(&feed, &hulls, Some(0.0), &mut out);
+        assert!(out.bursts.is_empty());
         feed.tick = 12;
-        fx.motion(&feed, &[false, true], Some(0.0), &mut out);
-        assert!(out.bursts.is_empty());
+        fx.motion(&feed, &hulls, Some(0.0), &mut out);
+        assert_eq!(kinds(&out), [(spray, true), (spray, true)]);
+        out.clear();
         feed.tick = 15;
-        fx.motion(&feed, &[false, true], None, &mut out);
+        fx.motion(&feed, &hulls, None, &mut out);
         assert!(out.bursts.is_empty());
-        fx.motion(&feed, &[false, true], Some(0.0), &mut out);
-        assert_eq!(out.bursts.len(), 2);
+        fx.motion(&feed, &hulls, Some(0.0), &mut out);
+        assert_eq!(out.bursts.len(), 3);
+        // A hull that slides sprays where it points (here 45 degrees off its way).
+        out.clear();
+        feed.tick = 16;
+        let turn = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_4).to_array();
+        for (k, v) in turn.into_iter().enumerate() {
+            feed.columns[ATTR_ROT_X + k][0] = v.to_bits();
+        }
+        fx.motion(&feed, &hulls, Some(0.0), &mut out);
+        let middle = (out.bursts[0].pos[2] + out.bursts[1].pos[2]) / 2.0;
+        assert!(
+            (middle - 6.0 * RAKE * std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-3,
+            "{middle}"
+        );
     }
 }

@@ -554,7 +554,7 @@ const TABLE: &[Def] = &[
         "msaa",
         "Smooth edges",
         Kind::Choice(|| vec![("1", "Off"), ("2", "2x"), ("4", "4x"), ("8", "8x")]),
-        |g| g.o.msaa.to_string(),
+        |g| g.o.msaa.unwrap_or(crate::MSAA).to_string(),
         "Samples a pixel at edges",
     ),
     def(
@@ -946,6 +946,8 @@ const TABLE: &[Def] = &[
 /// The options no menu sees, and whether each takes a value.
 const TOOLS: &[(&str, bool)] = &[
     ("--menu", false),
+    // (`--map` and `--battle` in one, each a setting.)
+    ("--battle3", false),
     // (The window's title bar does it, too.)
     ("--maximized", false),
     ("--load", true),

@@ -220,6 +220,13 @@ uint rowClass(uint i) {
     return min(isStill(i) ? uint(propAt(i, 1u).w) : attru(ATTR_CLASS, i), MAX_CLASSES - 1u);
 }
 float rowWater(uint i) { return isStill(i) ? 0.0 : attrf(ATTR_WATER, i); }
+// The scene's alpha of row i's pixels: 0.5 for a unit the observer owns or
+// sees and for a unit's wreck, which the water over it leaves clearer than the
+// bed (water_underwater.frag); props and shots are as the bed.
+float rowSceneAlpha(uint i) {
+    bool clear = isStill(i) ? i - u.wrecks.x < u.wrecks.y : attru(ATTR_VIEW, i) <= VIEW_SEEN;
+    return clear || rowWater(i) > 0.0 ? 0.5 : 1.0;
+}
 
 // Own and Seen rows have current positions that auxiliary passes may use.
 bool eligible(uint i) { return isStill(i) || attru(ATTR_VIEW, i) <= VIEW_SEEN; }
@@ -286,6 +293,13 @@ float unitMirrorY;
 // tilted by 1 - its uprightness onto the full tier's waves, and lifted
 // onto them.
 void rideWaves(inout Unit unit, uint i, vec2 p, float ground, float radius) {
+    // A wreck that goes down from the surface moves with the waves over it, less
+    // the deeper it is.
+    if (isStill(i) && i - u.wrecks.x < u.wrecks.y && u.height.w > 0.5 && unit.pos.y > ground + 0.01) {
+        float under = max(u.height.z - unit.pos.y, 0.0);
+        unit.pos.y = max(ground, unit.pos.y + waterWave(p).z * patchWeight(patchUV(p)) * exp(-0.4 * under));
+        return;
+    }
     if (!isStill(i) && eligible(i) && u.height.w > 0.5 && ground < u.height.z && attrf(ATTR_WATER, i) <= 0.0
         && (uint(u.classes[unit.cls].w) & 1u) != 0u) {
         vec4 wave = waterWave(p);

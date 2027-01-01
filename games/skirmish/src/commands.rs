@@ -11,8 +11,8 @@
 
 use crate::near::Near;
 use crate::{
-    HOLD_WITHIN, HOME_AFTER, Match, Order, OrderPath, OrderUnits, Queue, START_TICKS, Seek, Seen, UnitOrder, command,
-    data, entry, formation, options, rally_point, seek, state,
+    ACQUIRE, HOLD_WITHIN, HOME_AFTER, Match, Order, OrderPath, OrderUnits, Queue, START_TICKS, Seek, Seen, UnitOrder,
+    command, data, entry, formation, options, rally_from, seek, state,
 };
 use crate::{MAX_ORDER_UNITS, ORDER_UNITS, PART, QUEUE};
 use ae_sdk::life::Dying;
@@ -126,10 +126,20 @@ pub(crate) fn ground_domain(x: f32, y: f32) -> u32 {
     }
 }
 
-/// The first slot of `a` that can shoot at the ground at a point.
+/// The slot of `a` to shoot at what is in one of `domains`: the first whose
+/// weapon picks that and can fire from where the unit is, or the first that
+/// picks it.
+fn slot_for(a: &Arms, domains: u32) -> Option<usize> {
+    let picks = || {
+        let slots = 0..(a.count as usize).min(ae_sdk::weapons::SLOTS);
+        slots.filter(|&s| data::weapon(a.weapon[s]).targets & domains != 0)
+    };
+    picks().find(|&s| !a.muted(s)).or_else(|| picks().next())
+}
+
+/// The slot of `a` to shoot at the ground at a point ([`slot_for`]).
 pub(crate) fn ground_slot(a: &Arms, x: f32, y: f32) -> Option<usize> {
-    let there = ground_domain(x, y);
-    (0..(a.count as usize).min(ae_sdk::weapons::SLOTS)).find(|&s| data::weapon(a.weapon[s]).targets & there != 0)
+    slot_for(a, ground_domain(x, y))
 }
 
 /// Where a unit at `at` with the engagement `g` backs off to, if it is to:
@@ -380,15 +390,17 @@ fn line_of(o: &Order, at: &[(u32, u32, u32, usize)], paths: &[OrderPath]) -> Opt
 /// * a move goes to its point; on arrival (or when it cannot get there), or
 ///   within [`CUT`] when another point follows, the queue moves on;
 /// * a fight goes the same way and engages on it: every 8 ticks (staggered
-///   by entity) it looks for the nearest enemy its first slot picks within
-///   its [`Engage`]'s reach (`b`): within the unit's distance (`a`) it stops
+///   by entity) it looks for the nearest enemy its first slot that is not
+///   [`muted`](Arms::muted) picks (an amphibian's torpedoes on the bed; with all
+///   muted it stops for none) within
+///   its [`Engage`]'s reach (`b`, by that slot's): within the unit's distance (`a`) it stops
 ///   and holds (the weapons fire on their own); beyond, it chases while the
 ///   enemy is within `b` + [`FIGHT_STRAY`] of its way (the line from where
 ///   it left nav's path, [`Queue::from_x`], to its point) and the unit does
 ///   not hold its position. With none left it goes back to that line
 ///   ([`REJOIN`]) and on. (Nav's path goes round what stands in the way, so
 ///   the line is drawn from where the unit was on it, not from where the
-///   command began.) Enemies its first slot gave up on are
+///   command began.) Enemies that slot gave up on are
 ///   passed by, and while that slot is wary ([`Arms::wary`]) it stops only
 ///   for what the slot has taken. So it does on return fire, for its
 ///   attacker; told to hold its fire, or with [`Engage::NONE`], it engages
@@ -475,22 +487,17 @@ pub fn orders(run: &Run) {
                 // A starting unit: it holds its place.
                 q.state = state::IDLE;
             } else if q.state == state::NEW
-                && let Some((x, y)) = the_match.and_then(|m| rally_point(m, ally))
+                && let Some((x, y)) = the_match.and_then(|m| rally_from(m, ally, at))
             {
                 push(q, entry::word(command::MOVE, 0.0), x, y, Entity(0), b);
                 q.state = state::IDLE;
             }
             let g = engages[i];
-            // An enemy it may be told to attack, with the first slot that
-            // picks it.
+            // An enemy it may be told to attack, with the slot for it.
             let foe = |unit: Entity| {
                 let at = run.get_of::<Position>(unit).filter(|_| g.mode != Engage::NONE)?;
                 let p = near.find(ally, unit, at.x, at.y)?;
-                let slots = 0..(arms[i].count as usize).min(ae_sdk::weapons::SLOTS);
-                let s = slots
-                    .into_iter()
-                    .find(|&s| data::weapon(arms[i].weapon[s]).targets & p.domain != 0)?;
-                Some((*p, s))
+                Some((*p, slot_for(&arms[i], p.domain)?))
             };
             // (Before its commands: one may clear the state, not the walk.)
             let walks = matches!(q.state, state::CHASE | state::SEEK | state::REJOIN | state::BACK);
@@ -831,7 +838,10 @@ pub fn orders(run: &Run) {
                     _ => HOLD_WITHIN * data::reach(a, s),
                 };
                 let d2 = far2((px, py), at);
-                let hidden = a.gave_up_on(s, t, tick) && stances[i].flags & Stance::HOLD_POSITION == 0;
+                // From where it is it can shoot at nothing (its gun is under the
+                // water): in range or not, it goes on.
+                let muted = a.muted(s);
+                let hidden = (muted || a.gave_up_on(s, t, tick)) && stances[i].flags & Stance::HOLD_POSITION == 0;
                 if d2 <= within * within && !hidden {
                     if q.state != state::HOLD {
                         (q.state, q.target, q.since) = (state::HOLD, t, tick);
@@ -864,7 +874,7 @@ pub fn orders(run: &Run) {
                 // It arrived and is still out of range: its place in a large
                 // group was, or no way leads nearer. It goes again from here,
                 // and is done when that got it no nearer.
-                let short = stands && !moved && d2 > within * within;
+                let short = stands && !moved && (muted || d2 > within * within);
                 if short {
                     let (d, last) = (ae_sdk::math::sqrt(d2), q.short);
                     if last > 0.0 && d > last - CELL_SIZE {
@@ -890,29 +900,37 @@ pub fn orders(run: &Run) {
                     (q.from_x, q.from_y) = at;
                 }
                 let way = ((q.from_x, q.from_y), (hx, hy));
+                // The slot it fights with here: none, and no enemy stops it.
+                let slot = (0..(a.count as usize).min(ae_sdk::weapons::SLOTS)).find(|&s| !a.muted(s));
+                let s = slot.unwrap_or(0);
+                let (within, about) = match s {
+                    0 => (g.a, g.b),
+                    _ => (HOLD_WITHIN * data::reach(a, s), ACQUIRE * data::reach(a, s)),
+                };
                 // (who, where).
                 let best = match stances[i].fire {
                     Stance::HOLD => None,
+                    _ if slot.is_none() => None,
                     // What its slot may shoot or found it can, where it stands.
-                    fire if fire == Stance::RETURN || a.wary(0, tick) => {
-                        let [x, _, y] = a.point(0);
+                    fire if fire == Stance::RETURN || a.wary(s, tick) => {
+                        let [x, _, y] = a.point(s);
                         // A shot it shoots at on the way does not stop it.
-                        let engaged = a.target_kind[0] == target::OBJECT && !a.at_shot(0);
-                        engaged.then_some((a.target[0], x, y))
+                        let engaged = a.target_kind[s] == target::OBJECT && !a.at_shot(s);
+                        engaged.then_some((a.target[s], x, y))
                     }
                     _ => {
-                        let targets = data::weapon(a.weapon[0]).targets;
-                        near.nearest_enemy(ally, at.0, at.1, g.b, |p| {
-                            a.gave_up_on(0, p.entity, tick) || targets & p.domain == 0
+                        let targets = data::weapon(a.weapon[s]).targets;
+                        near.nearest_enemy(ally, at.0, at.1, about, |p| {
+                            a.gave_up_on(s, p.entity, tick) || targets & p.domain == 0
                         })
                         .map(|(_, p)| (p.entity, p.x, p.y))
                     }
                 };
                 let holds = stances[i].flags & Stance::HOLD_POSITION != 0;
-                let stray = g.b + FIGHT_STRAY;
+                let stray = about + FIGHT_STRAY;
                 let leashed = |x: f32, y: f32| far2(nearest_on(way.0, way.1, (x, y)).0, (x, y)) <= stray * stray;
                 match best {
-                    Some((p, x, y)) if far2((x, y), at) <= g.a * g.a => {
+                    Some((p, x, y)) if far2((x, y), at) <= within * within => {
                         if q.state != state::HOLD {
                             (q.state, q.target, q.since) = (state::HOLD, p, tick);
                             order = stop(&mut groups);

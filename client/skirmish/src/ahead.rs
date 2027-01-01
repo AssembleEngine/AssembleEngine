@@ -114,7 +114,7 @@ impl Maker {
         (f.after, f.made) = (self.made, self.made + 1);
         self.made += 1;
         out.refract = REFRACT.load(Relaxed);
-        f.rows(out.refract);
+        f.rows(out.refract, self.water);
         out.view = View::of(tick, observer, rows);
         // The rows the feed takes (at most its capacity): a row not drawn
         // does not hum.

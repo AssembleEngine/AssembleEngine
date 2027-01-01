@@ -12,7 +12,7 @@
 
 layout(location = 0) in vec4 place;
 layout(location = 1) in vec4 way;
-layout(location = 2) flat in vec2 more;
+layout(location = 2) flat in vec3 more;
 layout(location = 0) out vec4 color;
 
 #include "water_kelvin.glsl"

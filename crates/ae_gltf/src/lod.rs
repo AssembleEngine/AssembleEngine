@@ -23,7 +23,13 @@
 //!   within [`WINDOW`] of the target and at most [`KEEP`] of the level
 //!   before is kept, unless the candidate across the folds also fits and
 //!   strays less by more than [`FOLD_COST`]; a rung none passes is
-//!   skipped. The first, not the closest: on
+//!   skipped. A result above its target ran out: what the simplifier can take
+//!   away is gone, large plain parts first, and what it cannot is left. The
+//!   battleship's guns and house kept 515 triangles where 478 were asked for and
+//!   its decks had none, 41% of what is seen from above, while no point of
+//!   them is far from the hull: the deviation does not tell. Such a level is not
+//!   kept, nor a pruned or sloppy one in its place (pruning begins where the
+//!   simplifier ends), and the level before is the coarsest. The first, not the closest: on
 //!   the mechs (2026-12-05) pruned and sloppy levels sometimes measured a
 //!   smaller deviation, but they drop whole parts and most of their corners
 //!   find no wedge (38–70%), so they drew pale, thinned units; the plain
@@ -182,16 +188,17 @@ pub fn generate(model: &mut Model) -> Vec<Rung> {
 
 /// [`generate`] with at most `max_rungs` levels past the full one.
 pub fn generate_with(model: &mut Model, max_rungs: usize) -> Vec<Rung> {
-    generate_in(model, max_rungs, WINDOW)
+    generate_in(model, max_rungs, false)
 }
 
 /// [`generate`] for a wreck: a pile of loose parts, whose levels may fall
-/// further short of their rungs.
+/// further short of their rungs, and lose parts when the simplifier runs out.
 pub fn generate_debris(model: &mut Model) -> Vec<Rung> {
-    generate_in(model, MAX_RUNGS, DEBRIS_WINDOW)
+    generate_in(model, MAX_RUNGS, true)
 }
 
-fn generate_in(model: &mut Model, max_rungs: usize, window: (f64, f64)) -> Vec<Rung> {
+fn generate_in(model: &mut Model, max_rungs: usize, debris: bool) -> Vec<Rung> {
+    let window = if debris { DEBRIS_WINDOW } else { WINDOW };
     model.lods.clear();
     let palette = ae_model::pose::rest_palette(model);
     // Per primitive: rest positions and the full triangle list.
@@ -255,6 +262,8 @@ fn generate_in(model: &mut Model, max_rungs: usize, window: (f64, f64)) -> Vec<R
         let mut candidates = Vec::new();
         let mut best: Option<Best> = None;
         let mut tried: Vec<(Method, Vec<Vec<u32>>, Option<f32>)> = Vec::new();
+        // The simplifier stops at its target: above it, it ran out.
+        let mut ran_out = false;
         for method in [Method::Simplify, Method::AcrossFolds, Method::Prune, Method::Sloppy] {
             // Once a candidate fits, only the one across the folds is still
             // measured, against it.
@@ -266,8 +275,12 @@ fn generate_in(model: &mut Model, max_rungs: usize, window: (f64, f64)) -> Vec<R
                 _ => merged.simplify(&sources, target, method),
             };
             let triangles: usize = lists.iter().map(|l| l.len() / 3).sum();
+            if matches!(method, Method::Simplify | Method::AcrossFolds) {
+                ran_out = !debris && triangles > target;
+            }
             let duplicate = tried.iter().find(|(_, l, _)| *l == lists);
-            let fits = triangles > 0
+            let fits = !ran_out
+                && triangles > 0
                 && triangles as f64 >= window.0 * target as f64
                 && triangles as f64 <= window.1 * target as f64
                 && triangles as f32 <= KEEP * previous as f32;

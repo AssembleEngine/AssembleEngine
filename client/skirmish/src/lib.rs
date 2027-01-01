@@ -281,9 +281,8 @@ struct Scene {
     engines: engines::Engines,
     /// The beams that are on (with units).
     beams: Option<beams::Beams>,
-    /// Per class: it floats on the water (`units.class.N`'s fourth word,
-    /// bit 0).
-    floats: Vec<bool>,
+    /// Per class: whether it floats, and how long it is.
+    hulls: Vec<units::Hull>,
     post: post::Post,
 }
 
@@ -451,15 +450,11 @@ impl SceneModule for Scene {
             })
         });
         let wave_images = waves.as_ref().map(|w| w.images);
-        let floats: Vec<bool> = units::Shape::new(env)
-            .classes
-            .iter()
-            .map(|c| c[3] as u32 & 1 != 0)
-            .collect();
+        let hulls = units::hulls(env, &units::feed_shape(env).models);
         // Only floating hulls ride the waves: with none, the units, their
         // casters and their reflection get no riding pipelines (every vertex
         // of those would sample the ground and test the class for nothing).
-        let hull_waves = wave_images.map(|w| w.waves).filter(|_| floats.iter().any(|&f| f));
+        let hull_waves = wave_images.map(|w| w.waves).filter(|_| hulls.iter().any(|h| h.floats));
         // The units' cull (every view's, the shadows' after it), then the
         // pose of the rows they queued, before anything draws them; the
         // lights' pass appends their model lights.
@@ -574,6 +569,7 @@ impl SceneModule for Scene {
                 w,
                 h,
                 c.reflection_scale,
+                reflect::samples(env),
                 needed,
                 &terrain,
                 c.shadows,
@@ -612,7 +608,7 @@ impl SceneModule for Scene {
                 sun,
                 lights.buffers,
                 c.water_lights_quad,
-                reflection.as_ref().map(|r| r.color),
+                reflection.as_ref().map(|r| r.mirror),
                 refraction,
                 c.tiers.volume,
                 wave_images,
@@ -754,7 +750,7 @@ impl SceneModule for Scene {
             engines: engines::Engines::default(),
             started: fx::Started::default(),
             beams,
-            floats,
+            hulls,
             post,
         };
         // A redeclare (a resize, a new display, new settings) keeps what
@@ -840,22 +836,25 @@ impl SceneModule for Scene {
                         movers = Some(std::mem::take(&mut made.movers));
                         let (whole, felled) = (std::mem::take(&mut self.fallen_whole), props::felled());
                         (self.fallen).update(&u.props, tick, observer, felled.into_iter(), whole, &mut props);
-                        self.wrecks.update(&u.props, tick, props::wrecks(), whole, &mut props);
+                        let sinking = props::sinking();
+                        (self.wrecks).update(&u.props, tick, props::wrecks(), &sinking, whole, &mut props);
+                        self.wrecks.under = props::wrecks_under(water_level);
                         self.shells.set(shells::read(), tick as u32);
                         if let Some(b) = self.beams.as_mut() {
                             b.rows = beams::read();
                         }
                         // The rows' water motion.
-                        self.fx.motion(&made.feed, &self.floats, water_level, &mut self.started);
+                        self.fx.motion(&made.feed, &self.hulls, water_level, &mut self.started);
                     } else {
                         made.feed.at.clear();
                         made.feed.cells.clear();
                     }
                     if refract != made.refract {
-                        made.feed.rows(refract);
+                        made.feed.rows(refract, water_level);
                         made.refract = refract;
                     }
                     let alpha = frame.alpha();
+                    self.wrecks.fall(&u.props, alpha, &mut props);
                     f.units = made.feed.len() as u32;
                     f.tick = frame.tick as u32;
                     f.alpha = alpha;
@@ -1049,7 +1048,8 @@ impl SceneModule for Scene {
         // A dry map's mirror is never read: any plane will do.
         let mirror = reflect::MirrorFrame::of(f, level.unwrap_or(0.0));
         tail.extend_from_slice(program::bytes_of(&mirror));
-        let u = params::UnderwaterFrame::new(frame::mat(&f.view_proj), &c.water_params);
+        let shots = self.units.as_ref().map_or([0; 2], |u| u.shot_rows());
+        let u = params::UnderwaterFrame::new(frame::mat(&f.view_proj), &c.water_params, shots);
         tail.extend_from_slice(program::bytes_of(&u));
         self.terrain.update(f, ix, &ubo, &tail, up);
         // The waves' patch, which the hulls, the casters, the mirror and the
@@ -1062,7 +1062,7 @@ impl SceneModule for Scene {
                     ix,
                     &self.terrain,
                     self.made.as_ref().map(|m| &m.feed),
-                    &self.floats,
+                    &self.hulls,
                     up,
                 );
                 Some((wv.patch, ix.sampled(wv.images.waves)))
@@ -1074,6 +1074,7 @@ impl SceneModule for Scene {
             u.change_props(&props, f.upload_copies);
             u.wreck_breaks.clear();
             u.wreck_breaks.extend(self.wrecks.breaks());
+            u.wrecks_under = self.wrecks.under;
             u.update(c, f, feed, ix, unit_shadow, clouds, sky, up);
             (self.lights.unit_rows, self.lights.unit_lights) = u.light_rows();
         }

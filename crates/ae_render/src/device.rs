@@ -281,6 +281,8 @@ pub struct GpuDevice {
     /// `fragmentStoresAndAtomics` is enabled (the particles' exact
     /// per-pixel reference, tests only).
     pub fragment_stores: bool,
+    /// Colour (16-bit floats included) and depth targets may have 8 samples.
+    pub samples_8: bool,
     /// The most bytes of a storage buffer that a shader may bind.
     pub storage_buffer_range: u32,
     /// `textureCompressionBC` is enabled (BC1–BC7 model textures).
@@ -633,6 +635,10 @@ impl GpuDevice {
             fill_mode_non_solid,
             max_sampler_anisotropy: sampler_anisotropy.then_some(properties.limits.max_sampler_anisotropy),
             fragment_stores,
+            samples_8: (properties.limits.framebuffer_color_sample_counts
+                & properties.limits.framebuffer_depth_sample_counts
+                & properties.limits.sampled_image_color_sample_counts)
+                .contains(vk::SampleCountFlags::TYPE_8),
             storage_buffer_range: properties.limits.max_storage_buffer_range,
             texture_compression_bc,
             pipeline_statistics,

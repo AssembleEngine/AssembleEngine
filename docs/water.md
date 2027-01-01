@@ -164,7 +164,7 @@ barriers are inferred):
 | Static displacement + blur | `water.blur` | `water_waves` | `water.waves` (height + normal) |
 | Adaptive mesh | `water.lod` | `water_waves` | `water.mesh.*` (indirect list) |
 | - | `water.shore` | data | `water.shore` (R16F travel time), `water.caustics` |
-| Reflection | `terrain.cull_reflect`, `units.reset_reflect`, `terrain.reflect`, `units.reflect`; `units.cull` also writes the reflection's unit lists (or a module declares `units.cull_reflect`) | `water_reflect` | `water.reflection` (scene format, scale 0.5) + depth |
+| Reflection | `terrain.cull_reflect`, `units.reset_reflect`, `terrain.reflect`, `units.reflect`; `units.cull` also writes the reflection's unit lists (or a module declares `units.cull_reflect`) | `water_reflect` | `water.reflection` (scene format, scale 0.5) + depth, `water.reflection.mips` (`mirror mips`) |
 | Underwater pass | `water.underwater` | `water_refract` | `water.refraction` (scene format, full size) |
 | Bubbles | `particles.underwater` (the split's below-water run) | `water_refract` | `water.refraction` (load) |
 | Water surface | `water.draw` (RICH adds the underside) | tier-specific variants | `scene`, `glow`, depth read |
@@ -270,9 +270,16 @@ footprints and sharp colour changes. `full` also samples the planar reflection.
 The underwater pass linearly interpolates a per-channel absorption table at one-metre
 intervals from 0 to 128 m. Sun-projected caustics fade with depth and use the terrain and
 unit shadows. The refractive terrain variant supplies mipped sand ripples and grain, weed
-and pebble layers. Submerged geometry marks its scene pixels with alpha 0.5. The pass
-applies `sub_tint`, floors transmission at `sub_keep`, caps the tint path at `sub_tint_max`
-and adds a soft outline when requested by the map.
+and pebble layers. Units the observer owns or sees mark their scene pixels with alpha 0.5
+(`rowSceneAlpha`), the submarine and what walks the bed or wades alike, and so do units' wrecks; props and shots
+do not, and the water tints them as it does the bed. Over a marked pixel the pass multiplies the
+tint path by `sub_tint` (1), floors transmission at `sub_keep` (0.4: a unit keeps that much of
+its paint however deep it is; the player's setting `water.units`, in percent, goes before the map's and takes effect at once), caps the path at `sub_tint_max` and adds a soft outline when
+requested by the map. The copy's alpha is 2 there, and `water.sub.surface` (1: all of it) says how
+much of the surface's sheen and glints lies over such a pixel. The marking (`SUB`) variants run
+while a unit is under the water or stands on ground below its level (`Feed::submerged_rows`), or a wreck lies there
+(`props::wrecks_under`).
+`the_water_is_clearer_over_a_unit_than_over_a_prop` compares a unit and a prop of one model.
 
 Crossing's coast places submarines among its ships. Enemy submerged hulls require sonar
 coverage. Radar-only, explored-only and ghost rows contribute no geometry, lights or
@@ -315,7 +322,8 @@ surface, refraction mask and floating hulls sample the same height field.
 The close-camera probe checks hull motion between a swell crest and
 trough and verifies that the crest leaves the visible hull clear.
 
-Moving visible ships emit bow spray; units that walk the bed lay a wake and stir up silt. Moving submarines emit propeller
+Moving visible ships throw spray to both sides of their bows (at the end of the model, not of the circle they steer by:
+`units::Hull`), low, so that none of it hangs over the deck; units that walk the bed lay a wake and stir up silt. Moving submarines emit propeller
 bubbles when owned or visible to sonar. An impact can produce surface
 splash or submerged bubbles. Sorted and packet blends split the visible
 particle list at the displaced waterline. Surface bursts keep emissive
@@ -323,7 +331,11 @@ spawn centres above the water. Emissive particles use their centres to
 choose a layer so a surface explosion keeps the flash intact. Submerged
 flashes fade out toward the waterline. Other particles that intersect the
 surface go into the submerged layer. The underwater draw writes exposed
-refraction colour with the wet mask intact at either particle resolution.
+refraction colour with the wet mask intact at either particle resolution. It comes after the
+underwater pass, so it tints its particles itself, by the map's water and their depth: light is dimmed
+on the way down (all colours alike) and on the way up (red first), and the water's own colour lies over
+them. A shot's model (a torpedo's) is dimmed both ways too. No effect has colours of
+its own for being under water.
 Above-water particles draw over the surface.
 
 Loss of sight stops new wakes and bubbles from the contact. Effects
@@ -342,7 +354,9 @@ water, so the mirror beyond the window still reads lighter than a look down. The
 uses distance-based absorption and in-scatter to shade wet geometry, bubbles and the
 surface. Light comes from above: the in-scatter is brighter looking up and darker looking
 down, and it and the geometry under water darken with depth (to a quarter of daylight in
-the deep), so the view keeps a sense of up and down. Rays that start in air copy the scene
+the deep), so the view keeps a sense of up and down. A unit the observer owns or sees keeps `sub_keep`
+of its paint here too, however far from the eye, and as much of its light; the refraction image leaves
+out the tint of the water over it while the eye is under water, or it would be tinted twice. Rays that start in air copy the scene
 through exactly. The volume image feeds both exposure and tonemap.
 
 The client keeps the camera's eye out of a 2 m band around the water level, which the
@@ -431,11 +445,14 @@ replaced by this engine's own, described below. The captures in this file are fr
   The surface is not in that depth, so `water.frag` (`unitSunMaskAt`) follows the sun's ray
   from the surface point down to the bed (the water's depth there, once more with the ground's
   height at the point found) and reads the mask at that point's pixel: what shades the surface
-  shades the bed there. Three places differ from the shadow map's own lookup, which the surface
-  made before: where the ray reaches the bed off the screen the surface is lit (the shadow fades
-  out over the screen's last 16 pixels; that is deep water on the screen's side away from the sun,
-  1.1 m a metre of depth under the default sun), a unit standing in front of that bed point gives
-  its own shadow, and what is under water between the surface and the bed shades the surface too.
+  shades the bed there. The mask marks the pixels whose shadow is not the surface's (`SUN_MASK_SPARES`,
+  since 2026-12-31), and the surface is lit there: those shaded only by what is under water, which
+  shades the bed and not the surface (the mask's lookup compares the casters it finds with the
+  surface's depth up the ray), and those where a unit stands in front of the bed. Two places differ
+  from the shadow map's own lookup, which the surface made before: a shadow on the surface has a hole
+  where a unit hides the bed point, and where the ray reaches the bed off the screen the surface is lit
+  (the shadow fades out over the screen's last 16 pixels; that is deep water on the screen's side away
+  from the sun, 1.1 m a metre of depth under the default sun).
   Measured on 2026-12-29 (RTX 3060 Ti, offscreen at 3072x1208 with 4x MSAA, the shelf map's
   battle of `--units 400` at ticks 630 to 690, each run's median of 120 frames, four runs of each
   in turn): the `water` pass takes 2.64 ms (2.58 to 2.71) against 3.64 ms (3.61 to 3.66) with the
@@ -472,9 +489,10 @@ Where an RTS map differs from the prototype's island, the port departs from it:
   run-up ends 0.15 m above the rest level (the prototype's metre flooded tens of metres of
   sand in tongues). The crest bands are wider and the shore foam stronger than the
   prototype's, so they read from an RTS camera.
-- The whitewater of blasts and wakes is lace at three scales (`water_ocean.glsl`), never a closed sheet however
-  many lie over one another: the prototype's reads as a bald patch in shallow water. Where it is thick it lies in
-  drifts of tens of metres, and from afar only the two large scales are left, as the small tiles show as a grid. The lights near it light it no more than
+- The whitewater of blasts and wakes (`whitewater` in `water_ocean.glsl`) is a cloud of bubbles in the water's own colour,
+  lightened, and froth on it in drifts that shrink as it thins; three scales of noise tear the edges of both. It was a
+  12% white film under lace whose fine scales are lost from playing height, and read as grey discs with white blots.
+  Fresh churn takes most of the glints on it, which ringed the cloud with sparks. What it costs is not measured. The lights near it light it no more than
   three quarters of full daylight do (`FOAM_LIT` in `water.frag`), or a fight's blasts burn it out to white plates.
 - Troughs of wakes and rings, and a blast's hollow, flatten out at 0.6 of the depth, so that shallow water never lays its bed bare.
 - The patch's texel grows with the camera distance (0.29 to 1.6 m): a particle keeps at least
@@ -536,8 +554,12 @@ twice, the surface's extra texture reads) are in "Benchmarks (M16.10, M16.21)" b
 - **Who lays a wake.** Every unit under way in the water that the observer sees: hulls on the surface and units
   that walk the bed. The height of a wader's waves follows its size, its speed and how much of it is in the water;
   deeper than two of its radii, which is about its height, they soon fade to nothing. Slower than 0.6 m/s it lays none.
+  A hull's waves are lower for its size, below its deck, and start at its bow; so does the foam along its sides, and the churned lane starts at its stern.
+  They go by the way the hull points and its speed that way, not by where it slides in a turn, and a hull that turns on the spot lays none
+  (`parted`). Their crests carry no foam: each is as long as a house and lay beside the ship as a pale line.
 - **The wake** is one ribbon a unit, in stretches of at most two radii, each a quad between two places that the unit
-  passed; turns end a stretch early. `water_kelvin.glsl` evaluates the wave pattern in the unit's own frame: the
+  passed; turns end a stretch early. When the sim runs faster than the frames come (speed 8), a stretch goes on
+  over the ticks no frame saw, up to 2 s of them. `water_kelvin.glsl` evaluates the wave pattern in the unit's own frame: the
   Kelvin wedge (19.5° a side) with its crossing arms and the transverse waves, and foam on the crests near the
   unit. The waves are 3.6 radii long at any speed (a real wake's grow with the speed squared), so that a unit's
   wake always looks its size.
@@ -660,7 +682,11 @@ overall even with the most water work: no terrain or units fill the view.
 
 ### Reflection resolution
 
-`full` reflects into half-resolution colour and depth. A full-resolution
+`full` reflects into half-resolution colour and depth, with 8 samples a pixel
+where the device has them, else 4 (`water.reflection_samples`: 2, 4 or 8; the
+camera's MSAA does not reach the mirror). The figures below were taken with
+one sample. What the samples cost has not been measured; by their formats the two
+images take about 89 MB at 3072×1208, and took 11 MB. A full-resolution
 comparison (`--bench-reflection full`) measures the alternative:
 
 | Scene | total half → full | terrain reflect | frame change |
@@ -675,6 +701,34 @@ A capture of the overview camera with both settings differs on 3,779 of
 camera differs on 3,599 (0.13%), mean 0.004, at most 18. Half resolution stays:
 the full target costs up to 6.5% of the frame for a change that is invisible at
 these distances.
+
+### The mirror from afar
+
+`mirror mips` averages the mirrored scene's samples into an image with eight levels, each the mean of 2x2 texels of the one
+before (`mirror_mips.comp`), and the surface samples that one with the level its look-up's spread asks for. The waves move
+the look-up by tens of texels, and from afar the ripples are finer than a pixel: with one level each pixel took a
+texel of its own from somewhere in the mirrored hull, and a yard or a ship seen from 800 m stood in coloured specks that changed with
+every frame of a zoom (a full-size mirror had as many). Neighbours that read far apart now each get the mean of
+what lies between.
+
+**The waves move the image by metres, not by a share of the screen** (`mirrored` in `water_reflect.glsl`). The reflected
+ray of the waves a pixel resolves goes up to `MIRROR_HEIGHT` (10 m: hulls, decks and the yards' lamps are 2 to 20 m
+up), and what it meets there is looked up at its own place in the mirror. Waves finer than the pixel do not move it: their
+slope, known from the levels of the detail texture and the trains that were faded out, sets the level read. Until
+2027-01-01 the look-up moved by three fixed shares of the screen, up to about 90 pixels, which is some 50 m of water
+from 882 m: a lamp was scattered there as specks that changed with every frame.
+
+Measured at the shipyard, the camera zooming from 882 to 1,100 m in 30 frames and back, 3072×1208, MSAA 4: how much the light of everything
+mirrored near the yard changes from one frame to the next.
+
+| | mean | worst |
+| --- | ---: | ---: |
+| one sample, fixed shares | 7.1% | 18.7% |
+| 8 samples, by metres (now) | 3.0% | 7.9% |
+| the camera at rest (one sample, fixed shares) | 1.1% | 3.9% |
+
+Close up the image is broken into finer pieces than it was. A ship's wake in front of a mirror image has not been looked at.
+`coast_planar_reflection_is_clipped_and_observer_safe` looks at the image the surface samples.
 
 ### Which units the reflection draws
 
@@ -711,7 +765,7 @@ which reached water that no pixel near the unit shows. In `battle-mech`
 2.25 ms from 9,600 m; with the tiles it costs 0.01 ms.
 
 The shift bound is `REFLECT_SHIFT` (`water_reflect.glsl`, 0.08 UV per axis).
-`water.frag` clamps its ripple, detail and churn offsets to it, so the cull
+`mirrored` clamps the waves' offset to it, so the cull
 stays conservative. The test keeps the unit when the eye is inside the slab,
 a box corner is behind the eye, or a widened corner looks at or above the
 horizon. A low camera therefore keeps the units near the top of the screen.

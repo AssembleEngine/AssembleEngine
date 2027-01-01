@@ -345,7 +345,8 @@ impl<M> Graph<M> {
     }
 
     /// An image. One with storage usage and more than one mip also gets a
-    /// storage handle per mip ([`Indices::storage_image_mip`]).
+    /// storage handle per mip ([`Indices::storage_image_mip`]), but not a
+    /// [`Class::Transient`] one.
     pub fn image(&mut self, name: &str, spec: ImageSpec, class: Class) -> ImageId {
         self.named(name);
         let mips = abi::table::storage_mips(spec.usage, spec.mip_levels);
@@ -706,7 +707,7 @@ pub trait SceneModule: Sized + 'static {
 #[doc(hidden)]
 pub mod rt {
     use super::*;
-    use crate::abi::module::{DECLARE_AREA_BYTES, DECLARE_INPUT_BYTES, FRAME_DATA_BYTES, SETTINGS_OFFSET};
+    use crate::abi::module::{DECLARE_INPUT_BYTES, FRAME_DATA_BYTES, SETTINGS_OFFSET};
 
     pub struct Exports<M> {
         module: Option<M>,
@@ -737,7 +738,7 @@ pub mod rt {
                     mips: 0,
                 },
                 mip_starts: Vec::new(),
-                area: vec![0; DECLARE_AREA_BYTES],
+                area: vec![0; SETTINGS_OFFSET + 4],
                 output: [0; 8],
                 input: [0; FRAME_DATA_BYTES],
                 writer: CommandWriter::new(),
@@ -748,7 +749,9 @@ pub mod rt {
     }
 
     impl<M: SceneModule> Exports<M> {
-        pub fn declare_input(&mut self) -> u32 {
+        pub fn declare_input(&mut self, bytes: u32) -> u32 {
+            self.area.clear();
+            self.area.resize((bytes as usize).max(SETTINGS_OFFSET + 4), 0);
             self.area.as_mut_ptr() as u32
         }
 
@@ -849,7 +852,7 @@ pub mod rt {
     const _: () = assert!(RESOURCE_INDEX_WORDS == 4);
 }
 
-/// Write the version-6 render module exports for `$ty` (a [`SceneModule`]).
+/// Write the render module exports for `$ty` (a [`SceneModule`]).
 #[macro_export]
 macro_rules! scene_module {
     ($ty:ty) => {
@@ -864,8 +867,8 @@ macro_rules! scene_module {
         }
 
         #[unsafe(no_mangle)]
-        pub extern "C" fn ae_render_declare_input() -> u32 {
-            AE_SCENE_MODULE.with(|m| m.borrow_mut().declare_input())
+        pub extern "C" fn ae_render_declare_input(bytes: u32) -> u32 {
+            AE_SCENE_MODULE.with(|m| m.borrow_mut().declare_input(bytes))
         }
 
         #[unsafe(no_mangle)]

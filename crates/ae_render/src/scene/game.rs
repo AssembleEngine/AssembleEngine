@@ -494,7 +494,7 @@ pub struct ToneParams {
     /// ambient light, the clear colour, the fog and the water's
     /// reflection. Overrides [`crate::lighting::SKY_ILLUMINANCE`].
     pub sky_illuminance: f32,
-    /// How much of the graph's bloom joins the scene (RA3's 0.3; 0 turns it
+    /// How much of the graph's bloom joins the scene ([`BLOOM_STRENGTH`]; 0 turns it
     /// off without changing the graph).
     pub bloom: f32,
     /// Automatic exposure (eye adaptation, [`crate::exposure`]): the scene
@@ -523,9 +523,10 @@ impl Default for ToneParams {
     }
 }
 
-/// How much of the bloom's blurred light joins the scene (RA3's
-/// `kBloomStrength`).
-pub const BLOOM_STRENGTH: f32 = 0.3;
+/// How much of the bloom's blurred light joins the scene. RA3's
+/// `kBloomStrength` is 0.3, of the brightest texels; of their mean
+/// (`bloom_downsample.frag`) 0.5 is about as much light.
+pub const BLOOM_STRENGTH: f32 = 0.5;
 
 impl ToneParams {
     /// The module's `tone.*` settings.

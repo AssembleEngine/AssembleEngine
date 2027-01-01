@@ -3156,8 +3156,7 @@ impl NavService {
             return;
         }
         let before = before.unwrap_or_default();
-        let classes: Vec<(f32, u32)> = self.profiles.iter().map(|p| (p.unit_radius, p.crush)).collect();
-        let rects = before.changed_cells(&next, &classes, &self.terrain.geom);
+        let rects = before.changed_cells(&next, &self.profiles, &self.terrain);
         if rects.is_empty() {
             return;
         }

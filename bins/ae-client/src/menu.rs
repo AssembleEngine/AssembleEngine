@@ -600,6 +600,26 @@ mod tests {
         assert!(given().battle2 && given().o.observer.is_none());
         failures.send((Action::Start, "no such map".into()))?;
         press(&mut step, "game-note");
+        // The other map: the battle over the river is the Mesas' alone, so it
+        // gives way to watching, and is not offered.
+        press(&mut step, "map-skirmish-straits");
+        assert!(step.menu.hud.middle("ui/menu.rml", "kind-battle2").is_none());
+        assert_eq!(press(&mut step, "game-start"), [Request::Start]);
+        let g = given();
+        assert_eq!(
+            (g.o.map.as_deref(), g.battle, g.battle2),
+            (Some("skirmish-straits"), false, false)
+        );
+        // It has a battle of its own.
+        failures.send((Action::Start, "no such map".into()))?;
+        press(&mut step, "game-note");
+        press(&mut step, "kind-battle");
+        assert_eq!(press(&mut step, "game-start"), [Request::Start]);
+        let o = crate::complete(given())?;
+        assert_eq!((o.observer, &o.starts[..]), (None, &crate::STRAITS_BASES[..]));
+        failures.send((Action::Start, "no such map".into()))?;
+        press(&mut step, "game-note");
+        press(&mut step, "map-skirmish-mesas");
         press(&mut step, "game-back");
 
         press(&mut step, "menu-load");

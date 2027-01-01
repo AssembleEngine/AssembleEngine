@@ -329,4 +329,9 @@ fn impacts(run: &Run) {
     }
 }
 
+// No system names these, but rows here have them: their records go in this crate
+// so they are in the module's schema.
+ae_sdk::declare!(Team);
+ae_sdk::declare!(Dying);
+
 schedule!(drive, host(spatial), host(shots), impacts, start, intercept);

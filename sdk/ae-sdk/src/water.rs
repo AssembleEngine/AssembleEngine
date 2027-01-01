@@ -12,6 +12,9 @@ pub struct Dive {
     pub target: f32,
 }
 
+/// (Behind the feature `sonar`: a module that has it is refused until
+/// `host(sensors)` stamps its coverage.)
+#[cfg(feature = "sonar")]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
 pub struct Sonar {

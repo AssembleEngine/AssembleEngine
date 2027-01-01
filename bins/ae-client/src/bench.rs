@@ -45,7 +45,8 @@
 //! and reflection comparisons. The client's `--camera X,Z,DIST,YAW,PITCH`
 //! replaces a scene's camera, and `--no-shadows` turns the shadows off.
 //! `--msaa N` selects the scene sample count. Multisampled records
-//! append `-msaaN` to distinguish them from the default single sample.
+//! append `-msaaN` to distinguish them from a benchmark's default single sample
+//! (the game's own default is 4).
 //! `--set KEY=VALUE` and `--bolts-show N` reach the module as in the window
 //! (a record's name does not say so: give each its `--label`), and
 //! `--client-module FILE.wasm --content DIR` measures another build of it.
@@ -125,7 +126,7 @@ pub struct BenchOptions {
     pub record_threads: usize,
     /// `--particles-full` (the default), `--particles-half`.
     pub particles_full: bool,
-    /// Scene sample count from --msaa.
+    /// Scene sample count from `--msaa` (1 unless it is given).
     pub msaa: u32,
     /// `--no-particle-checkerboard` clears it.
     pub particle_checkerboard: bool,
@@ -544,7 +545,7 @@ fn options_for(scene: &Scene, b: &BenchOptions) -> Result<Options> {
         o.observer = Some(0);
     }
     o.particles_full = b.particles_full;
-    o.msaa = b.msaa;
+    o.msaa = Some(b.msaa);
     o.particle_checkerboard = b.particle_checkerboard;
     o.particle_blend = b.particle_blend;
     o.unit_lod_pixels = b.unit_lod_pixels;

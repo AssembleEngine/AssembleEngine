@@ -128,7 +128,7 @@ pub struct Config {
     /// the device can); 0: by every pixel, the shaders without quad operations.
     pub water_lights_quad: bool,
     pub water_params: crate::params::WaterParams,
-    /// The depth prepass's samples a pixel (`msaa`, default 1: none): the
+    /// The depth prepass's samples a pixel (`msaa`; 1, or not given: none): the
     /// terrain's and the units' edges are antialiased (`visibility.rs`).
     pub msaa: u32,
 }
@@ -216,7 +216,7 @@ impl Config {
             } else {
                 0.0
             },
-            bloom: env.setting_or("tone.bloom", crate::post::BLOOM_STRENGTH),
+            bloom: env.setting_or("tone.bloom", 0.0),
             exposure_key: crate::lighting::KEY_LUMINANCE * env.get(&options::COMPENSATION).exp2(),
             auto_exposure: env.setting_or("tone.auto", 0u8) != 0,
             clouds: crate::clouds::Settings::new(env),
