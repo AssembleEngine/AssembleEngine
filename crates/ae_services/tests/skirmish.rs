@@ -1643,12 +1643,17 @@ impl Fight {
 
     /// Every shot of fighter `who`'s slot 0: the tick, what it hit.
     fn shots(&self, who: usize) -> Vec<(usize, u32)> {
-        let mut was = self.start[who].arms.shots[0];
+        self.shots_of(who, 0)
+    }
+
+    /// [`Fight::shots`], of slot `s`.
+    fn shots_of(&self, who: usize, s: usize) -> Vec<(usize, u32)> {
+        let mut was = self.start[who].arms.shots[s];
         let mut out = Vec::new();
         for (k, t) in self.ticks.iter().enumerate() {
-            if t[who].health > 0 && t[who].arms.shots[0] != was {
-                was = t[who].arms.shots[0];
-                out.push((k, t[who].arms.outcome[0]));
+            if t[who].health > 0 && t[who].arms.shots[s] != was {
+                was = t[who].arms.shots[s];
+                out.push((k, t[who].arms.outcome[s]));
             }
         }
         out
@@ -3901,6 +3906,228 @@ fn torpedoes_and_depth_charges_reach_a_target_under_water() -> Result<()> {
     Ok(())
 }
 
+/// Where a weapon is fired from and at what follows from what its shots go through,
+/// whatever its kind: from where they start, at what is where they end.
+#[test]
+fn a_weapons_shots_start_and_end_in_their_own_medium() -> Result<()> {
+    let shell = serde_json::json!({"speed": 60.0, "gravity": 20.0});
+    // (Its fields, whether it starts in the water, and ends there.)
+    let kinds = [
+        ("gun", serde_json::json!({}), false, false),
+        ("certain", serde_json::json!({"target_only": true}), false, false),
+        (
+            "beam",
+            serde_json::json!({"family": "beam", "duration": 1.0, "sweep": 1.0, "reload": 0.0}),
+            false,
+            false,
+        ),
+        (
+            "shell",
+            serde_json::json!({"family": "projectile", "phases": [shell]}),
+            false,
+            false,
+        ),
+        (
+            "rocket",
+            serde_json::json!({"family": "projectile", "phases": [{"speed": 60.0, "turn_rate": 2.0, "height": 10.0}]}),
+            false,
+            false,
+        ),
+        (
+            "charge",
+            serde_json::json!({"family": "projectile", "phases": [
+                shell, {"medium": "water", "gravity": 6.0, "drag": 1.5, "fuse": 4.0, "time": 8.0}
+            ]}),
+            false,
+            true,
+        ),
+        (
+            "torpedo",
+            serde_json::json!({"family": "projectile", "phases": [{"medium": "water", "speed": 25.0, "fuse": 2.0}]}),
+            true,
+            true,
+        ),
+        (
+            "missile",
+            serde_json::json!({"family": "projectile", "arc": "high", "phases": [
+                {"medium": "water", "speed": 60.0, "gravity": 20.0}, {"gravity": 20.0}
+            ]}),
+            true,
+            false,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (kind, fields, starts_wet, ends_wet) in &kinds {
+        for (from_wet, at_wet) in [(false, false), (false, true), (true, false), (true, true)] {
+            let game = Game::with_weapons(&format!("path_{kind}"), |w| {
+                w["weapons"]["amphibian_rockets"]["range"] = serde_json::json!(0.0);
+                let gun = w["weapons"]["amphibian_gun"].as_object_mut().unwrap();
+                gun["range"] = serde_json::json!(170.0);
+                gun["explosion"] = serde_json::json!({"radius": 5.0});
+                gun.remove("trace");
+                gun.extend(fields.as_object().unwrap().clone());
+            })?;
+            let y = |wet: bool| if wet { 120.0 } else { 0.0 };
+            let who = [
+                Fighter::new("amphibian_gun", 0, (-30.0, y(from_wet))).rooted(),
+                Fighter::new("amphibian_gun", 1, (30.0, y(at_wet))).passive(),
+            ];
+            let f = fight(game, Spot::Lake(0.0, 0.0, 150), &who, false, 240)?;
+            let can = (from_wet, at_wet) == (*starts_wet, *ends_wet);
+            let (shots, muted) = (f.shots(0).len(), f.last(0).arms.muted(0));
+            let has = f.when(0, |f| f.arms.target_kind[0] != 0).is_some();
+            println!("{kind} from {from_wet} at {at_wet}: {shots} shots, muted {muted}, a target {has}");
+            // It neither waits for what it cannot hit nor gives up on it: that is no target.
+            if (shots > 0) != can || has != can || muted != (from_wet != *starts_wet) {
+                wrong.push((*kind, from_wet, at_wet, shots, has, muted));
+            }
+        }
+    }
+    ensure!(
+        wrong.is_empty(),
+        "(from the water, at it, shots, a target, muted): {wrong:?}"
+    );
+    Ok(())
+}
+
+/// A beam that is on goes off as its gun comes under the water, and on again once
+/// that is out.
+#[test]
+fn a_beam_goes_off_under_the_water() -> Result<()> {
+    let game = Game::with_weapons("beam_wades", |w| {
+        w["weapons"]["amphibian_rockets"]["range"] = serde_json::json!(0.0);
+        w["weapons"]["amphibian_gun"] = serde_json::json!({
+            "family": "beam", "duration": 30.0, "sweep": 2.0, "range": 250.0, "damage": 1, "reload": 0.0
+        });
+    })?;
+    let who = [
+        Fighter::new("amphibian_gun", 0, (0.0, 0.0)),
+        Fighter::new("gunner_gun", 1, (60.0, 0.0)).passive(),
+    ];
+    let f = fight_with(
+        game,
+        Spot::Lake(0.0, 0.0, 150),
+        &who,
+        false,
+        1500,
+        &mut |seen| match seen.ticks.len() {
+            60 => vec![Order::Move(0, (0.0, 110.0))],
+            500 => vec![Order::Move(0, (0.0, 0.0))],
+            _ => Vec::new(),
+        },
+    )?;
+    let muted: Vec<usize> = (0..f.ticks.len()).filter(|&k| f.ticks[k][0].arms.muted(0)).collect();
+    let lit: Vec<usize> = (0..f.ticks.len()).filter(|&k| !f.beams[k].is_empty()).collect();
+    let (Some(&under), Some(&out)) = (muted.first(), muted.last()) else {
+        anyhow::bail!("it never went under");
+    };
+    println!(
+        "under from {under} to {out}, lit {} ticks, last before {:?}, first after {:?}",
+        lit.len(),
+        lit.iter().rfind(|&&k| k < under),
+        lit.iter().find(|&&k| k > out)
+    );
+    ensure!(
+        lit.iter().any(|&k| k + 2 >= under && k < under),
+        "it is on until it goes under"
+    );
+    // (A tick for the beam's row to go.)
+    ensure!(!lit.iter().any(|k| (under + 1..=out).contains(k)), "on under the water");
+    ensure!(lit.iter().any(|&k| k > out), "on again");
+    Ok(())
+}
+
+/// A unit that wades to its knees shoots as on land, though its gun hangs in the
+/// water until it is raised.
+#[test]
+fn a_wading_unit_raises_its_gun_and_shoots() -> Result<()> {
+    for (weapon, team) in [("scout_gun", 0), ("scout_gun", 1), ("heavy_gun", 0), ("heavy_gun", 1)] {
+        let who = [
+            Fighter::new(weapon, team, (0.0, 60.0)).rooted(),
+            Fighter::new("gunner_gun", 1 - team, (0.0, -20.0)).passive(),
+        ];
+        let f = fight(Game::of_rays()?, Spot::Lake(0.0, 0.0, 14), &who, false, 240)?;
+        println!("{weapon} of {team}: {} shots", f.shots(0).len());
+        ensure!(
+            !f.shots(0).is_empty() && !f.hurts(1).is_empty(),
+            "{weapon} of {team} does not shoot"
+        );
+    }
+    Ok(())
+}
+
+/// Told on the bed to attack one on land that is in range, a unit does not
+/// stop there, where its gun is under the water: it comes out and shoots.
+#[test]
+fn a_unit_told_to_attack_comes_out_of_the_water_to_shoot() -> Result<()> {
+    for told in [true, false] {
+        let who = [
+            Fighter::new("amphibian_gun", 0, (0.0, 120.0)),
+            Fighter::new("gunner_gun", 1, (0.0, -20.0)).passive(),
+        ];
+        let f = fight_with(
+            Game::of_rays()?,
+            Spot::Lake(0.0, 0.0, 150),
+            &who,
+            false,
+            900,
+            &mut |seen| match seen.ticks.len() {
+                1 if told => vec![Order::Target(0, 1, false)],
+                1 => vec![Order::Attack(0, (0.0, -60.0))],
+                _ => Vec::new(),
+            },
+        )?;
+        let first = f.shots(0).first().map(|s| s.0);
+        println!(
+            "told {told}: first shot {first:?}, from {:?}",
+            first.map(|k| f.ticks[k][0].at)
+        );
+        ensure!(f.ticks[10][0].arms.muted(0), "it starts under the water");
+        ensure!(
+            first.is_some_and(|k| !f.ticks[k][0].arms.muted(0)) && !f.hurts(1).is_empty(),
+            "told {told}: it shoots once it is out: {first:?}"
+        );
+    }
+    Ok(())
+}
+
+/// On the bed the Amphibian and the frog fight with their torpedoes, where they
+/// stand, told to attack and on an attack-move, which stops in range of an
+/// enemy as one on land does; on land these stay where they are.
+#[test]
+fn amphibians_fight_on_the_bed_with_torpedoes() -> Result<()> {
+    const TORPEDOES: usize = 2;
+    let mut wrong = Vec::new();
+    for team in [0, 1] {
+        for how in ["stands", "told", "attack-move", "on land"] {
+            let y = if how == "on land" { -20.0 } else { 110.0 };
+            let who = [
+                Fighter::new("amphibian_gun", team, (-70.0, y)),
+                Fighter::new("amphibian_gun", 1 - team, (70.0, y)).passive(),
+            ];
+            let game = Game::new()?;
+            let f = fight_with(game, Spot::Lake(0.0, 0.0, 150), &who, false, 420, &mut |seen| match (
+                seen.ticks.len(),
+                how,
+            ) {
+                (1, "told") => vec![Order::Target(0, 1, false)],
+                (1, "attack-move") => vec![Order::Attack(0, (70.0, y))],
+                _ => Vec::new(),
+            })?;
+            let (gun, torpedoes) = (f.shots(0).len(), f.shots_of(0, TORPEDOES).len());
+            let hits = f.hurts(1).len();
+            let strayed = (0..f.ticks.len()).map(|k| f.strayed(0, k)).fold(0.0, f32::max);
+            println!("{team} {how}: {gun} of its gun, {torpedoes} torpedoes, {hits} hits, {strayed} m on");
+            let wet = how != "on land";
+            if (torpedoes > 1) != wet || (gun > 0) == wet || hits == 0 || strayed > 20.0 {
+                wrong.push((team, how, gun, torpedoes, hits, strayed));
+            }
+        }
+    }
+    ensure!(wrong.is_empty(), "{wrong:?}");
+    Ok(())
+}
+
 /// How long a rocket steers follows from its weapon's range: one of any speed,
 /// that gathers it slowly or climbs first, gets to a target near the end of it.
 #[test]
@@ -4148,7 +4375,7 @@ fn a_second_gun_raises_the_arm_before_it_shoots() -> Result<()> {
 /// An attack-move goes on past an enemy its gun does not pick.
 #[test]
 fn an_attack_order_goes_past_what_its_gun_does_not_pick() -> Result<()> {
-    for picks in ["underwater", "ground"] {
+    for picks in ["air", "ground"] {
         let game = Game::with_weapons(&format!("picks_{picks}"), |w| {
             of_rays(w);
             w["weapons"]["heavy_mg"]["range"] = serde_json::json!(0.0);
@@ -4866,7 +5093,7 @@ fn an_attack_on_one_it_cannot_get_near_ends() -> Result<()> {
     let game = Game::with_weapons("told_afloat", |w| {
         let gun = &mut w["weapons"]["scout_gun"];
         gun["range"] = serde_json::json!(40.0);
-        gun["targets"] = serde_json::json!(["ground", "surface", "underwater"]);
+        gun["targets"] = serde_json::json!(["ground", "surface"]);
     })?;
     let who = [
         Fighter::new("scout_gun", 0, (0.0, -30.0)).passive(),
@@ -4875,7 +5102,8 @@ fn an_attack_on_one_it_cannot_get_near_ends() -> Result<()> {
     ];
     let f = fight_with(
         game,
-        Spot::Lake(0.0, 0.0, 150),
+        // (Deep for it, and the other stands out of it.)
+        Spot::Lake(0.0, 0.0, 60),
         &who,
         false,
         900,
@@ -4990,7 +5218,7 @@ fn rockets_are_shot_down() -> Result<()> {
                     guard["reload"] = serde_json::json!(0.2);
                     guard["speed"] = serde_json::json!(250.0);
                 }
-                _ => guard["targets"] = serde_json::json!(["underwater"]),
+                _ => guard["targets"] = serde_json::json!(["air"]),
             }
         })?
         .with_own_bases();
@@ -5605,7 +5833,7 @@ fn a_dead_target_ends_its_block() -> Result<()> {
 #[test]
 fn an_ally_is_in_the_way_only_of_shots_that_would_hit_it() -> Result<()> {
     let hits_allies = |w: &mut serde_json::Value| {
-        w["weapons"]["scout_gun"]["collide"] = serde_json::json!(["enemy", "ally", "neutral", "ground", "water"]);
+        w["weapons"]["scout_gun"]["collide"] = serde_json::json!(["enemy", "ally", "neutral", "ground"]);
     };
     let who = [
         Fighter::new("scout_gun", 0, (-50.0, 0.0)).rooted(),
@@ -5664,8 +5892,8 @@ fn an_ally_is_in_the_way_only_of_shots_that_would_hit_it() -> Result<()> {
 
 /// A unit on a bank and an amphibian in the lake. Standing out of the water,
 /// the amphibian is hit (its chest is under it). With all of it under the
-/// surface neither can shoot the other through it: both hold their fire and
-/// give up within a moment, and the unit stays where it is.
+/// surface neither is a target to the other through it: both hold their fire,
+/// and the unit stays where it is.
 #[test]
 fn the_water_stops_shots_both_ways() -> Result<()> {
     let who = [
@@ -5688,14 +5916,9 @@ fn the_water_stops_shots_both_ways() -> Result<()> {
     );
     let f = fight(Game::of_rays()?, Spot::Bank(130), &who, false, 150)?;
     for k in 0..2 {
-        let blocked_at = f.when(k, |f| f.arms.blocked[0] == blocked::WATER);
-        let gave_up_at = f.when(k, |f| f.arms.given_up_until[0] != 0);
-        println!("under: {k} blocked at {blocked_at:?}, gave up at {gave_up_at:?}");
         ensure!(
-            blocked_at
-                .zip(gave_up_at)
-                .is_some_and(|(b, g)| g - b <= 2 * ticks_of(SETTLE)),
-            "fighter {k} gives up at once: {:?}",
+            f.when(k, |f| f.arms.target_kind[0] != 0).is_none(),
+            "fighter {k} has no target: {:?}",
             f.last(k)
         );
         ensure!(
@@ -5768,6 +5991,9 @@ fn bad_weapon_files_stop_the_first_tick() -> Result<()> {
         (3, "spread_h", serde_json::json!(0.6)),
         (4, "avoid", serde_json::json!(["enemy"])),
         (5, "collide", serde_json::json!(["trees"])),
+        // What its path says, and what that does not reach.
+        (8, "collide", serde_json::json!(["enemy", "water"])),
+        (9, "targets", serde_json::json!(["ground", "underwater"])),
         (6, "homing", serde_json::json!(true)),
         // It lasts.
         (7, "trace", serde_json::json!("explosion")),
@@ -5912,8 +6138,8 @@ fn bad_weapon_files_stop_the_first_tick() -> Result<()> {
         // Nothing ends the first.
         (serde_json::json!([{"speed": 20.0}, steers]), none.clone()),
         (
-            serde_json::json!([{"speed": 20.0}, {"medium": "water"}]),
-            serde_json::json!({"collide": ["enemy", "ground"]}),
+            serde_json::json!([{"speed": 20.0}, {"medium": "water", "gravity": 5.0}]),
+            serde_json::json!({"targets": ["ground"]}),
         ),
         (serde_json::json!([steers]), serde_json::json!({"targets": ["birds"]})),
         (serde_json::json!([steers]), serde_json::json!({"retarget": -1.0})),
@@ -6821,8 +7047,9 @@ fn with_a_lake(mut game: Game) -> Game {
 
 /// A side by deep water has its navy: each builds it in a yard on the water,
 /// ships are on the surface, submarines at their depth, crawlers on the bed.
-/// Told to attack, the fleets meet, and every weapon of theirs is fired:
-/// shells, depth charges, torpedoes; some of them sink. No ship and no
+/// Told to attack, the fleets meet and fire shells, depth charges (the
+/// battleship; nothing that dives comes near enough to the galleon here, see
+/// [`depth_charges_hurt_a_submarine`]) and torpedoes; some of them sink. No ship and no
 /// submarine backs off, stern first, from what it outranges. The same at 1 and
 /// 4 workers.
 #[test]
@@ -6989,7 +7216,6 @@ fn navies_start_in_deep_water_and_fight() -> Result<()> {
             ("submarine", 0),
             ("crawler", 1),
             ("galleon", 0),
-            ("galleon", 1),
             ("shark", 0),
             ("crab", 1),
         ] {
@@ -7342,12 +7568,21 @@ fn torpedoes_reach_as_far_as_their_range() -> Result<()> {
     Ok(())
 }
 
-/// Depth charges reach a submarine at its depth, standing or under way.
+/// Each side's ship reaches the other's submarine at its depth with its depth
+/// charges, standing or under way.
 #[test]
 fn depth_charges_hurt_a_submarine() -> Result<()> {
     let _turn = turn();
     let game = with_a_lake(Game::new()?);
-    for moves in [false, true] {
+    for (team, ship, sub, moves) in [
+        (0, "battleship", "shark", false),
+        (0, "battleship", "shark", true),
+        (1, "galleon", "submarine", false),
+        (1, "galleon", "submarine", true),
+    ] {
+        let (name, foe) = (ship, 1 - team);
+        // The side of the middle it comes from.
+        let side = if team == 0 { -80.0 } else { 80.0 };
         let mut rt = game.runtime(RuntimeConfig::default(), None)?;
         let mut world = rt.world_for(EXTENT << 24 | UNITS << 40, 1)?;
         for _ in 0..40 {
@@ -7361,7 +7596,7 @@ fn depth_charges_hurt_a_submarine() -> Result<()> {
                 .context("a unit")?
                 .0)
         };
-        let (ship, sub) = (find(&rt, &world, "battleship")?, find(&rt, &world, "shark")?);
+        let (ship, sub) = (find(&rt, &world, ship)?, find(&rt, &world, sub)?);
         let stream = rt.schema.components.iter().find(|c| c.name == "Order").unwrap().id;
         let mid = 0.5 * EXTENT as f32;
         let tell = |rt: &mut Runtime, w: &mut World, commands: Vec<_>| -> Result<()> {
@@ -7373,17 +7608,17 @@ fn depth_charges_hurt_a_submarine() -> Result<()> {
             &mut rt,
             &mut world,
             vec![
-                ae_bot::stance_command(1, stream, sub, Stance::HOLD, 0),
-                ae_bot::stance_command(0, stream, ship, Stance::HOLD, 0),
-                ae_bot::unit_command(0, stream, ship, ae_bot::MOVE, false, mid - 80.0, mid),
-                ae_bot::unit_command(1, stream, sub, ae_bot::MOVE, false, mid + 80.0, mid),
+                ae_bot::stance_command(foe, stream, sub, Stance::HOLD, 0),
+                ae_bot::stance_command(team, stream, ship, Stance::HOLD, 0),
+                ae_bot::unit_command(team, stream, ship, ae_bot::MOVE, false, mid + side, mid),
+                ae_bot::unit_command(foe, stream, sub, ae_bot::MOVE, false, mid - side, mid),
             ],
         )?;
         for _ in 0..1800 {
             rt.tick(&mut world, 1)?;
         }
         let mut go = vec![ae_bot::stance_command(
-            0,
+            team,
             stream,
             ship,
             Stance::AT_WILL,
@@ -7391,12 +7626,12 @@ fn depth_charges_hurt_a_submarine() -> Result<()> {
         )];
         if moves {
             go.push(ae_bot::unit_command(
-                1,
+                foe,
                 stream,
                 sub,
                 ae_bot::MOVE,
                 false,
-                mid + 80.0,
+                mid - side,
                 mid + 300.0,
             ));
         }
@@ -7420,8 +7655,8 @@ fn depth_charges_hurt_a_submarine() -> Result<()> {
             }
             was = now;
         }
-        println!("moves {moves}: hurt {hurt:?}");
-        ensure!(hurt.len() >= 3, "moves {moves}: hurt {hurt:?}");
+        println!("{name} moves {moves}: hurt {hurt:?}");
+        ensure!(hurt.len() >= 3, "{name} moves {moves}: hurt {hurt:?}");
     }
     Ok(())
 }

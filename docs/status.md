@@ -120,7 +120,8 @@ Where a base has deep water within 1 km, its side also gets a shipyard there and
 battleship (shells, depth charges, a machine gun that shoots rockets down), a submarine (torpedoes) and a
 crawler, a tank that drives on the sea bed and on land (a gun ashore, torpedoes under water); allyteam 1 has a
 galleon that fires broadsides, a shark and a crab with rockets and torpedoes. Ships and submarines keep to deep water;
-only depth charges and torpedoes reach what is under it. The map for it is the Straits
+only depth charges and torpedoes reach what is under it, and only torpedoes are fired from there. The Amphibious and
+the frog carry torpedoes too, for the sea bed. The map for it is the Straits
 (`ae-client --map skirmish-straits`, also in the start menu's list): two coasts, a strait 20 m deep between them, and
 two bars in it that armies can wade over. The Mesas' river is too shallow, so there is no navy there.
 What is sunk floods, goes down to the bed in a trail of bubbles, and lies there as a wreck.

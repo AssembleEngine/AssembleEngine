@@ -24,19 +24,25 @@ pub const DIG_FOR: f32 = 1.0;
 pub const LEAST_DIG: f32 = 0.1;
 
 /// Each beam that is on, from its shooter's side ([`BeamAim`]): where its
-/// slot's muzzle is now and what the slot aims at. A dying unit's get none.
+/// slot's muzzle is now and what the slot aims at. A dying unit's get none. One
+/// whose muzzle has come where it cannot start ([`data::WeaponDef::fires_from`])
+/// goes off.
 #[system(
-    read(Arms, Weapons, Layers, Orientation, Position, Body, Ground),
+    write(Arms),
+    read(Weapons, Layers, Orientation, Position, Body, Ground),
     get(BoneId, BoneAnim),
     emits(BeamAim),
     without(Dying)
 )]
 pub fn beam_aims(run: &Run) {
-    let (arms, ids, tick) = (run.read::<Arms>(), run.entities(), run.tick());
+    let (arms, ids, tick) = (run.write::<Arms>(), run.entities(), run.tick());
     let mut cache = NameCache::new();
     for i in run.rows() {
-        let a = &arms[i];
-        for s in (0..a.count as usize).filter(|&s| a.beam_on(s, tick)) {
+        let a = &mut arms[i];
+        for s in 0..a.count as usize {
+            if !a.beam_on(s, tick) {
+                continue;
+            }
             let from = muzzle(
                 &mut cache,
                 ids[i],
@@ -48,6 +54,10 @@ pub fn beam_aims(run: &Run) {
                 &run.read::<Orientation>()[i],
                 &run.read::<Ground>()[i],
             );
+            if !data::weapon(a.weapon[s]).fires_from(from.world) {
+                a.beam_off(s);
+                continue;
+            }
             emit(&BeamAim {
                 owner: ids[i],
                 born: a.beam_from[s],

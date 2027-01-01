@@ -934,7 +934,7 @@ fn engage(run: &Run) {
 
 #[system(
     read(Team, Position, Body, Health, Ground),
-    get(NavAgent, Dive, Aloft),
+    get(NavAgent, Dive, Aloft, Layers, Orientation),
     emits(Presence),
     without(Dying)
 )]
@@ -957,23 +957,20 @@ fn scan(run: &Run) {
             y: positions[i].y,
             up: grounds[i].y,
             hp: healths[i].hp,
-            // Asked only where a weapon picks by it.
-            domain: match data::tables().picky {
-                _ if air::flies(run, ids[i]) => domain::AIR,
-                true => {
+            domain: match air::flies(run, ids[i]) {
+                true => domain::AIR,
+                false => {
                     let dive = run.get_of::<Dive>(ids[i]);
                     match dive.is_some_and(|d| d.depth > 0.0) {
                         true => domain::UNDERWATER,
                         false => flight::domain_of(
                             positions[i].x,
                             positions[i].y,
-                            grounds[i].y,
-                            bodies[i].radius,
                             dive.is_some() || floats(run, ids[i]),
+                            || grounds[i].y + reaches_up(run, ids[i], bodies[i].radius),
                         ),
                     }
                 }
-                false => domain::GROUND,
             },
             reserved: 0,
         });
@@ -1446,6 +1443,9 @@ fn raised(w: &Weapons) -> bool {
 /// one is (that fires once the gun is up, [`raised`]).
 /// The ground its unit is told to shoot at ([`commands::told_ground`]) comes
 /// before any unit, for the slots it is in range of that can.
+/// A slot whose weapon's shots cannot start where its muzzle is, nor at the
+/// height it aims from ([`data::WeaponDef::fires_from`]), has no target of any
+/// kind, and is [`muted`](Arms::muted) for as long.
 /// The slot's target point ([`aim_point`]) is on the target's own axis at
 /// its chest's height, so inside its volume however it leans, or above the
 /// water where its chest is under it (taken again on those ticks and on any
@@ -1481,6 +1481,8 @@ fn acquire(run: &Run) {
     let (mut rays, mut hits): (Vec<Ray>, Vec<RayHit>) = (Vec::new(), Vec::new());
     for i in run.rows() {
         let (me, at, b, a) = (teams[i].ally, positions[i], bodies[i], &mut arms[i]);
+        // What stands on dry land has its guns in the air.
+        let dry = flight::dry(at.x, at.y);
         // The slots asked to aim, at a new target or in their turn.
         let mut asked = [false; ae_sdk::weapons::SLOTS];
         // The ground it is told to shoot at, and what may.
@@ -1490,6 +1492,37 @@ fn acquire(run: &Run) {
         for s in 0..(a.count as usize).min(ae_sdk::weapons::SLOTS) {
             let w = data::weapon(a.weapon[s]);
             let r = data::reach_of(w, a.range[s]);
+            // Above its own axis (it may turn to fire) at the height it aims
+            // from: the muzzle lies on that line once it is aimed, not while
+            // the arm is at rest.
+            let aim_from = weapons[i].aim_from[s];
+            let eye = || {
+                let (l, o) = (&layers[i], &orientations[i]);
+                let from = bone_world(ids[i], l.model, aim_from, tick, &at, &b, o, &grounds[i]);
+                [at.x, from.pos[1], at.y]
+            };
+            // A gun that hangs in the water is out of it once it is raised to that
+            // height: no pose helps only where both are in the wrong one. (`fire` goes by
+            // the muzzle as it is then.)
+            let fires = match dry {
+                true => w.starts_in(data::Medium::Air),
+                false => {
+                    let (l, o, bone) = (&layers[i], &orientations[i], weapons[i].fire_from[s]);
+                    let m = muzzle(&mut cache, ids[i], l.model, bone, tick, &at, &b, o, &grounds[i]);
+                    w.fires_from(m.world) || w.fires_from(eye())
+                }
+            };
+            if !fires {
+                if a.target_kind[s] != target::NONE {
+                    a.clear(s);
+                    lose(a, s, &mut posts[i]);
+                }
+                a.block(s, blocked::MEDIUM, tick);
+                continue;
+            }
+            if a.muted(s) && a.target_kind[s] == target::NONE {
+                a.unblock(s);
+            }
             // What blocked the line to one that is dead ends with it.
             if a.blocked[s] != blocked::NONE
                 && a.target_kind[s] == target::OBJECT
@@ -1506,15 +1539,6 @@ fn acquire(run: &Run) {
                 a.give_up(s, tick + data::ticks(GIVE_UP_FOR));
                 lose(a, s, &mut posts[i]);
             }
-            // Above its own axis (it may turn to fire) at the height it aims
-            // from: the muzzle lies on that line once it is aimed, not while
-            // the arm is at rest.
-            let aim_from = weapons[i].aim_from[s];
-            let eye = || {
-                let (l, o) = (&layers[i], &orientations[i]);
-                let from = bone_world(ids[i], l.model, aim_from, tick, &at, &b, o, &grounds[i]);
-                [at.x, from.pos[1], at.y]
-            };
             // A shot to shoot down comes first: the nearest in the open, and
             // that its own can meet if they fly.
             if w.targets & domain::PROJECTILE != 0 && stances[i].fire != Stance::HOLD {
@@ -1645,9 +1669,12 @@ fn acquire(run: &Run) {
                     y: p.y,
                     due: 0.0,
                 };
-                let there = w.targets & domain::DEFAULT == domain::DEFAULT
-                    && (w.targets & domain::AIR != 0 || !air::flies(run, entity))
-                    || near.find(me, entity, p.x, p.y).is_some_and(|p| fits(p.domain));
+                let there = match air::flies(run, entity) {
+                    true => fits(domain::AIR),
+                    // On dry land there is nothing to look up.
+                    false if flight::dry(p.x, p.y) => fits(domain::GROUND),
+                    false => near.find(me, entity, p.x, p.y).is_some_and(|p| fits(p.domain)),
+                };
                 (run.get_of::<Dying>(entity).is_none() && apart2(&p) <= r * r && there).then_some(p)
             };
             let due = |p: &Pick| near.find(me, p.entity, p.x, p.y).map_or(0.0, |p| p.due);
@@ -1791,8 +1818,7 @@ fn acquire(run: &Run) {
                 let (l, o) = (&layers[i], &orientations[i]);
                 bone_world(ids[i], l.model, aim_from, tick, &at, &b, o, &grounds[i]).pos
             };
-            let dips = w.collide & w.line() & collide::WATER != 0;
-            let chest = aim_point(run, &mut cache, &p, tick, w.swims(), || dips.then(|| from()[1]));
+            let chest = aim_point(run, &mut cache, &p, tick, w, || from()[1]);
             a.set_object(s, p.entity, chest);
             if new {
                 a.arc[s] = arc::LOW;
@@ -1848,7 +1874,7 @@ fn ground_height(who: Entity, w: &data::WeaponDef, x: f32, y: f32) -> Option<f32
         from: [x, SKY, y],
         to: [x, -SKY, y],
         skip: who,
-        flags: collide::GROUND | (w.collide & w.line() & collide::WATER),
+        flags: collide::GROUND | if w.surface_stops() { collide::WATER } else { 0 },
         ally: 0,
     };
     let mut hit = [RayHit::default()];
@@ -1877,12 +1903,11 @@ fn clear_lines(
         return vec![true; picks.len()];
     }
     let eye = eye();
-    let dips = w.collide & w.line() & collide::WATER != 0;
     let lines: Vec<Ray> = picks
         .iter()
         .map(|p| Ray {
             from: eye,
-            to: aim_point(run, cache, p, tick, w.swims(), || dips.then_some(eye[1])),
+            to: aim_point(run, cache, p, tick, w, || eye[1]),
             skip: who,
             flags: w.collide & w.line() & (!collide::UNITS | w.avoid | collide::NEUTRAL),
             ally,
@@ -2061,11 +2086,11 @@ impl Paths {
 
 /// Where a shot at `p` aims: on the axis the target stands along (up, as its
 /// `Orientation` tilts it) at its chest's height, so inside its volume; half
-/// its radius up without a model. From above the water (`above`, asked only
-/// for a target in water: the shooter's height, for a weapon whose shots
-/// the water stops) at a target
-/// whose chest is under the surface but whose volume reaches out of it, half
-/// way up what is out. A shot that `swims` all the way is aimed at what is in
+/// its radius up without a model. A weapon `w` whose shots the surface stops
+/// is aimed, from above the water (`above`: the shooter's height, asked only for
+/// a target in water), at a target whose chest is under the surface but that
+/// [stands out](flight::stands_out) of it, half
+/// way up what is out. A shot that swims all the way is aimed at what is in
 /// the water: no higher than just under the surface. The water is the map's as
 /// it starts ([`site`]). At an aircraft, its middle.
 fn aim_point(
@@ -2073,16 +2098,15 @@ fn aim_point(
     cache: &mut NameCache,
     p: &Pick,
     tick: u64,
-    swims: bool,
-    above: impl Fn() -> Option<f32>,
+    w: &data::WeaponDef,
+    above: impl Fn() -> f32,
 ) -> [f32; 3] {
     let ground = run.get_of::<Ground>(p.entity).unwrap_or_default();
     let base = [p.x, ground.y, p.y];
     if air::flies(run, p.entity) {
         return base;
     }
-    // `top`: how far its volume reaches up that axis ([`fit_volumes`]).
-    let (mut up, mut height, mut top) = ([0.0, 1.0, 0.0], p.radius * 0.5, 2.0 * p.radius);
+    let (mut up, mut height) = ([0.0, 1.0, 0.0], p.radius * 0.5);
     if let (Some(l), Some(tp), Some(tb), Some(to)) = (
         run.get_of::<Layers>(p.entity),
         run.get_of::<Position>(p.entity),
@@ -2093,22 +2117,18 @@ fn aim_point(
         let chest = bone_world(p.entity, l.model, n.chest, tick, &tp, &tb, &to, &ground).pos;
         up = to.to_world(up);
         height = dot3(sub3(chest, base), up);
-        if let Some(m) = anim::model_info(l.model).filter(|m| m.footprint > 0.0) {
-            top = m.stance_max[1] * p.radius / m.footprint;
-        }
     }
     let cell = |v: f32| ae_sdk::math::floor(v / CELL_SIZE) as i32;
     let (cx, cy) = (cell(p.x), cell(p.y));
     if start_water(cx, cy) > 0 {
         let surface = start_ground(cx, cy) as f32 / 10.0;
-        let top = base[1] + top * up[1];
-        if base[1] + up[1] * height < surface + WADE
-            && top > surface + 2.0 * WADE
-            && above().is_some_and(|from| from > surface)
-        {
-            height = ((surface + top) * 0.5 - base[1]) / up[1];
+        if w.surface_stops() && base[1] + up[1] * height < surface + flight::WADE {
+            let top = base[1] + reaches_up(run, p.entity, p.radius);
+            if flight::stands_out(top, surface) && above() > surface {
+                height = ((surface + top) * 0.5 - base[1]) / up[1];
+            }
         }
-        if swims && up[1] > 0.0 {
+        if w.swims() && up[1] > 0.0 {
             height = height.min((surface - data::OFF_SURFACE - base[1]) / up[1]);
         }
     }
@@ -2119,9 +2139,19 @@ fn aim_point(
     ]
 }
 
-/// How far out of the water a target's aim point must be, metres, to be
-/// shot at from above it.
-const WADE: f32 = 0.1;
+/// How far above its ground a unit's volume reaches, metres, as it stands
+/// ([`fit_volumes`]; twice its radius without a model). The calling system
+/// declares `get(Layers, Orientation)`.
+fn reaches_up(run: &Run, e: Entity, radius: f32) -> f32 {
+    let (Some(l), Some(o)) = (run.get_of::<Layers>(e), run.get_of::<Orientation>(e)) else {
+        return 2.0 * radius;
+    };
+    let top = match anim::model_info(l.model).filter(|m| m.footprint > 0.0) {
+        Some(m) => m.stance_max[1] * radius / m.footprint,
+        None => 2.0 * radius,
+    };
+    top * o.to_world([0.0, 1.0, 0.0])[1]
+}
 
 /// Every unit's script and, once it is killed, its death.
 #[system(
@@ -2145,6 +2175,9 @@ fn scripts(run: &Run) {
 /// * **The muzzle**: the fire-from bone in the world (on the shooter's
 ///   `Ground`), [`FLASH_OFFSET`] ahead along where it points (the muzzle
 ///   effect's place).
+///   Where the weapon's shots cannot start there
+///   ([`data::WeaponDef::fires_from`]), the slot does not fire, whatever its
+///   weapon.
 /// * **The line of fire**: a ray from the muzzle to the explosion's point
 ///   that collides with what the explosion does, so only what its shots
 ///   would hit is in the way ([`blocks`]): an ally the weapon avoids
@@ -2272,6 +2305,22 @@ fn fire(run: &Run) {
             }
             let id = a.weapon[s];
             let w = data::weapon(id);
+            let muzzle = muzzle(
+                &mut cache,
+                ids[i],
+                layers[i].model,
+                aimed[i].fire_from[s],
+                tick,
+                &positions[i],
+                &bodies[i],
+                &orientations[i],
+                &run.get_of::<Ground>(ids[i]).unwrap_or_default(),
+            );
+            // (`acquire` takes its target, or gives up on it in time.)
+            if !w.fires_from(muzzle.world) {
+                a.block(s, blocked::MEDIUM, tick);
+                continue;
+            }
             let mut x = Explosion {
                 owner: ids[i],
                 direct: if kind == target::OBJECT { a.target[s] } else { Entity(0) },
@@ -2302,21 +2351,8 @@ fn fire(run: &Run) {
             }
             let flight = w.flight.as_ref().or(w.intercept.as_ref().filter(|_| at_shot));
             let physical = !w.target_only && !(at_shot && flight.is_none());
-            let muzzle = (w.fire.is_some() || w.trace.is_some() || physical).then(|| {
-                muzzle(
-                    &mut cache,
-                    ids[i],
-                    layers[i].model,
-                    aimed[i].fire_from[s],
-                    tick,
-                    &positions[i],
-                    &bodies[i],
-                    &orientations[i],
-                    &run.get_of::<Ground>(ids[i]).unwrap_or_default(),
-                )
-            });
             // A point at the muzzle has no line: hit as `target_only`.
-            let line = muzzle.as_ref().map_or([0.0; 3], |m| sub3(x.point, m.world));
+            let line = sub3(x.point, muzzle.world);
             let physical = physical && dot3(line, line) > 1e-6;
             shots.push(Firing {
                 row: i,
@@ -2334,8 +2370,7 @@ fn fire(run: &Run) {
                 seen: x.point,
                 end: x.point,
                 avoid: w.avoid,
-                line: w.line(),
-                medium: w.phases.first().map(|p| p.medium),
+                weapon: w,
                 flight: flight.filter(|_| physical),
                 high: flight.is_some_and(|f| takes_high(f, a.arc[s])),
                 launch: None,
@@ -2352,7 +2387,7 @@ fn fire(run: &Run) {
     }
     // The lines of fire, in one call.
     let rays_of = |f: &Firing, to: [f32; 3], flags: u32| Ray {
-        from: f.muzzle.as_ref().expect("a physical shot has a muzzle").world,
+        from: f.muzzle.world,
         to,
         skip: f.x.owner,
         flags: flags & collide::ALL,
@@ -2361,20 +2396,14 @@ fn fire(run: &Run) {
     aim_ahead(run, &mut shots, |f| f.high);
     let mut lines = Paths::default();
     for f in shots.iter().filter(|f| f.physical) {
-        lines.add_shot(f, &rays_of(f, f.x.point, f.x.flags & f.line), f.high);
+        lines.add_shot(f, &rays_of(f, f.x.point, f.x.flags & f.weapon.line()), f.high);
     }
     lines.cast();
     let mut whys: Vec<Option<u32>> = shots
         .iter()
         .filter(|f| f.physical)
         .enumerate()
-        .map(|(k, f)| {
-            let from = f.muzzle.as_ref().expect("a physical shot has a muzzle").world;
-            match f.medium {
-                Some(m) if flight::submerged(from) != (m == data::Medium::Water) => Some(blocked::WATER),
-                _ => lines.blocked(run, k, f.avoid, f.spot),
-            }
-        })
+        .map(|(k, f)| lines.blocked(run, k, f.avoid, f.spot))
         .collect();
     // Those that may go over what is in the way: a third call, rarely.
     let over = |f: &Firing, why: Option<u32>| {
@@ -2400,7 +2429,7 @@ fn fire(run: &Run) {
         aim_ahead(run, &mut high, |_| true);
         let mut paths = Paths::default();
         for (l, f) in lobs.iter_mut().zip(high) {
-            paths.add_shot(&f, &rays_of(&f, f.x.point, f.x.flags & f.line), true);
+            paths.add_shot(&f, &rays_of(&f, f.x.point, f.x.flags & f.weapon.line()), true);
             l.1 = f;
         }
         paths.cast();
@@ -2488,7 +2517,7 @@ fn fire(run: &Run) {
                     _ => [k.home_x, k.home_y],
                 },
                 leash: if attacking { f32::INFINITY } else { g.leash },
-                rise: f.muzzle.as_ref().expect("a physical shot has a muzzle").rise,
+                rise: f.muzzle.rise,
                 range: f.range,
                 avoid: f.avoid,
                 spot: f.spot,
@@ -2498,12 +2527,13 @@ fn fire(run: &Run) {
                     true => k.tried,
                     false => 0,
                 },
+                weapon: f.weapon,
                 flight: f.flight,
                 high: f.high,
                 // Each place throws from where it is.
                 line: match f.flight {
-                    Some(flight) if flight.throw > 0.0 => rays_of(f, f.seen, f.x.flags & f.line),
-                    _ => rays_of(f, f.x.point, f.x.flags & f.line),
+                    Some(flight) if flight.throw > 0.0 => rays_of(f, f.seen, f.x.flags & f.weapon.line()),
+                    _ => rays_of(f, f.x.point, f.x.flags & f.weapon.line()),
                 },
             });
         }
@@ -2531,7 +2561,7 @@ fn fire(run: &Run) {
     for f in shots.iter_mut().filter(|f| f.physical && !f.blocked && !f.held) {
         let a = &arms[f.row];
         let s = f.slot;
-        let from = f.muzzle.as_ref().expect("a physical shot has a muzzle").world;
+        let from = f.muzzle.world;
         let line = sub3(f.x.point, from);
         if f.beam.is_some() {
             f.outcome = outcome::BEAM;
@@ -2646,16 +2676,16 @@ fn fire(run: &Run) {
         let a = &mut arms[i];
         // One that stays on neither flashes nor kicks again.
         let mut starts = true;
-        if let (Some(beam), Some(m)) = (f.beam, &f.muzzle) {
+        if let Some(beam) = f.beam {
             f.outcome = outcome::BEAM;
             starts = a.beam(s, tick, beam.duration);
             if starts {
-                spawn_beam(&f.x, m.world, a.damage[s], tick);
+                spawn_beam(&f.x, f.muzzle.world, a.damage[s], tick);
             }
         } else if let (Some(flight), Some(l)) = (f.flight, &f.launch) {
             let x = &f.x;
             let w = data::weapon(x.weapon);
-            let pos = f.muzzle.as_ref().expect("a physical shot has a muzzle").world;
+            let pos = f.muzzle.world;
             let (from, shape) = flight::range_of(&positions[i], pos, air::flies(run, x.owner), f.at_shot);
             let mut shot = Shot {
                 owner: x.owner,
@@ -2715,7 +2745,8 @@ fn fire(run: &Run) {
         if !starts {
             continue;
         }
-        if let (Some(effect), Some(m)) = (f.effect, &f.muzzle) {
+        let m = &f.muzzle;
+        if let Some(effect) = f.effect {
             let r = bodies[i].radius;
             let local = fx::local(&positions[i], &orientations[i], m.pos);
             // An aircraft's `Ground` is its own height; its turret, the way
@@ -2738,7 +2769,7 @@ fn fire(run: &Run) {
                 },
             );
         }
-        if let (Some(trace), Some(m)) = (f.trace, &f.muzzle) {
+        if let Some(trace) = f.trace {
             let seed = fx::seed(ids[i], tick, trace as u64 | (s as u64) << 32, m.bone);
             // As far as it goes when nothing stops it.
             let way = sub3(f.end, m.world);
@@ -2818,7 +2849,7 @@ fn go_off(run: &Run, x: &mut Explosion) {
 /// will be. How far it will have climbed by then is the ground's to say: one
 /// ray down where each is expected, for all in one call.
 fn aim_ahead(run: &Run, shots: &mut [Firing], high: impl Fn(&Firing) -> bool) {
-    let from = |f: &Firing| f.muzzle.as_ref().expect("a physical shot has a muzzle").world;
+    let from = |f: &Firing| f.muzzle.world;
     let mut down: Vec<Ray> = Vec::new();
     let mut of: Vec<usize> = Vec::new();
     for (k, f) in shots.iter_mut().enumerate() {
@@ -2972,7 +3003,7 @@ struct Firing {
     effect: Option<u32>,
     /// The effect along its line.
     trace: Option<u32>,
-    muzzle: Option<Muzzle>,
+    muzzle: Muzzle,
     /// Along rays (not `target_only`, and the point is off the muzzle).
     physical: bool,
     /// At a shot, not a unit.
@@ -2981,11 +3012,7 @@ struct Firing {
     spot: bool,
     /// The weapon's `avoid` mask.
     avoid: u32,
-    /// Its [`data::WeaponDef::line`].
-    line: u32,
-    /// For a weapon whose shots fly in phases: where its muzzle must be, out of
-    /// the water or in it.
-    medium: Option<data::Medium>,
+    weapon: &'static data::WeaponDef,
     /// The point it is fired at, as it is now (`x.point` is where a flying
     /// shot meets it).
     seen: [f32; 3],
@@ -3075,6 +3102,7 @@ struct Seeker {
     afloat: bool,
     /// The places not to look at ([`Seek::tried`]).
     tried: u32,
+    weapon: &'static data::WeaponDef,
     /// How its shots fly, if they do, and by the high arc.
     flight: Option<&'static data::Flight>,
     high: bool,
@@ -3177,7 +3205,9 @@ fn find_spots(run: &Run, seekers: &[Seeker]) -> Vec<Option<(u32, [f32; 2])>> {
     let mut best: Vec<Option<Best>> = vec![None; seekers.len()];
     for (k, &(n, p, bit)) in places.iter().enumerate() {
         let fallback = bit == FALLBACK;
-        if !fallback && lines.blocked(run, k, seekers[n].avoid, seekers[n].spot).is_some() {
+        let muzzle = [p[0], grounds[k].point[1] + seekers[n].rise, p[1]];
+        let fires = seekers[n].weapon.fires_from(muzzle);
+        if !fallback && (!fires || lines.blocked(run, k, seekers[n].avoid, seekers[n].spot).is_some()) {
             continue;
         }
         let d = apart2(p, seekers[n].at);
