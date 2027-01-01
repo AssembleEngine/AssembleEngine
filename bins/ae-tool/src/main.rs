@@ -9,7 +9,7 @@
 //! ae-tool catalog-fmt FILE...          # rewrite catalogue files in canonical form
 //! ae-tool pack DIR OUT [--module GAME] [--client-module NAME|FILE.wasm] [--menu-module NAME|FILE.wasm] [--with DIR]...  # a package directory as a deterministic zip
 //! ae-tool map-export land|water|coast CELLS DIR [NAME]  # a generated map as a map package
-//! ae-tool map-import MAP.sd7|DIR OUT_DIR [--name NAME] [--scale S] [--sheet FILE.png]  # a Recoil (Spring, Beyond All Reason) map as a map package
+//! ae-tool map-import MAP.sd7|DIR OUT_DIR [--name NAME] [--scale S] [--grain G] [--props S] [--trees S] [--gltf DIR] [--sheet FILE.png]  # a Recoil (Spring, Beyond All Reason) map as a map package
 //! ae-tool unpack-list FILE             # an archive's files and content hash
 //! ae-tool model convert [--rotation-deg 3 --linear-pct 1 --linear-floor 1e-4 --min-spacing 0.0167] IN.gltf|IN.glb OUT.aemodel  # glTF 2.0 to the engine model (M11)
 //! ae-tool model info FILE.aemodel      # its parts, sizes and load time
@@ -54,7 +54,7 @@ const USAGE: &str = "usage:
   ae-tool catalog-fmt FILE...
   ae-tool pack DIR OUT [--module GAME] [--client-module NAME|FILE.wasm] [--menu-module NAME|FILE.wasm] [--with DIR]...
   ae-tool map-export land|water|coast CELLS DIR [NAME]
-  ae-tool map-import MAP.sd7|DIR OUT_DIR [--name NAME] [--scale S] [--sheet FILE.png]
+  ae-tool map-import MAP.sd7|DIR OUT_DIR [--name NAME] [--scale S] [--grain G] [--props S] [--trees S] [--gltf DIR] [--sheet FILE.png]
   ae-tool unpack-list FILE
   ae-tool model convert [--rotation-deg D] [--linear-pct P] [--linear-floor F] [--min-spacing S] IN.gltf|IN.glb OUT.aemodel
   ae-tool model info FILE.aemodel
