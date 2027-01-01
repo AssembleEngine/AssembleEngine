@@ -6,7 +6,6 @@
       "targets": [
         "ground",
         "surface",
-        "underwater",
         "air"
       ],
       "range": 160.0,
@@ -53,7 +52,6 @@
       "targets": [
         "ground",
         "surface",
-        "underwater",
         "air",
         "projectile"
       ],
@@ -84,7 +82,6 @@
       "targets": [
         "ground",
         "surface",
-        "underwater",
         "air"
       ],
       "phases": [

@@ -250,6 +250,12 @@ impl Arms {
         (self.blocked[s], self.blocked_at[s]) = (blocked::NONE, 0);
     }
 
+    /// Slot `s` can shoot at nothing from where its muzzle is
+    /// ([`blocked::MEDIUM`]), whatever is in range.
+    pub fn muted(&self, s: usize) -> bool {
+        self.blocked[s] == blocked::MEDIUM
+    }
+
     /// The ticks slot `s` has been blocked for at tick `now` (`None`: it is
     /// not). Time, not tries: it runs on while the slot is not aimed.
     pub fn blocked_for(&self, s: usize, now: u64) -> Option<u64> {
@@ -391,11 +397,15 @@ pub mod blocked {
     /// The ground, or what stands on it as cover, is in the way, before the
     /// target.
     pub const GROUND: u32 = 2;
-    /// The water's surface is in the way: the target is under it, or the
-    /// muzzle is. No other place above (or under) the water helps.
+    /// The water's surface is in the way, before the target. No other place
+    /// above it helps.
     pub const WATER: u32 = 3;
     /// No shot of the weapon's speed gets there.
     pub const REACH: u32 = 4;
+    /// Its muzzle is where the weapon's shots cannot start: under the water,
+    /// or, for one whose shots start in it, out of it. No enemy is
+    /// worth stopping for there ([`Arms::muted`](super::Arms::muted)).
+    pub const MEDIUM: u32 = 5;
 }
 
 /// [`Arms::arc`].
@@ -543,7 +553,7 @@ pub mod domain {
     pub const AIR: u32 = 8;
     /// A shot in flight that can be shot down.
     pub const PROJECTILE: u32 = 16;
-    /// A weapon's mask when content gives none: every unit that does not fly.
+    /// Every unit that does not fly.
     pub const DEFAULT: u32 = GROUND | SURFACE | UNDERWATER;
 
     pub fn bit(name: &str) -> Option<u32> {

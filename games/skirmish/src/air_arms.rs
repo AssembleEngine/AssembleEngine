@@ -157,7 +157,7 @@ pub fn air_acquire(run: &Run) {
                     y: p.y,
                     due: p.due,
                 };
-                aim_point(run, &mut cache, &p, tick, false, || Some(eye[1]))
+                aim_point(run, &mut cache, &p, tick, def, || eye[1])
             };
             // Where its middle is, near enough to choose by.
             let about = |p: &Seen| [p.x, if p.domain == domain::AIR { p.up } else { p.up + p.radius }, p.y];

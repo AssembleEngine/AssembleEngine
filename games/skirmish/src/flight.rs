@@ -30,17 +30,36 @@ pub(crate) fn water_at(x: f32, y: f32) -> (f32, Option<f32>) {
     ((top - depth) as f32 / 10.0, (depth > 0).then_some(top as f32 / 10.0))
 }
 
-/// Whether a point is under the water's surface.
-pub fn submerged(p: [f32; 3]) -> bool {
-    water_at(p[0], p[2]).1.is_some_and(|s| p[1] < s)
+/// Whether the map has no water at `(x, y)` as it starts.
+pub fn dry(x: f32, y: f32) -> bool {
+    let cell = |v: f32| ae_sdk::math::floor(v / CELL_SIZE) as i32;
+    start_water(cell(x), cell(y)) <= 0
 }
 
-/// Where a unit is (`ae_sdk::weapons::domain`): `floats` on the water, its
-/// ground at `up` and its height twice its `radius`.
-pub fn domain_of(x: f32, y: f32, up: f32, radius: f32, floats: bool) -> u32 {
+/// What a point is in: under the water's surface, or out of it.
+pub fn medium_at(p: [f32; 3]) -> Medium {
+    match water_at(p[0], p[2]).1 {
+        Some(s) if p[1] < s => Medium::Water,
+        _ => Medium::Air,
+    }
+}
+
+/// How far out of the water a target's aim point must be, metres, to be
+/// shot at from above it.
+pub const WADE: f32 = 0.1;
+
+/// Whether enough of a unit that reaches up to `top` is out of the water, its
+/// surface at `surface`, to be shot at from above it.
+pub fn stands_out(top: f32, surface: f32) -> bool {
+    top > surface + 2.0 * WADE
+}
+
+/// Where a unit is (`ae_sdk::weapons::domain`): `floats` on the water, or how
+/// far up it reaches, asked only in water.
+pub fn domain_of(x: f32, y: f32, floats: bool, top: impl Fn() -> f32) -> u32 {
     match water_at(x, y).1 {
         Some(_) if floats => domain::SURFACE,
-        Some(s) if up + 2.0 * radius < s => domain::UNDERWATER,
+        Some(s) if !stands_out(top(), s) => domain::UNDERWATER,
         _ => domain::GROUND,
     }
 }
