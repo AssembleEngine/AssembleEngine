@@ -109,7 +109,7 @@ rockets, and an unarmed scout that patrols the parts of the map its side has not
 out of the reach of what stands there. Allyteam
 0's are ships and a drone, allyteam 1's dragons and a bat (four models by Quaternius, CC0; the fixed-wing dragon by
 na3ee1 and the drone by Adam Marc Williams, CC BY 3.0).
-The jet and the gunship burn blue plumes at their nozzles, longer the harder their engines run.
+The jet and the gunship burn blue plumes at their nozzles, longer the harder their engines run, for as long as their script has them on.
 The jet turns harder, the dragon stands more; the gunships have the same stats. The game flies them, not nav:
 lift, drag, stall and roll for the first, thrust by leaning for the second, and a pilot for each that takes
 the orders ground units take. The scout's gun, the heavy's machine gun and the amphibian's rockets shoot at them

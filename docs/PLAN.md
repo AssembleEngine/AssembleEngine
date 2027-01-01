@@ -18025,10 +18025,14 @@ gunship (three in its wide one, and its two slots). The dragon, the drake and th
 - **Content.** `effects.json` has `engines`, by model: the plasma, its colour, how long (in nozzle radii) and how bright it is with the engine idle and
   at its most, and the nozzles' places in body radii. The plasma `exhaust` is drawn as the bolts are (`bolts.frag`), with one thing more that any plasma may have:
   `diamonds`, the bright knots that stand in the core of a fast jet.
+- **When they burn** is the aircraft's script's to say (`air_script.rs`): it holds the effect `engine_exhaust`, whose one layer is `{"engine": true}`, as it holds the
+  smoke and the fire, and the plumes are there until it lets go of it. `aircraft` holds it from its first tick until the aircraft is killed, if its model has an entry in `engines`.
+  They come on in half a second and go out in 0.7 s. An effect that is held is an entity, so entities made later have other ids than before, and a shot's spread is drawn from its
+  shooter's: the golden match is another one (§ below).
 - **How hard an engine runs** is not sent. The client finds it from two ticks of `Aloft` and the aircraft's `Airframe`, which now reaches it in line of
   sight (`Airframe::burn`: for a jet `air.rs`' own forces solved for the engine, for a gunship what drives it the way it points). About half at cruise, all of it in a fight's turns, next to
-  nothing for a gunship that hovers. The plume follows with a delay of 0.15 s. The sim is as before: the golden match has the same digest.
-- **Where none is drawn** (`client/skirmish/src/engines.rs`): on one shot down, on one not in sight, out of view, and where the aircraft is only its icon or under 3 pixels wide.
+  nothing for a gunship that hovers. The plume follows with a delay of 0.15 s.
+- **Where none is drawn** (`client/skirmish/src/engines.rs`), whatever the script says: on one not in sight, out of view, and where the aircraft is only its icon or under 3 pixels wide.
 - They give no light to what is round them (`light.intensity` is 0): the 50 jets and 50 gunships of a large match have 400 plumes, whose lights would compete with the shots'.
 
 Not measured: what they cost a frame.
@@ -18108,13 +18112,14 @@ Bot matches of 26 sizes (4 to 29 units a side at the start), and how many were d
 With aircraft among the wave the bots' matches stalled more often; as merged 12 of 26 end, against 15 with none (before deaths hurt). Any change
 reshuffles which sizes end, so a difference of a few is within chance: the bots do not use what their scouts see. The jets' bombs on the factory are what ends many: with
 all of the jets sent there at once, none of 8 sizes ended, for they die over the base. Allyteam 1, whose bot attacks in larger
-waves, won all of the decided ones. The golden match starts with 12 units a side (the one of these that ends soonest): allyteam 1 at tick
-13,939, digest `41b9742b…`, the same at 4 and 1 workers.
+waves, won all of the decided ones. The golden match starts with 12 units a side (the one of these that ended soonest): allyteam 1 at tick
+13,872, digest `b7ee76be…`, the same at 4 and 1 workers (13,939 before the engines' effects; the sizes were not played again with them).
 
 **Tests.** `cargo test -p ae_services --test air`: idle ones keep about their base, jets shoot each other down, missiles hit what falls, jets bomb what they are told to, gunships
 fight the ground, scouts patrol the whole map and keep clear, the bots' aircraft keep to their army, aircraft go where they are told, and a battle is the same at 1 and 4 workers.
 
-The plumes are tested in the client module's host tests (`engines`, `fliers`): their places, what they follow, and who has none.
+`engines_burn_until_their_aircraft_is_killed` (the same file) has the script's part of the plumes: on from the first ticks, on one in flames too, and off once it is killed. The client module's host tests
+(`engines`, `fliers`) have the rest: their places, what they follow, how they come on and go out, and who has none.
 
 The shadow levels are tested on ground units (`cargo test -p ae_render --test skirmish -- --ignored shadow`). Bolts at aircraft are tested in the client module's host tests (`aircraft`). No GPU test draws an aircraft: their height, shadows, icons and the bolts' hits were checked in captures. No capture
 shows a bomb run; the test `jets_bomb_what_they_are_told_to` covers what bombs do.
