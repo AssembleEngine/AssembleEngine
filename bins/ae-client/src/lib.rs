@@ -184,9 +184,9 @@
 //! `--air JETS,GUNSHIPS,SCOUTS` its aircraft: what each side starts with)
 //! is played as allyteam 0 against allyteam 1's bot
 //! (`ae_bot::SkirmishBot`; with `--observer all` the two bots play each
-//! other; `--battle` has both bots play a closer start on the Mesas, the
-//! bases on one bank of the river ([`BATTLE_BASES`]), with the camera on both
-//! armies, as `--observer all` unless `--observer K` keeps a player's view,
+//! other; `--battle` has both bots play a closer start, on the Mesas the
+//! bases on one bank of the river ([`BATTLE_BASES`]), on the Straits at both ends
+//! of a bar ([`STRAITS_BASES`]), with the camera on both armies, as `--observer all` unless `--observer K` keeps a player's view,
 //! whose side a bot then plays too; `--battle2` does the same with the bases
 //! on either side of the causeway ([`BRIDGE_BASES`]); on another map
 //! `--battle` starts at the map's own points): left
@@ -1135,6 +1135,8 @@ fn complete(given: Given) -> Result<Options> {
     }
     let mut game_package = false;
     let mut package_names = Vec::new();
+    // The battle laid out on the map played, and whether that is the Mesas.
+    let mut laid_out = None;
     let mut mesas = false;
     if !o.packages.is_empty() {
         let mut packages = ae_vfs::resolve_specs(&o.package_dirs, &o.packages)?;
@@ -1158,6 +1160,7 @@ fn complete(given: Given) -> Result<Options> {
         if vfs.exists(ae_map::MAP_JSON) {
             load_map(&mut o, &vfs, tileset_given)?;
             mesas = packages.iter().any(|p| p.manifest.name == MESAS);
+            laid_out = packages.iter().find_map(|p| battle_on(&p.manifest.name));
         }
         package_names = packages
             .iter()
@@ -1235,6 +1238,7 @@ fn complete(given: Given) -> Result<Options> {
     if o.loaded_map.is_none() && o.bench.is_none() {
         let map = load_own_map(&mut o, tileset_given)?;
         mesas = map.name == MESAS;
+        laid_out = battle_on(&map.name);
         if let Some(online) = &mut o.online {
             online.packages.push(format!("{}@{}", map.name, map.version));
         }
@@ -1244,7 +1248,7 @@ fn complete(given: Given) -> Result<Options> {
         && o.camera.is_none()
         && o.bench.is_none()
         && o.online.is_none()
-        && !(mesas && (battle || battle2))
+        && !((battle && laid_out.is_some()) || (battle2 && mesas))
         && let Some(&[x, z]) = starts.get(o.observer.unwrap_or(0) as usize)
     {
         let side = terrain.geom.world_width();
@@ -1277,12 +1281,12 @@ fn complete(given: Given) -> Result<Options> {
         o.param = Some((o.units as u64).min(0xFFFF) << 40);
         o.own_bot = true;
         // A network game starts at the map's own.
-        if mesas && o.online.is_none() {
-            let (bases, camera) = if battle {
-                (BATTLE_BASES, BATTLE_CAMERA)
-            } else {
-                (BRIDGE_BASES, BRIDGE_CAMERA)
-            };
+        let setup = if battle {
+            laid_out
+        } else {
+            Some((BRIDGE_BASES, BRIDGE_CAMERA))
+        };
+        if let (Some((bases, camera)), None) = (setup, &o.online) {
             o.starts = bases.to_vec();
             o.camera.get_or_insert(camera);
         }
@@ -1406,6 +1410,25 @@ const BATTLE_BASES: [[f32; 2]; 2] = [[1604.0, 2084.0], [4676.0, 2084.0]];
 /// `--battle`'s camera (`--camera X,Z,DIST,YAW,PITCH`): over the middle,
 /// both bases in view.
 const BATTLE_CAMERA: [f32; 5] = [3140.0, 2084.0, 3600.0, 0.0, 0.95];
+
+/// `--battle` on the Straits: the bases on facing coasts, 3.3 km apart, at the
+/// two ends of the south-western bar, by which the armies get to each other.
+/// Both have deep water within 800 m, on the same side of the bar (ships do not
+/// pass it). At least 95% of a disc of 10,000's ground is dry and open.
+const STRAITS_BASES: [[f32; 2]; 2] = [[1198.0, 2612.0], [3532.0, 4946.0]];
+/// `--battle`'s camera there: over the bar and the water by it, both bases in view.
+const STRAITS_CAMERA: [f32; 5] = [2365.0, 3779.0, 3600.0, -0.785, 0.95];
+
+/// `--battle`'s bases and camera on the map named `map`; `None`: none are laid
+/// out there, and it starts at the map's own points. (Skirmish's menu module
+/// offers the battle on the same maps.)
+fn battle_on(map: &str) -> Option<([[f32; 2]; 2], [f32; 5])> {
+    match map {
+        MESAS => Some((BATTLE_BASES, BATTLE_CAMERA)),
+        "skirmish-straits" => Some((STRAITS_BASES, STRAITS_CAMERA)),
+        _ => None,
+    }
+}
 
 /// `--battle2`: the bases on the Mesas, a half turn of each other, with the
 /// river between them and its causeway (80 m wide) in the middle. The discs
