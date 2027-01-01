@@ -36,7 +36,7 @@ const NONE: u32 = u32::MAX;
 
 pub struct Gather {
     /// The map's side, world units.
-    extent: f32,
+    extent: [f32; 2],
     handoff: Handoff,
     now: Arc<Obstacles>,
     /// The place in `now`'s index of each entity index, or [`NONE`]. An entity
@@ -59,7 +59,7 @@ fn shape(entity: u64, p: &Position, o: &Obstacle) -> Shape {
 }
 
 impl Gather {
-    pub fn new(extent: f32, handoff: Handoff) -> Self {
+    pub fn new(extent: [f32; 2], handoff: Handoff) -> Self {
         Self {
             extent,
             handoff,
@@ -82,7 +82,7 @@ impl Gather {
     }
 
     fn check(&self, entity: u64, p: &Position, o: &Obstacle) -> Result<()> {
-        let on_map = (0.0..=self.extent).contains(&p.x) && (0.0..=self.extent).contains(&p.y);
+        let on_map = (0.0..=self.extent[0]).contains(&p.x) && (0.0..=self.extent[1]).contains(&p.y);
         ensure!(on_map, "obstacle {entity:#x} at {}, {}: off the map", p.x, p.y);
         ensure!(
             o.radius > 0.0 && o.radius <= MOST && (0.0..=MOST).contains(&o.half),

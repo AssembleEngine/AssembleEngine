@@ -59,7 +59,7 @@ fn run(script: Script<'_>) -> Result<Outcome> {
     let models = ModelPlugin::from_content(&vfs)?;
     assert!(!models.is_empty(), "the content's models");
     let nav = NavPlugin::new(Map::LandCrossing, 256);
-    let spatial = SpatialPlugin::square(nav.extent(), 64.0);
+    let spatial = SpatialPlugin::new(nav.extent(), 64.0);
     let sensors = ae_services::sensors::SensorsPlugin::new(nav.extent());
     let cfg = RuntimeConfig {
         max_workers: 2,

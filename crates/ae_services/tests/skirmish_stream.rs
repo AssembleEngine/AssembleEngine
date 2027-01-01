@@ -160,7 +160,7 @@ type Hosts = Box<dyn Fn(SensorsPlugin) -> Vec<Arc<dyn ae_sim::host::HostPlugin>>
 struct Setup {
     wasm: Vec<u8>,
     hosts: Hosts,
-    extent: f32,
+    extent: [f32; 2],
 }
 
 fn setup() -> Result<Setup> {
@@ -192,7 +192,7 @@ fn setup_with(overlay: Option<&std::path::Path>) -> Result<Setup> {
     let hosts = move |sensors: SensorsPlugin| -> Vec<Arc<dyn ae_sim::host::HostPlugin>> {
         vec![
             Arc::new(nav.clone()),
-            Arc::new(SpatialPlugin::square(nav.extent(), 64.0)),
+            Arc::new(SpatialPlugin::new(nav.extent(), 64.0)),
             Arc::new(sensors),
             Arc::new(CatalogPlugin::new(catalog.clone())),
             Arc::new(models.clone()),
@@ -245,7 +245,7 @@ fn coverage_of(rt: &Runtime, world: &World, s: &Setup) -> Result<Coverage> {
         los.push(l);
         radar.push(r);
     }
-    let mut cover = Coverage::new(SensorGrid::new(s.extent, s.extent, SENSOR_CELL), 2);
+    let mut cover = Coverage::new(SensorGrid::new(s.extent[0], s.extent[1], SENSOR_CELL), 2);
     let units = Sensors {
         x: &x,
         y: &y,

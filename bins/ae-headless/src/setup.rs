@@ -98,7 +98,7 @@ impl Setup {
         let nav = if vfs.exists(ae_map::MAP_JSON) {
             let map = ae_map::GameMap::load(&vfs)?;
             let terrain = map.to_terrain();
-            let props = ae_map::props::Props::load(&vfs, ae_map::props::PROPS_JSON, terrain.geom.world_width())?;
+            let props = ae_map::props::Props::load(&vfs, ae_map::props::PROPS_JSON, map.extent())?;
             Some(NavPlugin {
                 teams,
                 props: props.map(Arc::new),
@@ -171,7 +171,7 @@ impl Setup {
         let mut plugins: Vec<Arc<dyn HostPlugin>> = Vec::new();
         if let Some(n) = &self.nav {
             plugins.push(Arc::new(n.clone()));
-            plugins.push(Arc::new(SpatialPlugin::square(n.extent(), 64.0)));
+            plugins.push(Arc::new(SpatialPlugin::new(n.extent(), 64.0)));
             plugins.push(Arc::new(ae_services::sensors::SensorsPlugin::new(n.extent())));
         }
         if let Some(c) = self.content.as_ref().and_then(|c| c.catalog.clone()) {

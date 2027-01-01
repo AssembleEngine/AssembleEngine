@@ -71,7 +71,12 @@ fn game_from(
     vfs.mount_dir(games().join("maps/mesas"))?;
     let map = GameMap::load(&vfs)?;
     let terrain = Arc::new(map.to_terrain());
-    let props = Props::load(&vfs, PROPS_JSON, terrain.geom.world_width())?.context("the map's props")?;
+    let props = Props::load(
+        &vfs,
+        PROPS_JSON,
+        [terrain.geom.world_width(), terrain.geom.world_height()],
+    )?
+    .context("the map's props")?;
     let nav = NavPlugin {
         props: Some(Arc::new(props.clone())),
         ..NavPlugin::loaded(terrain, starts.unwrap_or(map.info.starts.clone()))
@@ -80,7 +85,7 @@ fn game_from(
     let schema = ae_sim::schema::Schema::from_module(&wasm)?;
     let plugins: Vec<Arc<dyn ae_sim::host::HostPlugin>> = vec![
         Arc::new(nav.clone()),
-        Arc::new(SpatialPlugin::square(nav.extent(), 64.0)),
+        Arc::new(SpatialPlugin::new(nav.extent(), 64.0)),
         Arc::new(SensorsPlugin::new(nav.extent())),
         Arc::new(CatalogPlugin::new(Arc::new(Catalog::load(&vfs, "defs", &schema)?))),
         Arc::new(ModelPlugin::from_content(&vfs)?),

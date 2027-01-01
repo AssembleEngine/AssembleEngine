@@ -51,7 +51,7 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
     let models = ModelPlugin::from_content(&vfs)?;
     assert!(!models.is_empty(), "the content's models");
     let nav = NavPlugin::new(Map::LandCrossing, MAP_CELLS);
-    let spatial = SpatialPlugin::square(nav.extent(), 64.0);
+    let spatial = SpatialPlugin::new(nav.extent(), 64.0);
     let hosts = |nav: NavPlugin| -> Vec<Arc<dyn ae_sim::host::HostPlugin>> {
         vec![
             Arc::new(ae_services::sensors::SensorsPlugin::new(nav.extent())),

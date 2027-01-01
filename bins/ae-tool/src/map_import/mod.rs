@@ -16,13 +16,9 @@
 //!   land with most starts, or of all when no land has two. One that is not on
 //!   open ground is moved there, and said.
 //!
-//! A map that is not square lies in the middle of one that is ([`frame`]),
-//! whose sides are closed.
-//!
 //! The map's Lua is read and never run ([`lua`]). A converted map holds its
 //! authors' work: its licence is theirs.
 
-mod frame;
 mod look;
 mod lua;
 mod picture;
@@ -34,7 +30,6 @@ use ae_ground::version::{CM_PER_DM, centimetres};
 use ae_map::props::{DECOR_JSON, PROPS_JSON, Props};
 use ae_map::{GameMap, MapInfo, TerrainType};
 use anyhow::{Context, Result, bail, ensure};
-use frame::Frame;
 use look::Look;
 use lua::{Table, Value};
 use smf::{Feature, Files, Smf};
@@ -141,25 +136,19 @@ pub fn import(o: &Options) -> Result<()> {
         slug(&name) == name,
         "--name {name}: lower case letters, digits and dashes"
     );
-    let frame = Frame::new(smf.w, smf.h);
-    if smf.w != smf.h {
-        println!(
-            "{title} is {} by {} cells: in the middle of {} by {}, and closed beside it",
-            smf.w, smf.h, frame.side, frame.side
-        );
+    let (cells, scale) = scaled([smf.w, smf.h], o.scale);
+    let [w, h] = cells;
+    if (scale - o.scale).abs() > 1e-9 {
+        println!("--scale {}: {scale:.4}, for whole sectors both ways", o.scale);
     }
-
-    let cells = ((frame.side as f64 * o.scale / SECTOR as f64).round() as usize).max(1) * SECTOR;
-    let scale = cells as f64 / frame.side as f64;
-    let side = cells as f64 * CELL;
     let wet = smf.heights.iter().any(|&h| h < 0.0) && !info.flag("voidwater");
-    let (heights, water) = ground(&frame.corners(&smf.heights), cells, wet);
+    let (heights, water) = ground(&smf.heights, [smf.w, smf.h], cells, wet);
     let (range, corners) = GameMap::pack(&heights).with_context(|| title.clone())?;
     // Each cell's rise over its corners and its deepest corner under water, centimetres.
-    let (rise, depth): (Vec<i32>, Vec<i32>) = (0..cells * cells)
+    let (rise, depth): (Vec<i32>, Vec<i32>) = (0..w * h)
         .map(|i| {
-            let i = i / cells * (cells + 1) + i % cells;
-            let q = [i, i + 1, i + cells + 1, i + cells + 2].map(|i| centimetres(heights[i]));
+            let i = i / w * (w + 1) + i % w;
+            let q = [i, i + 1, i + w + 1, i + w + 2].map(|i| centimetres(heights[i]));
             let low = *q.iter().min().unwrap();
             (
                 q.iter().max().unwrap() - low,
@@ -180,20 +169,21 @@ pub fn import(o: &Options) -> Result<()> {
         })
         .unzip();
     let look = Look::new(&files, &info, &smf, &faces, &slope, o.grain)?;
-    let (types, table) = types(&info, &smf, &frame, cells, &rise, &look)?;
+    let (types, table) = types(&info, &smf, cells, &rise, &look)?;
     let solid: Vec<bool> = types.iter().map(|&t| table[t as usize].solid).collect();
 
     // Where a heavy unit can go on foot.
-    let stops: Vec<bool> = (0..cells * cells)
+    let stops: Vec<bool> = (0..w * h)
         .map(|i| solid[i] || rise[i] > HEAVY || depth[i] > WADE)
         .collect();
     let land = lands(&widen(&stops, cells), cells);
-    let starts = starts(&info, frame.origin(), scale, side, &land, cells);
-    let land_at = |p: &[f32; 2]| land[(p[1] as f64 / CELL) as usize * cells + (p[0] as f64 / CELL) as usize];
-    let share = |n: usize| 100.0 * n as f64 / (cells * cells) as f64;
+    let starts = starts(&info, scale, &land, cells);
+    let land_at = |p: &[f32; 2]| land[(p[1] as f64 / CELL) as usize * w + (p[0] as f64 / CELL) as usize];
+    let share = |n: usize| 100.0 * n as f64 / (w * h) as f64;
     println!(
-        "{title}: {cells} cells ({:.1} km), ground {:.0} to {:.0} m, {}; solid {:.1}%, open to heavy units {:.0}%",
-        side / 1000.0,
+        "{title}: {w} by {h} cells ({:.1} by {:.1} km), ground {:.0} to {:.0} m, {}; solid {:.1}%, open to heavy units {:.0}%",
+        w as f64 * CELL / 1000.0,
+        h as f64 * CELL / 1000.0,
         heights.iter().copied().fold(f32::MAX, f32::min),
         heights.iter().copied().fold(f32::MIN, f32::max),
         match water {
@@ -224,7 +214,7 @@ pub fn import(o: &Options) -> Result<()> {
     let map = GameMap {
         info: MapInfo {
             version: ae_map::VERSION,
-            cells: cells as i32,
+            cells: cells.map(|n| n as i32),
             seed: 1,
             water_level: water,
             heights: range,
@@ -252,12 +242,12 @@ pub fn import(o: &Options) -> Result<()> {
         ae_vfs::MANIFEST.into(),
         format!("{}\n", serde_json::to_string_pretty(&manifest)?).into_bytes(),
     );
-    if let Some(props) = props(&files, &smf, &frame, scale, |x, z| {
-        depth[(z / CELL) as usize * cells + (x / CELL) as usize] <= 0
+    if let Some(props) = props(&files, &smf, scale, |x, z| {
+        depth[(z / CELL) as usize * w + (x / CELL) as usize] <= 0
     }) {
         package.insert(PROPS_JSON.into(), props.into_bytes());
     }
-    package.insert("ui/preview.png".into(), preview(&smf, &frame)?);
+    package.insert("ui/preview.png".into(), preview(&smf)?);
     // (What an earlier import wrote and this one does not.)
     for old in [PROPS_JSON, DECOR_JSON] {
         if o.out.join(old).is_file() && !package.contains_key(old) {
@@ -270,9 +260,7 @@ pub fn import(o: &Options) -> Result<()> {
         std::fs::write(&path, bytes).with_context(|| format!("{}", path.display()))?;
     }
     look.bake(&name, o.texels, &o.out.join("tilesets").join(&name))?;
-    let tint = tint::encode(frame.colours(look.tint(&smf, &faces)), frame.side * 8, &|i| {
-        smf.bits(frame.block(i)?)
-    })?;
+    let tint = tint::encode(look.tint(&smf, &faces), smf.w * 8, &|i| smf.bits(i))?;
     std::fs::write(o.out.join(ae_map::TINT_KTX2), tint)?;
     if let Some(sheet) = &o.sheet {
         write_sheet(sheet, &smf, &look, &slope)?;
@@ -288,10 +276,22 @@ pub fn import(o: &Options) -> Result<()> {
     Ok(())
 }
 
-/// The corners' heights in metres and the water's level in decimetres.
-fn ground(corners: &[f32], cells: usize, wet: bool) -> (Vec<f32>, Option<i16>) {
-    let from = corners.len().isqrt() - 1;
-    let scale = cells as f64 / from as f64;
+/// The cells across and down of a map `from` cells large made `scale` times as
+/// large, and its scale then: the nearest that makes both sides whole sectors.
+/// (Recoil's sides are multiples of 128 cells.)
+fn scaled(from: [usize; 2], scale: f64) -> ([usize; 2], f64) {
+    let (mut shared, mut rest) = (from[0], from[1]);
+    while rest > 0 {
+        (shared, rest) = (rest, shared % rest);
+    }
+    let to = ((shared as f64 * scale / SECTOR as f64).round() as usize).max(1) * SECTOR;
+    (from.map(|n| n / shared * to), to as f64 / shared as f64)
+}
+
+/// The heights in metres of the corners of `cells`, from those of a map `from`
+/// cells large, and the water's level in decimetres.
+fn ground(corners: &[f32], from: [usize; 2], cells: [usize; 2], wet: bool) -> (Vec<f32>, Option<i16>) {
+    let scale = cells[0] as f64 / from[0] as f64;
     let heights: Vec<f64> = (resized(corners, from, cells).into_iter())
         .map(|h| {
             let (h, ford) = (h as f64 * scale, FORD * scale);
@@ -309,23 +309,23 @@ fn ground(corners: &[f32], cells: usize, wet: bool) -> (Vec<f32>, Option<i16>) {
     (heights, wet.then_some((lift * 10.0).round() as i16))
 }
 
-/// Corners `from` cells a side read at `to` cells a side.
-fn resized(corners: &[f32], from: usize, to: usize) -> Vec<f32> {
+/// The corners of `from` cells read at those of `to` cells.
+fn resized(corners: &[f32], from: [usize; 2], to: [usize; 2]) -> Vec<f32> {
     if from == to {
         return corners.to_vec();
     }
-    let place = |i: usize| {
-        let at = i as f64 * from as f64 / to as f64;
-        let cell = (at as usize).min(from - 1);
+    let place = |i: usize, k: usize| {
+        let at = i as f64 * from[k] as f64 / to[k] as f64;
+        let cell = (at as usize).min(from[k] - 1);
         (cell, (at - cell as f64) as f32)
     };
-    let mut out = Vec::with_capacity((to + 1) * (to + 1));
-    for y in 0..=to {
-        let (cy, fy) = place(y);
-        for x in 0..=to {
-            let (cx, fx) = place(x);
+    let mut out = Vec::with_capacity((to[0] + 1) * (to[1] + 1));
+    for y in 0..=to[1] {
+        let (cy, fy) = place(y, 1);
+        for x in 0..=to[0] {
+            let (cx, fx) = place(x, 0);
             let row = |y: usize| {
-                let i = y * (from + 1) + cx;
+                let i = y * (from[0] + 1) + cx;
                 corners[i] * (1.0 - fx) + corners[i + 1] * fx
             };
             out.push(row(cy) * (1.0 - fy) + row(cy + 1) * fy);
@@ -339,8 +339,7 @@ fn resized(corners: &[f32], from: usize, to: usize) -> Vec<f32> {
 fn types(
     info: &Table,
     smf: &Smf,
-    frame: &Frame,
-    cells: usize,
+    [w, h]: [usize; 2],
     rise: &[i32],
     look: &Look,
 ) -> Result<(Vec<u8>, Vec<TerrainType>)> {
@@ -355,17 +354,11 @@ fn types(
             (cost, speed <= 0.0, hardness)
         })
         .collect();
-    let keys: Vec<(u8, u8, bool, u8)> = (0..cells * cells)
+    let keys: Vec<(u8, u8, bool, u8)> = (0..w * h)
         .map(|i| {
-            let from = |v: usize| v * frame.side / cells;
-            let (x, y, inside) = frame.cell(from(i % cells), from(i / cells));
+            let (x, y) = (i % w * smf.w / w, i / w * smf.h / h);
             let (cost, closed, hardness) = own[smf.types[y / 2 * (smf.w / 2) + x / 2] as usize];
-            (
-                look.cells[y * smf.w + x],
-                cost,
-                closed || !inside || rise[i] > STEEP,
-                hardness,
-            )
+            (look.cells[y * smf.w + x], cost, closed || rise[i] > STEEP, hardness)
         })
         .collect();
     let mut kinds: BTreeMap<(u8, u8, bool, u8), u8> = keys.iter().map(|k| (*k, 0)).collect();
@@ -389,22 +382,22 @@ fn types(
 }
 
 /// The cells with one of `stops` within [`CLEAR`] of them.
-fn widen(stops: &[bool], cells: usize) -> Vec<bool> {
-    let pass = |a: &[bool], step: usize, place: &dyn Fn(usize) -> usize| -> Vec<bool> {
+fn widen(stops: &[bool], [w, h]: [usize; 2]) -> Vec<bool> {
+    let pass = |a: &[bool], n: usize, step: usize, place: &dyn Fn(usize) -> usize| -> Vec<bool> {
         (0..a.len())
             .map(|i| {
                 let at = place(i);
-                (at.saturating_sub(CLEAR)..=(at + CLEAR).min(cells - 1)).any(|to| a[i + to * step - at * step])
+                (at.saturating_sub(CLEAR)..=(at + CLEAR).min(n - 1)).any(|to| a[i + to * step - at * step])
             })
             .collect()
     };
-    let across = pass(stops, 1, &|i| i % cells);
-    pass(&across, cells, &|i| i / cells)
+    let across = pass(stops, w, 1, &|i| i % w);
+    pass(&across, h, w, &|i| i / w)
 }
 
 /// The lands one can walk over, as a number per cell: 0 where it is stopped,
 /// 1 on the largest.
-fn lands(stops: &[bool], cells: usize) -> Vec<u32> {
+fn lands(stops: &[bool], [w, h]: [usize; 2]) -> Vec<u32> {
     let mut land = vec![0u32; stops.len()];
     let mut sizes = vec![0usize];
     let mut todo = Vec::new();
@@ -418,7 +411,7 @@ fn lands(stops: &[bool], cells: usize) -> Vec<u32> {
         todo.push(s);
         while let Some(c) = todo.pop() {
             sizes[me as usize] += 1;
-            let (x, y) = (c % cells, c / cells);
+            let (x, y) = (c % w, c / w);
             let mut go = |inside: bool, to: usize| {
                 if inside && !stops[to] && land[to] == 0 {
                     land[to] = me;
@@ -426,9 +419,9 @@ fn lands(stops: &[bool], cells: usize) -> Vec<u32> {
                 }
             };
             go(x > 0, c.wrapping_sub(1));
-            go(x + 1 < cells, c + 1);
-            go(y > 0, c.wrapping_sub(cells));
-            go(y + 1 < cells, c + cells);
+            go(x + 1 < w, c + 1);
+            go(y > 0, c.wrapping_sub(w));
+            go(y + 1 < h, c + w);
         }
     }
     let largest = (1..sizes.len())
@@ -446,23 +439,23 @@ fn lands(stops: &[bool], cells: usize) -> Vec<u32> {
 
 /// The start points, each on open ground, the bases first: the farthest pair
 /// one can walk between, on the land with most starts (none: the farthest).
-fn starts(info: &Table, origin: [f64; 2], scale: f64, side: f64, land: &[u32], cells: usize) -> Vec<[f32; 2]> {
+fn starts(info: &Table, scale: f64, land: &[u32], [w, h]: [usize; 2]) -> Vec<[f32; 2]> {
     let mut out: Vec<[f64; 2]> = Vec::new();
     for (_, team) in info.table("teams").map(Table::numbered).unwrap_or_default() {
         let Value::Table(team) = team else { continue };
         let (Some(x), Some(z)) = (team.number("startpos.x"), team.number("startpos.z")) else {
             continue;
         };
-        let mut p = [(x + origin[0]) * scale, (z + origin[1]) * scale];
-        if !p.iter().all(|v| (0.0..side).contains(v)) {
+        let mut p = [x * scale, z * scale];
+        if !(p.iter().zip([w, h])).all(|(v, n)| (0.0..n as f64 * CELL).contains(v)) {
             println!("start {x:.0}, {z:.0} is off the map: left out");
             continue;
         }
         let [cx, cz] = p.map(|v| (v / CELL) as usize);
-        if land[cz * cells + cx] == 0 {
-            let far = |i: &usize| (i % cells).abs_diff(cx).pow(2) + (i / cells).abs_diff(cz).pow(2);
+        if land[cz * w + cx] == 0 {
+            let far = |i: &usize| (i % w).abs_diff(cx).pow(2) + (i / w).abs_diff(cz).pow(2);
             if let Some(i) = (0..land.len()).filter(|&i| land[i] == 1).min_by_key(far) {
-                let to = [i % cells, i / cells].map(|c| (c as f64 + 0.5) * CELL);
+                let to = [i % w, i / w].map(|c| (c as f64 + 0.5) * CELL);
                 println!(
                     "start {:.0}, {:.0} is not on open ground: moved {:.0} m",
                     p[0],
@@ -477,7 +470,7 @@ fn starts(info: &Table, origin: [f64; 2], scale: f64, side: f64, land: &[u32], c
         }
     }
     let of: Vec<u32> = (out.iter())
-        .map(|p| land[(p[1] / CELL) as usize * cells + (p[0] / CELL) as usize])
+        .map(|p| land[(p[1] / CELL) as usize * w + (p[0] / CELL) as usize])
         .collect();
     let mut pair = (0, 1);
     let mut best = (0, 0.0);
@@ -589,7 +582,7 @@ fn kind(name: &str) -> Option<(usize, usize)> {
 }
 
 /// `props.json`, a line a prop; `None`: there are none.
-fn props(files: &Files, smf: &Smf, frame: &Frame, scale: f64, dry: impl Fn(f64, f64) -> bool) -> Option<String> {
+fn props(files: &Files, smf: &Smf, scale: f64, dry: impl Fn(f64, f64) -> bool) -> Option<String> {
     // Each model's radius and height, from its header.
     let sizes: BTreeMap<&str, (f64, f64)> = (files.ending(".s3o"))
         .filter(|(_, b)| b.len() >= 24 && b.starts_with(b"Spring unit\0"))
@@ -602,8 +595,7 @@ fn props(files: &Files, smf: &Smf, frame: &Frame, scale: f64, dry: impl Fn(f64, 
     let mut rows = Vec::new();
     let mut left: BTreeMap<String, u32> = BTreeMap::new();
     for (i, f) in features(files, smf).iter().enumerate() {
-        let origin = frame.origin();
-        let (x, z) = ((f.x + origin[0]) * scale, (f.z + origin[1]) * scale);
+        let (x, z) = (f.x * scale, f.z * scale);
         let on = |v: f64, n: usize| (1.0..n as f64 * CELL * scale - 1.0).contains(&(v * scale));
         let kind = kind(&f.name);
         let why = match kind {
@@ -659,14 +651,15 @@ fn png(image: &image::RgbImage) -> Result<Vec<u8>> {
 }
 
 /// The map's picture for the menu: its minimap, black beside the map.
-fn preview(smf: &Smf, frame: &Frame) -> Result<Vec<u8>> {
+fn preview(smf: &Smf) -> Result<Vec<u8>> {
     const SIDE: usize = 384;
-    let part = |n: usize| (n * SIDE / frame.side) as u32;
+    let side = smf.w.max(smf.h);
+    let (w, h) = (smf.w * SIDE / side, smf.h * SIDE / side);
     let map = image::RgbImage::from_raw(1024, 1024, smf.minimap.as_flattened().to_vec()).context("the minimap")?;
     let filter = image::imageops::FilterType::Lanczos3;
-    let map = image::imageops::resize(&map, part(smf.w), part(smf.h), filter);
+    let map = image::imageops::resize(&map, w as u32, h as u32, filter);
     let mut out = image::RgbImage::new(SIDE as u32, SIDE as u32);
-    image::imageops::replace(&mut out, &map, part(frame.left).into(), part(frame.top).into());
+    image::imageops::replace(&mut out, &map, ((SIDE - w) / 2) as i64, ((SIDE - h) / 2) as i64);
     png(&out)
 }
 

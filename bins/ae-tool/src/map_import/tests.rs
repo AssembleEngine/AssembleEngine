@@ -5,7 +5,7 @@ use super::*;
 const SIDE: usize = 128;
 
 /// A map's directory: a slope from west to east with a wall, a mesa in the
-/// south-west, a sea in the east; green in the north and grey in the south.
+/// south-west, a sea in the east (and land past it on a wide one); green in the north and grey in the south.
 struct Made {
     dir: PathBuf,
 }
@@ -20,6 +20,7 @@ impl Drop for Made {
 fn height(x: usize, y: usize) -> f64 {
     match () {
         _ if (10..30).contains(&x) && (90..110).contains(&y) => 90.0,
+        _ if x >= 160 => 10.0,
         _ if x >= 120 => -60.0,
         _ if x >= 100 => -10.0,
         _ => 10.0 + (100 - x) as f64 * 0.25,
@@ -30,7 +31,7 @@ const LOW: f64 = -100.0;
 const HIGH: f64 = 155.0;
 
 impl Made {
-    fn new(test: &str, w: usize, info: &str) -> Self {
+    fn new(test: &str, [w, h]: [usize; 2], info: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("ae-map-import-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let put = |path: &str, bytes: &[u8]| {
@@ -40,7 +41,6 @@ impl Made {
         };
         put("MapInfo.lua", info.as_bytes());
 
-        let h = SIDE;
         let heights: Vec<u8> = (0..(w + 1) * (h + 1))
             .flat_map(|i| {
                 (((height(i % (w + 1), i / (w + 1)) - LOW) / (HIGH - LOW) * 65536.0).round() as u16).to_le_bytes()
@@ -150,9 +150,9 @@ fn info(more: &str) -> String {
 
 #[test]
 fn a_map_keeps_its_ground_its_shore_and_its_starts() {
-    let made = Made::new("whole", SIDE, &info(""));
+    let made = Made::new("whole", [SIDE; 2], &info(""));
     let (map, vfs) = made.import(1.0).unwrap();
-    assert_eq!(map.info.cells, SIDE as i32);
+    assert_eq!(map.info.cells, [SIDE as i32; 2]);
     assert_eq!(map.info.description, "A test., by me (from Made Map v1)");
     // The deepest ground is 60 m under the water there; a ford's 18.1 m less here.
     let level = map.info.water_level.unwrap() as f64 / 10.0;
@@ -239,7 +239,7 @@ fn the_bases_are_on_one_land_when_they_can_be() {
             "x",
         )
         .unwrap();
-        let out = starts(&info, [0.0; 2], 1.0, cells as f64 * CELL, &land, cells);
+        let out = starts(&info, 1.0, &land, [cells; 2]);
         assert_eq!(out.len(), places.len(), "none is lost");
         [out[0], out[1]].map(|p| (p[0] as usize / 8, p[1] as usize / 8))
     };
@@ -264,9 +264,9 @@ fn a_scaled_map_keeps_its_slopes_and_a_high_one_its_height() {
             .replace(&format!("maxheight = {HIGH}"), &format!("maxheight = {}", by * HIGH))
             .replace(&format!("minheight = {LOW}"), &format!("minheight = {}", by * LOW))
     };
-    let made = Made::new("half", SIDE, &high(1.0));
+    let made = Made::new("half", [SIDE; 2], &high(1.0));
     let (map, _) = made.import(0.5).unwrap();
-    assert_eq!(map.info.cells, 64);
+    assert_eq!(map.info.cells, [64; 2]);
     assert!(
         [[200.0, 200.0], [50.0, 60.0], [420.0, 350.0]]
             .iter()
@@ -277,7 +277,7 @@ fn a_scaled_map_keeps_its_slopes_and_a_high_one_its_height() {
     assert!((here - 45.0).abs() < 0.02, "the mesa: {here} m");
 
     // A mesa 2,700 m high beside a sea 1,800 m deep.
-    let made = Made::new("high", SIDE, &high(30.0));
+    let made = Made::new("high", [SIDE; 2], &high(30.0));
     let (map, _) = made.import(1.0).unwrap();
     let level = map.info.water_level.unwrap() as f32 / 10.0;
     let here = |x: usize, y: usize| map.heights()[y * (SIDE + 1) + x] - level;
@@ -286,34 +286,59 @@ fn a_scaled_map_keeps_its_slopes_and_a_high_one_its_height() {
     }
 }
 
+/// Wider than high, and higher than wide: what stands past the shorter side
+/// is where it was.
 #[test]
-fn a_map_that_is_not_square_lies_in_the_middle_of_one_closed_beside_it() {
-    let made = Made::new("wide", 2 * SIDE, &info(""));
-    let (map, vfs) = made.import(1.0).unwrap();
-    let (n, top) = (2 * SIDE, SIDE / 2);
-    assert_eq!(map.info.cells, n as i32);
-    let heights = map.heights();
-    let corner = |x: usize, y: usize| heights[y * (n + 1) + x];
-    let level = map.info.water_level.unwrap() as f64 / 10.0;
-    for (x, y) in [(0, 0), (20, 100), (50, 128), (12, 91)] {
-        let here = corner(x, top + y) as f64 - level;
-        assert!((here - height(x, y)).abs() < 0.02, "corner {x}, {y}: {here}");
+fn a_map_keeps_its_sides() {
+    for [w, h] in [[2 * SIDE, SIDE], [SIDE, 2 * SIDE]] {
+        let wide = w > h;
+        // A start past the shorter side.
+        let far = if wide { [1800.0, 400.0] } else { [400.0, 1800.0] };
+        let at = format!("startPos = {{ x = {}, z = {} }}", far[0], far[1]);
+        let info = info("").replace("startPos = { x = 840, z = 700 }", &at);
+        let made = Made::new(if wide { "wide" } else { "tall" }, [w, h], &info);
+        let (map, vfs) = made.import(1.0).unwrap();
+        assert_eq!(map.info.cells, [w as i32, h as i32]);
+        let heights = map.heights();
+        let level = map.info.water_level.unwrap() as f64 / 10.0;
+        for (x, y) in [(0, 0), (20, 100), (50, 128), (12, 91), (50, h), (90, h - 1)] {
+            let here = heights[y * (w + 1) + x] as f64 - level;
+            assert!(
+                (here - height(x, y)).abs() < 0.02,
+                "{w} by {h}, corner {x}, {y}: {here}"
+            );
+        }
+        let cell = |x: usize, y: usize| &map.info.types[map.types[y * w + x] as usize];
+        assert!(
+            cell(9, 100).solid && !cell(20, 100).solid,
+            "the mesa's side and its top"
+        );
+        assert!(!cell(50, 0).solid && !cell(50, h - 1).solid, "open to its edges");
+        assert_eq!((cell(4, 2).cost, cell(4, 2).hardness), (20, 6), "the map's own type");
+        assert_eq!(cell(50, 10).material, "grass");
+        assert_eq!(cell(50, h - 8).material, "rock");
+        assert!(map.info.starts.contains(&far), "{:?}", map.info.starts);
+        let props = Props::load(&vfs, PROPS_JSON, map.extent()).unwrap().unwrap();
+        assert_eq!((props.props[0].1, props.props[0].2), (200.0, 300.0));
+        let tint = ae_render::scene::ground::load_tint(&vfs.read(ae_map::TINT_KTX2).unwrap()).unwrap();
+        assert_eq!((tint.width, tint.height), (w as u32 * 8, h as u32 * 8));
+        let picture = image::load_from_memory(&vfs.read("ui/preview.png").unwrap()).unwrap();
+        assert_eq!((picture.width(), picture.height()), (384, 384));
     }
-    assert_eq!(corner(20, top + SIDE + 28), corner(20, top + 100), "mirrored");
-    let solid = |x: usize, y: usize| map.info.types[map.types[y * n + x] as usize].solid;
-    assert!(!solid(50, top) && !solid(50, top + SIDE - 1));
-    assert!((0..n).all(|x| solid(x, top - 1) && solid(x, top + SIDE) && solid(x, 0) && solid(x, n - 1)));
-    let down = top as f32 * 8.0;
-    assert_eq!(map.info.starts[0], [400.0, 400.0 + down]);
-    let props = Props::load(&vfs, PROPS_JSON, map.extent()).unwrap().unwrap();
-    assert_eq!((props.props[0].1, props.props[0].2), (200.0, 300.0 + down));
-    let tint = ae_render::scene::ground::load_tint(&vfs.read(ae_map::TINT_KTX2).unwrap()).unwrap();
-    assert_eq!((tint.width, tint.height), (n as u32 * 8, n as u32 * 8));
+}
+
+/// One scale for both sides, which are whole sectors.
+#[test]
+fn a_scale_is_one_both_sides_can_have() {
+    assert_eq!(scaled([1024, 1024], 0.7), ([704, 704], 0.6875));
+    assert_eq!(scaled([768, 1280], 1.0), ([768, 1280], 1.0));
+    assert_eq!(scaled([768, 1280], 0.6), ([384, 640], 0.5));
+    assert_eq!(scaled([1280, 768], 0.01), ([320, 192], 0.25));
 }
 
 #[test]
 fn a_directory_with_other_things_is_left_alone() {
-    let made = Made::new("other", SIDE, &info(""));
+    let made = Made::new("other", [SIDE; 2], &info(""));
     let out = made.dir.join("out");
     std::fs::create_dir_all(&out).unwrap();
     std::fs::write(out.join("letter.txt"), "mine").unwrap();
@@ -323,7 +348,7 @@ fn a_directory_with_other_things_is_left_alone() {
 
 #[test]
 fn a_map_cut_short_is_an_error() {
-    let made = Made::new("short", SIDE, &info(""));
+    let made = Made::new("short", [SIDE; 2], &info(""));
     let path = made.dir.join("map/maps/Made.smf");
     let whole = std::fs::read(&path).unwrap();
     // (The last four bytes are a feature's size, which is not used.)

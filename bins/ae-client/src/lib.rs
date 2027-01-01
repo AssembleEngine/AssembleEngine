@@ -1250,9 +1250,9 @@ fn complete(given: Given) -> Result<Options> {
         && !(mesas && (battle || battle2))
         && let Some(&[x, z]) = starts.get(o.observer.unwrap_or(0) as usize)
     {
-        let side = terrain.geom.world_width();
-        let yaw = (x - side * 0.5).atan2(z - side * 0.5);
-        o.camera = Some([x, z, (side * 0.25).min(1200.0), yaw, 0.8]);
+        let (w, h) = (terrain.geom.world_width(), terrain.geom.world_height());
+        let yaw = (x - w * 0.5).atan2(z - h * 0.5);
+        o.camera = Some([x, z, (w.max(h) * 0.25).min(1200.0), yaw, 0.8]);
     }
     if !game_package
         && let Some(content) = &o.content
@@ -1466,7 +1466,7 @@ fn sim_options_for(o: &Options, units: u32) -> Result<Option<sim::SimOptions>> {
     };
     Ok(Some(sim::SimOptions {
         map: Map::Loaded,
-        map_cells: terrain.geom.cells_x,
+        map_cells: [terrain.geom.cells_x, terrain.geom.cells_y],
         units,
         workers: o.workers,
         quake: o.quake,
@@ -1659,7 +1659,7 @@ fn add_still(
 ) -> Result<Vec<Still>> {
     use ae_map::props::{DECOR_JSON, PROPS_JSON, Props};
     let vfs = &s.mounts;
-    let extent = s.map_cells as f32 * ae_nav::service::NavConfig::default().cell_size;
+    let extent = (s.map_cells).map(|n| n as f32 * ae_nav::service::NavConfig::default().cell_size);
     let mut still = Vec::new();
     let mut add = |file: String, as_: Still| -> Result<()> {
         let mut model = ae_model::Model::from_bytes(&vfs.read(&file)?).with_context(|| file.clone())?;
@@ -4413,7 +4413,7 @@ mod tests {
         let starts = vec![[520.0, 1480.0], [1530.0, 610.0]];
         let o = sim::SimOptions {
             map: Map::LandCrossing,
-            map_cells: 256,
+            map_cells: [256; 2],
             units: 8,
             workers: 1,
             quake: 0,
@@ -4509,7 +4509,7 @@ mod tests {
         let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
         let o = sim::SimOptions {
             map: Map::LandCrossing,
-            map_cells: 256,
+            map_cells: [256; 2],
             units: 8,
             workers: 1,
             quake: 0,
@@ -4562,7 +4562,7 @@ mod tests {
         let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
         let o = sim::SimOptions {
             map: Map::LandCrossing,
-            map_cells: 256,
+            map_cells: [256; 2],
             units: 2,
             workers: 1,
             quake: 0,
@@ -4634,7 +4634,7 @@ mod tests {
         let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
         let o = sim::SimOptions {
             map: Map::LandCrossing,
-            map_cells: 256,
+            map_cells: [256; 2],
             units: 8,
             workers: 1,
             quake: 0,

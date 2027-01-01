@@ -249,8 +249,8 @@ pub struct OrderPoint {
     pub reserved: u32,
 }
 
-/// Start point `index` of `count` of the loaded map, with the map's side
-/// (`extent`, world units). The nav plugin's `map_starts` host system emits
+/// Start point `index` of `count` of the loaded map, with the map's
+/// sides (world units). The nav plugin's `map_starts` host system emits
 /// them once, at tick 0: a game that schedules `host(map_starts)` before
 /// its own start system reads them the same tick. Generated maps have no
 /// start points (nothing is emitted).
@@ -262,8 +262,8 @@ pub struct MapStart {
     pub count: u32,
     pub x: f32,
     pub y: f32,
-    pub extent: f32,
-    pub reserved: u32,
+    pub extent_x: f32,
+    pub extent_y: f32,
 }
 
 /// Prop `index` of the loaded map (its place in `props.json`, which the

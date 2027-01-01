@@ -30,6 +30,7 @@
 pub mod props;
 
 use ae_ground::version::{GroundVersion, MAX_GROUND, centimetres, metres};
+use ae_nav::math::WorldGeometry;
 use ae_nav::service::NavConfig;
 use ae_nav::terrain::{NO_WATER, Terrain};
 use ae_vfs::Vfs;
@@ -164,6 +165,29 @@ impl Default for WaterLook {
     }
 }
 
+/// [`MapInfo::cells`] in the file.
+mod sides {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Sides {
+        Square(i32),
+        Both([i32; 2]),
+    }
+
+    pub fn serialize<S: Serializer>(&[w, h]: &[i32; 2], s: S) -> Result<S::Ok, S::Error> {
+        if w == h { Sides::Square(w) } else { Sides::Both([w, h]) }.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[i32; 2], D::Error> {
+        Ok(match Sides::deserialize(d)? {
+            Sides::Square(n) => [n; 2],
+            Sides::Both(both) => both,
+        })
+    }
+}
+
 /// Most materials a map has (what the ground's shader blends between).
 pub const MAX_MATERIALS: usize = 12;
 
@@ -172,8 +196,10 @@ pub const MAX_MATERIALS: usize = 12;
 #[serde(deny_unknown_fields)]
 pub struct MapInfo {
     pub version: u32,
-    /// Side in cells (the map is square; 8 world units a cell).
-    pub cells: i32,
+    /// Cells across and down, 8 world units each (16 to 8192); in the file one
+    /// number for a square map, `[across, down]` for another.
+    #[serde(with = "sides")]
+    pub cells: [i32; 2],
     #[serde(default)]
     pub seed: u64,
     /// Water surface in decimetres; `None`: a dry map.
@@ -225,8 +251,15 @@ fn is_standard(names: &Vec<String>) -> bool {
     *names == MATERIALS
 }
 
+impl MapInfo {
+    /// The map's sides in world units, x and y.
+    pub fn extent(&self) -> [f32; 2] {
+        self.cells.map(|n| n as f32 * NavConfig::default().cell_size)
+    }
+}
+
 /// A loaded map: its info, the ground's height at each corner of the cells
-/// (`cells + 1` a side, as `height.png` has it: [`GameMap::heights`]) and the
+/// (one more than cells each way, as `height.png` has it: [`GameMap::heights`]) and the
 /// cells' type indices.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GameMap {
@@ -235,15 +268,15 @@ pub struct GameMap {
     pub types: Vec<u8>,
 }
 
-/// The samples of a greyscale PNG that must be `side` by `side`.
-fn decode_png(bytes: &[u8], name: &str, side: i32, depth: png::BitDepth) -> Result<Vec<u8>> {
+/// The samples of a greyscale PNG that must be `w` by `h`.
+fn decode_png(bytes: &[u8], name: &str, [w, h]: [i32; 2], depth: png::BitDepth) -> Result<Vec<u8>> {
     let mut d = png::Decoder::new(bytes);
     d.set_transformations(png::Transformations::IDENTITY);
     let mut r = d.read_info().with_context(|| format!("{name}: not a PNG"))?;
     let info = r.info();
     ensure!(
-        info.width == side as u32 && info.height == side as u32,
-        "{name} is {}x{}; the map needs {side}x{side}",
+        info.width == w as u32 && info.height == h as u32,
+        "{name} is {}x{}; the map needs {w}x{h}",
         info.width,
         info.height
     );
@@ -262,9 +295,9 @@ fn decode_png(bytes: &[u8], name: &str, side: i32, depth: png::BitDepth) -> Resu
     Ok(buf)
 }
 
-fn encode_png(data: &[u8], side: i32, depth: png::BitDepth) -> Result<Vec<u8>> {
+fn encode_png(data: &[u8], [w, h]: [i32; 2], depth: png::BitDepth) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    let mut e = png::Encoder::new(&mut out, side as u32, side as u32);
+    let mut e = png::Encoder::new(&mut out, w as u32, h as u32);
     e.set_color(png::ColorType::Grayscale);
     e.set_depth(depth);
     e.set_compression(png::Compression::Default);
@@ -287,9 +320,10 @@ impl GameMap {
             info.version
         );
         ensure!(
-            (16..=8192).contains(&info.cells),
-            "{MAP_JSON}: {} cells a side (16..=8192)",
-            info.cells
+            info.cells.iter().all(|n| (16..=8192).contains(n)),
+            "{MAP_JSON}: {} by {} cells (16..=8192 each way)",
+            info.cells[0],
+            info.cells[1]
         );
         ensure!(
             !info.types.is_empty() && info.types.len() <= 256,
@@ -321,22 +355,24 @@ impl GameMap {
                 "{MAP_JSON}: heights {low} to {high} (0 to {MAX_GROUND} m, the lowest first)"
             );
         }
-        let extent = info.cells as f32 * NavConfig::default().cell_size;
+        let extent = info.extent();
         for s in &info.starts {
             ensure!(
-                s.iter().all(|v| (0.0..extent).contains(v)),
-                "start {s:?} outside the map (0..{extent})"
+                s.iter().zip(extent).all(|(v, side)| (0.0..side).contains(v)),
+                "start {s:?} outside the map ({} by {})",
+                extent[0],
+                extent[1]
             );
         }
-        let side = info.cells + 1;
-        let raw = decode_png(&vfs.read(HEIGHT_PNG)?, HEIGHT_PNG, side, png::BitDepth::Sixteen)?;
+        let corners = info.cells.map(|n| n + 1);
+        let raw = decode_png(&vfs.read(HEIGHT_PNG)?, HEIGHT_PNG, corners, png::BitDepth::Sixteen)?;
         let corners = raw.as_chunks::<2>().0.iter().map(|b| u16::from_be_bytes(*b)).collect();
         let types = decode_png(&vfs.read(TYPES_PNG)?, TYPES_PNG, info.cells, png::BitDepth::Eight)?;
         if let Some(i) = types.iter().position(|&t| t as usize >= info.types.len()) {
             bail!(
                 "{TYPES_PNG}: cell ({}, {}) has type {}; the table has {}",
-                i as i32 % info.cells,
-                i as i32 / info.cells,
+                i as i32 % info.cells[0],
+                i as i32 / info.cells[0],
                 types[i],
                 info.types.len()
             );
@@ -374,19 +410,15 @@ impl GameMap {
         Ok((Some([low, high]), heights.iter().map(of).collect()))
     }
 
-    /// Side in world units.
-    pub fn extent(&self) -> f32 {
-        self.info.cells as f32 * NavConfig::default().cell_size
+    /// Its sides in world units, x and y.
+    pub fn extent(&self) -> [f32; 2] {
+        self.info.extent()
     }
 
     /// The nav terrain (the engine's cell size and sectors).
     pub fn to_terrain(&self) -> Terrain {
-        let cfg = NavConfig {
-            map_cells: self.info.cells,
-            seed: self.info.seed,
-            ..NavConfig::default()
-        };
-        let g = cfg.terrain_config().geom;
+        let (cfg, [w, h]) = (NavConfig::default(), self.info.cells);
+        let g = WorldGeometry::new(w, h, cfg.cell_size, cfg.sector_cells);
         let material: Vec<u8> = self
             .info
             .types
@@ -408,10 +440,9 @@ impl GameMap {
         Terrain::new(g, self.info.seed, ground, of_type(&|k| self.info.types[k].cost))
     }
 
-    /// The map of a terrain (square, without overlays): one type per
+    /// The map of a terrain (without overlays): one type per
     /// distinct (cost, solid, material, hardness), in that order.
     pub fn from_terrain(t: &Terrain, starts: Vec<[f32; 2]>, description: &str) -> Result<Self> {
-        ensure!(t.geom.cells_x == t.geom.cells_y, "maps are square");
         ensure!(t.overlay.is_empty(), "a terrain with cost overlays");
         let n = t.len();
         let cell = |i: usize| ((i as i32) % t.geom.cells_x, (i as i32) / t.geom.cells_x);
@@ -455,7 +486,7 @@ impl GameMap {
         Ok(Self {
             info: MapInfo {
                 version: VERSION,
-                cells: t.geom.cells_x,
+                cells: [t.geom.cells_x, t.geom.cells_y],
                 seed: t.seed,
                 water_level,
                 heights,
@@ -481,7 +512,7 @@ impl GameMap {
         let be: Vec<u8> = self.corners.iter().flat_map(|h| h.to_be_bytes()).collect();
         f.insert(
             HEIGHT_PNG.into(),
-            encode_png(&be, self.info.cells + 1, png::BitDepth::Sixteen)?,
+            encode_png(&be, self.info.cells.map(|n| n + 1), png::BitDepth::Sixteen)?,
         );
         f.insert(
             TYPES_PNG.into(),
@@ -540,7 +571,7 @@ mod tests {
         assert_eq!(map.info.materials[1], "rippled sand");
         // The walls' feet and rims are hard, and the bases' ground is not.
         let ground = Arc::clone(&map.to_terrain().ground);
-        let cells = map.info.cells;
+        let [cells, _] = map.info.cells;
         for (x, y) in (1..cells - 1).flat_map(|y| (1..cells - 1).map(move |x| (x, y))) {
             let by_wall = (-1..=1).any(|j| (-1..=1).any(|i| ground.blocked(x + i, y + j)));
             let open = !ground.blocked(x, y);
@@ -556,7 +587,8 @@ mod tests {
         let [a, b] = map.info.starts[..] else {
             panic!("{} starts", map.info.starts.len())
         };
-        assert_eq!(a.map(|v| map.extent() - v), b);
+        assert_eq!(map.extent(), [8192.0; 2]);
+        assert_eq!(a.map(|v| 8192.0 - v), b);
         let cell = a.map(|v| (v / NavConfig::default().cell_size) as i32);
         assert!(!map.to_terrain().blocked_xy(cell[0], cell[1]));
         // The name survives a round trip, as the rest does.
@@ -601,6 +633,40 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A map wider than high, and one higher than wide: every cell and corner
+    /// keeps its place, and a start may lie past the shorter side.
+    #[test]
+    fn maps_need_not_be_square() {
+        for (w, h, start, off) in [
+            (128, 64, [1000.0, 500.0], [500.0, 1000.0]),
+            (64, 128, [500.0, 1000.0], [1000.0, 500.0]),
+        ] {
+            let geom = WorldGeometry::new(w, h, 8.0, 64);
+            let mut cells = ae_nav::terrain::TerrainCells::new(geom, 7);
+            for i in 0..(w * h) as usize {
+                let (x, y) = (i as i32 % w, i as i32 / w);
+                cells.height[i] = (2 * x + 3 * y) as i16;
+                cells.move_cost[i] = 10 + (x / 32 + 4 * (y / 32)) as u8;
+            }
+            let t = cells.finish();
+            let m = GameMap::from_terrain(&t, vec![start], "").unwrap();
+            assert_eq!((m.info.cells, m.extent()), ([w, h], [w as f32 * 8.0, h as f32 * 8.0]));
+            let files = m.files().unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&files[MAP_JSON]).unwrap();
+            assert_eq!(json["cells"], serde_json::json!([w, h]));
+            let back = GameMap::load(&mount(&files, "oblong")).unwrap();
+            assert_eq!(back, m);
+            same(&back.to_terrain(), &t);
+            let mut wrong = m.clone();
+            wrong.info.starts = vec![off];
+            let e = GameMap::load(&mount(&wrong.files().unwrap(), "off")).unwrap_err();
+            assert!(format!("{e:#}").contains("outside the map"), "{e:#}");
+        }
+        let square = GameMap::from_terrain(&ae_nav::scenario::land_crossing_terrain(64), vec![], "").unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&square.files().unwrap()[MAP_JSON]).unwrap();
+        assert_eq!(json["cells"], 64, "a square map's file is as it was");
     }
 
     /// The optional water settings (M16.4): an archive without them loads
@@ -717,7 +783,7 @@ mod tests {
         let types = wrong.files().unwrap().remove(TYPES_PNG).unwrap();
         check(&|f| drop(f.insert(TYPES_PNG.into(), types.clone())), "has type 250");
         let mut small = m.clone();
-        small.info.cells = 32;
+        small.info.cells = [32; 2];
         small.corners.truncate(33 * 33);
         small.types.truncate(32 * 32);
         let h = small.files().unwrap().remove(HEIGHT_PNG).unwrap();
@@ -725,7 +791,7 @@ mod tests {
             &|f| drop(f.insert(HEIGHT_PNG.into(), h.clone())),
             "height.png is 33x33; the map needs 65x65",
         );
-        let t8 = encode_png(&[0; 65 * 65], 65, png::BitDepth::Eight).unwrap();
+        let t8 = encode_png(&[0; 65 * 65], [65; 2], png::BitDepth::Eight).unwrap();
         check(&|f| drop(f.insert(HEIGHT_PNG.into(), t8.clone())), "16-bit greyscale");
         check(&|f| drop(f.remove(TYPES_PNG)), "types.png");
         check(

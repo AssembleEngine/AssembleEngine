@@ -503,7 +503,7 @@ pub mod engine {
     pub const SPAWN_REQUEST: u64 = super::name_id("SpawnRequest");
     /// `Def { id: u64 }`: the catalogue def an entity was spawned from.
     pub const DEF: u64 = super::name_id("Def");
-    /// Event `MapStart { index, count: u32, x, y, extent: f32, reserved }`:
+    /// Event `MapStart { index, count: u32, x, y, extent_x, extent_y: f32 }`:
     /// a start point of the loaded map (the nav plugin's `map_starts`).
     pub const MAP_START: u64 = super::name_id("MapStart");
     /// Event `MapProp { kind: u64, index: u32, radius, x, y, turn, foot, nx,

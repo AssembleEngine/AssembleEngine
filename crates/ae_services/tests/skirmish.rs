@@ -449,7 +449,7 @@ impl Game {
                     ground,
                     ..self.nav.clone()
                 }),
-                Arc::new(SpatialPlugin::square(self.nav.extent(), 64.0)),
+                Arc::new(SpatialPlugin::new(self.nav.extent(), 64.0)),
                 Arc::new(ae_services::sensors::SensorsPlugin::new(self.nav.extent())),
                 Arc::new(CatalogPlugin::new(self.catalog.clone())),
                 Arc::new(self.models.clone()),
