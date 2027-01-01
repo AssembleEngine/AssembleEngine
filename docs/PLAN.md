@@ -14005,9 +14005,9 @@ damage (`fire` emits a `DamageRequest`, then `armor`, `apply`, `react`), `range`
   last attacker, which `return` fire uses.
 - No unit tags and no priority weights: target choice is scripted.
 - A weapon's **`targets`** is a domain mask: ground, surface (on water), underwater, air, projectile.
-  A unit's domain is worked out each tick from its movement class and the water at its aim point.
-  Any medium may target any other (air to underwater, surface to underwater); where a weapon may
-  fire from is its first phase's medium.
+  A unit's domain is worked out each tick from its movement class, its height and the water where it is.
+  A weapon picks only what its path reaches, and fires only from where its path starts
+  (§ Navies, "A weapon's path").
 
 ### Weapons
 
@@ -14541,8 +14541,8 @@ weapons physical and re-pins.
     the first is hidden (0.6 ms less). And it allocated its lists anew for each unit and tick, every time
     waiting for the guest heap's one lock (another 0.7). Neither changes a result: the battle's
     digest is the same before and after, with either data.
-- **`targets`**: `ground`, `surface`, `underwater`, `projectile`. `acquire` and an attack-move pass by
-  what the weapon does not pick.
+- **`targets`**: `ground`, `surface`, `underwater`, `air`, `projectile`. `acquire` and an attack-move pass by
+  what the weapon does not pick. One the weapon's path does not reach is an error as the match loads (§ Navies).
 - **Engine**: `Shot` has `drag`, `fuse`, `health`, `aim` and `fuel`; `host(shots)` does the drag, the fuse
   (it goes off where the shot passes nearest the middle of a unit, or leaves the fuse's reach) and shots
   that meet shots. `ae_spatial`'s `Solid::grown` and `Solid::leave` are for the fuse.
@@ -18155,7 +18155,21 @@ are, and the shots' times move its end, so the pinned digest has to be renewed a
 - **Nav: a wreck on land costs no more for the ships.** An obstacle that comes or goes has the cells about it repaired, as far as the
   widest movement class reaches. With ships of 10 m that was twice as far as before for every wreck on every map, and the golden match
   ended 449 ticks later. `Obstacles::changed_cells` now counts a class that needs water only where there is water deep enough.
-- **What reaches what** is the weapon's `targets`: shells hit the ground and the surface, depth charges only what is
+- **A weapon's path** is what its shots go through: its phases' media from first to last, and the air for one without phases
+  (`data::path`). The rest about water follows from it for every weapon, and no field says it again:
+  - Its muzzle must be where the path starts (`WeaponDef::fires_from`), or it does not fire; a beam goes off.
+  - It reaches what is where the path ends (`WeaponDef::reaches`): in the air what is on land, wades, floats or flies, in the
+    water what floats or is under it. `targets` picks among those, by default all of them but aircraft and shots; one out of reach is an error
+    as the match loads. Where a unit is goes by its model's height and the water there (`flight::domain_of`).
+  - The water's surface stops its shots, unless the path goes through the water (`WeaponDef::surface_stops`). So `water` in `collide` is an
+    error too.
+
+  A slot that cannot shoot from where it is has no target (`blocked::MEDIUM`, `Arms::muted`), and orders know: a unit told to attack
+  does not stop in range with such a slot but goes on until it can shoot, and gives up when it comes no closer. An arm hangs
+  down at rest, so a wading unit's muzzle can be under water until it aims: the slot takes a target when its muzzle or the
+  height it aims from is in the right medium, and the shot goes by where the muzzle then is.
+  What only the unit knows (it unfolds, a hatch is shut) is for the hook `UnitHooks::can_fire`, which Skirmish does not use yet.
+- **What the weapons pick**: shells the ground and the surface, depth charges only what is
   under water, torpedoes both the surface and under it. The depth charge's range is under the torpedo's, so a
   submarine shoots first and a ship has to close in.
 - **A weapon says its range, never how long its shots fly.** A torpedo had 11 s of `fuel` at 18 m/s, 198 m, and a range of 280 m. A submarine
@@ -18221,8 +18235,10 @@ are, and the shots' times move its end, so the pinned digest has to be renewed a
     changes sharply (0.2 m in the test), a wreck may be drawn off its height for that one tick.
   - The shark's clip from Quaternius turns back to its first pose in its last two frames, so it flipped upright as it died, and
     its wreck was made upright: `naval.py` leaves those frames off.
-- **No rockets from the bed.** Crabs under water shot their rockets at ships, and all of them burst under the surface: only a weapon
-  with a phase in the water was asked where its muzzle is. Every weapon with phases is now (`fire`).
+- **No shots from the bed but torpedoes.** Crabs under water shot their rockets at ships, and the Amphibians their rail guns: where the
+  muzzle is was asked only of weapons with a phase in the water, then only of those with phases. Every weapon goes by its path now. In a match of the
+  bots on the Straits (9,000 ticks) no shot or beam starts or ends under the water. The Amphibians' rail guns are under water for 45% of the
+  time (41% for the frogs'), and fired no shot in it.
 - **Models**: four from Quaternius (CC0) and two under CC BY 3.0 (`content/models/naval.LICENSE.md`), painted and
   given bones by `tools/blender/naval.py`; the yards are our own (`tools/blender/yards.py`). A dead yard goes down and leaves its
   own wreck on the bed. Icons have a shape for ships and one for submarines.
@@ -18268,9 +18284,12 @@ are, and the shots' times move its end, so the pinned digest has to be renewed a
 - **Checked**: `torpedoes_reach_as_far_as_their_range`, `rockets_reach_as_far_as_their_range`, `rockets_fall_past_their_range`,
   `navies_start_in_deep_water_and_fight`, `what_dives_and_the_yards_sink_as_well`, `a_wreck_in_shallow_water_is_in_the_ships_way` (one worker
   count), `the_bots_navies_leave_for_the_enemys_yard` and `depth_charges_hurt_a_submarine` (`ae_services`, the same digest at 1
-  and 4 workers). So had a match of the bots on the Straits with 6 units and 19 aircraft a side, every 3,000 ticks up to 24,000. A match of the bots with 6 units a side, seen at 11 and at 25 minutes: the fleets fight in the strait, the
+  and 4 workers). So had a match of the bots on the Straits with 6 units and 19 aircraft a side, every 3,000 ticks up to 24,000. For the weapons' paths: `a_weapons_shots_start_and_end_in_their_own_medium` (eight kinds of weapon, shooter and target
+  each in and out of the water), `a_beam_goes_off_under_the_water`, `a_wading_unit_raises_its_gun_and_shoots` and
+  `a_unit_told_to_attack_comes_out_of_the_water_to_shoot`.
+  A match of the bots with 6 units a side, seen at 11 and at 25 minutes: the fleets fight in the strait, the
   armies go round by the bars, and neither side had won. No validation message in any capture.
-- **Not measured**: what a navy costs a tick or a frame, and what nav's two more classes cost on a map without one.
+- **Not measured**: what a navy costs a tick or a frame, what nav's two more classes cost on a map without one, and what the weapons' paths cost a tick.
 - **Not run**: the GPU tests that have nothing to do with water, arm64.
 
 Not built yet, or known:
@@ -18423,8 +18442,6 @@ Not built yet, or known:
   - While wary (up to 15 s after giving up), an attack-moving unit does not chase enemies out of its
     range.
   - With no clear place, an attack-moving amphibian's 32 m closer may be into a lake.
-  - A weapon of the default `targets` still takes a wholly submerged target, is blocked by the water and
-    gives up on it after 0.5 s.
   - A falling shot's path far from the map's origin is as coarse as f32 there: a high arc at 20 km may
     end up to 1 m off (the flat one 10 cm).
   - `auto` goes back to the flat arc only with a new target.
