@@ -1224,6 +1224,9 @@ impl Knobs<'_> {
             rows.push(choice("fire.look", "Is", &["fire", "flesh"].map(|s| (s, s == look))));
             rows.extend(colored("fire.tint", "Colour"));
             rows.extend(numbers(&FIRE));
+        } else if self.layer.get("engine").is_some() {
+            let text = "The plumes are each aircraft's own: `engines` and the plasma `exhaust` in the file.";
+            rows.push(self.row("engine:where", "", What::Note(text.into())));
         }
         rows
     }

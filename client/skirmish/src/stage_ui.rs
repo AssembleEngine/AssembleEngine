@@ -7,7 +7,7 @@
 
 use crate::effects::{PIECE, met};
 use crate::knobs::{BARS, PICTURE, Row, What, palette};
-use crate::stage::{self, BEAM, FILES, Place, Stage, WEAPON, plain};
+use crate::stage::{self, BEAM, FILES, POWERS, Place, Stage, WEAPON, plain};
 use ae_ui_sdk::{Action, Command, Declaration, Event, Model, Type, Value, json, key, mods};
 
 const MODEL: &str = "stage";
@@ -103,7 +103,11 @@ pub fn init() -> Declaration {
         ("note", Type::String),
         ("shared", Type::Bool),
         ("crowd", Type::Bool),
-        ("ranges", Type::list(range)),
+        ("ranges", Type::list(range.clone())),
+        ("swaps", Type::Bool),
+        ("units", Type::list(range.clone())),
+        ("powered", Type::Bool),
+        ("powers", Type::list(range)),
         ("percent", Type::Int),
         ("scale", Type::String),
         ("before", Type::Bool),
@@ -124,6 +128,8 @@ pub fn init() -> Declaration {
                 "set_speed",
                 "set_place",
                 "set_shot",
+                "set_unit",
+                "set_power",
                 "on_water",
                 "on_unit",
                 "press",
@@ -392,6 +398,8 @@ fn pressed(s: &mut Stage, name: &str, text: &str, number: Option<f64>) -> Option
                 s.changed();
             }
         }
+        "set_unit" => s.set_unit(layer),
+        "set_power" => s.power = POWERS.get(layer).map_or(s.power, |p| p.1),
         "show_before" => s.show_before(!s.shows_before),
         "keep" => s.keep(),
         "set_shot" => {
@@ -405,6 +413,17 @@ fn pressed(s: &mut Stage, name: &str, text: &str, number: Option<f64>) -> Option
         _ => {}
     }
     None
+}
+
+/// A row of buttons of which one is on.
+fn buttons(all: Vec<(&str, bool)>) -> Vec<Value> {
+    let one = |(k, (text, on)): (usize, (&str, bool))| json!({"id": k, "text": title_case(text), "on": on});
+    all.into_iter().enumerate().map(one).collect()
+}
+
+fn title_case(name: &str) -> String {
+    let (first, rest) = name.split_at(name.len().min(1));
+    first.to_uppercase() + rest
 }
 
 fn percent_of(size: f32) -> i64 {
@@ -540,6 +559,10 @@ fn values(s: &Stage) -> Vec<Command> {
                     .collect::<Vec<_>>()
             ),
         ),
+        set("swaps", json!(s.units().len() > 1)),
+        set("powered", json!(s.has_power())),
+        set("units", json!(buttons(s.units()))),
+        set("powers", json!(buttons(POWERS.map(|p| (p.0, p.1 == s.power)).into()))),
         set("percent", json!(percent_of(s.size))),
         set("scale", json!(format!("{:.2}", s.scale()))),
         set("before", json!(s.shows_before)),
