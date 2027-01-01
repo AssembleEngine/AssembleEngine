@@ -15369,7 +15369,7 @@ Every run ended on the replay's digest.
 The sim stored a height a cell and averaged cells into corners at every query; nav compared the heights of
 neighbouring cells. Now (`ae_ground::version`):
 
-- **Stored and hashed**: a height per corner of the cell grid, 16-bit centimetres (`cells + 1` a side), and per cell
+- **Stored and hashed**: a height per corner of the cell grid, `f32` metres since 2027-01-01 (16-bit centimetres before; `cells + 1` a side), and per cell
   its blocked flag and material. The renderer's height texture takes the corners as they are.
 - **Derived, out of the digest**, refreshed around each edit:
   - each corner's slopes (the Sobel the renderer uses, 2 × 16-bit): a unit reads 4 heights and 4 slopes, a ray 4
@@ -15388,7 +15388,7 @@ neighbouring cells. Now (`ae_ground::version`):
   over the step's cost where it is and goes, so a path's cost is its time: 1.25 times on a road (the most), 0.67 in a
   forest, 0.59 in mud, slower uphill, no faster downhill. Uphill it gathers speed more slowly and downhill it brakes
   more slowly, to a quarter at the least. Overlays draw paths only. The reference simulation does the same.
-- **Map files**: `height.png` has a pixel per corner, in centimetres (0..=24000). The generators still make cells; each corner is the mean of those around it.
+- **Map files**: `height.png` has a pixel per corner: 0 to 65535 over `map.json`'s `heights` (lowest and highest, metres, at most 8,192), or centimetres without that field. The generators still make cells; each corner is the mean of those around it.
 
 Passable cells per movement class, before and after, on land maps of 256, 1,024 and 2,560 cells: the same cells in
 number, and the same places reachable. On the water and coast maps they differ by at most 0.2% at 2,560 cells and 1%
@@ -15801,8 +15801,8 @@ user, 2026-12-19): **props** are the sim's, **decor** is the client's.
 |---|---|---|
 | What | rocks, trees, fallen trunks, crashed ships; wrecks | stones under 1.5 m in radius; grass, bushes, branches, tumbleweeds |
 | In the sim | an entity with health, solid or crushed; a rock stops shots | nothing: units walk over it, shots pass through it |
-| Named in | the map's `props.json`, what each kind is like in `content/data/props.json` | the map's `decor.json`, which the sim never reads |
-| Models in | `content/models/props/` | `content/client/decor/`, which the lockstep hash leaves out |
+| Named in | the map's `props.json`, what each kind is like in `content/data/props.json`, or the map's own `data/map_props.json` | the map's `decor.json`, which the sim never reads |
+| Models in | `content/models/props/`, or the map's `models/props/` | `content/client/decor/`, which the lockstep hash leaves out |
 | Placed by | the map, one by one; a death script (wrecks) | the map, one by one |
 | Drawn by | `client/skirmish/src/props.rs`: rows after the units' | the same, the last rows; it shrinks away where it is too small to see, and `decor=0` leaves it out |
 | How many | 13,098 on the Mesas | 116,638 on the Mesas |
@@ -18095,7 +18095,7 @@ With aircraft among the wave the bots' matches stalled more often; as merged 12 
 reshuffles which sizes end, so a difference of a few is within chance: the bots do not use what their scouts see. The jets' bombs on the factory are what ends many: with
 all of the jets sent there at once, none of 8 sizes ended, for they die over the base. Allyteam 1, whose bot attacks in larger
 waves, won all of the decided ones. The golden match starts with 12 units a side (the one of these that ends soonest): allyteam 1 at tick
-13,939, digest `41b9742b…`, the same at 4 and 1 workers.
+13,939, digest `70b3ebb8…` (`41b9742b…` before ground heights were `f32`), the same at 4 and 1 workers.
 
 **Tests.** `cargo test -p ae_services --test air`: idle ones keep about their base, jets shoot each other down, missiles hit what falls, jets bomb what they are told to, gunships
 fight the ground, scouts patrol the whole map and keep clear, the bots' aircraft keep to their army, aircraft go where they are told, and a battle is the same at 1 and 4 workers.
@@ -20256,6 +20256,46 @@ consent.
     skirmish game package, the map package, the Fox model and a texture-heavy library against
     today's deflate; adopt zstd as the default only if the win is clear. "If possible" is the point
     of the item: the format work is small once the numbers ask for it.
+
+## Maps from Recoil (2027-01-01, branch `recoil-maps`)
+
+`ae-tool map-import` turns a Recoil map into a package with a tileset of its own; how, and fourteen results, are in
+`docs/recoil-maps.md`. Materials alone (8 m cells, a dozen tones) lost most of a painting's detail, so a map may now
+bring its ground's colours (`tint.ktx2`, `docs/tilesets.md` § A map's own colours), a prototype: its look is not rated and its cost not measured. At 2 m a texel it lost 30 to 40% of the painting's fine contrast,
+so it is as fine as the painting, and in the painting's format, BC1.
+Cliffs are of Skirmish's own rock: Recoil's textures, laid on from above, are drawn out down a face. Skirmish's other layers work
+under such colours too, as a layer gives them only its brightness; the ground keeps the map's own detail textures.
+
+**Ground heights are `f32` metres** (2027-01-01), for maps higher than the 327 m an `i16` of centimetres holds: 95 of the 121 square maps of at most 1,536 cells at hand.
+The map file keeps 16 bits, over a range it names. What moves a corner (craters, lowering) still counts whole centimetres, and the slopes, the
+steepness and the water's depth derive from the corners to the centimetre in `i16`s as before, so path searches read what they read. On the maps
+there were nothing plays otherwise: hashed as centimetres again, three battles (Mesas, land, water; 600 to 900 ticks) have master's digests, and of the golden
+match's 58 parts only the ground's own changed. It costs 2 bytes a corner in each version of the ground and in snapshots. Not timed.
+
+**Maps need not be square** (2027-01-01, branch `rect-maps`): `map.json`'s `cells` is a number for a square map and `[across, down]`
+for another, so the files of square maps are as they were. Nav, the ground, the sensors' grid and the renderer had two sides
+already; what had one were the map file, the nav plugin's `extent` and what took it (`host(spatial)`, `host(sensors)`,
+`host(nav_obstacles)`, the props), the client's opening camera, the menu's list and the importer. `MapStart` has `extent_x` and `extent_y`. The generated maps
+(`--map-cells`) are still square, and so are the bases of a map with fewer than two start points, which are placed by its shorter side.
+The Mesas play as before: after 900 ticks of two bots the digest and its 57 parts are the same, and so is the golden match's.
+The terrain's LOD still pads a map to a power of two of its longer side.
+
+**The engine has a package of its own** (2027-01-01): `packages/standard` (`ae-standard`, kind `library`), with Recoil's standard firs (0 A.D.'s art,
+CC BY-SA 3.0). A package's dependencies are looked for in the `--packages` directories, then in `packages/`; `--map` and the menu resolve them too, where they
+mounted the map alone before. It holds models only: what a kind is to the game (health, what stands in the way) is said by the map or the game that uses it.
+
+TODO:
+- A cliff rock for each kind of map: all have the same one.
+- **The map's own colours:** the GPU cost in a fight; whether a crater should fade them to bare earth.
+- The rock on cliffs hundreds of metres high repeats visibly.
+- **128 classes** are all the client draws: the looks of both sides, a blip, the units' wrecks and the shots are 56 of them, so a map's own kinds stop at 48. More
+  unit looks (the naval units') need `MAX_CLASSES` raised, or fewer kinds a map.
+- What is left of a map's own tree once it has fallen: it goes into the ground, where Skirmish's leave a trunk.
+- **The Mesas' long props stand in the way across themselves.** What `content/data/props.json` says of where a kind stands (`at`, `turn`, `cover`) was
+  measured on the models' corners before the root bone's quarter turn, and so does the `props` test, but the client draws them after it. A
+  log that lies north to south is an obstacle from west to east (seen from above at (4814, 2698)). All of the game's kinds are so; to mend it is
+  to turn the data and the test, and to pin the matches anew.
+- The water's and the sun's settings.
 
 ## Not yet researched
 

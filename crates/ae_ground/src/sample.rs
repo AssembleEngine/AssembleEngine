@@ -27,14 +27,14 @@ pub struct Sample {
     pub nz: f32,
 }
 
-/// Metres in a corner's height unit.
+/// Metres in a slope's height unit.
 const CM: f32 = 0.01;
 
 /// The heights of the four corners of cell `(x, y)`, `[row][column]`,
 /// metres.
 #[inline]
 pub(crate) fn cell_corners(v: &GroundVersion, x: i32, y: i32) -> [[f32; 2]; 2] {
-    v.corner_block::<2>(x, y).map(|row| row.map(|h| h as f32 * CM))
+    v.corner_block::<2>(x, y)
 }
 
 /// `a` to `b` by `t`.

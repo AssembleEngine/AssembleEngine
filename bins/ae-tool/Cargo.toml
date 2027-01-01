@@ -16,6 +16,7 @@ ae_gltf.workspace = true
 ae_model.workspace = true
 ae_wreck.workspace = true
 ae_vfs.workspace = true
+ae_ground.workspace = true
 ae_map.workspace = true
 ae_nav.workspace = true
 ae_sim.workspace = true
@@ -35,8 +36,10 @@ hdf5-reader = { version = "0.13.0", default-features = false }
 chull = "0.2.4"
 hrtf = "0.10.0"
 rustfft = "6.4.1"
-# pictures: the PNGs it reads and writes (and the tileset bake's test).
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+# pictures: the PNGs it reads and writes (and the tileset bake's test); map-import: a Recoil map's textures.
+image = { version = "0.25.10", default-features = false, features = ["bmp", "jpeg", "png", "tga"] }
+# map-import: Recoil's map archives (.sd7); pure Rust.
+sevenz-rust2 = { version = "0.30.0", default-features = false, features = ["deflate"] }
 
 [build-dependencies]
 embed-resource.workspace = true

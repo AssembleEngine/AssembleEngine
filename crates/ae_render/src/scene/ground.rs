@@ -16,10 +16,12 @@
 //! | `engine.tileset.albedo`, `engine.tileset.normals` | sRGB and RG8 arrays with mips (1×1 without) |
 //! | `engine.tileset.noise` | R8 with mips: the anti-tiling noise (1×1 without) |
 //! | `engine.tileset.table` | the tileset's uniform block (`TilesetUbo`) |
+//! | `engine.ground.tint` | BC1 or BC7 sRGB with mips over the whole map: the ground's colour ([`load_tint`]; only with `ground.tint`) |
 //!
 //! [`Ground::settings`] tells the module the map's shape: `ground.cells`,
 //! `ground.root`, `ground.cell`, `ground.height` (scale, offset),
-//! `ground.water` (a level or `none`), `ground.materials`, `ground.shadows`,
+//! `ground.water` (a level or `none`), `ground.materials`, `ground.tint` (the map
+//! has its own colours), `ground.shadows`,
 //! `tileset`, and the sun's angular diameter in degrees, `sun.angle` (the
 //! module's hills' and units' penumbrae take it; `ground.shadows` says the
 //! hills cast shadows at all).
@@ -32,6 +34,7 @@ use crate::terrain::info::TerrainUpdate;
 use crate::terrain::tileset::{TILESET_UBO_BYTES, Tileset, TilesetUbo};
 use crate::terrain::view::{TerrainEdits, TerrainSource};
 use crate::upload::{self, MipFilter};
+use ae_model::ktx;
 use ae_render_abi::module::MAX_GROUND_EDITS;
 use anyhow::{Context as _, Result};
 use ash::vk;
@@ -43,6 +46,27 @@ fn slice_bytes<T: Copy>(values: &[T]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), std::mem::size_of_val(values)) }
 }
 
+/// A map's own colours from their file: one sRGB texture with every
+/// mip over the whole map (x east, y south), in BC1 or, twice as large and
+/// finer in its colours, BC7.
+pub fn load_tint(bytes: &[u8]) -> Result<ktx::Image> {
+    let image = ktx::read(bytes)?;
+    anyhow::ensure!(
+        matches!(image.format, ktx::Format::BC1_SRGB | ktx::Format::BC7_SRGB),
+        "VkFormat {}, not BC1 or BC7 sRGB",
+        image.format.0
+    );
+    let levels = upload::mip_levels(image.width, image.height) as usize;
+    anyhow::ensure!(
+        image.levels.len() == levels,
+        "{} levels of {}x{}, not {levels}",
+        image.levels.len(),
+        image.width,
+        image.height
+    );
+    Ok(image)
+}
+
 struct Images {
     heights: OwnedImage,
     materials: OwnedImage,
@@ -50,6 +74,7 @@ struct Images {
     normals: OwnedImage,
     noise: OwnedImage,
     table: OwnedBuffer,
+    tint: Option<OwnedImage>,
     /// On a map with water: the seabed's layers, the caustic web, and the
     /// surface's detail (static map, ripple frames, foam).
     water: Option<[OwnedImage; 5]>,
@@ -94,6 +119,8 @@ impl WaterMask {
 pub struct Ground {
     pub source: Arc<TerrainSource>,
     tileset: Option<Arc<Tileset>>,
+    /// The map's own colours ([`load_tint`]).
+    tint: Option<Arc<ktx::Image>>,
     /// The hills cast shadows.
     shadows: bool,
     pub edits: Arc<Mutex<TerrainEdits>>,
@@ -116,6 +143,7 @@ impl Ground {
     pub fn new(source: Arc<TerrainSource>, tileset: Option<Arc<Tileset>>, shadows: bool) -> Self {
         Self {
             tileset,
+            tint: None,
             shadows,
             edits: Arc::new(Mutex::new(TerrainEdits::default())),
             images: None,
@@ -127,6 +155,14 @@ impl Ground {
             taken: Vec::new(),
             source,
         }
+    }
+
+    /// Colour the ground by the map's own texture ([`load_tint`]), if it has
+    /// one: the tileset's layers then give only what each texel differs from its layer's
+    /// mean.
+    pub fn with_tint(mut self, tint: Option<Arc<ktx::Image>>) -> Self {
+        self.tint = tint;
+        self
     }
 
     /// The map's height range, and the corners changed since the last call
@@ -160,6 +196,7 @@ impl Ground {
             None => _ = writeln!(s, "ground.water=none"),
         }
         let _ = writeln!(s, "ground.materials={}", u8::from(self.source.has_materials()));
+        let _ = writeln!(s, "ground.tint={}", u8::from(self.tint.is_some()));
         let _ = writeln!(s, "ground.shadows={}", u8::from(self.shadows));
         let _ = writeln!(s, "sun.angle={}", self.source.info.sun_angle.to_degrees());
         let _ = writeln!(s, "tileset={}", u8::from(self.tileset.is_some()));
@@ -324,6 +361,16 @@ impl Ground {
         set.image(bindless, "engine.tileset.albedo", &albedo, Sampled::Array)?;
         set.image(bindless, "engine.tileset.normals", &normals, Sampled::Array)?;
         set.image(bindless, "engine.tileset.noise", &noise, Sampled::Float)?;
+        let tint = match self.tint.as_deref() {
+            Some(t) => {
+                let levels: Vec<&[u8]> = t.levels.iter().map(Vec::as_slice).collect();
+                let format = vk::Format::from_raw(t.format.0 as i32);
+                let image = upload::image(gpu, format, t.width, t.height, &levels, "ground tint")?;
+                set.image(bindless, "engine.ground.tint", &image, Sampled::Float)?;
+                Some(image)
+            }
+            None => None,
+        };
         // The water's CPU-made textures: the seabed's material layers and
         // the tileable caustic web, with their mips.
         let water = match s.info.water_level {
@@ -393,6 +440,7 @@ impl Ground {
             normals,
             noise,
             table,
+            tint,
             water,
         });
         Ok(())
@@ -472,7 +520,7 @@ fn destroy(gpu: &GpuDevice, i: &mut Images) {
         image.destroy(gpu);
     }
     i.table.destroy(gpu);
-    for mut image in i.water.take().into_iter().flatten() {
+    for mut image in i.tint.take().into_iter().chain(i.water.take().into_iter().flatten()) {
         image.destroy(gpu);
     }
 }

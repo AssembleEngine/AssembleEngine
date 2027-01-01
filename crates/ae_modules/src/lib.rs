@@ -42,6 +42,20 @@ pub fn source_root() -> PathBuf {
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
 }
 
+/// Where the engine's own packages are (`packages/`), which any game or map may
+/// depend on: beside this program, as in a release, else in the source tree.
+/// None: there is no such directory.
+pub fn engine_packages() -> Vec<PathBuf> {
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.to_path_buf()));
+    (beside.into_iter().chain([source_root()]))
+        .map(|dir| dir.join("packages"))
+        .find(|dir| dir.is_dir())
+        .into_iter()
+        .collect()
+}
+
 fn root_above(dir: &Path) -> Option<PathBuf> {
     dir.ancestors()
         .find(|d| d.join("sdk/ae-sdk/Cargo.toml").is_file() && d.join("games").is_dir())

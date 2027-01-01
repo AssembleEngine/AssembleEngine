@@ -403,6 +403,7 @@ impl SceneModule for Scene {
             sky_light.inputs,
             &pyramid,
             vision.as_ref().map(|v| [v.field, v.bank]),
+            c.ground.tint,
         );
         let decals = c.decals.then(|| decals::Decals::declare(g, env)).flatten();
         if let Some(d) = &decals {

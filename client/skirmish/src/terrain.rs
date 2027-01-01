@@ -172,6 +172,8 @@ pub struct GroundInputs {
     pub normals: ImageId,
     pub noise: ImageId,
     pub table: BufferId,
+    /// The map's own colours, where it has them (`ground.tint`).
+    pub tint: Option<ImageId>,
 }
 
 impl GroundInputs {
@@ -206,6 +208,7 @@ impl GroundInputs {
         sky: crate::sky::SkyInputs,
         pyramid: &crate::pyramid::Pyramid,
         fog: Option<[ImageId; 2]>,
+        tint: bool,
     ) -> Self {
         Self {
             heights,
@@ -221,12 +224,17 @@ impl GroundInputs {
             normals: g.engine_image("engine.tileset.normals"),
             noise: g.engine_image("engine.tileset.noise"),
             table: g.engine_buffer("engine.tileset.table"),
+            tint: tint.then(|| g.engine_image("engine.ground.tint")),
         }
     }
 
     fn sampled<M>(&self, pass: Pass<M>, stage: ShaderStage) -> Pass<M> {
         let pass = match self.fog {
             Some([field, bank]) => pass.sampled(field, stage).sampled(bank, stage),
+            None => pass,
+        };
+        let pass = match self.tint {
+            Some(tint) => pass.sampled(tint, stage),
             None => pass,
         };
         self.sampled_clouds(self.sky.reads(pass, stage), stage)
@@ -484,13 +492,14 @@ impl Terrain {
                 code,
                 flags: 0,
                 // Unit shadows, decals, the decals' relief mode, the scars'
-                // stage, the layers' own shadows.
+                // stage, the layers' own shadows, the map's own colours.
                 spec: vec![
                     u32::from(c.shadows),
                     u32::from(decals.is_some()),
                     mode,
                     stage,
                     u32::from(relief),
+                    u32::from(ground.tint.is_some()),
                 ],
             })
         };
@@ -944,6 +953,8 @@ impl Terrain {
         // The scar queue (`terrain.frag`'s AE_BUF(16)).
         debug_assert_eq!(handles.len(), 16);
         handles.push(self.scars.map_or(0, |queue| ix.storage_buffer(queue)));
+        // The map's own colours (its AE_BUF(17)).
+        handles.push(self.ground.tint.map_or(0, |tint| ix.sampled(tint)));
         up.write_pod(self.table, 0, &handles);
         let gi = &self.ground;
         let mut push = Push::default();
@@ -978,6 +989,11 @@ impl Terrain {
         self.wireframe = on(f, debug::WIREFRAME);
         self.clouds_on = ubo.cfg[2] & crate::frame::FLAG_VISION != 0
             && ubo.fog_look[0][0] >= crate::vision::Look::Clouds as u32 as f32;
+    }
+
+    /// The map has colours of its own.
+    pub fn tinted(&self) -> bool {
+        self.ground.tint.is_some()
     }
 
     /// The push block of the terrain's passes (the water's surface uses it).

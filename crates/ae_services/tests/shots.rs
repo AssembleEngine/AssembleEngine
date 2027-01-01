@@ -85,7 +85,7 @@ fn shots_meet_moving_targets_where_they_were() -> Result<()> {
             parallel_min_rows: 1,
             ..RuntimeConfig::default()
         },
-        vec![Arc::new(SpatialPlugin::square(LANES as f32 * LANE + 200.0, 64.0))],
+        vec![Arc::new(SpatialPlugin::new([LANES as f32 * LANE + 200.0; 2], 64.0))],
     )?;
     let (digest, landed) = run(&mut rt, 4)?;
     for workers in [1, 2] {

@@ -112,7 +112,7 @@ pub fn list(o: &Options, game: &str) -> Vec<(ae_ui_sdk::Map, Option<Picture>)> {
             let map = ae_ui_sdk::Map {
                 chosen: chosen.as_ref() == Some(&name),
                 about: info.description.clone(),
-                size: info.cells as f32 * ae_nav::service::NavConfig::default().cell_size,
+                size: info.extent(),
                 starts: info.starts.len() as u32,
                 picture: picture.as_ref().map(|(path, _): &Picture| path["ui/".len()..].into()),
                 name,
@@ -160,7 +160,7 @@ mod tests {
         let maps = list(&o, "skirmish");
         assert_eq!(maps[0].0.picture.as_deref(), Some("maps/shelf.png"));
         assert_eq!(maps[0].1, Some(("ui/maps/shelf.png".into(), b"png".to_vec())));
-        assert_eq!((maps[0].0.starts, maps[0].0.size), (2, 8192.0));
+        assert_eq!((maps[0].0.starts, maps[0].0.size), (2, [8192.0; 2]));
         o.map = Some("shelf".into());
         assert_eq!(chosen(&o).1, ["shelf"]);
         assert_eq!(find(&o, "shelf").unwrap().source, dir.join("shelf"));

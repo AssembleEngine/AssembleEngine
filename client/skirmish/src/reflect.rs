@@ -182,7 +182,8 @@ impl Reflection {
             spirv!("terrain_mirror.vert"),
             spirv!("terrain_mirror.frag"),
             Extra {
-                spec: vec![u32::from(shadows)],
+                // (The decals' three and the layers' own shadows: none here.)
+                spec: vec![u32::from(shadows), 0, 1, 0, 0, u32::from(terrain.tinted())],
                 depth_bias: [0.0, 0.0],
                 vertex_bindings: vec![VertexBinding {
                     stride: 16,

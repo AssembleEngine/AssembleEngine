@@ -78,7 +78,7 @@ fn options(units: u32) -> SimOptions {
     crate::modules::build_skirmish();
     SimOptions {
         map: Map::LandCrossing,
-        map_cells: 256,
+        map_cells: [256; 2],
         units,
         workers: 2,
         quake: 0,

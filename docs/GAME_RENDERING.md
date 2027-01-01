@@ -126,6 +126,7 @@ Two classes have a rule to remember:
 |---|---|---|
 | `engine.ground.heights`, `engine.ground.materials` | The map: a height for each corner, a material for each cell | Always |
 | `engine.tileset.albedo`, `.normals`, `.noise`, `.table` | The ground's textures | Always |
+| `engine.ground.tint` | The map's own colours, one texture over all of it | When the map has them (`ground.tint=1`) |
 | `engine.models.vertices`, `.indices`, `.materials`, `.commands`, and others | All models of the game, in shared buffers | With units |
 | `engine.vision` | What the player sees and has seen | When one player's view is shown |
 | `engine.decals.atlas`, `.normals`, and others | Scorch marks and craters | With decals |

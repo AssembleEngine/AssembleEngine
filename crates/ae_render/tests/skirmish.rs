@@ -295,6 +295,8 @@ pub struct App {
     reflection_scale: u32,
     shadows: bool,
     tileset: Option<Arc<Tileset>>,
+    /// The map's own colours.
+    tint: Option<Arc<ae_model::ktx::Image>>,
     vision: Option<Arc<VisionFeed>>,
     tone: ToneParams,
     spec: OutputSpec,
@@ -353,6 +355,7 @@ impl App {
             reflection_scale: 2,
             shadows: false,
             tileset: None,
+            tint: None,
             vision: None,
             tone: ToneParams::default(),
             spec: OutputSpec {
@@ -625,7 +628,8 @@ impl App {
         if self.app.is_some() {
             return Ok(());
         }
-        let mut ground = Ground::new(self.source.clone(), self.tileset.clone(), self.shadows);
+        let mut ground =
+            Ground::new(self.source.clone(), self.tileset.clone(), self.shadows).with_tint(self.tint.clone());
         ground.edits = self.edits.clone();
         let mut inputs = GameInputs::new(ground, self.view.clone(), true).with_working_space(self.spec.working);
         if self.shadows {
@@ -932,7 +936,7 @@ fn nav_cells(terrain: &ae_nav::terrain::Terrain) -> Arc<dyn CellGround> {
     let cells = (terrain.geom.cells_x as usize, terrain.geom.cells_y as usize);
     Arc::new(CellArray::of_corners(
         cells,
-        |x, y| terrain.ground.corner(x as i32, y as i32) as f32 * 0.01,
+        |x, y| terrain.ground.corner(x as i32, y as i32),
         |x, y| terrain.material(x as i32, y as i32),
     ))
 }
@@ -2416,16 +2420,17 @@ fn tileset_scene(
     distance: f32,
     vision: Option<Arc<ae_render::terrain::view::VisionFeed>>,
 ) -> (Vec<u8>, impl Fn(f32, f32, f32) -> (f32, f32)) {
-    tileset_scene_with(gpu, ground, material, tileset, weights, distance, vision, "")
+    tileset_scene_with(gpu, ground, material, tileset, None, weights, distance, vision, "")
 }
 
-/// [`tileset_scene`] under the module's `settings`.
+/// [`tileset_scene`] under the module's `settings`, with the map's own colours.
 #[allow(clippy::too_many_arguments)]
 fn tileset_scene_with(
     gpu: &Arc<GpuDevice>,
     ground: impl Fn(usize, usize) -> f32,
     material: impl Fn(usize, usize) -> u8,
     tileset: Option<Arc<ae_render::terrain::tileset::Tileset>>,
+    tint: Option<Arc<ae_model::ktx::Image>>,
     weights: bool,
     distance: f32,
     vision: Option<Arc<ae_render::terrain::view::VisionFeed>>,
@@ -2441,6 +2446,7 @@ fn tileset_scene_with(
     if let Some(t) = tileset {
         app = app.with_tileset(t);
     }
+    app.tint = tint;
     if let Some(v) = vision {
         app = app.with_vision(v);
         // The bit planes as they are: what the callers' brightness is of.
@@ -6237,6 +6243,7 @@ fn a_layers_height_shades_it_from_the_sun() {
             |_, _| 50.0,
             |_, _| 0,
             Some(Arc::new(ridges(height))),
+            None,
             false,
             90.0,
             None,
@@ -6272,6 +6279,122 @@ fn a_layers_height_shades_it_from_the_sun() {
     println!("shaded: {dark:?} of the ridges' shadow, {lit:?} of the rest");
     assert!(dark[0] as f32 > 0.9 * dark[1] as f32, "the ridges' shadow: {dark:?}");
     assert!((lit[0] as f32) < 0.01 * lit[1] as f32, "the rest stays lit: {lit:?}");
+    assert_clean(&gpu);
+}
+
+/// A map's own colours (`Ground::with_tint`) are what its ground shows: a layer
+/// gives its texels' differences from its mean and not its colour, and a cliff
+/// shows the colours' broad tone.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn a_maps_own_colours_show_through_its_layers() {
+    let gpu = gpu();
+    const SIDE: usize = 128;
+    let tint = |colour: &dyn Fn(usize) -> [u8; 3]| {
+        let mut row: Vec<[u8; 3]> = (0..SIDE).map(colour).collect();
+        let mut image: Option<ae_model::ktx::Image> = None;
+        loop {
+            let n = row.len();
+            let rgba: Vec<u8> = (0..n * n)
+                .flat_map(|i| [row[i % n][0], row[i % n][1], row[i % n][2], 255])
+                .collect();
+            let level = ae_gltf::textures::bc7(&rgba, n as u32, n as u32, true, false).unwrap();
+            match &mut image {
+                None => image = Some(level),
+                Some(i) => i.levels.extend(level.levels),
+            }
+            if n == 1 {
+                break;
+            }
+            row = (0..n / 2)
+                .map(|i| std::array::from_fn(|c| row[2 * i][c].midpoint(row[2 * i + 1][c])))
+                .collect();
+        }
+        let bytes = ae_model::ktx::write(&image.unwrap(), false).unwrap();
+        Some(Arc::new(ae_render::scene::ground::load_tint(&bytes).unwrap()))
+    };
+    let layer = |grey: u8| {
+        let mut t = tilesets::plain();
+        t.layers[0].albedo.chunks_mut(4).for_each(|p| p[..3].fill(grey));
+        Some(Arc::new(t))
+    };
+    let shot = |set, tint, steep: f32| {
+        let ground = move |_: usize, y: usize| 50.0 + y as f32 * steep;
+        tileset_scene_with(&gpu, ground, |_, _| 0, set, tint, false, 500.0, None, "").0
+    };
+    let near = |a: &[u8], b: &[u8], by: u8| a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= by);
+
+    // Of the layer's own colour everywhere, it changes nothing.
+    let plain = shot(layer(120), None, 0.0);
+    let same = shot(layer(120), tint(&|_| [120; 3]), 0.0);
+    assert!(near(&plain, &same, 2), "the layer's own colour as the map's");
+
+    // And so in BC1: 15 of 31 and 30 of 63 steps.
+    let of = |format, block: &[u8]| {
+        let levels = (0..8).map(|l| block.repeat((SIDE >> l).div_ceil(4).pow(2))).collect();
+        let (width, height) = (SIDE as u32, SIDE as u32);
+        Some(Arc::new(ae_model::ktx::Image {
+            format,
+            width,
+            height,
+            levels,
+        }))
+    };
+    let grey = (15u16 << 11 | 30 << 5 | 15).to_le_bytes();
+    let bc1 = of(
+        ae_model::ktx::Format::BC1_SRGB,
+        &[grey[0], grey[1], grey[0], grey[1], 0, 0, 0, 0],
+    );
+    assert!(
+        near(
+            &shot(layer(120), bc1, 0.0),
+            &shot(layer(120), tint(&|_| [123, 121, 123]), 0.0),
+            2
+        ),
+        "BC1"
+    );
+
+    // Red in the west and blue in the east, whatever the layer's grey.
+    let halves = |x: usize| if x < SIDE / 2 { [150, 60, 60] } else { [60, 60, 150] };
+    let (dark, light) = (
+        shot(layer(70), tint(&halves), 0.0),
+        shot(layer(180), tint(&halves), 0.0),
+    );
+    capture("map-colours", &dark, 320, 240);
+    assert!(near(&dark, &light, 2), "a layer's own colour does not show");
+    let at = |p: &[u8], x: usize| -> [i32; 3] {
+        let i = (120 * 320 + x) * 4;
+        [p[i], p[i + 1], p[i + 2]].map(i32::from)
+    };
+    let (west, east) = (at(&dark, 100), at(&dark, 220));
+    println!("west {west:?}, east {east:?}");
+    assert!(west[0] > west[2] + 40, "red in the west: {west:?}");
+    assert!(east[2] > east[0] + 40, "blue in the east: {east:?}");
+
+    // Of a layer's own hues (red and green halves, as bright as that grey) none shows.
+    let hues = {
+        let mut t = tilesets::plain();
+        for (i, p) in t.layers[0].albedo.chunks_mut(4).enumerate() {
+            p[..3].copy_from_slice(if i % 16 < 8 { &[200, 60, 60] } else { &[60, 125, 60] });
+        }
+        Some(Arc::new(t))
+    };
+    let (hues, grey) = (
+        shot(hues, tint(&|_| [120; 3]), 0.0),
+        shot(layer(111), tint(&|_| [120; 3]), 0.0),
+    );
+    assert!(near(&hues, &grey, 3), "a layer's own hues show");
+
+    // Stripes two texels wide show on flat ground and not on a cliff.
+    let stripes = |x: usize| if (x / 2).is_multiple_of(2) { [160; 3] } else { [60; 3] };
+    let spread = |steep: f32| {
+        let p = shot(layer(120), tint(&stripes), steep);
+        let row: Vec<i32> = (130..190).map(|x| at(&p, x)[1]).collect();
+        row.iter().max().unwrap() - row.iter().min().unwrap()
+    };
+    let (flat, cliff) = (spread(0.0), spread(16.0));
+    println!("stripes: {flat} on flat ground, {cliff} on a cliff");
+    assert!(flat > 40 && cliff < 12, "{flat} on flat ground, {cliff} on a cliff");
     assert_clean(&gpu);
 }
 

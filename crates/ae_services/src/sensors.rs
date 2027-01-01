@@ -29,13 +29,13 @@ const NAME: &str = "Visibility";
 
 #[derive(Clone, Copy, Debug)]
 pub struct SensorsPlugin {
-    /// Square map side, world units.
-    pub extent: f32,
+    /// The map's sides, world units.
+    pub extent: [f32; 2],
 }
 
 impl SensorsPlugin {
-    /// A square map of `extent` world units, in [`SENSOR_CELL`] cells.
-    pub fn new(extent: f32) -> Self {
+    /// A map with sides of `extent` world units, in [`SENSOR_CELL`] cells.
+    pub fn new(extent: [f32; 2]) -> Self {
         Self { extent }
     }
 }
@@ -88,7 +88,7 @@ impl HostPlugin for SensorsPlugin {
             sonar_id(schema).is_none(),
             "`Sonar` coverage is not stamped by `host(sensors)` yet"
         );
-        let grid = SensorGrid::new(self.extent, self.extent, SENSOR_CELL);
+        let grid = SensorGrid::new(self.extent[0], self.extent[1], SENSOR_CELL);
         ensure!(
             grid.width.max(grid.height) as usize <= MAX_CELLS,
             "a map of {} x {} sensor cells; `{NAME}` holds {MAX_CELLS} a side",

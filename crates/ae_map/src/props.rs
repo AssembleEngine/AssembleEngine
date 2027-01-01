@@ -44,9 +44,9 @@ pub struct Props {
 }
 
 impl Props {
-    /// `file` ([`PROPS_JSON`], [`DECOR_JSON`]) of the map `extent` world
-    /// units a side in `vfs`; `None` when it has none.
-    pub fn load(vfs: &Vfs, file: &'static str, extent: f32) -> Result<Option<Self>> {
+    /// `file` ([`PROPS_JSON`], [`DECOR_JSON`]) of a map with sides of
+    /// `extent` world units in `vfs`; `None` when it has none.
+    pub fn load(vfs: &Vfs, file: &'static str, extent: [f32; 2]) -> Result<Option<Self>> {
         if !vfs.exists(file) {
             return Ok(None);
         }
@@ -55,7 +55,7 @@ impl Props {
         Ok(Some(p))
     }
 
-    fn validate(&self, extent: f32) -> Result<()> {
+    fn validate(&self, extent: [f32; 2]) -> Result<()> {
         ensure!(
             self.version == VERSION,
             "version {} (this engine reads {VERSION})",
@@ -68,8 +68,10 @@ impl Props {
                 self.kinds.len()
             );
             ensure!(
-                (0.0..extent).contains(&x) && (0.0..extent).contains(&z),
-                "prop {i} at {x}, {z}: outside the map (0..{extent})"
+                (0.0..extent[0]).contains(&x) && (0.0..extent[1]).contains(&z),
+                "prop {i} at {x}, {z}: outside the map ({} by {})",
+                extent[0],
+                extent[1]
             );
             ensure!(
                 turn.is_finite()
@@ -108,7 +110,7 @@ mod tests {
     #[test]
     fn a_prop_off_the_map_or_of_no_kind_is_refused() {
         let ok = Prop(1, 9.0, 9.0, 0.0, 1.0, 0.0, 1.0);
-        props(ok).validate(10.0).unwrap();
+        props(ok).validate([10.0; 2]).unwrap();
         assert_eq!(props(ok).counts(), [1, 1]);
         for bad in [
             Prop(2, 9.0, 9.0, 0.0, 1.0, 0.0, 1.0),
@@ -116,7 +118,7 @@ mod tests {
             Prop(1, 9.0, 9.0, 0.0, 0.0, 0.0, 1.0),
             Prop(1, 9.0, 9.0, 0.0, 1.0, 0.0, 1.5),
         ] {
-            assert!(props(bad).validate(10.0).is_err(), "{bad:?}");
+            assert!(props(bad).validate([10.0; 2]).is_err(), "{bad:?}");
         }
     }
 }

@@ -143,6 +143,21 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Tiles
 } ae_TilesetUBO[];
 #define tiles ae_TilesetUBO[AE_BUF(6)]
 
+// The map's own colours (`tint.ktx2` in its package), one texture over the whole
+// map: a pixel's colour is the texture's, and a layer gives only how much brighter
+// its texel is than its mean: its own hues would be wrong under another colour. Without one (the constant) the layers' colours show.
+layout(constant_id = 5) const bool TINT = false;
+#define groundTint sampler2D(ae_images[AE_BUF(17)], ae_samplers[AE_SAMPLER(6)])
+// A cliff shows nothing of it finer than this, metres: a texture from above is
+// drawn out down a face into streaks.
+const float TINT_CLIFF_TEXEL = 16.0;
+
+// The map's colour, as bright as the layer's texel is to its mean.
+vec3 tinted(vec3 albedo, uint layer, vec3 tint) {
+    const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+    return min(tint * min(dot(albedo, LUMA) / max(dot(tiles.means[layer].rgb, LUMA), 1e-3), 4.0), vec3(1.0));
+}
+
 // What the ground shows is what its author declared: the map names a material
 // per cell, the tileset each material's ground and cliff layer and, as numbers
 // that default to 0, everything drawn over them. Nothing here may place a
@@ -575,6 +590,18 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
         if (w[i] > 0.0) top = max(top, tall[i] + w[i]);
     }
     float floorH = top - tiles.params.z;
+    vec3 groundTone = vec3(0.0), cliffTone = vec3(0.0);
+    if (TINT) {
+        // (The sampler repeats: half a texel from the map's edge, the other
+        // side's does not come in.)
+        vec2 size = vec2(textureSize(groundTint, 0));
+        vec2 uv = clamp(cell / u.map.xy, 0.5 / size, 1.0 - 0.5 / size);
+        vec2 each = 1.0 / (u.map.w * u.map.xy);
+        groundTone = textureGrad(groundTint, uv, dx.xz * each, dy.xz * each).rgb;
+        if (cliff > 0.0) {
+            cliffTone = textureLod(groundTint, uv, log2(max(max(pixel, TINT_CLIFF_TEXEL) * each.x * size.x, 1.0))).rgb;
+        }
+    }
     Surface s = Surface(vec3(0.0), vec3(0.0), vec3(0.0), 0.0, 0.0, layer[0], 0.0, false);
     vec3 shares;
     float total = 0.0;
@@ -583,7 +610,9 @@ Surface tileset(vec2 cell, float bed, vec3 P, vec3 dx, vec3 dy, vec3 n) {
         float b = w[i] > 0.0 ? max(tall[i] + w[i] - floorH, 0.0) : 0.0;
         // Keep the height-defined rock edge across a sloping cliff.
         b = mix(b, w[i] * tiles.params.z, coverage);
-        s.albedo += b * mix(taps[i].albedo.rgb, tiles.means[layer[i]].rgb, filtered);
+        vec3 albedo = mix(taps[i].albedo.rgb, tiles.means[layer[i]].rgb, filtered);
+        if (TINT) albedo = tinted(albedo, layer[i], i == 2 ? cliffTone : groundTone);
+        s.albedo += b * albedo;
         variance += b * taps[i].variance;
         s.normal += b * taps[i].normal;
         s.weights += b * LAYER_COLORS[layer[i]];

@@ -63,7 +63,8 @@ pub const SPECTATOR: u32 = u32::MAX;
 #[derive(Clone, Debug)]
 pub struct SimOptions {
     pub map: Map,
-    pub map_cells: i32,
+    /// Cells across and down ([`NavPlugin::map_cells`]).
+    pub map_cells: [i32; 2],
     pub units: u32,
     pub workers: usize,
     /// The crossing game's `quake` tick (1..=255; 0: none): rock squares,
@@ -426,7 +427,7 @@ impl SimOptions {
     fn plugin(&self) -> NavPlugin {
         let mut base = match &self.loaded_map {
             Some((terrain, starts)) => NavPlugin::loaded(terrain.clone(), starts.clone()),
-            None => NavPlugin::new(self.map, self.map_cells),
+            None => NavPlugin::new(self.map, self.map_cells[0]),
         };
         if !self.starts.is_empty() {
             base.starts = self.starts.clone();
@@ -440,8 +441,8 @@ impl SimOptions {
         }
     }
 
-    /// The loaded map's props (a map `extent` metres a side).
-    fn props(&self, extent: f32) -> Result<Option<ae_map::props::Props>> {
+    /// The loaded map's props (a map with sides of `extent` metres).
+    fn props(&self, extent: [f32; 2]) -> Result<Option<ae_map::props::Props>> {
         if self.loaded_map.is_none() {
             return Ok(None);
         }
@@ -459,7 +460,8 @@ impl SimOptions {
 
     /// The vision grid of an observer (`host(sensors)`'s sensor grid).
     pub fn vision_grid(&self) -> VisionGrid {
-        let g = SensorGrid::new(self.plugin().extent(), self.plugin().extent(), SENSOR_CELL);
+        let [w, h] = self.plugin().extent();
+        let g = SensorGrid::new(w, h, SENSOR_CELL);
         VisionGrid {
             width: g.width,
             height: g.height,
@@ -468,11 +470,11 @@ impl SimOptions {
     }
 
     /// The game parameter: `--param`, or the game's default (a test guest's:
-    /// unit count and quake tick; skirmish: the map side and `--units`
+    /// unit count and quake tick; skirmish: the map's shorter side and `--units`
     /// units a side, at most 65,535).
     pub fn param(&self) -> u64 {
         self.param.unwrap_or(if self.skirmish() {
-            (self.map_cells as u64 * 8) << 24 | (self.units as u64).min(0xFFFF) << 40
+            (self.map_cells[0].min(self.map_cells[1]) as u64 * 8) << 24 | (self.units as u64).min(0xFFFF) << 40
         } else {
             self.units as u64 | (self.quake as u64) << 24
         })
@@ -587,7 +589,7 @@ impl Sim {
         };
         let mut nav = NavPlugin { ground, ..o.plugin() };
         nav.props = o.props(nav.extent())?.map(Arc::new);
-        let spatial = SpatialPlugin::square(nav.extent(), 64.0);
+        let spatial = SpatialPlugin::new(nav.extent(), 64.0);
         let sensors = SensorsPlugin::new(nav.extent());
         let cfg = RuntimeConfig {
             max_workers: o.workers,

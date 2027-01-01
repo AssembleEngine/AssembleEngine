@@ -348,7 +348,8 @@ fn run() -> Result<bool> {
         );
     }
     if let Some(n) = setup.nav.as_ref().filter(|n| n.map == Map::Loaded) {
-        println!("map from a package: {} cells a side", n.map_cells);
+        let [w, h] = n.map_cells;
+        println!("map from a package: {w} by {h} cells");
     }
     let mut rt = Runtime::with_hosts(wasm, cfg, setup.plugins())?;
     rt.set_origin(setup.origin());

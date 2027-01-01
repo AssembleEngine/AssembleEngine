@@ -24,7 +24,11 @@
 //! `Position` and a [`Felled`], which a player is shown once their side sees
 //! the place (`view::view_props`).
 //!
-//! What a kind is like is content (`content/data/props.json`):
+//! What a kind is like is content: the game's own kinds are in
+//! `content/data/props.json`, and a map may bring more, of the same form, in
+//! its own `data/map_props.json` ([`MAP_PROPS`]) with their models beside it
+//! (`models/props/<kind>.aemodel`). A map's kind may not have the name of one of the
+//! game's.
 //!
 //! ```json
 //! "slab": {"health": 45.0, "radius": 0.485, "half": 0.45, "turn": 174, "at": [0.05, -0.05],
@@ -63,6 +67,8 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 pub const PROPS: &str = "data/props.json";
+/// The kinds a map brings.
+pub const MAP_PROPS: &str = "data/map_props.json";
 /// The data format's version this game reads.
 const VERSION: u32 = 1;
 
@@ -203,33 +209,48 @@ impl Kind {
     }
 }
 
-/// The kinds of `file`, by name; `effect` finds an effect's index.
-pub fn parse(file: &[u8], effect: impl Fn(&str) -> Option<u32>) -> Result<Vec<Kind>, String> {
-    let file: File = serde_json::from_slice(file).map_err(|e| format!("{PROPS}: {e}"))?;
+/// The kinds of the game's file, then those of the `map`'s, each by name, so
+/// that a map's move none of the game's; `effect` finds an effect's index.
+pub fn parse(game: &[u8], map: Option<&[u8]>, effect: impl Fn(&str) -> Option<u32>) -> Result<Vec<Kind>, String> {
+    let mut kinds = parse_one(PROPS, game, &effect)?;
+    if let Some(map) = map {
+        for (name, kind) in parse_one(MAP_PROPS, map, &effect)? {
+            if kinds.iter().any(|(_, k)| k.name == kind.name) {
+                return Err(format!("{MAP_PROPS}: `{name}` is a kind of {PROPS}"));
+            }
+            kinds.push((name, kind));
+        }
+    }
+    Ok(kinds.into_iter().map(|(_, k)| k).collect())
+}
+
+/// The kinds of the file `from`, with their names.
+fn parse_one(from: &str, file: &[u8], effect: impl Fn(&str) -> Option<u32>) -> Result<Vec<(String, Kind)>, String> {
+    let file: File = serde_json::from_slice(file).map_err(|e| format!("{from}: {e}"))?;
     if file.version != VERSION {
-        return Err(format!("{PROPS}: version {} (this game reads {VERSION})", file.version));
+        return Err(format!("{from}: version {} (this game reads {VERSION})", file.version));
     }
     let kinds = file.kinds.iter().map(|(name, k)| {
         let shape = [k.half, k.turn, k.at[0], k.at[1], k.height];
         if !(k.health > 0.0 && k.radius > 0.0 && k.half >= 0.0 && k.height > 0.0 && shape.iter().all(|v| v.is_finite()))
         {
             return Err(format!(
-                "{PROPS}: `{name}`: health {}, radius {}, half {}, height {}",
+                "{from}: `{name}`: health {}, radius {}, half {}, height {}",
                 k.health, k.radius, k.half, k.height
             ));
         }
         if let Some(c) = k.cover
             && !c.ok()
         {
-            return Err(format!("{PROPS}: `{name}`: its cover {c:?}"));
+            return Err(format!("{from}: `{name}`: its cover {c:?}"));
         }
         if let Some(b) = &k.broken
             && !(b.above >= 0.0 && b.health > 0.0 && b.health <= 1.0 && b.height > 0.0 && b.height <= 1.0)
         {
-            return Err(format!("{PROPS}: `{name}`: broken {b:?}"));
+            return Err(format!("{from}: `{name}`: broken {b:?}"));
         }
-        let effect = effect(&k.effect).ok_or_else(|| format!("{PROPS}: `{name}`: no effect `{}`", k.effect))?;
-        Ok(Kind {
+        let effect = effect(&k.effect).ok_or_else(|| format!("{from}: `{name}`: no effect `{}`", k.effect))?;
+        let kind = Kind {
             name: name_id(name),
             health: k.health,
             radius: k.radius,
@@ -241,19 +262,23 @@ pub fn parse(file: &[u8], effect: impl Fn(&str) -> Option<u32>) -> Result<Vec<Ki
             cover: k.cover,
             broken: k.broken,
             burns: k.burns,
-        })
+        };
+        Ok((name.clone(), kind))
     });
     kinds.collect()
 }
 
-/// The content's kinds (read at the first call); a [`Prop::kind`] is an index.
+/// The content's kinds and the map's (read at the first call); a [`Prop::kind`] is an index.
 fn kinds() -> &'static [Kind] {
     static KINDS: OnceLock<Vec<Kind>> = OnceLock::new();
     KINDS.get_or_init(|| {
         let file = ae_sdk::content::read(PROPS).unwrap_or_else(|| panic!("the content has no {PROPS}"));
         let names = &data::tables().effect_names;
         let effect = |name: &str| names.iter().position(|&n| n == name_id(name)).map(|k| k as u32);
-        parse(&file, effect).unwrap_or_else(|e| panic!("{e}"))
+        let map = ae_sdk::content::has(MAP_PROPS)
+            .then(|| ae_sdk::content::read(MAP_PROPS))
+            .flatten();
+        parse(&file, map.as_deref(), effect).unwrap_or_else(|e| panic!("{e}"))
     })
 }
 
@@ -261,7 +286,12 @@ fn kinds() -> &'static [Kind] {
 /// match there.
 fn kind_of(p: &MapProp) -> usize {
     let kind = kinds().iter().position(|k| k.name == p.kind);
-    kind.unwrap_or_else(|| panic!("the map's prop {} is of a kind {PROPS} lacks", p.index))
+    kind.unwrap_or_else(|| {
+        panic!(
+            "the map's prop {} is of a kind neither {PROPS} nor {MAP_PROPS} has",
+            p.index
+        )
+    })
 }
 
 /// The map's props as what units cannot start in, by the [`SQUARE`]s each

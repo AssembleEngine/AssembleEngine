@@ -157,7 +157,7 @@ impl Sky {
             cfg,
             vec![
                 Arc::new(nav),
-                Arc::new(SpatialPlugin::square(extent, 64.0)),
+                Arc::new(SpatialPlugin::new(extent, 64.0)),
                 Arc::new(SensorsPlugin::new(extent)),
                 Arc::new(CatalogPlugin::new(catalog)),
                 Arc::new(models.clone()),

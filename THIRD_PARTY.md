@@ -21,7 +21,7 @@ What AssembleEngine and Skirmish use from others: code, data and art, each with 
 | [RVO2 Library](#rvo2-library-apache-20) | Apache-2.0 | collision avoidance |
 | [VkRadixSort, Embree](#vkradixsort-mit) | MIT, Apache-2.0 | particle sort |
 | [NVIDIA Image Scaling](#nvidia-image-scaling-sdk-mit) | MIT | upscaling |
-| [Models, textures, sounds, music](#art-sounds-and-music) | CC0, CC BY | Skirmish |
+| [Models, textures, sounds, music](#art-sounds-and-music) | CC0, CC BY; the standard firs CC BY-SA | Skirmish, `packages/standard` |
 | [Published work](#published-work) | named there | shaders and terrain |
 
 ## Rust crates
@@ -265,6 +265,7 @@ Each has a file beside it with the authors, the pages it came from and what was 
 | Rocks, trees, grass | Poly Haven's artists | CC0 | [props](games/skirmish/content/models/props.LICENSE.md) |
 | Wrecks | made from the models above | CC0 | [wrecks](games/skirmish/content/models/wrecks.LICENSE.md) |
 | Ground textures | Poly Haven's artists | CC0 | [mars](games/skirmish/content/tilesets/mars/LICENSE.md) |
+| The engine's standard firs (`packages/standard`) | Wildfire Games (0 A.D.), adapted by Beherith for Recoil | CC BY-SA 3.0: what is made from them stays under it | [standard](packages/standard/LICENSE.md) |
 | Sounds | Kenney and others on OpenGameArt; the rest synthesised here | CC0 | [sounds](games/skirmish/sounds/SOURCES.md) |
 | Music | Alexander Nakarada, BoxCat Games, David J. Barrios, HoliznaCC0, John Bartmann, Kevin MacLeod, Komiku, TeknoAXE, Tri-Tachyon | CC0, CC BY 4.0, CC BY 3.0 | [music](games/skirmish/content/audio/music/LICENSE.md), with the credits their authors ask for |
 | Explosion scars | one painted by an artist for this project's owner, nine generated | the project's | [scars](games/skirmish/content/decals/scars/README.md) |

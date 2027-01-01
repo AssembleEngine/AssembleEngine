@@ -2,8 +2,10 @@
 //!
 //! A [`GroundVersion`] is the whole ground at one commit. The bed (the
 //! ground under any water) is a height per corner of the cell grid, in
-//! centimetres: `cells + 1` corners a side, and the surface over a cell is
-//! the bilinear blend of its four. What describes an area stays with the
+//! metres: `cells + 1` corners a side, and the surface over a cell is
+//! the bilinear blend of its four. What digs or piles moves a corner to a whole
+//! centimetre ([`metres`]), and what derives from the corners reads them to
+//! the centimetre ([`centimetres`]), so both are sums of whole numbers. What describes an area stays with the
 //! cell: whether it is blocked and its material. The map has one water
 //! level. Each is a [`Paged`] field, so versions share every page neither
 //! edited, and holding an old version costs only the pages written since.
@@ -36,6 +38,21 @@ use crate::page::{PAGE, PAGE_CELLS, Page, Paged, Pages, in_page};
 pub const NO_WATER: i16 = i16::MIN;
 /// Centimetres of a corner's height in a decimetre.
 pub const CM_PER_DM: i32 = 10;
+/// The highest ground there can be, metres. (The sum of a cell's four corners
+/// and everything else made of them is far inside an `i32` of centimetres.)
+pub const MAX_GROUND: f32 = 8192.0;
+
+/// A height (metres) to the nearest centimetre.
+#[inline(always)]
+pub fn centimetres(height: f32) -> i32 {
+    ae_math::floor(height * 100.0 + 0.5) as i32
+}
+
+/// The height (metres) of whole centimetres: [`centimetres`] gives them back.
+#[inline(always)]
+pub fn metres(cm: i32) -> f32 {
+    cm as f32 * 0.01
+}
 
 /// The ground at one commit.
 #[derive(Clone, Debug)]
@@ -49,8 +66,8 @@ pub struct GroundVersion {
     /// Whether the map was flooded (it has water storage): a shape flag
     /// nav's digest needs, set even when no cell is under the level.
     pub wet: bool,
-    /// The bed at each corner, centimetres: `cells + 1` a side.
-    corners: Paged<i16>,
+    /// The bed at each corner, metres: `cells + 1` a side.
+    corners: Paged<f32>,
     blocked: Paged<u8>,
     material: Paged<u8>,
     /// How hard each cell is ([`Self::with_hardness`]), row by row; none where
@@ -96,11 +113,10 @@ pub struct CellSteep {
     pub surface: i16,
 }
 
-/// The shape of a cell whose corners are `h` (centimetres,
+/// The shape of a cell whose corners are `bed` (centimetres,
 /// `[row][column]`), `open` where no cell around them is blocked, under
 /// water up to `level` (centimetres).
-fn cell_shape_of(h: [[i16; 2]; 2], open: [[bool; 2]; 2], level: i32) -> (CellSlope, CellSteep) {
-    let bed = h.map(|row| row.map(i32::from));
+fn cell_shape_of(bed: [[i32; 2]; 2], open: [[bool; 2]; 2], level: i32) -> (CellSlope, CellSteep) {
     let top = bed.map(|row| row.map(|h| h.max(level)));
     let steep = |h: [[i32; 2]; 2]| {
         let (mut lo, mut hi) = (i32::MAX, i32::MIN);
@@ -145,8 +161,7 @@ pub const SLOPE_CELLS: f32 = 2.0;
 /// The slopes of the corner in the middle of `h` (centimetres,
 /// `[row][column]`): a 3×3 Sobel (the [1 2 1] weights across), whose sum is
 /// four times the rise over two cells, rounded.
-fn slope_of(h: [[i16; 3]; 3]) -> Slope {
-    let h = h.map(|row| row.map(i32::from));
+fn slope_of(h: [[i32; 3]; 3]) -> Slope {
     let x = (h[0][2] + 2 * h[1][2] + h[2][2]) - (h[0][0] + 2 * h[1][0] + h[2][0]);
     let y = (h[2][0] + 2 * h[2][1] + h[2][2]) - (h[0][0] + 2 * h[0][1] + h[0][2]);
     [x, y].map(|s| ((s + 2) >> 2).clamp(i16::MIN as i32, i16::MAX as i32) as i16)
@@ -171,11 +186,11 @@ pub struct RowSpan<'a> {
     pub blocked: &'a [u8],
 }
 
-/// The corners' heights (centimetres, row-major, `cells + 1` a side) of a
+/// The corners' heights (metres, row-major, `cells + 1` a side) of a
 /// map given as a height per cell (decimetres, row-major): each corner the
 /// mean of the up to four cells around it, rounded to the centimetre. For
 /// maps made as cells (the generators).
-fn corners_of_cells(cells_x: i32, cells_y: i32, bed: &[i16]) -> Vec<i16> {
+fn corners_of_cells(cells_x: i32, cells_y: i32, bed: &[i16]) -> Vec<f32> {
     assert_eq!(bed.len(), cells_x as usize * cells_y as usize, "a height per cell");
     let mut out = Vec::with_capacity((cells_x as usize + 1) * (cells_y as usize + 1));
     for cy in 0..=cells_y {
@@ -191,7 +206,7 @@ fn corners_of_cells(cells_x: i32, cells_y: i32, bed: &[i16]) -> Vec<i16> {
                 0 => 0,
                 n => (2 * sum * CM_PER_DM + n).div_euclid(2 * n),
             };
-            out.push(i16::try_from(cm).expect("a cell's height within the corners' range (327 m)"));
+            out.push(metres(cm));
         }
     }
     out
@@ -215,13 +230,13 @@ impl GroundVersion {
 }
 
 impl GroundVersion {
-    /// A version at `seq` 0: the `corners`' heights (centimetres,
+    /// A version at `seq` 0: the `corners`' heights (metres,
     /// `cells + 1` a side) and the cells' flags and materials, row-major.
     #[allow(clippy::too_many_arguments)]
     pub fn from_corners(
         cells_x: i32,
         cells_y: i32,
-        corners: &[i16],
+        corners: &[f32],
         blocked: &[u8],
         material: &[u8],
         water_level: i16,
@@ -308,36 +323,36 @@ impl GroundVersion {
         Self::from_corners(cells_x, cells_y, &corners, blocked, material, water_level, wet)
     }
 
-    /// The bed at corner `(x, y)` (`0..=cells`), centimetres.
+    /// The bed at corner `(x, y)` (`0..=cells`), metres.
     #[inline]
-    pub fn corner(&self, x: i32, y: i32) -> i16 {
+    pub fn corner(&self, x: i32, y: i32) -> f32 {
         self.corners.get(x, y)
     }
-    /// The corners from `(x, y)` on, `[row][column]`, centimetres; all must
+    /// The corners from `(x, y)` on, `[row][column]`, metres; all must
     /// lie on the map.
     #[inline]
-    pub(crate) fn corner_block<const N: usize>(&self, x: i32, y: i32) -> [[i16; N]; N] {
+    pub(crate) fn corner_block<const N: usize>(&self, x: i32, y: i32) -> [[f32; N]; N] {
         self.corners.block(x, y)
     }
-    /// The corners of cell `(x, y)`, `[row][column]`, centimetres.
+    /// The corners of cell `(x, y)`, `[row][column]`, metres.
     #[inline]
-    pub fn cell_corners(&self, x: i32, y: i32) -> [[i16; 2]; 2] {
+    pub fn cell_corners(&self, x: i32, y: i32) -> [[f32; 2]; 2] {
         self.corner_block(x, y)
     }
     /// Every corner's height, row-major (a copy, for map files).
-    pub fn corners_flat(&self) -> Vec<i16> {
+    pub fn corners_flat(&self) -> Vec<f32> {
         self.corners.to_flat()
     }
-    /// Corner `(x, y)` and the eight around it; past the map the edge
-    /// corners repeat.
-    fn ring(&self, x: i32, y: i32) -> [[i16; 3]; 3] {
+    /// Corner `(x, y)` and the eight around it, centimetres; past the map the
+    /// edge corners repeat.
+    fn ring(&self, x: i32, y: i32) -> [[i32; 3]; 3] {
         if x >= 1 && y >= 1 && x < self.cells_x && y < self.cells_y {
-            return self.corner_block::<3>(x - 1, y - 1);
+            return self.corner_block::<3>(x - 1, y - 1).map(|row| row.map(centimetres));
         }
         std::array::from_fn(|j| {
             std::array::from_fn(|i| {
                 let (cx, cy) = (x - 1 + i as i32, y - 1 + j as i32);
-                self.corner(cx.clamp(0, self.cells_x), cy.clamp(0, self.cells_y))
+                centimetres(self.corner(cx.clamp(0, self.cells_x), cy.clamp(0, self.cells_y)))
             })
         })
     }
@@ -361,18 +376,23 @@ impl GroundVersion {
                 .map(|row| row.map(|(cx, cy)| self.corner_open(cx, cy))),
         };
         let level = self.water_level as i32 * CM_PER_DM;
-        cell_shape_of(self.cell_corners(x, y), open, level)
+        let bed = self.cell_corners(x, y).map(|row| row.map(centimetres));
+        cell_shape_of(bed, open, level)
     }
     /// The slopes at the corners of cell `(x, y)`, `[row][column]`.
     #[inline]
     pub(crate) fn corner_slopes(&self, x: i32, y: i32) -> [[Slope; 2]; 2] {
         self.slopes.block(x, y)
     }
-    /// The mean of cell `(x, y)`'s corners, rounded to the decimetre.
+    /// The ground under any water at the middle of cell `(x, y)`, however
+    /// high: the mean of its corners, rounded to the decimetre.
+    pub fn middle(&self, x: i32, y: i32) -> i32 {
+        let [[a, b], [c, d]] = self.corner_block::<2>(x, y).map(|row| row.map(centimetres));
+        (a + b + c + d + 2 * CM_PER_DM).div_euclid(4 * CM_PER_DM)
+    }
+    /// [`Self::middle`] as [`Self::bed`] keeps it.
     fn mean(&self, x: i32, y: i32) -> i16 {
-        let [[a, b], [c, d]] = self.corner_block::<2>(x, y);
-        let sum = a as i32 + b as i32 + c as i32 + d as i32;
-        (sum + 2 * CM_PER_DM).div_euclid(4 * CM_PER_DM) as i16
+        self.middle(x, y).clamp(i16::MIN as i32 + 1, i16::MAX as i32) as i16
     }
 
     #[inline(always)]
@@ -382,7 +402,9 @@ impl GroundVersion {
     }
 
     /// Ground under any water at the middle of cell `(x, y)`: the mean of
-    /// its corners, decimetres.
+    /// its corners, decimetres. Kept for the water's depth over it, in an
+    /// `i16`: land over 3,276 m counts as that high ([`Self::middle`]: as high
+    /// as it is).
     #[inline]
     pub fn bed(&self, x: i32, y: i32) -> i16 {
         self.shape_page(x, y).bed[in_page(x, y)]
@@ -474,8 +496,8 @@ impl GroundVersion {
                 .all(|&(x, y)| self.corners.same_page(&other.corners, self.corner_page_of(x, y)))
     }
 
-    pub(crate) fn set_corner(&mut self, x: i32, y: i32, cm: i16) -> bool {
-        self.corners.set(x, y, cm)
+    pub(crate) fn set_corner(&mut self, x: i32, y: i32, height: f32) -> bool {
+        self.corners.set(x, y, height)
     }
     /// Bring what is derived up to date after the corners of `rect`
     /// (inclusive, on the map) or the blocked flags around them changed.
@@ -517,7 +539,7 @@ impl GroundVersion {
     /// The hash of the corners on their page `p`, row-major, little-endian.
     fn corners_hash(&self, p: usize) -> u64 {
         let corners = self.corners.page_at(p);
-        let mut bytes = Vec::with_capacity(2 * corners.len());
+        let mut bytes = Vec::with_capacity(4 * corners.len());
         self.corners
             .each_on_page(p, |k| bytes.extend_from_slice(&corners[k].to_le_bytes()));
         xxh3_64(&bytes)
@@ -641,7 +663,7 @@ impl serde::Serialize for GroundVersion {
 
 impl<'de> serde::Deserialize<'de> for GroundVersion {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        type GroundData = (i32, i32, u32, i16, bool, Vec<i16>, Vec<u8>, Vec<u8>, Option<Arc<[u8]>>);
+        type GroundData = (i32, i32, u32, i16, bool, Vec<f32>, Vec<u8>, Vec<u8>, Option<Arc<[u8]>>);
         let (w, h, seq, water, wet, corners, blocked, material, hard): GroundData = serde::Deserialize::deserialize(d)?;
         if !(1..=32768).contains(&w)
             || !(1..=32768).contains(&h)
@@ -651,6 +673,9 @@ impl<'de> serde::Deserialize<'de> for GroundVersion {
             || hard.as_ref().is_some_and(|h| h.len() != blocked.len())
         {
             return Err(serde::de::Error::custom("invalid ground dimensions"));
+        }
+        if !corners.iter().all(|h| h.abs() <= MAX_GROUND) {
+            return Err(serde::de::Error::custom("a height that is none"));
         }
         let mut version = Self::from_corners(w, h, &corners, &blocked, &material, water, wet);
         version.seq = seq;
@@ -744,9 +769,10 @@ mod tests {
         for (cx, cy) in [(1, 1), (63, 64), (64, 64), (65, 65), (100, 33)] {
             let n = (cx * cy) as usize;
             let w = cx as usize + 1;
-            let corners: Vec<i16> = (0..w * (cy as usize + 1))
-                .map(|i| (i * 7919 % 30_000) as i16 - 5000)
+            let cm: Vec<i32> = (0..w * (cy as usize + 1))
+                .map(|i| (i * 7919 % 30_000) as i32 - 5000)
                 .collect();
+            let corners: Vec<f32> = cm.iter().map(|&h| metres(h)).collect();
             let blocked: Vec<u8> = (0..n).map(|i| (i % 5 == 0) as u8).collect();
             let material: Vec<u8> = (0..n).map(|i| (i % 7) as u8).collect();
             let v = GroundVersion::from_corners(cx, cy, &corners, &blocked, &material, 10, true);
@@ -755,7 +781,7 @@ mod tests {
                 for x in 0..cx {
                     let i = (y * cx + x) as usize;
                     let k = y as usize * w + x as usize;
-                    let sum: i32 = [k, k + 1, k + w, k + w + 1].iter().map(|&k| corners[k] as i32).sum();
+                    let sum: i32 = [k, k + 1, k + w, k + w + 1].iter().map(|&k| cm[k]).sum();
                     // Rounded, halves up.
                     let bed = ((sum + 20 + 40 * 10_000) / 40 - 10_000) as i16;
                     assert_eq!(v.bed(x, y), bed);
@@ -786,9 +812,7 @@ mod tests {
     #[test]
     fn slopes_are_the_rise_over_two_cells() {
         // 30 cm a cell along x, -20 along y.
-        let corners: Vec<i16> = (0..6 * 5)
-            .map(|i| (3000 + 30 * (i % 6) - 20 * (i / 6)) as i16)
-            .collect();
+        let corners: Vec<f32> = (0..6 * 5).map(|i| metres(3000 + 30 * (i % 6) - 20 * (i / 6))).collect();
         let v = GroundVersion::from_corners(5, 4, &corners, &[0; 20], &[0; 20], NO_WATER, false);
         assert_eq!(v.slope(2, 2), [60, -40]);
         assert_eq!(v.slope(0, 2), [30, -40]);
@@ -796,7 +820,7 @@ mod tests {
         // One corner raised by 400: its neighbours' Sobels weigh it by 2 and
         // by 1 of 4.
         let mut v = v;
-        assert!(v.set_corner(2, 2, 3020 + 400));
+        assert!(v.set_corner(2, 2, metres(3020 + 400)));
         v.refresh((2, 2, 2, 2));
         assert_eq!(v.slope(2, 2), [60, -40]);
         assert_eq!(v.slope(1, 2), [60 + 200, -40]);
@@ -851,14 +875,47 @@ mod tests {
         assert_eq!(v.cell_slope(1, 2).x, 4000);
     }
 
+    /// A map of whole centimetres reads back as the same centimetres, up to
+    /// the highest ground.
+    #[test]
+    fn a_centimetre_survives_metres() {
+        for cm in 0..=MAX_GROUND as i32 * 100 {
+            assert_eq!(centimetres(metres(cm)), cm);
+            assert_eq!(centimetres(metres(-cm)), -cm);
+        }
+    }
+
+    /// Heights between centimetres and far over what an `i16` of them held
+    /// stay as they are; what moves lands on a centimetre.
+    #[test]
+    fn a_height_is_kept_as_it_is_until_it_moves() {
+        for cm in (0..=centimetres(MAX_GROUND)).step_by(7) {
+            assert_eq!(centimetres(metres(cm)), cm);
+        }
+        let high = 4_096.004;
+        let mut v = GroundVersion::from_corners(3, 3, &[high; 16], &[0; 9], &[0; 9], 100, true);
+        assert_eq!((v.middle(1, 1), v.bed(1, 1), v.depth(1, 1)), (40_960, i16::MAX, 0));
+        let lower = CellEdit {
+            lower: Some(20),
+            ..edit(0, 0)
+        };
+        apply_ground(&mut v, &[lower], &[]);
+        assert_eq!((v.corner(1, 1), v.corner(2, 2)), (4094.0, high));
+        assert_eq!(v.cell_slope(1, 1).x, 100, "half of a rise of 2 m");
+        let bytes = postcard::to_allocvec(&v).unwrap();
+        assert!(postcard::from_bytes::<GroundVersion>(&bytes).unwrap().same_content(&v));
+        v.corners.page_mut(0)[0] = f32::NAN;
+        assert!(postcard::from_bytes::<GroundVersion>(&postcard::to_allocvec(&v).unwrap()).is_err());
+    }
+
     /// A map made as cells: each corner is the mean of the cells around it.
     #[test]
     fn a_map_of_cells_has_their_means_at_its_corners() {
-        let corners = corners_of_cells(3, 2, &[0, 10, 20, 31, 40, -55]);
+        let corners = corners_of_cells(3, 2, &[0, 10, 20, 31, 40, -55]).into_iter();
         assert_eq!(
-            corners,
+            corners.map(centimetres).collect::<Vec<_>>(),
             // 31 + 0 + 40 + 10 = 81 / 4 = 20.25 dm, rounded to 203 cm.
-            vec![0, 50, 150, 200, 155, 203, 38, -175, 310, 355, -75, -550]
+            [0, 50, 150, 200, 155, 203, 38, -175, 310, 355, -75, -550]
         );
         let v = GroundVersion::from_cells(3, 2, &[250; 6], &[0; 6], &[0; 6], NO_WATER, false);
         assert!((0..2).all(|y| (0..3).all(|x| v.bed(x, y) == 250)));
@@ -873,15 +930,15 @@ mod tests {
         assert!(padded.material.page_at(1)[in_page(1, 0)] == 0);
         // Write pad cells and corners directly, past Paged::set's bounds
         // check. The corners (66 x 71) reach one further.
-        padded.corners.page_mut(1)[in_page(2, 5)] = 1234;
-        padded.corners.page_mut(2)[in_page(0, 7)] = 1234;
+        padded.corners.page_mut(1)[in_page(2, 5)] = 12.5;
+        padded.corners.page_mut(2)[in_page(0, 7)] = 12.5;
         padded.blocked.page_mut(3)[in_page(63, 63)] = 1;
         padded.material.page_mut(2)[in_page(0, 63)] = 9;
         let other = GroundStore::new(Arc::new(padded));
         assert_eq!(store.digest(), other.digest());
         // The last corner is hashed.
         let mut last = (*start).clone();
-        assert!(last.set_corner(65, 70, 1));
+        assert!(last.set_corner(65, 70, 0.5));
         assert_ne!(store.digest(), GroundStore::new(Arc::new(last)).digest());
     }
 
@@ -1073,7 +1130,7 @@ mod tests {
         let mut v = GroundVersion::from_corners(
             5,
             1,
-            &[1000, 1000, 1000, 1000, -200, -200, 1000, 1000, 1000, 1000, -200, -200],
+            &[10.0, 10.0, 10.0, 10.0, -2.0, -2.0, 10.0, 10.0, 10.0, 10.0, -2.0, -2.0],
             &[1, 0, 1, 0, 0],
             &[Material::Rock as u8, Material::Rock as u8, Material::Sand as u8, 0, 0],
             NO_WATER,
@@ -1088,7 +1145,7 @@ mod tests {
                     ..edit(0, 0)
                 },
                 // Unblocking an open rock cell keeps its rock; a height is
-                // clamped and then lowered.
+                // set and then lowered.
                 CellEdit {
                     blocked: Some(false),
                     height: Some(3000),
@@ -1131,8 +1188,8 @@ mod tests {
             vec![false, false, true, false, false]
         );
         // The corner between the raised and the lowered cell takes the mean
-        // of 23,000 and 0.
-        let row = [1000, 23_000, 11_500, 0, -200, -200];
+        // of 290 m and 0.
+        let row = [10.0, 290.0, 145.0, 0.0, -2.0, -2.0];
         assert_eq!(v.corners_flat(), [row, row].concat());
         assert_derived(&v, "cell edits");
         assert_eq!((w.cells.pages(), w.corners.pages()), (&[0][..], &[0][..]));
@@ -1169,7 +1226,7 @@ mod tests {
         each(&|x, y, on| {
             assert_eq!(
                 pad.corner(x, y),
-                if on { 3210 } else { base.corner(x, y) },
+                if on { metres(3210) } else { base.corner(x, y) },
                 "({x}, {y})"
             )
         });
@@ -1181,8 +1238,8 @@ mod tests {
         });
         apply_ground(&mut dug, &[lower.clone(), lower].concat(), &[]);
         each(&|x, y, on| {
-            let want = base.corner(x, y) - if on { 140 } else { 0 };
-            assert_eq!(dug.corner(x, y), want, "({x}, {y})");
+            let want = centimetres(base.corner(x, y)) - if on { 140 } else { 0 };
+            assert_eq!(dug.corner(x, y), metres(want), "({x}, {y})");
         });
         assert_derived(&dug, "a dig");
     }
@@ -1199,14 +1256,14 @@ mod tests {
             ..edit(x, 5)
         };
         let v = store.commit(&[lower(4), lower(14)], &[]).version;
-        assert_eq!((v.corner(4, 5), v.corner(14, 5)), (4200, 4900));
+        assert_eq!((v.corner(4, 5), v.corner(14, 5)), (42.0, 49.0));
         assert_eq!((v.hardness(9, 5), v.hardness(10, 5)), (1, 8));
         assert_derived(&v, "a dig");
         let pad = CellEdit {
             height: Some(900),
             ..edit(14, 5)
         };
-        assert_eq!(store.commit(&[pad], &[]).version.corner(14, 5), 9000);
+        assert_eq!(store.commit(&[pad], &[]).version.corner(14, 5), 90.0);
     }
 
     /// A version read back from its bytes is dug as the one written.
@@ -1232,9 +1289,9 @@ mod tests {
         apply_ground(&mut v, &[], &[crater(10.0, 10.0, 20, 20)]);
         for (x, y) in [(10, 10), (11, 10), (10, 11), (11, 11)] {
             assert!(!v.corner_open(x, y));
-            assert_eq!(v.corner(x, y), 5000, "({x}, {y})");
+            assert_eq!(v.corner(x, y), 50.0, "({x}, {y})");
         }
-        assert!(v.corner_open(9, 10) && v.corner(9, 10) < 5000);
+        assert!(v.corner_open(9, 10) && v.corner(9, 10) < 50.0);
     }
 
     #[test]

@@ -26,8 +26,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// A ground version as the renderer's cells: the corners' heights (the bed
-/// under water; the version stores centimetres, render takes 1 world unit =
-/// 1 m), and each cell's material.
+/// under water, metres: a world unit is one), and each cell's material.
 pub struct VersionGround(pub Arc<GroundVersion>);
 
 impl CellGround for VersionGround {
@@ -36,7 +35,7 @@ impl CellGround for VersionGround {
     }
 
     fn corner(&self, x: usize, y: usize) -> f32 {
-        self.0.corner(x as i32, y as i32) as f32 * 0.01
+        self.0.corner(x as i32, y as i32)
     }
 
     fn material(&self, x: usize, y: usize) -> u8 {
@@ -364,7 +363,7 @@ mod tests {
         assert!(Arc::ptr_eq(&shown.version, &block.version));
         let ground = source.cell_ground().expect("cells");
         assert!(block.version.bed(100, 100) < start.bed(100, 100));
-        assert_eq!(ground.corner(100, 100), block.version.corner(100, 100) as f32 * 0.01);
+        assert_eq!(ground.corner(100, 100), block.version.corner(100, 100));
     }
 
     /// The sim's `Ground` height (`ae_ground::sample::bed`) is the
