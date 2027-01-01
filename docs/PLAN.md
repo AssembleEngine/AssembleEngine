@@ -18040,7 +18040,21 @@ gunship (three in its wide one, and its two slots). The dragon, the drake and th
 - **Where none is drawn** (`client/skirmish/src/engines.rs`), whatever the script says: on one not in sight, out of view, and where the aircraft is only its icon or under 3 pixels wide.
 - They give no light to what is round them (`light.intensity` is 0): the 50 jets and 50 gunships of a large match have 400 plumes, whose lights would compete with the shots'.
 
-Not measured: what they cost a frame.
+**Cost of the plumes** (2027-01-01, Ryzen 9 5900X, RTX 3060 Ti, 3072x1208; `--battle --units 10000 --air 50,50,6` for four seconds from tick 300, when all of the
+aircraft fly; the same frames with the plumes and with none, by turns, medians of 3 runs each):
+
+| View | GPU frame with none | The plumes add | of it `beams` |
+|---|---|---|---|
+| `--battle`'s camera, 3.6 km (aircraft are icons) | 6.65 ms | 0 | 0 |
+| The robots' base from 900 m | 9.1 ms | 0.08 ms | 0.03 ms |
+| From 110 m | 7.6 ms | 0.12 ms | 0.07 ms |
+| From 40 m | 7.6 ms | 0.14 ms | 0.09 ms |
+
+"Add" is the sum of `beams`, `effects clear` and `particles packets`, which repeat within 0.003 ms; the whole frame varies by more. About 0.05 ms is
+there as soon as anything blended is in view (`effects clear`, `particles packets`), so a fight pays it already. The CPU of a frame varied by 0.2 ms between
+runs, more than the plumes cost: ten times as many took about 0.3 ms longer, so these take about 0.03 ms. The bench's scenes do not show the cost: the still ones draw
+no effects, and `live-mech` starts when most of the robots' aircraft are down. The runs were captures (`--capture-seconds 4 --gpu-profile`, `AE_GPU_FRAMES`) with a copy
+of the content whose `nozzles` were emptied, which leaves the sim as it is. Not measured: the sim's part (an entity for each aircraft), and a plume that fills the screen.
 
 **Bolts at aircraft.** A shot hits in the tick it is fired and its bolts are only drawn, at 350 m/s, so an aircraft has flown on for 0.3 to 0.6 s
 when they get there. The client followed it across the map but not up or down, and let bolts fly on through a unit dead for more than
