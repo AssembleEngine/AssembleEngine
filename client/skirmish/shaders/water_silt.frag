@@ -17,16 +17,16 @@ const float SILT_LIFE = 11.0;
 // A hull's, `x` metres behind its bow: white along its sides from the bow on,
 // out of nothing, and the churned lane from its stern, which is as far behind
 // the middle as the bow is ahead.
-vec4 hullWake(float x, float y, float r, float age, float wave, float bow, float reach) {
+vec4 hullWake(float x, float y, float r, float age, float wave, float bow) {
     float body = smoothstep(0.0, 0.8 * r, x), past = max(x - 0.8 * r, 0.0);
     float edge = (y - 0.18 * r * body - 0.34 * x) / (r * (0.08 + 0.18 * body) + 0.02 * past);
     float foam = wave * 0.9 * body * exp(-edge * edge) * exp(-past / (1.6 * r));
     float astern = x - 2.0 * bow, open = smoothstep(-0.4 * r, 0.6 * r, astern);
     astern = max(astern, 0.0);
     foam += wave * 0.5 * open * exp(-(y * y) / (0.2 * r * r)) * exp(-astern / (1.5 * r));
-    float crest = kelvin(x, y, r, reach).x;
+    // (Its crests do not whiten as a walker's do: each is as long as a house, and
+    // lay beside it as a pale patch of its own.)
     foam = min(foam, 0.6);
-    foam = max(foam, min(wave * WAKE_FOAM * smoothstep(0.3, 1.1, crest), 0.6) * exp(-past / (12.0 * r)));
     float lane = 0.4 * r + 0.05 * astern;
     float churn = 0.42 * wave * open * exp(-(y * y) / (lane * lane)) * exp(-astern / (9.0 * r));
     return vec4(churn, churn * age * astern / max(x, 1e-3), foam, 0.0);
@@ -36,7 +36,7 @@ void main() {
     float r = place.w, behind = place.x, y = abs(place.y), age = max(place.z, 0.0), share = more.x;
     float wave = clamp(way.z / (0.32 * r), 0.0, 1.3);
     if (more.z > 0.0) {
-        color = hullWake(behind, y, r, age, wave, more.z, WAKE_RADII * r * share);
+        color = hullWake(behind, y, r, age, wave, more.z);
         return;
     }
     // The churned lane behind it.

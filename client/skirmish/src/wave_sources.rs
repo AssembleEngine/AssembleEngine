@@ -11,10 +11,12 @@
 //! them and a frame uploads only what is new ([`Slots`]).
 
 use crate::feed::{
-    ATTR_CLASS, ATTR_PREV_X, ATTR_PREV_Y, ATTR_RADIUS, ATTR_VIEW, ATTR_WATER, ATTR_X, ATTR_Y, Feed, VIEW_SEEN,
+    ATTR_CLASS, ATTR_PREV_ROT_X, ATTR_PREV_X, ATTR_PREV_Y, ATTR_RADIUS, ATTR_ROT_X, ATTR_VIEW, ATTR_WATER, ATTR_X,
+    ATTR_Y, Feed, VIEW_SEEN,
 };
 use crate::units::Hull;
-use glam::Vec2;
+use glam::{Quat, Vec2, Vec3};
+use std::array;
 use std::f32::consts::TAU;
 
 /// The most of each kind at once, and of units under way.
@@ -197,6 +199,21 @@ fn segment_life(a: &Mark, radius: f32, share: f32) -> f32 {
     let silt = if a.silt > 0.0 { SILT_LIFE } else { 0.0 };
     // (The wave runs ahead of the mark by the unit's bow: a second more.)
     wave.max(silt) * share + 1.0
+}
+
+/// The way a unit turned by `rot` points, on the ground (of length 1).
+fn facing(rot: [f32; 4]) -> Vec2 {
+    let ahead = Quat::from_array(rot) * Vec3::X;
+    Vec2::new(ahead.x, ahead.z).try_normalize().unwrap_or(Vec2::X)
+}
+
+/// How much of its bow wave a hull of `radius` has that goes `on` metres ahead
+/// while it turns by `turned` radians, 0 to 1: on the spot it parts no water.
+/// (And where its turning circle is no wider than its wake, the stretches of that
+/// would lie across each other.)
+fn parted(on: f32, turned: f32, radius: f32) -> f32 {
+    let circle = on.max(0.0) / turned.abs().max(1e-5);
+    ((circle / radius - 0.5) / 1.5).clamp(0.0, 1.0)
 }
 
 /// What a unit of `radius` at `speed` does to water `depth` deep: how high its
@@ -382,17 +399,30 @@ impl Sources {
             let now = Vec2::new(f(ATTR_X, row), f(ATTR_Y, row));
             let was = Vec2::new(f(ATTR_PREV_X, row), f(ATTR_PREV_Y, row));
             let path = now - was;
-            let speed = path.length() / dt;
+            let moved = path.length() / dt;
+            // A walker goes where its wake says. A hull turns more slowly than it
+            // changes its way, and parts the water only with its bow: it is the
+            // way it points that counts, and how fast it goes that way.
+            let radius = f(ATTR_RADIUS, row).clamp(0.8, 35.0);
+            let (way, speed, parts) = match floats {
+                true => {
+                    let points = |attr: usize| facing(array::from_fn(|k| f(attr + k, row)));
+                    let (ahead, before) = (points(ATTR_ROT_X), points(ATTR_PREV_ROT_X));
+                    let on = path.dot(ahead);
+                    (ahead, on / dt, parted(on, before.angle_to(ahead), radius))
+                }
+                false => (path.normalize_or_zero(), moved, 1.0),
+            };
             let longest = stretch(now);
             if speed < LEAST_SPEED || longest <= 0.0 {
                 continue;
             }
             let entity = feed.entities[row];
-            let radius = f(ATTR_RADIUS, row).clamp(0.8, 35.0);
             let (wave, silt) = stirs(radius, speed, level - ground, floats);
+            let wave = wave * parts;
             let mark = |at: Vec2, time: f32| Mark {
                 at,
-                way: path / path.length(),
+                way,
                 time,
                 speed,
                 wave,
@@ -406,7 +436,7 @@ impl Sources {
             let known = self.tracks.get(old).copied().filter(|t| t.entity == entity);
             old += usize::from(known.is_some());
             // (Further than it can have gone: it was carried, and its wake ends where it was.)
-            let went_on = |t: &Track| now.distance(t.end.at) <= 2.0 * speed.max(t.end.speed) * gap;
+            let went_on = |t: &Track| now.distance(t.end.at) <= 2.0 * moved.max(t.end.speed) * gap;
             let mut from = match known {
                 Some(t) if went_on(&t) => t.from,
                 // (It comes into the water, or into sight: from nothing.)
@@ -604,6 +634,54 @@ mod tests {
         assert!(s.heads[0][13] > 0.1, "it makes waves: {:?}", s.heads[0]);
         // 1.6 radii of 2 m, in the stretch laid and in the one being laid.
         assert_eq!((s.segments.words[0][19], s.heads[0][19]), (3.2, 3.2));
+    }
+
+    /// The feed of a ship that went from `was` to `now` in `tick`, and turned
+    /// from `a` to `b` radians.
+    fn sails(tick: u64, was: [f32; 2], now: [f32; 2], (a, b): (f32, f32)) -> Feed {
+        let mut feed = walks(tick, was, now, 10.0);
+        for (attr, turn) in [(ATTR_PREV_ROT_X, a), (ATTR_ROT_X, b)] {
+            // (Towards +y on the map, +z in the world, as the angle grows.)
+            for (k, v) in Quat::from_rotation_y(-turn).to_array().into_iter().enumerate() {
+                feed.columns[attr + k][0] = v.to_bits();
+            }
+        }
+        feed
+    }
+
+    #[test]
+    fn a_ships_wake_starts_at_its_bow_whichever_way_it_slides() {
+        let ship = Hull {
+            floats: true,
+            bow: 1.6,
+            stern: 1.6,
+        };
+        // Points by `turn` off +x, turning by `by` a tick, and goes along +x at 14 m/s.
+        let lays = |turn: f32, by: f32| {
+            let mut s = Sources::default();
+            for k in 1..=10 {
+                let x = |k: u64| k as f32 * 14.0 * DT;
+                let feed = sails(k, [x(k - 1), 0.0], [x(k), 0.0], (turn - by, turn));
+                s.update(&feed, &[ship], 10.0, |_| STRETCH_RADII, (k as f32 * DT, 0.0, DT));
+            }
+            s.heads.first().copied()
+        };
+        let straight = lays(0.0, 0.0).unwrap();
+        let slides = lays(1.0, 0.0).unwrap();
+        assert!(
+            (slides[6] - 1f32.cos()).abs() < 1e-4 && (slides[7] - 1f32.sin()).abs() < 1e-4,
+            "{slides:?}"
+        );
+        assert!(
+            (slides[11] - 14.0 * 1f32.cos()).abs() < 0.01,
+            "as fast as it goes ahead"
+        );
+        assert!(slides[13] < straight[13]);
+        assert!(lays(1.6, 0.0).is_none(), "abeam it parts nothing");
+        assert!(lays(3.0, 0.0).is_none(), "nor astern");
+        // 0.5 rad/s is a circle of 28 m, 14 of its radii; on the spot there is no wave.
+        assert_eq!(lays(0.0, 0.5 * DT).unwrap()[13], straight[13]);
+        assert!(lays(1.4, 2.0 * DT).unwrap()[13] < 0.3 * straight[13]);
     }
 
     #[test]
