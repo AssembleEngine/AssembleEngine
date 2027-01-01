@@ -176,7 +176,7 @@ pub struct Zoom {
     /// How long the camera's distance has been still, seconds.
     still: f32,
     /// How long it is still before a zoom has ended.
-    rest: f32,
+    pub rest: f32,
 }
 
 impl Default for Zoom {

@@ -98,7 +98,7 @@
         <div class="foot"><button id="multiplayer-back" data-event-click="go('main')">Back</button></div>
     </div>
     <div class="panel page" id="settings" data-if="page == 'settings'">
-        <h1>Settings<span class="when" data-if="!start">Changes wait for the next match, but for those marked “at once”.</span></h1>
+        <h1>Settings</h1>
         <div class="tabs">
             <!-- Bindings go on a child, as in intel.rml. -->
             <div class="tab" data-for="tab : groups"><button data-attr-id="'group-' + tab.name" data-class-selected="tab.on" data-event-click="group(tab.name)">{{tab.label}}</button></div>
@@ -110,7 +110,7 @@
                 <div class="setting" data-class-idle="row.idle">
                     <div class="about">
                         <p class="name" data-class-changed="row.changed">{{row.label}}</p>
-                        <p class="hint">{{row.help}}<span class="at-once" data-if="row.at_once"> · at once</span></p>
+                        <p class="hint">{{row.help}}<span class="at-once" data-if="row.at_once"> · at once</span><span class="waits" data-if="row.waits"> · from the next match</span></p>
                     </div>
                     <div class="value">
                         <button data-if="row.kind == 'switch'" data-attr-id="'switch-' + row.name" data-class-selected="row.on" data-event-click="toggle(row.name)">{{row.on ? 'On' : 'Off'}}</button>

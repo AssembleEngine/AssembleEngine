@@ -82,7 +82,7 @@ const ROLES: [Role; 24] = [
     Role::Heavy,      // crab
 ];
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     /// `icons=0`: no icons, no unit dropped for one.
     pub on: bool,
@@ -284,6 +284,8 @@ pub struct Icons {
     zoom: Zoom,
     /// The camera's distance the groups are for.
     level: Option<f32>,
+    /// The feed's rows are to be read though no tick is new.
+    unread: bool,
     observer: u32,
     drawn: Vec<Icon>,
 }
@@ -372,6 +374,7 @@ impl Icons {
             own: Vec::new(),
             zoom: Zoom::new(settings.delay),
             level: None,
+            unread: false,
             observer: 0,
             drawn: Vec::new(),
         }
@@ -384,7 +387,26 @@ impl Icons {
         self.own = old.own;
         self.zoom = old.zoom;
         self.level = old.level;
+        self.unread = old.unread;
         self.observer = old.observer;
+    }
+
+    /// The player chose other settings. They show on the next frame, in a
+    /// pause too: the groups are made again.
+    pub fn configure(&mut self, settings: Settings) {
+        if settings == self.settings {
+            return;
+        }
+        if settings.on != self.settings.on {
+            self.groups.clear();
+            self.units.clear();
+            self.own.clear();
+            self.unread = true;
+        }
+        (self.groups.crowd, self.groups.few) = (settings.crowd, settings.few);
+        self.zoom.rest = settings.delay;
+        self.level = None;
+        self.settings = settings;
     }
 
     /// The feed's rows that have an icon: not radar's, not the dying.
@@ -413,6 +435,12 @@ impl Icons {
 
     /// This frame's icons. `ticked`: the feed's rows are new.
     pub fn update(&mut self, c: &Config, f: &FrameData, feed: &Feed, ticked: bool, ix: &Indices<'_>, up: &mut Uploads) {
+        if !self.settings.on {
+            self.drawn.clear();
+            HITS.with_borrow_mut(|h| *h = Hits::default());
+            return;
+        }
+        let ticked = ticked | std::mem::take(&mut self.unread);
         let (w, h) = self.size;
         let tall = mat(&f.view_proj).row(1).truncate().length().max(1e-6);
         // Metres a pixel covers a metre away.

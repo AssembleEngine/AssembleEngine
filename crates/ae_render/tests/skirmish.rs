@@ -2725,6 +2725,195 @@ fn the_module_draws_the_units_its_hud_selected() {
     assert_clean(&gpu);
 }
 
+/// A setting the player changes in a match (`Event::Configured`) draws what a
+/// scene declared with it does, and that is another picture. The tick stands
+/// still, as it does behind the menu of a paused match.
+#[test]
+#[ignore = "needs a Vulkan 1.3 GPU"]
+fn a_setting_changed_in_a_match_draws_as_one_it_began_with() {
+    use ae_render::decals::{DecalAtlas, LayerMaterial, colour_texel, surface_texel};
+    use ae_render::scene::{ClientStep, ModuleUi};
+    use ae_render::terrain::heightmap::Heightmap;
+    use ae_render::terrain::info::VisionGrid;
+    use ae_render::terrain::view::{VisionFeed, VisionFrame};
+    use ae_render::units::{UnitClass, UnitsSetup};
+    use ae_ui::Event;
+    use glam::Vec2;
+
+    /// Gives the settings on its fourth step.
+    struct Chosen {
+        steps: u32,
+        events: Vec<Event>,
+    }
+    impl ClientStep for Chosen {
+        fn step(&mut self, module: &mut ModuleUi<'_>, _: [u32; 2]) -> Option<Arc<ae_ui::Frame>> {
+            self.steps += 1;
+            if self.steps == 4 {
+                module.update(None, &self.events).expect("the UI half");
+            }
+            None
+        }
+    }
+
+    let gpu = gpu();
+    // A shore: the west is under the water.
+    let n = 129;
+    let heights = Heightmap {
+        width: n,
+        height: n,
+        data: (0..n * n).map(|i| 0.2 + 0.6 * (i % n) as f32 / n as f32).collect(),
+    };
+    let map = source(heights, 8.0, 100.0, Some(45.0));
+    let grid = VisionGrid {
+        width: 32,
+        height: 32,
+        cell_size: 32.0,
+    };
+    let half = |from: u32| {
+        let mut words = vec![0u64; grid.words()];
+        for y in 0..grid.height {
+            words[y as usize * grid.stride()] = u64::from(u32::MAX << from);
+        }
+        words
+    };
+    let red = UnitClass {
+        color: [1.0, 0.02, 0.02],
+        gamut: Gamut::Bt709,
+        floats: false,
+    };
+    // Scouts, three of them close enough to share an icon.
+    let places = [
+        (700.0, 512.0),
+        (712.0, 520.0),
+        (690.0, 530.0),
+        (860.0, 400.0),
+        (620.0, 650.0),
+    ];
+    let mut columns: [Vec<u32>; ATTRIBUTE_COUNT] = Default::default();
+    for (x, y) in places {
+        let words = [x, y, x, y, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 8.0].map(f32::to_bits);
+        for (a, word) in words.into_iter().chain([1]).enumerate() {
+            columns[a].push(word);
+        }
+    }
+    // A plate of smooth metal, which reflects the sky.
+    let (size, texels) = (16, 256);
+    let atlas = Arc::new(DecalAtlas {
+        size,
+        colour: vec![vec![colour_texel([0.8, 0.8, 0.8, 1.0]); texels]],
+        surface: vec![vec![surface_texel([0.0, 0.0, 1.0], 0.15, 0.0); texels]],
+        height_layers: Vec::new(),
+        materials: vec![LayerMaterial { metallic: 1.0 }],
+    });
+    let render = |far: bool, auto: bool, declared: &str, chosen: &[(&str, &str)]| -> Vec<u8> {
+        let vision = Arc::new(VisionFeed::new(grid));
+        vision.publish(Arc::new(VisionFrame {
+            tick: 1,
+            los: half(14),
+            explored: half(8),
+            radar: vec![0; grid.words()],
+        }));
+        let setup = UnitsSetup {
+            still: Vec::new(),
+            world: unit_world(7, at_rest(columns.clone()), 2),
+            looks: 2,
+            posed: Vec::new(),
+            capacity: 64,
+            tick_hz: 30,
+            classes: vec![red; 4],
+            min_pixels: 0.0,
+            models: Vec::new(),
+        };
+        let mut events = vec![Event::Started];
+        events.extend(chosen.iter().map(|&(setting, value)| Event::Configured {
+            setting: setting.into(),
+            value: value.into(),
+        }));
+        let plate = Arc::new(DecalFeed::default());
+        plate.place_all(&[Decal::permanent([640.0, 480.0], [60.0, 60.0], 0.0, 0)]);
+        let mut app = App::new(map.clone())
+            .with_decals(DecalsSetup {
+                atlas: Some(atlas.clone()),
+                ..DecalsSetup::new(plate, 8)
+            })
+            .with_units(setup)
+            .with_water()
+            .with_vision(vision)
+            .with_tone(ToneParams {
+                auto,
+                ..Default::default()
+            })
+            .with_step(Box::new(move || {
+                Ok(Box::new(Chosen { steps: 0, events }) as Box<dyn ClientStep>)
+            }));
+        // (The first line of a key counts.)
+        app.settings += declared;
+        app.settings += "clouds.cover=0.6\nclouds.wind=0\n";
+        {
+            let view = app.view();
+            let mut view = view.lock().unwrap();
+            view.fog = false;
+            view.camera.target = Vec2::new(640.0, 512.0);
+            (view.camera.pitch, view.camera.distance) = if far { (1.1, 2600.0) } else { (0.35, 420.0) };
+        }
+        // The icons' groups, the fog's edge and the exposure settle.
+        let frames = if auto { 240 } else { 60 };
+        ae_render::thread::run_headless(&gpu, &mut app, target(320, 240), frames, config()).unwrap();
+        let pixels = app.readback().unwrap();
+        RenderApp::destroy(&mut app, &gpu);
+        pixels
+    };
+    let apart = |a: &[u8], b: &[u8]| {
+        let sum: u64 = a.iter().zip(b).map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+        sum as f64 / a.len() as f64
+    };
+    // Far off or near, with automatic exposure or not, what it begins with, and
+    // what is chosen.
+    type Case<'a> = (bool, bool, &'a str, &'a [(&'a str, &'a str)]);
+    let cases: [Case; 14] = [
+        (true, false, "", &[("edges", "0")]),
+        (false, false, "", &[("fog.look", "b")]),
+        (false, false, "fog.look=today\n", &[("fog.look", "d")]),
+        (false, false, "", &[("tone.grade", "0")]),
+        (false, true, "", &[("tone.compensation", "1.5")]),
+        (false, false, "sky.reflection=0\n", &[("sky.reflection", "1")]),
+        // A clear sky is baked once.
+        (
+            false,
+            false,
+            "clouds.cover=0\nsky.reflection=0\n",
+            &[("sky.reflection", "1")],
+        ),
+        (false, false, "", &[("clouds.shadow", "1")]),
+        (false, false, "", &[("clouds.height", "3000")]),
+        (true, false, "icons.size=32\n", &[("icons", "0")]),
+        (true, false, "icons=0\nicons.size=32\n", &[("icons", "1")]),
+        (true, false, "icons.size=32\n", &[("icons.size", "40")]),
+        (true, false, "icons.size=32\n", &[("icons.group", "0")]),
+        (
+            true,
+            false,
+            "icons.size=32\n",
+            &[("icons.fade_end", "0.05"), ("icons.fade_start", "0.05")],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    let mut begun = std::collections::BTreeMap::new();
+    for (far, auto, began, chosen) in cases {
+        let declared: String = chosen.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
+        let want = render(far, auto, &(declared + began), &[]);
+        let before = (begun.entry((far, auto, began))).or_insert_with(|| render(far, auto, began, &[]));
+        let got = render(far, auto, began, chosen);
+        let (off, change) = (apart(&got, &want), apart(before, &want));
+        println!("{chosen:?}: {off:.4} from one declared so, which is {change:.4} from before");
+        if off > 0.05 * change || change < 0.005 {
+            wrong.push((chosen, off, change));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert_clean(&gpu);
+}
+
 /// The module's order input reaches its scene: with a unit selected, a
 /// right-drag across the ground draws the line being drawn (a move's green)
 /// over the scene, and nothing is drawn there without the drag.

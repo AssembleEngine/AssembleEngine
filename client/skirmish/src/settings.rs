@@ -252,3 +252,42 @@ impl Config {
         ]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ae_render_sdk::settings::{changed, choose, forget};
+
+    /// The player's choice in a match goes before what the match began with
+    /// and before the map's, and the scene hears of it once.
+    #[test]
+    fn a_choice_goes_before_what_the_scene_is_declared_with() {
+        let env = Env {
+            width: 64,
+            height: 64,
+            flags: 0,
+            encoding: m::OutputEncoding::Sdr,
+            paper_white: 0.0,
+            peak: 0.0,
+            working_space: m::WorkingSpace::Bt709,
+            output_gamut: m::Gamut::Bt709,
+            settings: ae_render_sdk::scene::Settings::parse("edges=2\nwater.sub=1,0.7,24\nicons.spacing=2"),
+            frames: 2,
+        };
+        let keep = || Config::new(&env).water_params.sub_keep;
+        assert!(!changed());
+        assert_eq!((Config::new(&env).edges, keep()), (2, 0.7));
+        choose("edges", "0");
+        choose("water.units", "25");
+        choose("icons.group", "false");
+        assert!(changed() && !changed());
+        assert_eq!((Config::new(&env).edges, keep()), (0, 0.25));
+        assert_eq!(crate::icons::Settings::new(&env).spacing, 0.0);
+        choose("edges", "5");
+        choose("icons.group", "true");
+        assert_eq!(Config::new(&env).edges, 5);
+        assert_eq!(crate::icons::Settings::new(&env).spacing, 2.0);
+        forget();
+        assert_eq!((Config::new(&env).edges, keep()), (2, 0.7), "another match");
+    }
+}

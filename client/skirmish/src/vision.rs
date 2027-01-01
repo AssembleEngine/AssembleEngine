@@ -11,7 +11,7 @@
 //! [`Look::Clouds`] and [`Look::LivingClouds`] draw their bank from a repeating texture of billows, made
 //! once (`fog bank bake`, the first frame that shows either).
 //!
-//! The look is set at the start (`fog.look`).
+//! The look is the player's (`fog.look`).
 
 use crate::feed::{Feed, SPECTATOR};
 use crate::frame::sun_direction;
@@ -116,6 +116,9 @@ pub struct Vision {
     always: bool,
     /// `fog.speed`: how much faster than C's [`Look::LivingClouds`] moves.
     speed: f32,
+    /// Seconds their clock is ahead of the speed's: what keeps them as they
+    /// are when it changes.
+    ahead: f32,
     /// Radar's fill (0..1) and the radar it goes out from.
     fill: f32,
     pulse: [f32; 4],
@@ -195,9 +198,22 @@ impl Vision {
             push: None,
             always: c.fog_fill,
             speed: c.fog_speed,
+            ahead: 0.0,
             fill: 0.0,
             pulse: [0.0; 4],
         }
+    }
+
+    /// The player chose other settings, at `now` of the effects' clock.
+    pub fn configure(&mut self, c: &Config, now: f32) {
+        LOOK.set(c.fog_look);
+        self.ahead = (self.ahead + (self.speed - c.fog_speed) * now) % CLOCK_WRAP;
+        (self.always, self.speed) = (c.fog_fill, c.fog_speed);
+    }
+
+    /// What outlives a redeclaration.
+    pub fn carry(&mut self, old: &Self) {
+        self.ahead = old.ahead;
     }
 
     /// The field is this frame's ([`Look::Today`] makes none).
@@ -208,17 +224,17 @@ impl Vision {
     /// The frame block's `fogLook` and `fogPulse`.
     pub fn uniforms(&self, f: &FrameData) -> [[f32; 4]; 2] {
         // The effects' clock; the clouds' runs faster where they live.
-        let speed = if choice() == Look::LivingClouds {
-            self.speed
+        let clouds = if choice() == Look::LivingClouds {
+            f.lod[1] * self.speed + self.ahead
         } else {
-            1.0
+            f.lod[1]
         };
         [
             [
                 choice() as u32 as f32,
                 self.fill,
                 f.lod[1] % CLOCK_WRAP,
-                f.lod[1] * speed % CLOCK_WRAP,
+                clouds.rem_euclid(CLOCK_WRAP),
             ],
             self.pulse,
         ]

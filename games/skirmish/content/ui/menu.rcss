@@ -92,12 +92,6 @@
 }
 .panel button.main { background-color: #2f5868; border-color: #73cfca; }
 .panel button.danger { background-color: #6b2f28; border-color: #e08a78; }
-#settings h1 .when {
-    margin-left: 14dp;
-    font-size: 13dp;
-    font-weight: normal;
-    color: #8aa0ab;
-}
 .tab, .option { display: inline-block; }
 #settings-list {
     position: absolute;
@@ -141,6 +135,7 @@ h3.heading {
 .setting .name.changed { color: #9be3a6; }
 .setting .hint { margin: 1dp 0 0; }
 .setting .at-once { color: #88d6ce; }
+.setting .waits { color: #e0b978; }
 .setting .value { width: 300dp; margin-left: 16dp; }
 .setting .reset { width: 74dp; margin-left: 8dp; }
 .setting button {

@@ -23,9 +23,47 @@
 //! `clouds.cover`, ...) is a setting of the client's and is not declared
 //! again. They take effect with the next match, but for those declared
 //! `at_once` after the bracket: `Event::Configured` tells the module's UI half
-//! of another value, which then goes before the one the scene is declared with.
+//! of another value, which it passes on to [`choose`]. From then on
+//! [`Env::get`](crate::scene::Env::get) says that one, also when the scene is
+//! declared again with what the match began with (a resize). The scene asks
+//! [`changed`] once a frame, and reads its settings again when they have.
 //! A value that is none of a setting's reads as the default, a number
 //! out of its range as the nearest end.
+
+use std::cell::{Cell, RefCell};
+
+thread_local! {
+    /// What the player chose in this match, by key (the render thread's, where
+    /// both halves of the module run).
+    static CHOSEN: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+    static CHANGED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The player gave the setting `key` this value in the running match.
+pub fn choose(key: &str, value: &str) {
+    CHOSEN.with_borrow_mut(|c| match c.iter_mut().find(|(k, _)| k == key) {
+        Some((_, v)) => *v = value.into(),
+        None => c.push((key.into(), value.into())),
+    });
+    CHANGED.set(true);
+}
+
+/// Another match begins: what was chosen in the last one is in what it is
+/// declared with (`Event::Started`, which comes before the match's choices).
+pub fn forget() {
+    CHOSEN.with_borrow_mut(Vec::clear);
+    CHANGED.set(true);
+}
+
+/// Whether the player chose anything since this was last asked.
+pub fn changed() -> bool {
+    CHANGED.take()
+}
+
+/// The value the player chose for `key` in this match.
+pub(crate) fn chosen(key: &str) -> Option<String> {
+    CHOSEN.with_borrow(|c| c.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()))
+}
 
 /// On or off.
 #[derive(Clone, Copy, Debug)]

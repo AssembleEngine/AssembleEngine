@@ -939,6 +939,14 @@ impl Units {
     /// This frame's shots that have a model, a row each ([`crate::shells`]):
     /// as many as there are rows for, those nearest to the `eye`. Before
     /// [`Self::update`], which writes them.
+    /// The player chose other settings.
+    pub fn configure(&mut self, env: &Env) {
+        let Shape {
+            icons, shot_shadows, ..
+        } = Shape::new(env);
+        (self.shape.icons, self.shape.shot_shadows) = (icons, shot_shadows);
+    }
+
     pub fn set_shots(&mut self, mut shots: Vec<[f32; 8]>, eye: glam::Vec3) {
         let most = self.props.shot_rows().1 as usize;
         if shots.len() > most {

@@ -230,6 +230,8 @@ mod ae_render_abi_flags {
 
 struct Scene {
     config: Config,
+    /// What it was declared for.
+    env: Env,
     units: Option<units::Units>,
     /// The props this player has seen gone, and whether the units' buffers
     /// lack them all (made anew).
@@ -250,7 +252,7 @@ struct Scene {
     vision: Option<vision::Vision>,
     /// The units only radar shows.
     radar: Option<radar::RadarDots>,
-    /// The zoomed-out icons (with units, unless `icons=0`).
+    /// The zoomed-out icons (with units; none is drawn with `icons=0`).
     icons: Option<icons::Icons>,
     /// The orders drawn over the scene (with units).
     orders: Option<orders::Orders>,
@@ -289,6 +291,29 @@ struct Scene {
 /// The water and the terrain it draws over (its callbacks' view).
 fn water_of(s: &mut Scene) -> (&water::Water, &terrain::Terrain) {
     (s.water.as_ref().expect("water"), &s.terrain)
+}
+
+impl Scene {
+    /// The player chose another value of a setting that takes effect at once
+    /// (`options.rs`): read them all again. What is made as the scene is declared
+    /// (its passes, pipelines and buffers) stays as it is. `time`: the scene's
+    /// clock, `now`: the effects'.
+    fn configure(&mut self, time: f32, now: f32) {
+        self.config = Config::new(&self.env);
+        let c = &self.config;
+        self.clouds.configure(c, time);
+        self.sky.configure(c);
+        self.lights.configure(&self.env);
+        if let Some(v) = self.vision.as_mut() {
+            v.configure(c, now);
+        }
+        if let Some(u) = self.units.as_mut() {
+            u.configure(&self.env);
+        }
+        if let Some(i) = self.icons.as_mut() {
+            i.configure(icons::Settings::new(&self.env));
+        }
+    }
 }
 
 fn hills_of(s: &mut Scene) -> &mut hills::Hills {
@@ -682,11 +707,10 @@ impl SceneModule for Scene {
         };
         let post = post::Post::declare(g, &c, post_inputs, exposure, display, |s: &mut Scene| &mut s.post);
         // Over the tonemapped image: their colours are the display's.
-        let icon_settings = icons::Settings::new(env);
-        let icons = (units.is_some() && icon_settings.on).then(|| {
+        let icons = units.as_ref().map(|_| {
             icons::Icons::declare(
                 g,
-                icon_settings,
+                icons::Settings::new(env),
                 targets,
                 heights,
                 display,
@@ -716,6 +740,7 @@ impl SceneModule for Scene {
         rays::start(env, fx::catalogue());
         let mut scene = Scene {
             config: c,
+            env: env.clone(),
             units,
             fallen: props::Fallen::default(),
             fallen_whole: true,
@@ -762,7 +787,10 @@ impl SceneModule for Scene {
                 *new = old;
             }
             scene.hills.baked = old.hills.baked;
-            scene.clouds.baked = old.clouds.baked && old.clouds.image.is_some();
+            scene.clouds.carry(&old.clouds);
+            if let (Some(new), Some(old)) = (scene.vision.as_mut(), old.vision.as_ref()) {
+                new.carry(old);
+            }
             scene.slopes.baked = old.slopes.baked;
             scene.pyramid.baked = old.pyramid.baked;
             scene.explode = old.explode;
@@ -878,6 +906,9 @@ impl SceneModule for Scene {
         // The effects' clock; the sim's effects the player sees, each once
         // (the `fx` channel).
         let now = f.lod[1];
+        if ae_render_sdk::settings::changed() {
+            self.configure(f.time, now);
+        }
         let switched =
             shown.is_some_and(|(tick, alpha, observer)| self.fx.take(tick, alpha, observer, now, water_level));
         if switched && let Some(p) = self.particles.as_mut() {

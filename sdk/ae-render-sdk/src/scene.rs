@@ -176,9 +176,18 @@ impl Env {
         self.settings.get(key)
     }
 
-    /// The value of a declared setting ([`crate::settings!`]).
+    /// The value of a declared setting ([`crate::settings!`]): the player's
+    /// choice in this match, else what the match began with.
     pub fn get<D: crate::settings::Declared>(&self, declared: &D) -> D::Value {
-        declared.read(self.setting(declared.key()))
+        self.given(declared).unwrap_or_else(|| declared.read(None))
+    }
+
+    /// The same, where anyone gave it a value.
+    pub fn given<D: crate::settings::Declared>(&self, declared: &D) -> Option<D::Value> {
+        match crate::settings::chosen(declared.key()) {
+            Some(value) => Some(declared.read(Some(&value))),
+            None => self.setting(declared.key()).map(|value| declared.read(Some(value))),
+        }
     }
 
     /// One that is not declared: what the engine gives, or a developer's

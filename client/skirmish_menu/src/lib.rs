@@ -114,6 +114,7 @@ fn init() -> Declaration {
         ("options", Type::list(tab.clone())),
         ("changed", Type::Bool),
         ("at_once", Type::Bool),
+        ("waits", Type::Bool),
         ("idle", Type::Bool),
     ]);
     let fields = [
@@ -257,6 +258,7 @@ fn row(s: &Setting, before: Option<&Setting>, in_match: bool) -> Value {
         "options": options,
         "changed": s.value != s.default,
         "at_once": in_match && s.applies == Applies::Now && s.idle.is_none(),
+        "waits": in_match && s.applies == Applies::NextMatch && s.idle.is_none(),
     })
 }
 

@@ -130,6 +130,13 @@ impl Sky {
         }
     }
 
+    /// The player chose other settings.
+    pub fn configure(&mut self, c: &Config) {
+        // Without clouds the map is baked once, its mips only when reflected.
+        self.baked &= self.reflect == c.sky_reflection;
+        self.reflect = c.sky_reflection;
+    }
+
     /// This frame's sky, and the frame blocks' `sky` (`sky_map.glsl`).
     pub fn update(
         &mut self,

@@ -55,8 +55,13 @@ pub struct CloudUniforms {
 }
 
 /// The wind's offset after `time` seconds, in tiles, within one tile.
-fn drift(wind: f32, time: f32) -> [f32; 2] {
-    WIND.map(|d| (-d * wind * time / TILE).rem_euclid(1.0))
+fn drift(wind: f32, time: f32, blown: f32) -> [f32; 2] {
+    WIND.map(|d| (-d * (wind * time + blown) / TILE).rem_euclid(1.0))
+}
+
+/// The clouds' base over the map's highest possible ground.
+fn base(c: &Config) -> f32 {
+    c.ground.height_offset + c.ground.height_scale + c.clouds.height
 }
 
 pub struct Clouds {
@@ -67,6 +72,9 @@ pub struct Clouds {
     settings: Settings,
     /// The base's world height.
     base: f32,
+    /// Metres the wind has blown besides its speed's by now: what keeps the
+    /// clouds in their place when it changes.
+    blown: f32,
     /// The image holds the noise.
     pub baked: bool,
     bake: bool,
@@ -117,10 +125,23 @@ impl Clouds {
             pipeline,
             samplers,
             settings: c.clouds,
-            base: c.ground.height_offset + c.ground.height_scale + c.clouds.height,
+            base: base(c),
+            blown: 0.0,
             baked: false,
             bake: false,
         }
+    }
+
+    /// The player chose other settings, `time` seconds into the match.
+    pub fn configure(&mut self, c: &Config, time: f32) {
+        self.blown += (self.settings.wind - c.clouds.wind) * time;
+        (self.settings, self.base) = (c.clouds, base(c));
+    }
+
+    /// What outlives a redeclaration.
+    pub fn carry(&mut self, old: &Self) {
+        self.baked = old.baked && old.image.is_some();
+        self.blown = old.blown;
     }
 
     /// Whether to bake this frame, and the frame blocks' clouds. Their
@@ -133,7 +154,7 @@ impl Clouds {
         self.baked = true;
         let s = self.settings;
         let shadow = if f.flags & debug::SHADOWS != 0 { s.shadow } else { 0.0 };
-        let [x, y] = drift(s.wind, f.time);
+        let [x, y] = drift(s.wind, f.time, self.blown);
         CloudUniforms {
             clouds: [s.cover, shadow, self.base, 0.0],
             map: [ix.sampled(image), self.samplers.index(ix, 2), x.to_bits(), y.to_bits()],
@@ -172,10 +193,12 @@ mod tests {
     #[test]
     fn the_wind_wraps() {
         for time in [0.0, 1.0, 5_000.0, 400_000.0] {
-            let d = drift(14.0, time);
+            let d = drift(14.0, time, 0.0);
             assert!(d.iter().all(|v| (0.0..=1.0).contains(v)), "{time} s: {d:?}");
         }
-        let [x, y] = drift(9.0, 10.0);
+        let [x, y] = drift(9.0, 10.0, 0.0);
         assert!((x - (1.0 - 72.0 / TILE)).abs() < 1e-5 && (y - (1.0 - 54.0 / TILE)).abs() < 1e-5);
+        // Another wind from 10 s on starts where the last one left them.
+        assert_eq!(drift(20.0, 10.0, (9.0 - 20.0) * 10.0), [x, y]);
     }
 }

@@ -4,7 +4,6 @@
 
 use crate::options;
 use ae_render_sdk::scene::Env;
-use core::sync::atomic::{AtomicI32, Ordering::Relaxed};
 use glam::Mat4;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -75,29 +74,10 @@ impl WaterParams {
             caustics: env.setting_or("water.caustics", d.caustics),
             sub_tint,
             // The player's, where they gave one, before the map's.
-            sub_keep: match env.setting(options::WATER_UNITS.key) {
-                Some(_) => env.get(&options::WATER_UNITS) as f32 / 100.0,
-                None => sub_keep,
-            },
+            sub_keep: (env.given(&options::WATER_UNITS)).map_or(sub_keep, |percent| percent as f32 / 100.0),
             sub_tint_max,
             sub_surface: env.setting_or("water.sub.surface", d.sub_surface),
             outline: env.setting_or("water.outline", 0u8) != 0,
-        }
-    }
-}
-
-/// What the player chose in this match of `options::WATER_UNITS`, percent
-/// (below 0: nothing).
-static CHOSEN_KEEP: AtomicI32 = AtomicI32::new(-1);
-
-/// The menu's word of the setting that takes effect at once.
-pub fn hear(events: &[ae_ui_sdk::Event]) {
-    for event in events {
-        if let ae_ui_sdk::Event::Configured { setting, value } = event
-            && setting == options::WATER_UNITS.key
-            && let Ok(percent) = value.parse::<i32>()
-        {
-            CHOSEN_KEEP.store(percent.clamp(0, 100), Relaxed);
         }
     }
 }
@@ -118,15 +98,11 @@ pub struct UnderwaterFrame {
 impl UnderwaterFrame {
     /// `shots`: the units' rows that are shots in flight, from and to.
     pub fn new(view_proj: Mat4, p: &WaterParams, shots: [u32; 2]) -> Self {
-        let keep = match CHOSEN_KEEP.load(Relaxed) {
-            percent @ 0.. => percent as f32 / 100.0,
-            _ => p.sub_keep,
-        };
         Self {
             inverse_view_proj: view_proj.inverse().to_cols_array(),
             shallow: [p.shallow[0], p.shallow[1], p.shallow[2], p.caustics],
             deep: [p.deep[0], p.deep[1], p.deep[2], p.sub_surface],
-            submerged: [p.sub_tint, keep, p.sub_tint_max, f32::from(p.outline)],
+            submerged: [p.sub_tint, p.sub_keep, p.sub_tint_max, f32::from(p.outline)],
             transmission: core::array::from_fn(|metres| {
                 let depth = metres as f32;
                 let [r, g, b] = p.absorption.map(|k| (-depth * k).exp());
@@ -135,24 +111,5 @@ impl UnderwaterFrame {
             }),
             shots: [shots[0], shots[1], 0, 0],
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_chosen_strength_shows_at_once_and_goes_before_the_maps() {
-        let keep = || UnderwaterFrame::new(Mat4::IDENTITY, &WaterParams::default(), [0; 2]).submerged[1];
-        assert_eq!(keep(), 0.4, "the map's");
-        let say = |setting: &str, value: &str| {
-            let (setting, value) = (setting.to_string(), value.to_string());
-            hear(&[ae_ui_sdk::Event::Configured { setting, value }]);
-        };
-        say("ui.scale", "1");
-        assert_eq!(keep(), 0.4, "another setting");
-        say("water.units", "25");
-        assert_eq!(keep(), 0.25);
     }
 }

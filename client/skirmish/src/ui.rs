@@ -291,7 +291,13 @@ fn player_light(p: &Player) -> (&'static str, Vec<String>) {
 
 fn update(events: Vec<Event>) -> Vec<Command> {
     crate::scale::hear(&events);
-    crate::params::hear(&events);
+    for event in &events {
+        match event {
+            Event::Started => ae_render_sdk::settings::forget(),
+            Event::Configured { setting, value } => ae_render_sdk::settings::choose(setting, value),
+            _ => {}
+        }
+    }
     let scale = crate::scale::ask();
     let mut commands = match crate::stage::is_on() {
         true => crate::stage_ui::update(events),

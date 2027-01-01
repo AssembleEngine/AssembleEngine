@@ -749,6 +749,11 @@ impl Lights {
         up.write_pod(self.table, 0, &self.buffers.handles(ix));
     }
 
+    /// The player chose other settings.
+    pub fn configure(&mut self, env: &Env) {
+        self.fitted = env.get(&crate::options::LIGHT_FIT);
+    }
+
     pub fn record(&self, r: &mut Recorder<'_>, append: impl FnOnce(&mut Recorder<'_>) -> bool) {
         if !self.on {
             return;
