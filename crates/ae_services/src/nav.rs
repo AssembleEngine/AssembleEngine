@@ -438,10 +438,10 @@ impl HostPlugin for NavPlugin {
         // map's far edge, whose cell is one past the last.
         let (x, y) = (at(0).clamp(0, w - 1), at(4).clamp(0, h - 1));
         let value = match water {
-            true => t.depth(x, y),
-            false => t.surface(x, y),
+            true => t.depth(x, y) as i32,
+            false => t.ground.middle(x, y).max(t.water_level() as i32),
         };
-        out[..4].copy_from_slice(&(value as i32).to_le_bytes());
+        out[..4].copy_from_slice(&value.to_le_bytes());
         Ok(4)
     }
 
@@ -1144,8 +1144,8 @@ pub fn terrain_patch(edits: &[TerrainEdit], cells_x: i32, cells_y: i32) -> Resul
             e.blocked
         );
         ensure!(
-            height.is_none_or(|h| (0..=2400).contains(&h)),
-            "terrain edit: height {} outside 0..=2400 decimetres",
+            height.is_none_or(|h| (0..=i16::MAX as i32).contains(&h)),
+            "terrain edit: height {} outside 0..=32767 decimetres",
             e.height
         );
         ensure!(

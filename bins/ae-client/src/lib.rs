@@ -347,6 +347,8 @@ struct Options {
     water_quality: WaterQuality,
     /// The loaded map's water settings (a map package's `water` object).
     water_look: Option<ae_map::WaterLook>,
+    /// The map's own colours (`tint.ktx2`), if it has them.
+    tint: Option<Arc<ae_model::ktx::Image>>,
     /// The map's material names by id (`MapInfo::materials`).
     materials: Vec<String>,
     /// The tileset is the one the map names: it must have them all.
@@ -542,6 +544,7 @@ impl Default for Options {
             water: true,
             water_quality: WaterQuality::Full,
             water_look: None,
+            tint: None,
             materials: ae_map::MATERIALS.map(String::from).to_vec(),
             tileset_of_map: false,
             reflection_scale: 2,
@@ -1560,6 +1563,17 @@ fn load_map(o: &mut Options, vfs: &ae_vfs::Vfs, tileset_given: bool) -> Result<(
     let map = ae_map::GameMap::load(vfs)?;
     o.loaded_map = Some((Arc::new(map.to_terrain()), map.info.starts.clone()));
     o.water_look = map.info.water;
+    o.tint = None;
+    if vfs.exists(ae_map::TINT_KTX2) {
+        let image = ae_render::scene::ground::load_tint(&vfs.read(ae_map::TINT_KTX2)?).context(ae_map::TINT_KTX2)?;
+        eprintln!(
+            "the map's own colours: {}x{}, {:.1} MB with mips",
+            image.width,
+            image.height,
+            image.levels.iter().map(Vec::len).sum::<usize>() as f64 / (1 << 20) as f64
+        );
+        o.tint = Some(Arc::new(image));
+    }
     o.materials = map.info.materials;
     if !tileset_given && let Some(name) = map.info.tileset {
         o.tileset = Some(name);
@@ -2431,7 +2445,7 @@ fn scene_inputs(source: Arc<TerrainSource>, o: &Options, readback: bool) -> Resu
     view.decal_debug = o.decal_debug;
     place_camera(&mut view, o.camera, o.camera_focus);
     let view = Arc::new(Mutex::new(view));
-    let ground = Ground::new(source.clone(), tileset(o)?, o.shadows);
+    let ground = Ground::new(source.clone(), tileset(o)?, o.shadows).with_tint(o.tint.clone());
     let mut inputs = GameInputs::new(ground, view, readback).with_working_space(o.working_space);
     if o.shadows {
         inputs = inputs.with_shadows();

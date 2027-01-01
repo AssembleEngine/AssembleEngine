@@ -1128,7 +1128,7 @@ fn at_the_golden(winner: u32, at: u64, d: u128, parts: &Parts) -> Result<()> {
         parts_table(parts)
     );
     ensure!(
-        (winner, at, d) == (1, 13939, 0x41b9_742b_c1ea_7a23_c9f7_5cb2_8047_2d8a),
+        (winner, at, d) == (1, 13939, 0x70b3_ebb8_6801_2288_0cc7_dd49_1d90_bf9c),
         "the golden bot match: winner {winner:#x} at tick {at}, digest {d:032x}"
     );
     Ok(())
@@ -1195,7 +1195,7 @@ const GOLDEN_PARTS: &[(&str, u128, u64)] = &[
     ("(hierarchy)", 0xdc0ce2a880e9a777f0fbc9f34d691d49, 22),
     ("(events)", 0xfb12fc6c74ae74db637d60ad8fd37a38, 2),
     ("(host catalog_spawn)", 0x428e162bb20fbfac7c859f24d9c1bd1f, 5),
-    ("(host ground)", 0x10394ea9b39758a36a98d8a07d81dd62, 6),
+    ("(host ground)", 0x3f33c63659ae0107ad6959371acb6f74, 6),
     ("(host nav)", 0x4f6b3331c850a94367582062c2ac3cdd, 8),
 ];
 
@@ -2124,10 +2124,8 @@ fn fight_with(
         let c = centre(middle);
         seen.sank.extend(game.rocks.iter().map(|&Rock(_, (x, y), ..)| {
             let (x, y) = (((c.0 + x) / CELL) as i32, ((c.1 + y) / CELL) as i32);
-            let sank = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(i, j)| {
-                let by = start.corner(x + i, y + j) - now.corner(x + i, y + j);
-                by as f32 / 100.0
-            });
+            let sank =
+                [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(i, j)| start.corner(x + i, y + j) - now.corner(x + i, y + j));
             [
                 sank.into_iter().fold(f32::MAX, f32::min),
                 sank.into_iter().fold(f32::MIN, f32::max),

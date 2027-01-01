@@ -1,0 +1,334 @@
+//! Imports of a small map made here.
+
+use super::*;
+
+const SIDE: usize = 128;
+
+/// A map's directory: a slope from west to east with a wall, a mesa in the
+/// south-west, a sea in the east; green in the north and grey in the south.
+struct Made {
+    dir: PathBuf,
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The height in metres at a corner.
+fn height(x: usize, y: usize) -> f64 {
+    match () {
+        _ if (10..30).contains(&x) && (90..110).contains(&y) => 90.0,
+        _ if x >= 120 => -60.0,
+        _ if x >= 100 => -10.0,
+        _ => 10.0 + (100 - x) as f64 * 0.25,
+    }
+}
+
+const LOW: f64 = -100.0;
+const HIGH: f64 = 155.0;
+
+impl Made {
+    fn new(test: &str, w: usize, info: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("ae-map-import-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let put = |path: &str, bytes: &[u8]| {
+            let path = dir.join("map").join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        };
+        put("MapInfo.lua", info.as_bytes());
+
+        let h = SIDE;
+        let heights: Vec<u8> = (0..(w + 1) * (h + 1))
+            .flat_map(|i| {
+                (((height(i % (w + 1), i / (w + 1)) - LOW) / (HIGH - LOW) * 65536.0).round() as u16).to_le_bytes()
+            })
+            .collect();
+        // Type 7 in the two by two cells at (4, 2).
+        let mut types = vec![0u8; w * h / 4];
+        types[w / 2 + 2] = 7;
+        // Two tiles, one colour each: green in the north, grey in the south.
+        let solid = |c: u16| [c.to_le_bytes(), c.to_le_bytes(), [0; 2], [0; 2]].concat();
+        let (green, grey) = (solid(0x0400), solid(0x8410));
+        let index: Vec<u8> = (0..w * h / 16)
+            .flat_map(|i| ((i / (w / 4) >= h / 8) as u32).to_le_bytes())
+            .collect();
+        let mut tiles: Vec<u8> = [1i32.to_le_bytes(), 2i32.to_le_bytes(), 2i32.to_le_bytes()].concat();
+        tiles.extend(b"Made.smt\0");
+        tiles.extend(index);
+        let mut features: Vec<u8> = [2i32.to_le_bytes(), 2i32.to_le_bytes()].concat();
+        features.extend(b"TreeType0\0GeoVent\0");
+        for (kind, x, z) in [(0i32, 200.0f32, 300.0f32), (1, 100.0, 100.0)] {
+            features.extend(kind.to_le_bytes());
+            [x, 0.0, z, 16384.0, 1.0]
+                .iter()
+                .for_each(|v| features.extend(v.to_le_bytes()));
+        }
+        let parts = [
+            heights,
+            types,
+            tiles,
+            green.repeat(1024 * 1024 / 16),
+            vec![0; w * h / 4],
+            features,
+        ];
+        let mut smf = b"spring map file\0".to_vec();
+        for v in [1, 0, w as i32, h as i32, 8, 8, 32] {
+            smf.extend(v.to_le_bytes());
+        }
+        // The heights in the file are not the ones `mapinfo.lua` says.
+        smf.extend(0f32.to_le_bytes());
+        smf.extend(1f32.to_le_bytes());
+        let mut at = 80;
+        for p in &parts {
+            smf.extend((at as i32).to_le_bytes());
+            at += p.len();
+        }
+        smf.extend(0i32.to_le_bytes());
+        assert_eq!(smf.len(), 80);
+        parts.iter().for_each(|p| smf.extend(p));
+        put("maps/Made.smf", &smf);
+        let mut smt = b"spring tilefile\0".to_vec();
+        [1i32, 2, 32, 1].iter().for_each(|v| smt.extend(v.to_le_bytes()));
+        smt.extend(green.repeat(85));
+        smt.extend(grey.repeat(85));
+        put("maps/made.smt", &smt);
+
+        // Detail 1 in the north, 2 in the south: red and green of the distribution.
+        let mut weights = picture::tests::header(2, 2, None);
+        weights.extend([0, 0, 255, 0].repeat(2));
+        weights.extend([0, 255, 0, 0].repeat(2));
+        put("maps/weights.dds", &weights);
+        let mut normal = picture::tests::header(4, 4, None);
+        normal.extend([255, 128, 128, 100].repeat(8));
+        normal.extend([255, 128, 128, 156].repeat(8));
+        put("maps/Grass_1k_dnts.dds", &normal);
+        put("maps/Rock_dnts.dds", &normal);
+        put(
+            "mapconfig/featureplacer/set.lua",
+            br#"local setcfg = { unitlist = {}, objectlist = {
+                { name = "Oak_1", x = 400, z = 80, rot = "-16384" }, { name = "pdrock2", x = 320, z = 480, rot = 0 },
+                { name = "oak_1", x = 900, z = 80, rot = 0 }, { name = "oak_1", x = 5000, z = 80, rot = 0 } } }
+                return setcfg"#,
+        );
+        Self { dir }
+    }
+
+    fn import(&self, scale: f64) -> Result<(GameMap, ae_vfs::Vfs)> {
+        let out = self.dir.join("out");
+        import(&Options {
+            source: self.dir.join("map"),
+            out: out.clone(),
+            name: None,
+            scale,
+            sheet: Some(self.dir.join("sheet.png")),
+            texels: 16,
+            grain: 1.0,
+        })?;
+        let mut vfs = ae_vfs::Vfs::new();
+        vfs.mount(&out)?;
+        Ok((GameMap::load(&vfs)?, vfs))
+    }
+}
+
+fn info(more: &str) -> String {
+    format!(
+        r#"local mapinfo = {{ name = "Made Map v1", author = "me", description = "A test.", mapfile = "maps/Made.smf",
+            maphardness = 300, smf = {{ minheight = {LOW}, maxheight = {HIGH} }},
+            resources = {{ splatDistrTex = "weights.dds", splatDetailNormalDiffuseAlpha = 1,
+                splatDetailNormalTex1 = "grass_1k_dnts.dds", splatDetailNormalTex2 = "rock_dnts.dds" }},
+            splats = {{ texScales = {{ 0.02, 0.01, 0.1, 0.1 }}, texMults = {{ 1, 0.5, 1, 1 }} }},
+            terrainTypes = {{ [7] = {{ hardness = 2, moveSpeeds = {{ tank = 0.5, kbot = 1 }} }} }},
+            teams = {{ [0] = {{ startPos = {{ x = 400, z = 400 }} }}, [1] = {{ startPos = {{ x = 100, z = 120 }} }},
+                [2] = {{ startPos = {{ x = 840, z = 700 }} }} }},
+            {more} }}
+        return mapinfo"#
+    )
+}
+
+#[test]
+fn a_map_keeps_its_ground_its_shore_and_its_starts() {
+    let made = Made::new("whole", SIDE, &info(""));
+    let (map, vfs) = made.import(1.0).unwrap();
+    assert_eq!(map.info.cells, SIDE as i32);
+    assert_eq!(map.info.description, "A test., by me (from Made Map v1)");
+    // The deepest ground is 60 m under the water there; a ford's 18.1 m less here.
+    let level = map.info.water_level.unwrap() as f64 / 10.0;
+    assert!((level - (BED + 60.0 - 18.1)).abs() < 0.1, "{level}");
+    let heights = map.heights();
+    for (x, y) in [(0, 0), (50, 7), (99, 40), (20, 100), (100, 3), (128, 128)] {
+        let h = match height(x, y) {
+            h if h >= 0.0 => h,
+            -10.0 => -WADED / 2.0,
+            h => h + FORD - WADED,
+        };
+        let here = heights[y * (SIDE + 1) + x] as f64 - level;
+        assert!((here - h).abs() < 0.02, "corner {x}, {y}: {here}, not {h}");
+    }
+    let cell = |x: usize, y: usize| &map.info.types[map.types[y * SIDE + x] as usize];
+    assert!(
+        cell(9, 100).solid && !cell(20, 100).solid,
+        "the mesa's side and its top"
+    );
+    assert!(!cell(95, 20).solid);
+    assert_eq!((cell(4, 2).cost, cell(4, 2).hardness), (20, 6), "the map's own type");
+    assert_eq!((cell(6, 2).cost, cell(6, 2).hardness), (10, 3));
+    // The start in the sea's shallows is farthest, but under a cliff: no base.
+    assert_eq!(map.info.starts, [[400.0, 400.0], [100.0, 120.0], [840.0, 700.0]]);
+    let (north, south) = (&cell(50, 10).material, &cell(50, 120).material);
+    assert_eq!((&north[..], &south[..]), ("grass", "rock"));
+
+    // The tileset: what the cells name, in the colours they had.
+    let name = map.info.tileset.clone().unwrap();
+    assert_eq!(name, "bar-made-map-v1");
+    let t = ae_render::terrain::tileset::load_with(&|f| vfs.read(&format!("tilesets/{name}/{f}"))).unwrap();
+    let (t, missing) = t.for_map(&map.info.materials);
+    assert!(missing.is_empty(), "{missing:?}");
+    let of = |m: &str| {
+        let material = t.materials.iter().find(|t| t.name == m).unwrap();
+        let layer = material.ground as usize;
+        (&t.layers[layer].settings, t.baked.as_ref().unwrap().means[layer])
+    };
+    let (grass, rock) = (of(north), of(south));
+    // The tiles of whole metres nearest to their details' repeats, 50 and 100.
+    assert_eq!((grass.0.tile_size, rock.0.tile_size), (48.0, 96.0));
+    let [r, g, b, _] = grass.1;
+    assert!(g > 0.15 && r < 0.05 && b < 0.05, "green: {r} {g} {b}");
+    let [r, g, b, _] = rock.1;
+    assert!(
+        (r - g).abs() < 0.03 && (b - g).abs() < 0.03 && g > 0.15,
+        "grey: {r} {g} {b}"
+    );
+    assert!(t.materials.len() > 3 && map.info.materials[3] == "blocked");
+    // Every cliff is of the game's rock.
+    let cliffs = t.materials.iter().map(|m| &t.layers[m.cliff as usize].settings);
+    assert!(cliffs.clone().count() > 3 && cliffs.into_iter().all(|l| l.name == "rock" && l.strata.0 == 0.0));
+
+    // Two trees and a rock; not the vent, the tree in the sea and the one off the map.
+    let props = Props::load(&vfs, PROPS_JSON, map.extent()).unwrap().unwrap();
+    let places: Vec<(&str, f32, f32, f32)> = (props.props.iter())
+        .map(|p| (&props.kinds[p.0 as usize][..4], p.1, p.2, p.3))
+        .collect();
+    assert_eq!(
+        places,
+        [
+            ("tree", 200.0, 300.0, 270.0),
+            ("tree", 400.0, 80.0, 90.0),
+            ("boul", 320.0, 480.0, 0.0)
+        ]
+    );
+    assert!(vfs.exists("ui/preview.png"));
+
+    // Again over it: the same bytes.
+    let hash = vfs.content_hash().unwrap();
+    assert_eq!(made.import(1.0).unwrap().1.content_hash().unwrap(), hash);
+}
+
+/// Four lands, west to east: one start, three, two and none.
+#[test]
+fn the_bases_are_on_one_land_when_they_can_be() {
+    let cells = 64;
+    let land: Vec<u32> = (0..cells * cells).map(|i| [2, 1, 3, 0][i % cells / 16]).collect();
+    let team = |x: usize, z: usize| format!("{{ startPos = {{ x = {}, z = {} }} }}", x * 8, z * 8);
+    let first = |places: &[(usize, usize)]| {
+        let teams: Vec<String> = places.iter().map(|p| team(p.0, p.1)).collect();
+        let info = lua::read(
+            format!("return {{ teams = {{ {} }} }}", teams.join(", ")).as_bytes(),
+            "x",
+        )
+        .unwrap();
+        let out = starts(&info, [0.0; 2], 1.0, cells as f64 * CELL, &land, cells);
+        assert_eq!(out.len(), places.len(), "none is lost");
+        [out[0], out[1]].map(|p| (p[0] as usize / 8, p[1] as usize / 8))
+    };
+    let all = [(1, 1), (20, 10), (22, 30), (18, 20), (40, 1), (40, 60)];
+    assert_eq!(
+        first(&all),
+        [(20, 10), (22, 30)],
+        "not the farthest, nor the farther pair of a land with fewer"
+    );
+    assert_eq!(
+        first(&[(20, 10), (1, 1), (40, 60)]),
+        [(1, 1), (40, 60)],
+        "no land has two"
+    );
+}
+
+/// Smaller, and as high as it is.
+#[test]
+fn a_scaled_map_keeps_its_slopes_and_a_high_one_its_height() {
+    let high = |by: f64| {
+        info("")
+            .replace(&format!("maxheight = {HIGH}"), &format!("maxheight = {}", by * HIGH))
+            .replace(&format!("minheight = {LOW}"), &format!("minheight = {}", by * LOW))
+    };
+    let made = Made::new("half", SIDE, &high(1.0));
+    let (map, _) = made.import(0.5).unwrap();
+    assert_eq!(map.info.cells, 64);
+    assert!(
+        [[200.0, 200.0], [50.0, 60.0], [420.0, 350.0]]
+            .iter()
+            .all(|s| map.info.starts.contains(s))
+    );
+    let level = map.info.water_level.unwrap() as f32 / 10.0;
+    let here = map.heights()[50 * 65 + 10] - level;
+    assert!((here - 45.0).abs() < 0.02, "the mesa: {here} m");
+
+    // A mesa 2,700 m high beside a sea 1,800 m deep.
+    let made = Made::new("high", SIDE, &high(30.0));
+    let (map, _) = made.import(1.0).unwrap();
+    let level = map.info.water_level.unwrap() as f32 / 10.0;
+    let here = |x: usize, y: usize| map.heights()[y * (SIDE + 1) + x] - level;
+    for (x, y, h) in [(20, 100, 2700.0), (0, 0, 1050.0), (125, 50, -1781.9)] {
+        assert!((here(x, y) - h).abs() < 0.1, "{x}, {y}: {} m", here(x, y));
+    }
+}
+
+#[test]
+fn a_map_that_is_not_square_lies_in_the_middle_of_one_closed_beside_it() {
+    let made = Made::new("wide", 2 * SIDE, &info(""));
+    let (map, vfs) = made.import(1.0).unwrap();
+    let (n, top) = (2 * SIDE, SIDE / 2);
+    assert_eq!(map.info.cells, n as i32);
+    let heights = map.heights();
+    let corner = |x: usize, y: usize| heights[y * (n + 1) + x];
+    let level = map.info.water_level.unwrap() as f64 / 10.0;
+    for (x, y) in [(0, 0), (20, 100), (50, 128), (12, 91)] {
+        let here = corner(x, top + y) as f64 - level;
+        assert!((here - height(x, y)).abs() < 0.02, "corner {x}, {y}: {here}");
+    }
+    assert_eq!(corner(20, top + SIDE + 28), corner(20, top + 100), "mirrored");
+    let solid = |x: usize, y: usize| map.info.types[map.types[y * n + x] as usize].solid;
+    assert!(!solid(50, top) && !solid(50, top + SIDE - 1));
+    assert!((0..n).all(|x| solid(x, top - 1) && solid(x, top + SIDE) && solid(x, 0) && solid(x, n - 1)));
+    let down = top as f32 * 8.0;
+    assert_eq!(map.info.starts[0], [400.0, 400.0 + down]);
+    let props = Props::load(&vfs, PROPS_JSON, map.extent()).unwrap().unwrap();
+    assert_eq!((props.props[0].1, props.props[0].2), (200.0, 300.0 + down));
+    let tint = ae_render::scene::ground::load_tint(&vfs.read(ae_map::TINT_KTX2).unwrap()).unwrap();
+    assert_eq!((tint.width, tint.height), (n as u32 * 8, n as u32 * 8));
+}
+
+#[test]
+fn a_directory_with_other_things_is_left_alone() {
+    let made = Made::new("other", SIDE, &info(""));
+    let out = made.dir.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("letter.txt"), "mine").unwrap();
+    assert!(format!("{:#}", made.import(1.0).unwrap_err()).contains("nothing written"));
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1);
+}
+
+#[test]
+fn a_map_cut_short_is_an_error() {
+    let made = Made::new("short", SIDE, &info(""));
+    let path = made.dir.join("map/maps/Made.smf");
+    let whole = std::fs::read(&path).unwrap();
+    // (The last four bytes are a feature's size, which is not used.)
+    for n in [10, 79, 5000, 60_000, whole.len() - 5] {
+        std::fs::write(&path, &whole[..n]).unwrap();
+        assert!(made.import(1.0).is_err(), "{n} bytes");
+    }
+}

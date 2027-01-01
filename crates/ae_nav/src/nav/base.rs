@@ -763,7 +763,7 @@ pub(crate) mod tests {
                         let corners: Vec<i32> = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)]
                             .into_iter()
                             .filter(|&(cx, cy)| v.corner_open(cx, cy))
-                            .map(|(cx, cy)| v.corner(cx, cy) as i32)
+                            .map(|(cx, cy)| ae_ground::version::centimetres(v.corner(cx, cy)))
                             .map(|h| {
                                 if p.medium.on_surface() {
                                     h.max(v.water_level as i32 * 10)

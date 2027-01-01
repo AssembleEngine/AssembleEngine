@@ -25,44 +25,54 @@ use std::path::Path;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Spec {
-    name: String,
-    size: u32,
-    anti_tiling: f32,
-    cliff_slope: (f32, f32),
-    blend_depth: f32,
-    detail_tilt: f32,
-    warp: (f32, f32),
-    macro_variation: (f32, f32),
+pub struct Spec {
+    pub name: String,
+    pub size: u32,
+    pub anti_tiling: f32,
+    pub cliff_slope: (f32, f32),
+    pub blend_depth: f32,
+    pub detail_tilt: f32,
+    pub warp: (f32, f32),
+    pub macro_variation: (f32, f32),
     #[serde(default)]
-    relief_tint: f32,
-    materials: Vec<MaterialLayers>,
-    layers: Vec<SpecLayer>,
+    pub relief_tint: f32,
+    pub materials: Vec<MaterialLayers>,
+    pub layers: Vec<SpecLayer>,
 }
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SpecLayer {
-    name: String,
-    source: String,
-    tile_size: f32,
-    normal_strength: f32,
+pub struct SpecLayer {
+    pub name: String,
+    pub source: String,
+    pub tile_size: f32,
+    pub normal_strength: f32,
     #[serde(default)]
-    height: f32,
-    roughness: Option<f32>,
-    specular: Option<f32>,
+    pub height: f32,
+    pub roughness: Option<f32>,
+    pub specular: Option<f32>,
     #[serde(default)]
-    triplanar: bool,
+    pub triplanar: bool,
     #[serde(default)]
-    directional: bool,
+    pub directional: bool,
     #[serde(default)]
-    detail: f32,
+    pub detail: f32,
     #[serde(default = "tileset::no_strata")]
-    strata: (f32, f32),
-    anti_tiling: Option<f32>,
+    pub strata: (f32, f32),
+    pub anti_tiling: Option<f32>,
     /// The layer's mean colour (sRGB, 0..=1 a channel): the albedo is
     /// scaled per channel in linear light to have it.
-    tint: Option<[f32; 3]>,
+    pub tint: Option<[f32; 3]>,
+}
+
+/// A layer's maps, RGBA8 and as large as the set's layers: the module's
+/// `Diffuse`, `Displacement` (in R), `nor_gl` and `Rough` (in R; not needed
+/// when the spec says the roughness).
+pub struct Scan {
+    pub albedo: Vec<u8>,
+    pub height: Vec<u8>,
+    pub normal: Vec<u8>,
+    pub rough: Option<Vec<u8>>,
 }
 
 pub fn tileset(args: &[String]) -> Result<()> {
@@ -73,14 +83,31 @@ pub fn tileset(args: &[String]) -> Result<()> {
     let spec_path = Path::new(spec);
     let s: Spec = serde_json::from_slice(&std::fs::read(spec_path).with_context(|| spec.clone())?)
         .with_context(|| spec.clone())?;
+    let base = spec_path.parent().unwrap_or(Path::new("."));
+    let size = s.size;
+    bake(s, Path::new(out), &|_, l| {
+        let dir = base.join(&l.source);
+        Ok(Scan {
+            albedo: map(&dir, "Diffuse.png", size)?,
+            height: map(&dir, "Displacement.png", size)?,
+            normal: map(&dir, "nor_gl.png", size)?,
+            rough: match l.roughness {
+                Some(_) => None,
+                None => Some(map(&dir, "Rough.png", size)?),
+            },
+        })
+    })
+}
+
+/// The tileset `s` in the directory `out`, each layer from its `scan`.
+pub fn bake(s: Spec, out: &Path, scan: &(dyn Fn(usize, &SpecLayer) -> Result<Scan> + Sync)) -> Result<()> {
     ensure!(
         s.size.is_power_of_two() && s.size >= 4,
         "size {} is not a power of two of at least 4",
         s.size
     );
-    let base = spec_path.parent().unwrap_or(Path::new("."));
-    let out = Path::new(out);
     std::fs::create_dir_all(out).with_context(|| format!("{}", out.display()))?;
+    let size = s.size;
     // A layer a thread: the encoder takes seconds a layer.
     let baked: Vec<Result<FileLayer>> = std::thread::scope(|scope| {
         let handles: Vec<_> = s
@@ -88,7 +115,11 @@ pub fn tileset(args: &[String]) -> Result<()> {
             .iter()
             .enumerate()
             .map(|(i, l)| {
-                scope.spawn(move || layer(i, l, s.size, &base.join(&l.source), out).with_context(|| l.name.clone()))
+                scope.spawn(move || {
+                    scan(i, l)
+                        .and_then(|maps| layer(i, l, size, maps, out))
+                        .with_context(|| l.name.clone())
+                })
             })
             .collect();
         handles.into_iter().map(|h| h.join().expect("layer bake")).collect()
@@ -130,10 +161,13 @@ fn map(dir: &Path, name: &str, size: u32) -> Result<Vec<u8>> {
     Ok(texels)
 }
 
-fn layer(index: usize, l: &SpecLayer, size: u32, dir: &Path, out: &Path) -> Result<FileLayer> {
-    let mut albedo = map(dir, "Diffuse.png", size)?;
-    let height = map(dir, "Displacement.png", size)?;
-    let normal = map(dir, "nor_gl.png", size)?;
+fn layer(index: usize, l: &SpecLayer, size: u32, maps: Scan, out: &Path) -> Result<FileLayer> {
+    let Scan {
+        mut albedo,
+        height,
+        normal,
+        rough,
+    } = maps;
     let texels = (size * size) as usize;
 
     // The height between its 1st and 99th percentiles, into alpha.
@@ -204,7 +238,7 @@ fn layer(index: usize, l: &SpecLayer, size: u32, dir: &Path, out: &Path) -> Resu
     let roughness = match l.roughness {
         Some(r) => r,
         None => {
-            let rough = map(dir, "Rough.png", size)?;
+            let rough = rough.context("no roughness: neither a map nor the spec's")?;
             let sum: u64 = rough.as_chunks::<4>().0.iter().map(|t| t[0] as u64).sum();
             ((sum as f64 / 255.0 / texels as f64 * 100.0).round() / 100.0) as f32
         }
