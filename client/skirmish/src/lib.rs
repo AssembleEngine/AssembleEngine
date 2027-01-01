@@ -951,8 +951,8 @@ impl SceneModule for Scene {
         if let (Some(u), Some(made), true) = (&self.units, &self.made, shown.is_some()) {
             let (at, seen) = ((alpha, now), seen::Seen::new(f));
             let icons = u.icon_drop(&made.feed, f.height);
-            let lines = &mut self.started.lines;
-            (self.engines).draw(fx::catalogue(), &made.feed, at, &seen, &icons, lines);
+            let (on, lines) = (&self.started.engines, &mut self.started.lines);
+            (self.engines).draw(fx::catalogue(), on, &made.feed, at, &seen, &icons, lines);
         }
         if self.config.shots_show > 0 {
             let focus = glam::Vec3::new(f.focus[0], f.focus[1], f.focus[2]);

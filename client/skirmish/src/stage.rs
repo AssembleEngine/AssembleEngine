@@ -1908,7 +1908,7 @@ impl Stage {
         self.usual.get(&self.effect).copied().unwrap_or(Usual {
             place: match () {
                 () if self.is_beam() || is(|k| matches!(k, LayerKind::Line(_))) => Place::Shot,
-                () if is(|k| matches!(k, LayerKind::Fire(_))) => Place::Body,
+                () if is(|k| matches!(k, LayerKind::Fire(_) | LayerKind::Engine)) => Place::Body,
                 () => Place::Ground,
             },
             scale: 1.0,
@@ -1948,7 +1948,7 @@ impl Stage {
                 Shows::Flash { life, .. } => life,
                 Shows::Bolt { speed, length, .. } => (way + length) / speed,
             },
-            LayerKind::Fire(_) => HELD_FOR,
+            LayerKind::Fire(_) | LayerKind::Engine => HELD_FOR,
             LayerKind::Scar(_) | LayerKind::Stain(_) | LayerKind::Blast(_) | LayerKind::Burns => MARK_FOR,
         };
         (start, start + emits + one)
@@ -2244,6 +2244,7 @@ fn cells(cat: &Catalogue, layers: &[(&Layer, (f32, f32))], start: f32, end: f32)
         LayerKind::Stain(s) => (s.color, 1.0),
         LayerKind::Line(l) => (l.color, 1.0 - t),
         LayerKind::Fire(f) => (f.tint, 1.0),
+        LayerKind::Engine => (cat.engines.first().map_or([0.0; 3], |e| e.color), 1.0),
         LayerKind::Blast(_) => ([0.1, 0.3, 0.4], 1.0 - t),
     };
     let share = |k: usize| (k as f32 + 0.5) / CELLS as f32;
@@ -2336,6 +2337,7 @@ fn describe(cat: &Catalogue, l: &Layer, name: Option<&str>) -> String {
         LayerKind::Line(_) => "line",
         LayerKind::Fire(_) => "fire on the unit",
         LayerKind::Burns => "burnt ground",
+        LayerKind::Engine => "aircraft's engines",
     };
     let mut text = what.replace('_', " ");
     if l.rate > 0.0 {

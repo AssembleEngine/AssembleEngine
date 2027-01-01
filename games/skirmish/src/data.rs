@@ -363,6 +363,9 @@ pub struct Tables {
     pub effects: Vec<EffectDef>,
     /// Effect names' `name_id`s, by index.
     pub effect_names: Vec<u64>,
+    /// The models that have an engine (`engines` in the effects' file), by
+    /// their names' `name_id`s.
+    pub engines: Vec<u64>,
     /// Some weapon does not pick every unit: where each is matters.
     pub picky: bool,
 }
@@ -612,6 +615,9 @@ struct MediaSpec {
 #[derive(Deserialize)]
 struct EffectsFile {
     effects: Vec<EffectSpec>,
+    /// By model. What they look like is the client's.
+    #[serde(default)]
+    engines: BTreeMap<String, serde::de::IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -878,6 +884,7 @@ fn parse(weapons: &[u8], effects: &[u8]) -> Result<Tables, String> {
             })
             .collect(),
         effect_names,
+        engines: effects.engines.keys().map(|model| name_id(model)).collect(),
     })
 }
 
@@ -950,6 +957,11 @@ pub fn effect_id(name: &str) -> u32 {
         .iter()
         .position(|&e| e == id)
         .unwrap_or_else(|| panic!("effect `{name}` is not in {EFFECTS}")) as u32
+}
+
+/// Whether `model` (a `Layers::model`) has an engine to burn.
+pub fn has_engine(model: u64) -> bool {
+    tables().engines.contains(&model)
 }
 
 pub fn effect(index: u32) -> &'static EffectDef {

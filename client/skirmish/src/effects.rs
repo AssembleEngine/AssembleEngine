@@ -37,7 +37,8 @@
 //! Three pictures are none of the content's: the shader draws them ([`DRAWN`]).
 //!
 //! **Engines** ([`Engine`], the file's `engines`, by the model of the aircraft that
-//! has them): where its nozzles are and what burns behind them (`engines.rs`).
+//! has them): where its nozzles are and what burns behind them (`engines.rs`), for
+//! as long as its script holds an effect with an `engine` layer.
 //!
 //! The sim reads the same file for each effect's name, `life` and `held`.
 
@@ -390,6 +391,9 @@ pub enum LayerKind {
     Fire(Fire),
     /// A beam burns here: says no more than where (`flares::Flares::burns`).
     Burns,
+    /// The engines of the aircraft it is on burn ([`Catalogue::engines`]), for as
+    /// long as the effect is held.
+    Engine,
 }
 
 /// Something wet lands on the ground: how far it spreads (metres a unit of
@@ -1064,7 +1068,7 @@ impl Layer {
 
     /// Whether it goes on for as long as a script holds its effect.
     pub fn is_endless(&self) -> bool {
-        self.duration.is_infinite() || matches!(self.kind, LayerKind::Fire(_))
+        self.duration.is_infinite() || matches!(self.kind, LayerKind::Fire(_) | LayerKind::Engine)
     }
 
     /// It, `times` as large.
@@ -1676,6 +1680,8 @@ struct LayerSpec {
     uneven: bool,
     #[serde(default)]
     burns: bool,
+    #[serde(default)]
+    engine: bool,
     aim: Option<Aim>,
     cone: Option<[f32; 2]>,
 }
@@ -1994,6 +2000,7 @@ impl Catalogue {
         }
         let kind = match (&l.particles, l.scar, l.blast, &l.line, l.fire) {
             (None, None, None, None, None) if l.burns => LayerKind::Burns,
+            (None, None, None, None, None) if l.engine && held => LayerKind::Engine,
             (None, None, None, None, None) if let Some(s) = l.stain => LayerKind::Stain(s),
             (Some(p), None, None, None, None) => {
                 let k = self.kind(p).ok_or_else(|| format!("no particle kind `{p}`"))?;
@@ -2032,7 +2039,7 @@ impl Catalogue {
                 },
             }),
             _ => {
-                return Err("a layer has a `picture` or is one of `particles`, `scar`, `blast`, `stain`, `line` or (held) `fire`".into());
+                return Err("a layer has a `picture` or is one of `particles`, `scar`, `blast`, `stain`, `line` or (held) `fire` and `engine`".into());
             }
         };
         let on = surfaces(&l.on)?;

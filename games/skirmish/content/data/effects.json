@@ -1008,6 +1008,14 @@
       ]
     },
     {
+      "name": "engine_exhaust",
+      "life": 0.0,
+      "held": true,
+      "layers": [
+        {"engine": true}
+      ]
+    },
+    {
       "name": "aircraft_smoke",
       "life": 0.0,
       "held": true,

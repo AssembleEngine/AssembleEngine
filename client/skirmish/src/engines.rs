@@ -2,11 +2,14 @@
 //! a model that has an engine in the catalogue (its `engines`), drawn as the
 //! bolts are (`bolts.frag`), its head in the nozzle and its tail behind.
 //!
-//! It is as long and as bright as the engine runs hard, which the sim does not
-//! say: the feed finds it again from how the aircraft flew in the tick
-//! (`Airframe::burn`). A plume follows it with a short delay, so it neither
-//! flickers nor jumps with the pilot's every correction. One that is shot down has
-//! no engine any more: it burns (`air_script.rs`), its nozzles are dark.
+//! The aircraft's script says when its engines burn: as long as it holds an effect
+//! with an `engine` layer (`air_script.rs`: until it is killed), which the running
+//! effects tell of here (`fx::Started::engines`).
+//!
+//! How hard they burn is how the aircraft flies, which the feed finds again from
+//! what it did in the tick (`Airframe::burn`): a plume is as long and as bright as
+//! that. It follows with a short delay, so it neither flickers nor jumps with the
+//! pilot's every correction.
 
 use crate::beams::{Ribbon, WIDTH};
 use crate::effects::Catalogue;
@@ -32,12 +35,14 @@ pub struct Engines {
 }
 
 impl Engines {
-    /// The plumes of the aircraft in `feed` at `alpha` and the effects' clock
-    /// `now`, into `out`. `icons`: the pixels across under which a unit of each
-    /// class is only its icon.
+    /// The plumes of the aircraft in `feed` whose engines are `on` (and how much of
+    /// them is there), at `alpha` and the effects' clock `now`, into `out`. `icons`:
+    /// the pixels across under which a unit of each class is only its icon.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         cat: &Catalogue,
+        on: &[(u64, f32)],
         feed: &Feed,
         (alpha, now): (f32, f32),
         seen: &Seen,
@@ -48,11 +53,19 @@ impl Engines {
         self.drawn = now;
         let follows = 1.0 - (-dt / FOLLOWS).exp();
         let was = std::mem::take(&mut self.burns);
+        let mut on = on.to_vec();
+        on.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         for flier in &feed.fliers {
-            let Some(engine) = cat.engines.iter().find(|e| e.model == flier.model) else {
+            let (row, id) = (flier.row as usize, feed.entities[flier.row as usize]);
+            // (Of two effects that have them on, the one that is there most.)
+            let on = match on.partition_point(|o| o.0 <= id) {
+                k if k > 0 && on[k - 1].0 == id => on[k - 1].1,
+                _ => 0.0,
+            };
+            let engine = cat.engines.iter().find(|e| e.model == flier.model);
+            let Some(engine) = engine.filter(|_| on > 0.0) else {
                 continue;
             };
-            let (row, id) = (flier.row as usize, feed.entities[flier.row as usize]);
             let burn = match was.binary_search_by_key(&id, |b| b.0) {
                 Ok(k) => was[k].1 + (flier.burn - was[k].1) * follows,
                 Err(_) => flier.burn,
@@ -65,7 +78,7 @@ impl Engines {
             let of = |attr: usize| feed.columns[attr][row];
             let radius = f32::from_bits(of(ATTR_RADIUS));
             let between = |[idle, most]: [f32; 2]| idle + (most - idle) * burn;
-            let long = between(engine.length);
+            let long = between(engine.length) * on;
             let back = (engine.nozzles.iter()).map(|n| Vec3::from(n.at).length() + n.radius * long);
             let reach = radius * back.fold(1.0, f32::max);
             let Some(across) = seen.across(middle.into(), false, reach, 2.0 * radius) else {
@@ -83,7 +96,7 @@ impl Engines {
                 let from = to - nose * length;
                 let seed = (id as u32 ^ (id >> 32) as u32 ^ (k as u32) << 24).wrapping_mul(0x9E37_79B9);
                 let wide = n.radius * radius / WIDTH;
-                let bright = between(engine.bright) * there;
+                let bright = between(engine.bright) * on * there;
                 let ribbon = Ribbon::new(from.into(), to.into(), bright, wide, engine.color);
                 out.push(ribbon.plasma(engine.plasma, seed, now, length, 0.0, length));
             }
@@ -109,9 +122,32 @@ mod tests {
     }
 
     fn drawn(e: &mut Engines, feed: &Feed, now: f32, far: f32, icons: &[f32]) -> Vec<Ribbon> {
+        drawn_with(e, &[(7, 1.0)], feed, now, far, icons)
+    }
+
+    fn drawn_with(e: &mut Engines, on: &[(u64, f32)], feed: &Feed, now: f32, far: f32, icons: &[f32]) -> Vec<Ribbon> {
         let mut out = Vec::new();
-        e.draw(crate::fx::tests::cat(), feed, (1.0, now), &seen(far), icons, &mut out);
+        e.draw(
+            crate::fx::tests::cat(),
+            on,
+            feed,
+            (1.0, now),
+            &seen(far),
+            icons,
+            &mut out,
+        );
         out
+    }
+
+    /// None without its script's word, and as much of it as is there.
+    #[test]
+    fn a_plume_is_there_while_its_script_has_it_on() {
+        let feed = aircraft("jet", 1.0, Quat::IDENTITY.to_array());
+        let of = |on: &[(u64, f32)]| drawn_with(&mut Engines::default(), on, &feed, 1.0, 60.0, &[]);
+        assert!(of(&[]).is_empty() && of(&[(6, 1.0), (8, 1.0)]).is_empty() && of(&[(7, 0.0)]).is_empty());
+        let (half, whole) = (of(&[(7, 0.5)]), of(&[(8, 1.0), (7, 1.0), (7, 0.2), (6, 0.1)]));
+        assert!(!half.is_empty() && half.len() == whole.len());
+        assert!((half[0].flight[1] / whole[0].flight[1] - 0.5).abs() < 1e-4);
     }
 
     #[test]
@@ -120,7 +156,7 @@ mod tests {
         let engine = cat.engines.iter().find(|e| e.model == name_id("jet")).unwrap();
         // Its nose along +z, rolled right wing down.
         let rot = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2) * Quat::from_rotation_x(1.0);
-        let feed = aircraft("jet", Some(1.0), rot.to_array());
+        let feed = aircraft("jet", 1.0, rot.to_array());
         let out = drawn(&mut Engines::default(), &feed, 1.0, 60.0, &[]);
         assert_eq!(out.len(), engine.nozzles.len());
         for (r, n) in out.iter().zip(&engine.nozzles) {
@@ -136,7 +172,7 @@ mod tests {
     fn a_plume_follows_its_engine() {
         let long = |r: &[Ribbon]| r[0].flight[1];
         let level = Quat::IDENTITY.to_array();
-        let [idle, full] = [0.0, 1.0].map(|b| aircraft("gunship", Some(b), level));
+        let [idle, full] = [0.0, 1.0].map(|b| aircraft("gunship", b, level));
         let mut e = Engines::default();
         let short = long(&drawn(&mut e, &idle, 1.0, 60.0, &[]));
         let first = long(&drawn(&mut e, &full, 1.05, 60.0, &[]));
@@ -147,20 +183,19 @@ mod tests {
     }
 
     #[test]
-    fn only_engines_that_run_and_show_have_plumes() {
+    fn only_engines_that_show_have_plumes() {
         let level = Quat::IDENTITY.to_array();
         let count = |model: &str, burn, far, icons: &[f32]| {
             drawn(&mut Engines::default(), &aircraft(model, burn, level), 1.0, far, icons).len()
         };
         for beast in ["dragon", "drake", "imp", "drone"] {
-            assert_eq!(count(beast, Some(1.0), 60.0, &[]), 0, "{beast}");
+            assert_eq!(count(beast, 1.0, 60.0, &[]), 0, "{beast}");
         }
-        assert_eq!(count("jet", None, 60.0, &[]), 0, "it falls");
-        assert!(count("jet", Some(1.0), 60.0, &[]) > 0);
+        assert!(count("jet", 1.0, 60.0, &[]) > 0);
         // 10 m across are 5 pixels at 1,000 m: its icon's turn, or not.
-        assert_eq!(count("jet", Some(1.0), 1000.0, &[6.0; 4]), 0);
-        assert!(count("jet", Some(1.0), 1000.0, &[]) > 0);
-        assert_eq!(count("jet", Some(1.0), -60.0, &[]), 0, "behind the camera");
+        assert_eq!(count("jet", 1.0, 1000.0, &[6.0; 4]), 0);
+        assert!(count("jet", 1.0, 1000.0, &[]) > 0);
+        assert_eq!(count("jet", 1.0, -60.0, &[]), 0, "behind the camera");
     }
 
     const H: f32 = 1.0 / 30.0;

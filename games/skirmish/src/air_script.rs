@@ -11,6 +11,8 @@ use ae_sdk::life::Fate;
 use ae_sdk::nav::{Body, Ground, Position};
 use ae_sdk::script::{Unit, callin, on, parallel};
 
+/// What burns behind its engines, while its script has them on.
+pub const EXHAUST: &str = "engine_exhaust";
 /// At or under these shares of its health it trails smoke, and burns.
 const SMOKES: f32 = 0.55;
 const BURNS: f32 = 0.28;
@@ -55,8 +57,8 @@ fn hurt_at(u: Unit) -> u16 {
 }
 
 /// A living aircraft's script: its wings beat if it has any (a clip `Fly`), it
-/// bites as it shoots (`Shoot`), and it trails smoke, then fire, once it is
-/// hurt.
+/// bites as it shoots (`Shoot`), its engines burn if it has any, and it trails
+/// smoke, then fire, once it is hurt.
 pub async fn aircraft(u: Unit) {
     let model = u.get::<Layers>().model;
     if let Some(fly) = anim::clip(model, "Fly") {
@@ -64,9 +66,17 @@ pub async fn aircraft(u: Unit) {
         let at = 0.01 * u.random(0..100) as f32;
         let _ = u.anim().play(0, fly).looping().at(at);
     }
+    // On until it is killed: that ends this script. (How hard they burn is how
+    // it flies.)
+    let _engines = data::has_engine(model).then(|| engines(u));
     let shoot = anim::clip(model, "Shoot");
     let bites = on! { callin::FIRED => bite(u, shoot) };
     parallel!(bites, hurts(u)).await;
+}
+
+/// Start its engines: they burn until what this gives is dropped.
+fn engines(u: Unit) -> effect::Held {
+    effect::hold(u, data::effect_id(EXHAUST), on(u, 0, [0.0; 3]), 0)
 }
 
 async fn bite(u: Unit, shoot: Option<u16>) {

@@ -14,7 +14,7 @@ use ae_services::spatial::SpatialPlugin;
 use ae_sim::input::TickBundle;
 use ae_sim::runtime::{Runtime, RuntimeConfig, World};
 use anyhow::{Context, Result, ensure};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -304,6 +304,57 @@ fn jets_shoot_each_other_down() -> Result<()> {
         "{} fell, {low} ticks near the ground",
         fell.len()
     );
+    Ok(())
+}
+
+/// The engines of the jets and the gunships burn from the first ticks until one is
+/// killed, in flames or not, and no longer: its script holds them on. What has
+/// none shows none.
+#[test]
+fn engines_burn_until_their_aircraft_is_killed() -> Result<()> {
+    let effects: serde_json::Value = serde_json::from_slice(&content()?.read("data/effects.json")?)?;
+    let effects = effects["effects"].as_array().context("effects")?;
+    let index = |name: &str| effects.iter().position(|e| e["name"] == name).map(|k| k as u32);
+    let (exhaust, fire) = (index("engine_exhaust"), index("aircraft_fire"));
+    let mut sky = Sky::with(1, [4, 1, 1], 1)?;
+    sky.tick()?;
+    let orders = (sky.crafts()?.iter().filter(|c| c.is("jet") || c.is("dragon")))
+        .map(|c| to_base(&sky, c, ae_bot::FIGHT, 1 - c.ally))
+        .collect();
+    sky.give(orders)?;
+    // Whose effects of the kind `of` are on.
+    let on = |sky: &Sky, of: Option<u32>| -> Result<BTreeSet<u64>> {
+        let held = sky.rows("Fx")?.into_values();
+        let held = held.filter(|b| Some(decode::<u32>(&b[56..])) == of);
+        Ok(held.map(|b| decode::<u64>(&b[40..])).collect())
+    };
+    // When each fell, and how many burnt with their engines on.
+    let (mut fell, mut burnt): (BTreeMap<u64, u32>, BTreeSet<u64>) = Default::default();
+    for t in 0..1500 {
+        let crafts = sky.crafts()?;
+        if t == 60 {
+            // (Under the share of its health at which one burns.)
+            for c in crafts.iter().filter(|c| c.is("jet") || c.is("gunship")) {
+                sky.rt.poke(&mut sky.world, c.id, "Health", "hp", c.hp / 5)?;
+            }
+        }
+        sky.tick()?;
+        if t < 3 {
+            continue;
+        }
+        let engines = on(&sky, exhaust)?;
+        for c in sky.crafts()? {
+            let has = c.is("jet") || c.is("gunship");
+            if c.state == 0 {
+                ensure!(engines.contains(&c.id) == has, "tick {t}: {c:?}");
+            } else if t > *fell.entry(c.id).or_insert(t) + 2 {
+                ensure!(!engines.contains(&c.id), "tick {t}: it falls, {c:?}");
+            }
+        }
+        burnt.extend(on(&sky, fire)?.intersection(&engines));
+    }
+    let both = fell.keys().filter(|id| burnt.contains(id)).count();
+    ensure!(both >= 1, "{} burnt, {} fell, {both} of them", burnt.len(), fell.len());
     Ok(())
 }
 

@@ -111,13 +111,12 @@ pub struct Air {
     pub height: f32,
     pub prev: f32,
     pub under: f32,
-    /// How hard its engine runs, of its most (`Airframe::burn`); `None`: it is
-    /// dead, and the aircraft falls.
-    pub burn: Option<f32>,
+    /// How hard its engine pushes, of its most (`Airframe::burn`; 0: it falls).
+    pub burn: f32,
 }
 
-/// An aircraft that is seen with its engine on: its row, its model, and how hard
-/// the engine runs ([`Air::burn`]).
+/// An aircraft that is seen: its row, its model, and how hard its engine pushes
+/// ([`Air::burn`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Flier {
     pub row: u32,
@@ -367,10 +366,10 @@ impl Feed {
             self.dying.push(r.dead);
             self.ground.push(r.ground.unwrap_or(f32::NAN));
             self.lift.push(r.air.map_or(0.0, |a| (a.height - a.under).max(0.0)));
-            if let (Shown::Own | Shown::Seen, false) = (shown, r.dead)
-                && let (Some(burn), Some(layers)) = (r.air.and_then(|a| a.burn), r.layers)
+            if let Shown::Own | Shown::Seen = shown
+                && let (Some(air), Some(layers)) = (r.air, r.layers)
             {
-                let (row, model) = (i as u32, layers.model);
+                let (row, model, burn) = (i as u32, layers.model, air.burn);
                 self.fliers.push(Flier { row, model, burn });
             }
             let model = self.shape.models.get(class as usize).copied().flatten();
@@ -903,7 +902,7 @@ pub fn read() -> (Vec<Row<'static>>, Vec<BoneRow<'static>>) {
             height: now.height,
             prev: if prev.height != 0.0 { prev.height } else { now.height },
             under: now.ground,
-            burn: None,
+            burn: 0.0,
         });
     });
     each(&[aloft, aloft_prev, Airframe::ID], &mut |r, c, k| {
@@ -913,7 +912,7 @@ pub fn read() -> (Vec<Row<'static>>, Vec<BoneRow<'static>>) {
             // (Its orientation is read above.)
             let rot = r.rot.map_or(IDENTITY, |(now, _)| now);
             let nose = Orientation { rot }.to_world([1.0, 0.0, 0.0]);
-            air.burn = Some(frame.burn(&prev, &now, nose, 1.0 / crate::TICKS_PER_SECOND as f32));
+            air.burn = frame.burn(&prev, &now, nose, 1.0 / crate::TICKS_PER_SECOND as f32);
         }
     });
     each(&[Ghost::ID], &mut |r, _, _| r.ghost = true);
@@ -1014,7 +1013,7 @@ pub mod tests {
 
     /// The feed of one aircraft of `model` 70 m over the origin, its body 5 m
     /// in radius, turned by `rot`, its engine at `burn`.
-    pub fn aircraft(model: &str, burn: Option<f32>, rot: [f32; 4]) -> Feed {
+    pub fn aircraft(model: &str, burn: f32, rot: [f32; 4]) -> Feed {
         let layers = Layers::new(ae_sdk::abi::name_id(model));
         let air = Air {
             height: 70.0,
@@ -1035,11 +1034,11 @@ pub mod tests {
         f
     }
 
-    /// An engine shows while it runs on an aircraft in sight: not on one that is
-    /// dead, nor on a blip or where one was last seen.
+    /// Those in sight, whether they live or fall: no blip, and none where one was
+    /// last seen.
     #[test]
-    fn the_fliers_are_the_living_aircraft_in_sight() {
-        let f = aircraft("jet", Some(0.5), IDENTITY);
+    fn the_fliers_are_the_aircraft_in_sight() {
+        let f = aircraft("jet", 0.5, IDENTITY);
         let jet = ae_sdk::abi::name_id("jet");
         assert_eq!(
             f.fliers,
@@ -1054,7 +1053,7 @@ pub mod tests {
             height: 70.0,
             prev: 70.0,
             under: 0.0,
-            burn: Some(0.5),
+            burn: 0.5,
         };
         let one = |ally, look| Row {
             air: Some(air),
@@ -1068,7 +1067,7 @@ pub mod tests {
         assert_eq!(count(one(1, Some(1))), 1, "another side's, seen");
         assert_eq!(count(one(1, None)), 0, "a blip");
         let (dead, ghost) = (one(0, Some(1)), one(1, Some(1)));
-        assert_eq!(count(Row { dead: true, ..dead }), 0);
+        assert_eq!(count(Row { dead: true, ..dead }), 1, "it falls");
         assert_eq!(count(Row { ghost: true, ..ghost }), 0);
     }
 

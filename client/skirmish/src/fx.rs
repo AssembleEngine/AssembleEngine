@@ -79,6 +79,9 @@ pub struct Started {
     /// What the lasers set off at their ends.
     pub shots: Vec<Shot>,
     pub fires: Vec<Fire>,
+    /// The aircraft whose engines burn, and how much of that is there (0 to 1: one
+    /// starts, or goes out).
+    pub engines: Vec<(u64, f32)>,
     /// Where the sim says a beam burns the ground.
     pub burns: Vec<Vec2>,
 }
@@ -93,6 +96,7 @@ impl Started {
         self.shots.clear();
         self.burns.clear();
         self.fires.clear();
+        self.engines.clear();
     }
 }
 
@@ -115,7 +119,8 @@ pub struct Fire {
     pub on: f32,
 }
 
-/// A fire takes so long to catch, and to go out once it is let go of, seconds.
+/// A fire or an engine takes so long to catch, and to go out once it is let go of,
+/// seconds.
 const CATCHES: f32 = 0.5;
 const GOES_OUT: f32 = 0.7;
 
@@ -324,7 +329,7 @@ struct Running {
     effect: u32,
     /// Its entity when a script holds it ([`FX_HELD`]; else 0).
     held: u64,
-    /// When its script let go of it: only its fire is left, and goes out.
+    /// When its script let go of it: only its fire and engines are left, and go out.
     out: Option<f32>,
     /// Its fire's ([`Fire::slot`]).
     slot: Option<u32>,
@@ -534,7 +539,7 @@ impl Fx {
             }
             (r.held, r.out) = (0, Some(now));
             let layers = &cat.effects[r.effect as usize].layers;
-            let stays = layers.iter().any(|l| matches!(l.kind, LayerKind::Fire(_)));
+            let stays = (layers.iter()).any(|l| matches!(l.kind, LayerKind::Fire(_) | LayerKind::Engine));
             if !stays {
                 self.slots.free(r.slot);
             }
@@ -699,8 +704,16 @@ impl Fx {
                     continue;
                 }
                 let mut since = t - l.delay;
+                let left = r.out.map_or(1.0, |out| 1.0 - (now - out) / GOES_OUT);
+                if let LayerKind::Engine = l.kind {
+                    if left > 0.0 {
+                        done = false;
+                        let on = (since / CATCHES).clamp(0.0, 1.0) * left.min(1.0);
+                        out.engines.push((r.at.from, on));
+                    }
+                    continue;
+                }
                 if let LayerKind::Fire(look) = l.kind {
-                    let left = r.out.map_or(1.0, |out| 1.0 - (now - out) / GOES_OUT);
                     if left > 0.0 {
                         done = false;
                         let fire = burning(&r.at, look, l, since, left.min(1.0), feed, alpha);
@@ -1098,7 +1111,7 @@ fn fire(cat: &Catalogue, l: &Layer, at: &Placed, n: u32, age: f32, feed: Option<
     }
     match l.kind {
         // `advance` draws it, every frame of its life.
-        LayerKind::Line(_) | LayerKind::Fire(_) => {}
+        LayerKind::Line(_) | LayerKind::Fire(_) | LayerKind::Engine => {}
         // (On a unit it says so only for some: `Rays::stand` finds them.)
         LayerKind::Burns if at.local.is_some() => {}
         LayerKind::Burns => out.burns.push(Vec2::new(x, z)),
@@ -2038,6 +2051,34 @@ pub mod tests {
         assert!(at(&mut fx, 3.0, Some(&feed)).fires.is_empty() && fx.running.is_empty());
         // And its slot is free again.
         assert_eq!(fx.slots.take(), Some(0));
+    }
+
+    /// An aircraft's engines come on and go out as its script says, in a moment,
+    /// and those of one that came into sight late are on at once.
+    #[test]
+    fn engines_burn_while_their_effect_is_held() {
+        let mut fx = Fx::with(cat());
+        let on = |from: u64, start: u64| FxRecord {
+            id: 9,
+            expires: u64::MAX,
+            from,
+            ..record(start, "engine_exhaust", FX_HELD | FX_ATTACHED | FX_AIR, 0.0)
+        };
+        let at = |fx: &mut Fx, now: f32| {
+            let mut out = Started::default();
+            fx.advance(now, None, 1.0, &mut out);
+            out.engines
+        };
+        fx.from_records(&[on(7, 30)], 31, 0.0, 0, 1.0, None);
+        let first = at(&mut fx, 1.1);
+        assert!(first.len() == 1 && first[0].0 == 7 && 0.0 < first[0].1 && first[0].1 < 0.5);
+        assert_eq!(at(&mut fx, 60.0), [(7, 1.0)]);
+        fx.forget(&[]);
+        let last = at(&mut fx, 60.3);
+        assert!(last.len() == 1 && 0.0 < last[0].1 && last[0].1 < 0.7, "{last:?}");
+        assert!(at(&mut fx, 61.0).is_empty() && fx.running.is_empty());
+        fx.from_records(&[on(8, 30)], 1831, 0.0, 0, 61.0, None);
+        assert_eq!(at(&mut fx, 61.0), [(8, 1.0)]);
     }
 
     /// A wound leaves stains where its unit goes, however few a second.
