@@ -20242,12 +20242,17 @@ already; what had one were the map file, the nav plugin's `extent` and what took
 The Mesas play as before: after 900 ticks of two bots the digest and its 57 parts are the same, and so is the golden match's.
 The terrain's LOD still pads a map to a power of two of its longer side.
 
+**The engine has a package of its own** (2027-01-01): `packages/standard` (`ae-standard`, kind `library`), with Recoil's standard firs (0 A.D.'s art,
+CC BY-SA 3.0). A package's dependencies are looked for in the `--packages` directories, then in `packages/`; `--map` and the menu resolve them too, where they
+mounted the map alone before. It holds models only: what a kind is to the game (health, what stands in the way) is said by the map or the game that uses it.
+
 TODO:
 - A cliff rock for each kind of map: all have the same one.
 - **The map's own colours:** the GPU cost in a fight; whether a crater should fade them to bare earth.
 - The rock on cliffs hundreds of metres high repeats visibly.
-- The map's own trees (`.s3o` models) in place of Skirmish's: their leaves are cut out by the second texture's alpha, one map has 77
-  kinds where the client keeps a bit for each of 64 classes, and a prop falls as a tree by its name (`tree`).
+- **128 classes** are all the client draws: the looks of both sides, a blip, the units' wrecks and the shots are 56 of them, so a map's own kinds stop at 48. More
+  unit looks (the naval units') need `MAX_CLASSES` raised, or fewer kinds a map.
+- What is left of a map's own tree once it has fallen: it goes into the ground, where Skirmish's leave a trunk.
 - **The Mesas' long props stand in the way across themselves.** What `content/data/props.json` says of where a kind stands (`at`, `turn`, `cover`) was
   measured on the models' corners before the root bone's quarter turn, and so does the `props` test, but the client draws them after it. A
   log that lies north to south is an obstacle from west to east (seen from above at (4814, 2698)). All of the game's kinds are so; to mend it is

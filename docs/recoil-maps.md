@@ -31,8 +31,9 @@ Code: `bins/ae-tool/src/map_import/`: `smf.rs` (the archive, `.smf`, `.smt`), `l
 | terrain types: speeds, hardness, `maphardness` | a type's `cost` (the slower of tanks and bots) and `hardness` (100 there is 1 here) |
 | the texture over the map, its normals, four detail textures and their distribution | the map's own colours, `tint.ktx2`, as fine as there, and a tileset of its own for what is finer |
 | start points | the same, the bases first: the two farthest apart on the land with most starts, or of all when no land has two. One not on open ground is moved there |
-| what stands on it (`.smf`, `featureplacer/set.lua`, SpringBoard's `model.lua`) and whose model the map has, but for trees | props of the map's own (below), a quarter as large (`--props`) |
-| trees, and rocks whose model is Beyond All Reason's | Skirmish's trees and boulders in their places, a tenth and a quarter as large (Recoil's trees are 100 to 190 m high) |
+| what stands on it (`.smf`, `featureplacer/set.lua`, SpringBoard's `model.lua`) and whose model the map has | props of the map's own (below): a quarter as large (`--props`), trees and other plants 0.15 (`--trees`; Recoil's trees are 40 to 210 m high) |
+| trees whose model it has not, `treetype0` to `15` among them | the engine's firs, which are Recoil's standard trees (below); a bare or burnt one is Skirmish's dead tree |
+| rocks and crystals whose model is Beyond All Reason's | Skirmish's boulders, a quarter as large; crystals that the tool makes, of the colour the name says |
 | the minimap | the menu's picture |
 
 Left out: metal and geothermal vents (Skirmish has no economy), other features (counted in the output), the water's, sky's and
@@ -105,14 +106,27 @@ first three, 900 ticks of two bots with 500 units a side have the same digest at
 `content/models/props/`; a map may bring `data/map_props.json`, of the same form, and `models/props/<kind>.aemodel`. Its kinds come after
 the game's, and one with the name of a game's is refused. The importer writes both (`s3o.rs`, `own.rs`): it makes a model and its textures a binary glTF,
 with the glow, metalness and roughness of Recoil's second texture, converts that as `ae-tool model convert` does (`--gltf DIR` keeps the files), and measures what stands in units' way and what stops shots on the
-model as it is drawn. What its definition calls `blocking = false` any land unit flattens (hovercraft steer around it, as around trees); the rest is as strong as Skirmish's boulders. At most 32
-kinds, those with most first. So come Evad River's 105 mushrooms and 75 rocks, Altair Crossing's 32 rocks, Quicksilver's 42
-and Red Triangle's 128.
+model as it is drawn. What its definition calls `blocking = false` any land unit flattens (hovercraft steer around it, as around trees); the rest is as strong as Skirmish's boulders. At most 48
+kinds, those with most first: of a map with more, the rarest are drawn as the kind most like them (of the same texture and the same part of it), each at its own size. So all that stands on
+Flats and Forests (3,578, of 77 kinds), Hide and Seek (1,667 and 112 crystals, 58 kinds), Angel Crossing (1,219), Evad River (885), Altair Crossing (526), Quicksilver
+(351) and Red Triangle (128) is the maps' own, but for the crystals.
+
+**Trees.** Their leaves are cards, cut out where the second texture's alpha is under a half, as in Recoil. Their glTF has two more levels of detail,
+made by the rule of `tools/props/plants.py`: a half and a quarter of the cards, each larger. A tree is as strong as Skirmish's, burns, and falls over; that the client knows by
+`tree` in its kind's name, so the tool puts it there. It leaves no wreck. The textures are so dark (1 to 2% of the light) that the grey 4% which
+any surface here reflects made them grey: a plant is said to be 0.6 metallic, which gives most of that its own colour, and its texture is made lighter, the darkest most.
+
+**Standard trees.** Recoil has four firs of its own, which a map gets by the names `treetype0` to `treetype15`. They are 0 A.D.'s, by Wildfire
+Games, adapted by Beherith, under CC BY-SA 3.0, so the engine has them too: three models (one of the four is another, 1.3 times as large) in the package
+`packages/standard` (`ae-standard`, a `library`; its `LICENSE.md` has the authors). A living tree whose model a map lacks is one of them. The map's
+`manifest.json` then depends on `ae-standard@1`, and the map has only what the game is told of them (`data/map_props.json`), not the
+models. `ae-client`, `ae-headless` and the importer find the package by themselves: in `packages/` beside the program, as in a release, else in
+the source tree. None of the fourteen maps has a tree without a model, so none depends on it.
 
 The models that maps only name are Beyond All Reason's own, under a licence (CC BY-NC-ND) that keeps them out of other games, so they
-are not taken: the crystals of Argent Strata (341) and Hide and Seek (112), and the rocks of All That Glitters and Ascendancy, for which
-Skirmish's boulders stand.
+are not taken: the crystals of Argent Strata (341) and Hide and Seek (112), for which the tool makes its own (`own.rs`, `crystal`), and the rocks of All That Glitters and
+Ascendancy, for which Skirmish's boulders stand.
 
 **Known.** Metal spots
 are in the maps' textures, so they show. On cliffs hundreds of metres high (Ascendancy) the rock's
-tile repeats visibly. Six of the maps have tree models of their own (up to 77 kinds on one), which are not taken yet.
+tile repeats visibly.

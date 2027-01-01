@@ -658,7 +658,8 @@ hash, so "missing" cannot differ between machines.
         │      (an archive is mapped once; its stored files are read in place)
         │
         ├─ manifest.json ─▸ Library: name, version, kind, depends
-        │                   resolves a mount order, dependencies first
+        │                   resolves a mount order, dependencies first; the engine's
+        │                   own packages (packages/: ae-standard, trees) need no naming
         ├─ content hash ──▸ session handshake, replay header, desync checks
         │
         ├─ defs/*.json ───▸ ae_catalog: extends / abstract, field by field

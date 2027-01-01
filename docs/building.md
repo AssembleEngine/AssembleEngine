@@ -109,7 +109,7 @@ Not built yet: a GPU runner (`ae_render --test gpu`, `--test skirmish` and `--te
 ## Releases
 
 `.github/workflows/release.yml` builds an archive for Linux x86-64, Linux arm64 and Windows x86-64
-(`ae-client`, `ae-headless`, `ae-relay`, `ae-tool`, `skirmish.aegame`, `mesas.aemap`, start
+(`ae-client`, `ae-headless`, `ae-relay`, `ae-tool`, `skirmish.aegame`, `mesas.aemap`, `packages/`, start
 scripts, the licence and the third-party notices), and one SDK archive (the `sdk/` crates with Skirmish's source).
 
 - **To release:** set `version` in `Cargo.toml` (then refresh the guests' `Cargo.lock` files), wait
