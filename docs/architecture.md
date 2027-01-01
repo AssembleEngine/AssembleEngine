@@ -180,22 +180,22 @@ A real schedule, from `games/skirmish`:
 ```
 schedule!(host(map_starts), host(map_props), start, place_props, produce, host(catalog_spawn), host(ground),
           host(nav_obstacles), host(nav), crush, trodden, crushed_wrecks, host(ground_units), host(ground_fixed),
-          host(cover), host(spatial), settle, settle_wrecks, scan, incoming, sort_seen, guide, host(shots), mount,
-          engage, issue, orders, face, acquire, scripts, buildings, burning_props, thin_wrecks, wreck_scripts,
-          held, animate, bones, impacts, fire, beam_aims, beams, shoot_down, on_hit, on_hit_props, on_hit_wrecks,
-          craters, blasts, census, judge, expire, fit_volumes, host(sensors), view_rows, view_props, view_wrecks,
+          fly, host(cover), host(spatial), settle, settle_wrecks, scan, incoming, sort_seen, guide, host(shots),
+          mount, engage, issue, orders, pilots, patrol, face, acquire, air_acquire, scripts, buildings, burning_props,
+          thin_wrecks, wreck_scripts, held, animate, bones, impacts, fire, drop_bombs, beam_aims, beams, shoot_down,
+          on_hit, on_hit_props, on_hit_wrecks, craters, blasts, census, judge, expire, fit_volumes, host(sensors), view_rows, view_props, view_wrecks,
           view_bones, view_shots, view_beams, view_fx, view_fx_lasting, view_singles)
 ```
 
-`ae-headless` prints the 27 layers it packs into:
+`ae-headless` prints the 32 layers it packs into:
 
 ```
 map_starts map_props ground bones expire | start place_props | produce | catalog_spawn
-  | nav_obstacles mount census | nav engage | crush trodden crushed_wrecks ground_units cover issue
-  | ground_fixed | spatial settle_wrecks scan | settle incoming | sort_seen | guide orders
-  | shots face judge | acquire | scripts | buildings | burning_props impacts | thin_wrecks | wreck_scripts
-  | held animate | fire fit_volumes | beam_aims | beams | shoot_down on_hit craters
-  | on_hit_props blasts | on_hit_wrecks | sensors
+  | nav_obstacles mount census | nav engage | crush trodden crushed_wrecks ground_units | ground_fixed
+  | fly | cover settle_wrecks scan issue | spatial incoming | settle sort_seen | guide orders
+  | shots pilots | patrol judge | face | acquire | air_acquire | scripts | buildings
+  | burning_props impacts | thin_wrecks | wreck_scripts | held animate | fire fit_volumes | drop_bombs
+  | beam_aims | beams | shoot_down on_hit craters | on_hit_props blasts | on_hit_wrecks | sensors
 ```
 
 `start` reads the `MapStart` events `map_starts` emits, so it waits a layer; `bones` (it reads only `BoneAnim`, and despawns the released
@@ -223,7 +223,11 @@ after `face`. `fit_volumes` (each unfitted `Volume` fitted to its model) reads `
 from its `Loadout` after `catalog_spawn` creates it, and `engage` writes each unit's `Engage`
 from its hooks before `orders` reads it. `fire` asks `host(spatial)`'s build of the tick for each
 shot's line of fire and first hit (`spatial:rays`); for a unit whose line is blocked it finds a place
-to shoot from and leaves it in `Seek`, which `orders` sends the unit to the next tick. The match is a singleton, a value of the world and of no
+to shoot from and leaves it in `Seek`, which `orders` sends the unit to the next tick. The aircraft go beside
+the units of the ground: `fly` moves them (it follows `ground_fixed`, whose height of the ground under them it
+replaces in `Ground` with the height they fly at, so everything after it finds them in the air), `pilots` takes
+their orders as `orders` does the others' and asks for the next tick's flight, `air_acquire` aims their guns
+within each one's cone and `drop_bombs` lets go of bombs after `fire`. The match is a singleton, a value of the world and of no
 entity: `start` sets it, `orders` reads the bases in it, and `judge`, which writes the winner into it, comes after. A weapon whose shots fly
 (`ae_sdk::shots`) spawns a `Shot` row instead: from the next tick on `host(shots)` steps it and sweeps the step through `host(spatial)`'s build,
 and `impacts` (over the shots' rows) puts those whose flight ended (`ShotImpact`) into their next
@@ -569,7 +573,8 @@ them on its repaired one.
                    ├─ nearest(x, y, k)      │   (table order, row order)
                    └─ sweep(segment)       ─┘
 
- every Body with Ground + Volume ──▸ solids grid (Orientation turns each)
+ every Body with Ground + Volume ──▸ solids grid (Orientation turns each); a dying one only with
+                   │                             `volume::WHILE_DYING` (an aircraft that falls)
                    └─ spatial:rays (ae_query) ─▸ first hit per ray: unit, cover, ground
                                                  (ae_ground::ray::march) or water
  every Cover (host(cover)) ──▸ a solids grid of its own, made anew when one comes or goes

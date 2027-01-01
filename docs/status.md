@@ -103,6 +103,19 @@ their gun arm or head before they fire, shoot while running, and play a death an
 buildings blow up as they die, which hurts and pushes all near them, as shells and rockets do. The mechs
 are built at an assembly station and the monsters at an altar (both models CC0, from OpenGameArt).
 
+Each side also has three aircraft: a fixed-wing one that fights other aircraft with guided missiles and a cannon and
+bombs the ground when it is ordered to fight there, a gunship that shoots at the ground with a turret and
+rockets, and an unarmed scout that patrols the parts of the map its side has not seen for longest and keeps
+out of the reach of what stands there. Allyteam
+0's are ships and a drone, allyteam 1's dragons and a bat (four models by Quaternius, CC0; the fixed-wing dragon by
+na3ee1 and the drone by Adam Marc Williams, CC BY 3.0).
+The jet turns harder, the dragon stands more; the gunships have the same stats. The game flies them, not nav:
+lift, drag, stall and roll for the first, thrust by leaning for the second, and a pilot for each that takes
+the orders ground units take. The scout's gun, the heavy's machine gun and the amphibian's rockets shoot at them
+([`docs/PLAN.md`](PLAN.md) § Aircraft). In the client a side starts with one aircraft for every twelve
+units, at most 100, half jets and half gunships, and up to six scouts; `ae-client --air 12,8,3` sets the three numbers. The
+bots' gunships and jets fly with the army, and some of the jets bomb who shoots at it and the enemy's factory.
+
 `ae-client --battle` starts 10,000 a side on one bank of the Mesas' river, 3.1 km apart;
 `ae-client --battle2` starts them on either side of its causeway (80 m wide; two fords are 2 km to
 either side). Headless on this

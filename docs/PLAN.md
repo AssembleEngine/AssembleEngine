@@ -9013,7 +9013,7 @@ publishes it to the module as `sun.angle`. Branch `soft-shadows`.
     The taps' disc turns by an integer hash of the quarter texel's place in the world (the
     level's origin, whole pages, plus its place in the level), so the grain holds as the
     cascades' origins snap; no temporal filter here.
-  - Reach: `SHADOW_SOFT_REACH` (40 m toward the sun) times tan(half the angle), at most
+  - Reach: `SHADOW_SOFT_REACH` (40 m toward the sun; 14 since § Aircraft) times tan(half the angle), at most
     `SHADOW_SOFT_RADIUS` (8 texels) of a level. The receivers' page pad and the coarse levels'
     pruning pad grow by it. With a point sun the receivers take the bilinear lookup as before and
     `shadow tiles` records nothing.
@@ -10731,7 +10731,7 @@ blocks that read it, whose top levels span about the whole map each edit frame).
 
 ## Shadow levels follow the receiver (2026-12-09)
 
-The units' virtual shadow map has three nested clipmap levels centred on the camera's focus
+The units' virtual shadow map has three nested clipmap levels (four since § Aircraft) centred on the camera's focus
 (`client/skirmish/src/shadows.rs`'s `cascades`), each covering the inner half of the next, texels
 doubling a level (2,048 texels across, pages of 64, a pool of 2,048 pages). Pages are addressed in
 each level's own light space from its snapped origin (no toroidal wrap). When the focus distance
@@ -10957,7 +10957,7 @@ load average about 5 during the runs):
   of detail asked for finer levels than its receivers pick). `pageGroundRange` (`shadow_reset.comp`)
   now bounds the receivers above as well, a seventh plane: the highest ground under the column's
   footprint at the receivers' heights, or the water level with its waves (4 m, `WAVE_BOUND`), plus
-  the tallest unit (`SHADOW_RECEIVER_HEADROOM`, `SHADOW_SOFT_REACH`'s 40 m), the footprint widened
+  the tallest unit (`SHADOW_RECEIVER_HEADROOM`, 40 m), the footprint widened
   by that headroom too (a unit's body stands off its feet's ground); each refinement keeps the
   tighter bound. near-fox: 624 pages backed, from 748; the 439 read unchanged, no fallbacks or
   misses; unread 118 under a receiver and 67 under none. army-fox, live-fox and army-model-lights:
@@ -14647,7 +14647,7 @@ beam: a white-hot middle in a saturated red glow that covers the scene (light on
 blooms, thinning out to its tail; from afar the middle is spread over a pixel. A bolt gives 0.35 of a beam's
 light. `LIGHT_BEAM` is a capsule: until 2026-12-13 it faded to nothing at its ends, a bar on the ground under a bolt. Only the picture flies: the
 shot hits in the tick it is fired, up to 0.46 s before its bolt arrives at 160 m, and a rocket it destroys is gone by
-then. A bolt follows the unit its shot met as that moves. One that
+then. A bolt follows the unit its shot met as that moves (an aircraft in height too: § Aircraft, "Bolts at aircraft"). One that
 met nothing, was shot at a rocket, or whose target died over 0.2 s before it gets there flies on, fades from 60% of
 the shot's length (the record's `dir` has what is left of it) and ends at 90 to 115% of it, with no sparks. The digests are unchanged. No time was measured.
 
@@ -17885,7 +17885,7 @@ Escape no longer quits the client: it did whenever no menu could take it, so als
   | `structure_death` | 150 | 40 m | 0.2 | 8 m/s |
 
   The Heavy's cannon pushes by 2.5 m/s and the amphibian's rockets by 2.
-- The golden bot match is re-pinned on purpose: allyteam 1 wins at tick 16,242 (was 14,207), digest `4b057e10…`, the same
+- The golden bot match was re-pinned on purpose (and again since, § Aircraft): allyteam 1 wins at tick 16,242 (was 14,207), digest `4b057e10…`, the same
   at 4 workers and at 1. The packages' run is too (`651474dd…`). That `scripts` emits explosions alone moves the match, as
   it changes the layers; without that declaration, and with the blasts and the new crater rule
   off, it ended at 14,207 as before.
@@ -17921,6 +17921,212 @@ again whenever its build script ran.
 picks the dependencies' features for that package alone, so wasmtime and most others are compiled a second time.
 `--bin ae-client` keeps the workspace's features and compiles nothing, so the documented commands name programs with
 `--bin`. `cargo test` and `cargo clippy` keep `-p`.
+
+## Aircraft (2026-12-31, branch `air-units`)
+
+Three aircraft a side: a fixed-wing one (`jet`, `dragon`), mostly against other aircraft and now and then with bombs, a
+gunship (`gunship`, `drake`) against the ground, and an unarmed scout (`drone`, `imp`; § Scouts below). The gunships of the two sides have the same stats; the fixed-wing ones do
+not: a jet (200 health) turns harder, a dragon (340) stands more. The physics and the pilots are the
+game's (`games/skirmish/src/air.rs`, `pilots.rs`, `air_arms.rs`, `air_script.rs`). Outside the game, a system may `get` 12
+components (`ae_abi::MAX_GETS`, 8 before), weapons may target `air` (`ae_sdk::weapons::domain`), the client has the `--air`
+flag and setting and the six models, and the units' draw commands carry a fourth shadow level
+(`ae_render_abi`'s `SHADOW_CASCADES`; the render contract is version 13).
+
+**No nav.** An aircraft has no `NavAgent`. It has an `Airframe` (content: speeds, thrust, stall, load, roll, the cones of its
+guns), an `Aloft` (velocity, spin, height) and a `Pilot`. `fly` runs right after `host(ground_fixed)` and writes the height
+it flies at into `Ground.y`, so that the ray queries, the shots, the bones and the client find it in the air with no change to
+them. An aircraft's `Ground.y` is thus its middle and a unit's its foot (`air::middle`).
+
+**Flight.**
+
+- A fixed-wing one's lift grows with the square of its speed (one weight at the stall speed: a jet's 32 m/s, a dragon's 42) up
+  to a limit (9 weights, 7). It turns by rolling its lift into the turn (at up to 4.6 rad/s, 3.2), thrusts at up to 22 m/s² (14) and pays for lift with drag, so a hard turn costs speed.
+  Cruise 85 m/s, at most 110, about 70 m up.
+- A gunship pushes along its own up: it leans to go (9 m/s² at most) and leans back to stop, and turns about up freely.
+  Cruise 32 m/s, about 34 m up.
+- A killed one falls, burning, and digs its crater where it lands and leaves a wreck; a blast far beyond what kills it
+  blows it up in the air. It is pulled down at two weights (`FALL`, 19.6 m/s², about the shells' gravity), for true falls look slow from the height the
+  game is seen from. Before, a gunship fell at 0.75 of its weight and a jet at one, held up by its wings and the air. Median time
+  to the ground over that of a free fall from the same height and climb, in the same five kinds of fights (42 falls before, 56 now):
+
+| | Before | Now |
+|---|---|---|
+| Gunship | 1.31 | 0.86 |
+| Jet, dragon | 1.12 | 0.82 |
+
+- One that falls near the edge of the map is turned along it (`kept_in`: at most 45 m/s² off its way out, half of what
+  that takes goes along the edge). Before, it stopped dead 4 m inside: 49 of 537 recorded falls did. Now none of 156 does.
+
+**Pilots** take the same orders as ground units, from the same queue.
+
+- A jet goes round its place when idle. It turns after another aircraft ahead of where that goes, slows behind it, flies
+  straight on when the two have passed or it is slow, and breaks across the way of a missile that comes at it. Ordered to fight or attack, it bombs what is on
+  the ground on a straight run from 480 m or more, once no aircraft is in reach. `drop_bombs` lets go where the bombs will fall on the target.
+- A gunship shoots from 68% of its turret's reach, nose on the target, going round it.
+- Both measure the ground, the water and the rocks up to 2.8 s ahead with rays, and keep from the map's edge and from
+  their own side's aircraft.
+
+| Weapon | Of | At | Reach | Damage |
+|---|---|---|---|---|
+| `air_missile` | jet | air | 400 m | 2 x 85 every 5 s, steers |
+| `air_cannon` | jet | air | 190 m | 12, ten a second |
+| `bomb` | jet | ground, ships | below it | 4 x 150 every 14 s |
+| `gunship_cannon` | gunship | ground, ships | 190 m | 10, five in two seconds |
+| `gunship_rockets` | gunship | ground, ships | 220 m | 4 x 25 every 9 s |
+
+From the ground, the scout's gun, the heavy's machine gun and the amphibian's rockets shoot at aircraft (and their other
+side's counterparts).
+
+**Scouts.** A scout is flown as a gunship is (46 m/s, 95 m up, 120 health) and has no `Loadout`: what carries no weapon
+patrols (`patrol.rs`). It sees 750 m, more than any other unit. The map is in parts about 700 m wide, and each side keeps the
+tick it last saw the middle of each (`Patrols`, a singleton; from `Visibility`, so what the army sees counts and is left to it).
+A scout with nothing to do flies to the part with the most (seconds unseen)² over the seconds to get there; parts next to one
+another scout is on its way to count a fifth. Its way there is a `PATROL` order in its queue, drawn as any other. It goes round
+enemies on the ground, held off from 420 m on (what shoots at aircraft reaches 240); after 9 s of that it goes elsewhere, and
+the part is left alone for the flight's time and 45 s. A player's order comes first: 10 s after it is done the scout patrols
+again, unless it holds its position. Jets shoot it down.
+
+How much of a map 8 km wide the scouts of one side come near enough to see (700 m), with no enemy aircraft. Before this each
+went round one of three fixed routes about the way between the bases, and never saw the rest:
+
+| | Fixed routes, 12 min | Patrol, 3 min | 6 min | 9 min |
+|---|---|---|---|---|
+| 6 scouts, bases in opposite corners | 68% | 61% | 98% | 99% |
+| 6 scouts, bases as in `--battle` | | 67% | 97% | 98% |
+| 2 scouts, bases in opposite corners | 45% | 29% | 51% | 80% |
+
+An aircraft that comes down, or blows up in the air, hurts and pushes those around as any unit that blows up does (`unit_death`;
+§ Deaths that hurt, and blasts that push). A blast does not push an aircraft: nav has no unit of it.
+
+**In a match.**
+
+- The client gives a side an aircraft for every twelve units it starts with, at most 100, half of them jets, and a scout
+  for four of those, at most six (`aircraft_for`): 50 jets, 50 gunships and 6 scouts for 10,000 units. `--air
+  JETS,GUNSHIPS,SCOUTS` sets them. They are the second game parameter's bits from 16, 32 and 48; in the sim 0 there is none, so
+  tests, `ae-headless` and the client's `--bench` have none unless asked.
+- A factory builds a jet and a gunship in every ten units, and a scout in one round of three.
+- **The bot** (`ae_bot`, `SkirmishBot::fly`). Each idle gunship guards a unit of the foremost third of those on their way, each
+  jet one of the rear half. Every 10 s half of the jets attack who on the ground last hit the foremost unit under fire, or the
+  enemy's factory once a unit is within 600 m of its base, and then guard again. Aircraft make up for up to a third of a
+  wave. Before, they were part of the wave, got its order, and were there first and alone: twelve gunships sent at 150 or
+  400 units that hold were all shot down within some 10 s. With the army, of 16 a side in a battle of 400, 8 and 13 were left
+  half a minute after the armies met and 8 and 7 after a minute and a half (those built since are counted).
+
+**Drawing.** `Aloft` reaches the client in line of sight, interpolated; the client module draws the unit, its shadow, its effects and its icon at that
+height. Icons: a dart for a jet, a rotor cross for a gunship, an eye for a scout. The missile and the bomb are glTF models
+(`tools/shot_models.py`). Four models are Quaternius' (CC0), with places for guns and
+engine added by `tools/aircraft.py`. The drone is Adam Marc Williams' "Anti-Gravity Drone" (CC BY 3.0, `assets/models/drone`). The dragon is na3ee1's "Dragon Rigged" (CC BY 3.0, `assets/models/wyvern`), which came with a rig and
+no animation: `tools/wyvern.py` writes its flight (beats and a glide), its shot and its death, and marks the wings for the
+side's colour.
+
+**Bolts at aircraft.** A shot hits in the tick it is fired and its bolts are only drawn, at 350 m/s, so an aircraft has flown on for 0.3 to 0.6 s
+when they get there. The client followed it across the map but not up or down, and let bolts fly on through a unit dead for more than
+0.2 s, though an aircraft shot down is still falling in view. In fights of 6, 12 and 24 a side every shot of the jets' cannon hit an
+aircraft; 69% to 87% of their bolts ended more than 3 m over or under it (half of them more than 7 to 9 m), and 6% to 22% flew on past
+one shot down. Now (`client/skirmish/src/fx.rs`):
+
+- A shot's line follows both aircraft in height too (`Spot`), and so do its flares. The later bolts of a burst and the gun's flash leave from where the
+  aircraft has got to.
+- One that is shot down stops the bolts that reach it for as long as it is there. A unit on the ground does as before.
+- What a bolt sets off on an aircraft, and at an aircraft's gun, goes on with it: a particle burst has a velocity (`Burst::vel`), added
+  to each particle's own.
+
+**One that falls is still hit.** The engine leaves a dying unit out of what rays and shots meet, so all that was fired at an aircraft shot
+down flew through it, and a missile that lost its target so dived at the ground: in a fight of 12 jets against 12 dragons 1 of 26 missiles
+whose target already fell hit it. Now `fly` sets a bit in the `Volume` of an aircraft as it starts to fall (`ae_abi::volume::WHILE_DYING`),
+with which `host(spatial)` keeps a dying unit's solid. It is still in no search for units, so no one aims at it. `guide` keeps a missile
+on a target that falls (one with a `retarget` first looks for another). In the same fight 24 of 24 hit. A unit without the bit is as before: with it never
+set and `guide` as it was, the 13 bot matches below ended as they had, to the tick. A hit on one that falls does it no more harm: it has no health left.
+
+**Shadows from high up.** The sun is 5° wide, so the edge of a shadow from 70 m up would be 6 m wide and an aircraft's shadow a
+blur. Up close the blur is as if from 14 m at most (`SHADOW_SOFT_REACH`, 40 m before), so a high aircraft's shadow keeps the shape
+of its wings; what stands lower than that casts as before.
+
+**Shadows from afar.** From 1,900 m in a window of 3072x1208 a shadow was a few blocks that stood still for a frame or two and then jumped
+3 or 4 pixels: most of it came from texels of 4 m, 3 pixels each. Two changes, for every caster:
+
+- **A fourth, finer shadow level** (`SHADOW_CASCADES` 4, 3 before): the same reach, and half the texel in the middle of the view (a level still
+  is 2,048 texels across, the pool still 2,048 pages). Far from the camera, where a pixel already spanned more than the old finest
+  texel, receivers read the same texels as before.
+- **The blur widens with the distance**, up to 2.5 pixels (`SHADOW_SOFT_PIXELS`) or 3 texels, never past the caster's own penumbra: 3 m for a jet.
+
+How far the shadows' centres lie off a smooth path, over 60 frames of 12 jets against 12 dragons at that camera (rms; the aircraft's own turning is in it),
+and how much their area changes from one frame to the next:
+
+| | Off the path | Area |
+|---|---|---|
+| Before | 1.30 pixels | 29% |
+| The wider blur alone | 1.29 | 32% |
+| Both (as built) | 0.78 | 18% |
+| Both, `shadows.fade=0.1` | 0.54 | 10% |
+
+`shadows.fade` stays at 1: at a tenth, bushes' shadows popped as one zoomed (§ Props). Not measured: whether the
+page pool fills in a big battle (a page that finds no room is read from the next coarser level).
+
+**Balance.** A factory builds an armed aircraft after every four ground units, a fixed-wing one and a gunship in turn. A gunship has 480 health
+and armour 2. The first gunships (640 health, armour 5, a cannon of 15 five times a second, rockets of 8 x 40) dominated the ground: six of them killed 12
+ground units and lost one or none. Now, with the gunships attacking a base and no factory building:
+
+| Ground units | Gunships | Outcome |
+|---|---|---|
+| 12 | 6 | the ground units win, 6 or 7 left |
+| 16 | 8 | the ground units win, or nearly |
+| 6 | 6 | after 100 s, 2 or 3 ground units and 5 or 6 gunships left |
+| 12 | 12 | the gunships win, slowly |
+
+Jets against as many dragons in ten fights of 2 to 12 a side: the jets won six, the dragons three, one was a draw, and 15 of each
+were left in all.
+
+Bot matches of 26 sizes (4 to 29 units a side at the start), and how many were decided within 45,000 ticks:
+
+| | 6 to 16, 18, 20 | 4, 5, 17, 19, 21 to 29 | All |
+|---|---|---|---|
+| No aircraft built | 8 of 13 | 7 of 13 | 15 of 26 |
+| With aircraft, shots passing one that falls | 7 of 13 | 1 of 13 | 8 of 26 |
+| With aircraft, shots hitting one that falls | 1 of 13 | 3 of 13 | 4 of 26 |
+| The same, falling faster | 5 of 13 | 3 of 13 | 8 of 26 |
+| Aircraft with the army, not counted in the wave, none at the factory | 0 of 13 | 0 of 13 | 0 of 26 |
+| The same, half of the jets at the factory | 8 of 13 | 3 of 13 | 11 of 26 |
+| The same, counted for up to a third of a wave | 8 of 13 | 5 of 13 | 13 of 26 |
+| The same, scouts patrolling the whole map | 7 of 13 | 3 of 13 | 10 of 26 |
+| The same, with the deaths that hurt and push of § Deaths that hurt (as merged) | 10 of 13 | 2 of 13 | 12 of 26 |
+
+With aircraft among the wave the bots' matches stalled more often; as merged 12 of 26 end, against 15 with none (before deaths hurt). Any change
+reshuffles which sizes end, so a difference of a few is within chance: the bots do not use what their scouts see. The jets' bombs on the factory are what ends many: with
+all of the jets sent there at once, none of 8 sizes ended, for they die over the base. Allyteam 1, whose bot attacks in larger
+waves, won all of the decided ones. The golden match starts with 12 units a side (the one of these that ends soonest): allyteam 1 at tick
+13,939, digest `41b9742b…`, the same at 4 and 1 workers.
+
+**Tests.** `cargo test -p ae_services --test air`: idle ones keep about their base, jets shoot each other down, missiles hit what falls, jets bomb what they are told to, gunships
+fight the ground, scouts patrol the whole map and keep clear, the bots' aircraft keep to their army, aircraft go where they are told, and a battle is the same at 1 and 4 workers.
+
+The shadow levels are tested on ground units (`cargo test -p ae_render --test skirmish -- --ignored shadow`). Bolts at aircraft are tested in the client module's host tests (`aircraft`). No GPU test draws an aircraft: their height, shadows, icons and the bolts' hits were checked in captures. No capture
+shows a bomb run; the test `jets_bomb_what_they_are_told_to` covers what bombs do.
+
+**Cost** (2027-01-01, Ryzen 9 5900X, RTX 3060 Ti, runs by turns; "before" is the commit the branch starts from; the aircraft are 50
+jets, 50 gunships and 6 scouts a side, the most a match starts with):
+
+| | Before | Branch, no aircraft at the start | Branch, aircraft |
+|---|---|---|---|
+| Tick, 5,000 a side that do not fight, 8 workers (3 runs) | 2.5 ms | 2.6 ms | 3.6 ms |
+| GPU, `army` (from high up, 3 runs) | 3.14 ms | 3.35 ms | |
+| GPU, `battle-mech` (from high up, 3 runs) | 3.40 ms | 3.57 ms | |
+| GPU, `close` (3 runs) | 2.23 ms | 2.23 ms | |
+| GPU, `live-mech` (10,000 a side in battle, 5 runs) | 8.38 ms | 8.42 ms | 9.03 ms |
+| CPU of a frame, `live-mech` (2 runs) | 4.0 ms | 4.1 ms | 4.5 ms |
+
+The GPU scenes are at 3072x1208. The ticks' medians vary by about 0.4 ms from run to run. About half of what the aircraft cost a tick is
+`pilots` (0.27 ms) and `air_acquire` (0.23 ms): so few rows are one range, so each runs on one worker. The 0.2 ms from high up is
+the fourth shadow level, most of it in the sun mask. The frame's CPU was 0.5 ms over "before" with no aircraft until
+`fx::contact_at` stopped looking a unit up twice. With no aircraft there are still five more schedule layers (32, 27 without aircraft) and two
+more columns per drawn unit. Not measured: a tick of a battle, and more aircraft than these.
+
+Not built yet:
+
+- Landing, fuel, airfields.
+- A bot that uses what its scouts see.
+- Sounds of engines and rotors.
+- Aircraft in formation.
 
 ## TODO (open, not a priority now)
 
@@ -18023,7 +18229,6 @@ picks the dependencies' features for that package alone, so wasmtime and most ot
     minimized the module's voices end (§ Step 8 review fixes); no test minimizes a window.
 
 - **Weapons** (§ Weapons design):
-  - Aircraft and altitude, anti-air; until then no weapon fires from the air.
   - Targeting limited by what an allyteam sees: the bits are in the tick (`Visibility`,
     § Visibility in the sim); no rule reads them yet.
   - Shields.
@@ -18347,8 +18552,9 @@ picks the dependencies' features for that package alone, so wasmtime and most ot
        than a notch every two frames.
     3. **The shadows resize with the units' minimum-size enlargement when zoomed out.** Open:
        to be decided with the shadows' cost.
-    4. **Moving casters alias at the coarse cascades' texels with the sim running.** Open; the
-       user reports this as their case, which 1 and 2 leave open.
+    4. **Moving casters alias at the coarse cascades' texels with the sim running.** The
+       user reports this as their case, which 1 and 2 leave open. Less since the fourth level and
+       the wider blur from afar (§ Aircraft, Shadows from afar); not gone.
   - **Two groups stopped on the shores and do not move** (not even trying), by their looks one
     of mechs and one of monsters, each of several hundred units of every kind (not only the
     amphibious ones), standing on the sand at the water's edge while the rest of their army
@@ -19398,7 +19604,7 @@ full-heap option.
 
 ### RG5. Check Timberdoodle's VSM and measure it against ours
 
-**Why.** Ours is a working VSM variant, not a cascaded shadow map: three nested 2048² clipmaps,
+**Why.** Ours is a working VSM variant, not a cascaded shadow map: four nested 2048² clipmaps,
 2,048 shared 64² pages, page snapping, page cache and dirty-page caster culling. Timberdoodle has a
 much larger VSM (16 overlapping 4096² cascades, 128² pages, virtual/physical page tables, page
 caching, 2D wraparound addressing, hierarchical page buffer). The useful question is not "port their

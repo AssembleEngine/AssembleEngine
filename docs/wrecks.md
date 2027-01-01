@@ -23,7 +23,7 @@ cargo run -p ae_wreck --example sheet -- MODEL.aemodel SHEET.ppm    # a model an
 - `bins/ae-tool/src/wreck.rs`: the command. It adds the levels of detail
   (`ae_gltf::lod::generate_debris`) and writes the file.
 
-- `tools/wrecks/make.sh`: makes the game's 30 wrecks (see "The game's wrecks").
+- `tools/wrecks/make.sh`: makes the game's 34 wrecks (see "The game's wrecks").
 
 ## What comes out
 
@@ -313,11 +313,11 @@ Three more flags are for a game's content:
 The content's five creature corpses were made before the monsters had a team-coloured part; made again
 they break into other pieces.
 
-`tools/wrecks/make.sh` makes all 30 from the content's models, in about a minute, the same files each time: 18 MB, as they
+`tools/wrecks/make.sh` makes all 34 from the content's models, in about a minute, the same files each time, as they
 leave their textures to the living models. How the game uses them is in `docs/PLAN.md` § Wrecks by degrees. Those
 of units and buildings have a bone per piece (`bones=pieces`). The first wrecks of the machines and the
 buildings (leela, stan, george, mike, station, altar) have a 1.8 s `Break` clip, which Skirmish plays as
-they cook off (`docs/PLAN.md` § Wrecks cook off); the creatures' corpses and the heaps have none.
+they cook off (`docs/PLAN.md` § Wrecks cook off); the creatures' corpses, the aircraft and the heaps have none.
 
 Rebuilt on 2026-12-20 with the machines' fall and the bones. The creatures' and the buildings'
 triangles stayed as in the table. The mechs' are now leela 3,989, stan 3,223, george 3,328, mike

@@ -97,6 +97,7 @@ cargo run --release --bin ae-client -- --battle --sun-angle 0            # hard 
 cargo run --release --bin ae-client -- --battle --shadow-blend 0.5       # the units' shadows blend two levels over half of each level's step (0.01 to 1; default 0.125)
 cargo run --release --bin ae-client -- --battle                          # 10,000 a side on one bank of the river, 3.1 km apart, both bots, both armies in view
 cargo run --release --bin ae-client -- --battle --msaa 4 --set tone.compensation=0.5 # half a stop brighter with automatic exposure
+cargo run --release --bin ae-client -- --battle --units 10 --air 12,8,2   # each side starts with 12 fixed-wing aircraft, 8 gunships and 2 scouts (JETS,GUNSHIPS,SCOUTS: bits 16..32, 32..48 and 48..64 of the second game parameter; default one aircraft for 12 units, at most 100, half of them gunships, and a scout for 4 of those, at most 6; 0: none)
 cargo run --release --bin ae-client -- --battle2                         # as --battle, the bases on either side of the causeway over the river
 cargo run --release --bin ae-client -- --battle2 --crater-scale 10       # killed units' craters 10 times as deep (the second game parameter's crater bits; 0.01 to 655.35, default 1)
 cargo run --release --bin ae-client -- --battle --unit-lod-pixels 0      # every unit at its full model (default 2: a coarser level where its error covers at most 2 px; L tints the levels)

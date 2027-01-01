@@ -113,7 +113,7 @@ and `run.write` give that range's columns as slices, and row `i` is the same ent
 | `staggered(n)` | Every tick, but a different `n`th of the rows each time: always loop over `run.rows()` |
 | `after(system, ..)` | Runs after that system although they share no data |
 
-At most 16 query terms and singletons, 8 `get`s and 8 event streams a system.
+At most 16 query terms and singletons, 12 `get`s and 8 event streams a system.
 
 A system without query terms is called once a tick. `run.tick()`, `run.param()` and `run.param2()` give the tick
 and the numbers the host started the game with.

@@ -306,8 +306,8 @@ and `"flies": "missile"` on the gun's `fire` effect (`flies` names a shot, or an
   `ae-client --battle --units 20 --camera 1500,1500,14,0.6,0.35 --set shots.show=5`.
 - The model stands at its rest pose: clips do not play. A `KHR_lights_punctual` light of it does not shine.
 
-`tools/shot_models.py` writes the rocket (`assets/models/shots/rocket.glb`: 464 triangles, seven materials,
-no textures).
+`tools/shot_models.py` writes the three shots (`assets/models/shots/`, no textures): the Amphibian's `rocket`
+(464 triangles, seven materials), the aircraft's `missile` (512, eight) and the jet's `bomb` (496, five; no `exhaust`).
 
 The engine reads `models/shots/*.aemodel` as classes of their own (`add_still`, `bins/ae-client/src/lib.rs`),
 with 2,048 rows for all of them together. The module writes a row a shot each frame (`client/skirmish/src/shells.rs`:
@@ -480,5 +480,7 @@ source converted now. Run it after any change to the converter, the format or a 
 platform.
 
 Skirmish's mechs are reconverted from their sources in `assets/models/quaternius` (its README has
-the commands), its monsters from `assets/models/quaternius/monsters` (likewise) and its two
+the commands), its monsters from `assets/models/quaternius/monsters` (likewise), its aircraft from
+`assets/models/quaternius/aircraft` (likewise) and `assets/models/wyvern` (na3ee1, CC BY 3.0; animated by
+`tools/wyvern.py`) and `assets/models/drone` (Adam Marc Williams, CC BY 3.0), and its two
 factories, the robots' station and the demons' altar, from `assets/models/buildings` (likewise).
