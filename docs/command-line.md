@@ -72,6 +72,7 @@ cargo run --release --bin ae-effects -- piece:cannon_hit                 # the s
 cargo run --release --bin ae-effects -- scout_laser --range 100            # a shot over 100 m (the panel has 14, 50, 100 and 160)
 cargo run --release --bin ae-effects -- steady_beam --hits water         # at a shore, into the water (--hits unit: at a second unit)
 cargo run --release --bin ae-effects -- heavy_hit --hits water --depth 2  # 2 m under the water
+cargo run --release --bin ae-effects -- engine_exhaust --unit gunship --power 0.5 # on another unit (robot, jet or gunship; the panel swaps them), its engines at half
 cargo run --release --bin ae-tool -- pictures                            # after a change in games/skirmish/pictures (256x256 PNGs: grey, or alpha for how much is there and grey for how hot)
 cargo run --release --bin ae-client -- --package path/to/map             # Skirmish on another map package (a directory or an .aemap)
 ./target/release/ae-tool map-export coast 768 target/coast                # one of the sim tests' generated maps as a package (land, water or coast; they name no tileset: plain colours)

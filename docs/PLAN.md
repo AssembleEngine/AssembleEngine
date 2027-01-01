@@ -17174,6 +17174,11 @@ edited in the window's panel or in a text editor; the window plays either as it 
     at the ranges that the lake is wide enough for. On a map with no water the layers for water play on
     the ground.
   - `--hits unit` (or `water`; `--depth D`: D metres under it) starts it so, and `--set stage.end=line.impact` (or `line.muzzle`) opens an end.
+- **Whose it is** (2027-01-01). The panel swaps the unit beside the stage: the robot, the jet or the gunship (`UNITS` in `bins/ae-client/src/effects.rs`).
+  An effect opens with the one that has it: an aircraft for the engines' exhaust and what starts with `aircraft_`, else the robot; another one stays until another
+  effect is opened. An aircraft hangs 7 m over the ground, over the stage itself for what it shows on its body and where the robot stands for what it shoots.
+  Nothing flies here, so `Engines` in the panel says how hard they run: idle, half or full. The host puts all the units in the stage's world and the module
+  shows one (`Stage::lay`). `--unit NAME` and `--power P` (0 to 1) start it so. The unit that is hit is always the robot.
 - **Undo and saving** (`client/skirmish/src/edit.rs`): 200 steps, a lever's way being one. Saving
   writes the file's own text with only what changed written anew, so that its layout and the diff
   stay; a new entry too long for a line is broken over several. A step may be of any part of the file,
@@ -17195,7 +17200,7 @@ edited in the window's panel or in a text editor; the window plays either as it 
 
 Not built yet:
 
-- rows of the panel for `heat`, `wear` and `relief`;
+- rows of the panel for `heat`, `wear` and `relief`, and for the plumes (`engines`, and the plasma `exhaust`: they are changed in the file, which plays as it is saved);
 - a flying look of its own for the rockets;
 - a weapon's flash, its shot and its hits on water and on a unit in the weapon's view, and the lasers';
 - more than two colours over a life; quads that lie on the ground; pictures with more than one frame;
