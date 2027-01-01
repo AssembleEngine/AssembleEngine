@@ -69,6 +69,15 @@ fn game_from(
     starts: Option<Vec<[f32; 2]>>,
 ) -> Result<(Runtime, Props, NavPlugin)> {
     vfs.mount_dir(games().join("maps/mesas"))?;
+    from_mounts(vfs, workers, starts)
+}
+
+/// The game of these mounts, the map among them.
+fn game_as_mounted(vfs: ae_vfs::Vfs, workers: usize) -> Result<(Runtime, Props, NavPlugin)> {
+    from_mounts(vfs, workers, None)
+}
+
+fn from_mounts(vfs: ae_vfs::Vfs, workers: usize, starts: Option<Vec<[f32; 2]>>) -> Result<(Runtime, Props, NavPlugin)> {
     let map = GameMap::load(&vfs)?;
     let terrain = Arc::new(map.to_terrain());
     let props = Props::load(
@@ -391,6 +400,56 @@ fn the_mesas_props_stand_and_leave_a_way() -> Result<()> {
             c.name
         );
     }
+    Ok(())
+}
+
+/// The Mesas with a kind of its own, `name`, which its last prop is of.
+fn with_own(name: &str) -> Result<ae_vfs::Vfs> {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("props-own-{name}"));
+    std::fs::create_dir_all(dir.join("data"))?;
+    let kinds = format!(
+        r#"{{"version": 1, "kinds": {{"{name}": {{"health": 1.0, "radius": 0.1, "effect": "wood_crushed", "height": 0.5}}}}}}"#
+    );
+    std::fs::write(dir.join("data/map_props.json"), kinds)?;
+    let mut props: serde_json::Value = serde_json::from_slice(&std::fs::read(games().join("maps/mesas/props.json"))?)?;
+    let kinds = props["kinds"].as_array_mut().context("kinds")?;
+    kinds.push(name.into());
+    let own = kinds.len() - 1;
+    let last = props["props"].as_array_mut().and_then(|p| p.last_mut());
+    last.context("no props")?[0] = own.into();
+    std::fs::write(dir.join("props.json"), serde_json::to_vec(&props)?)?;
+    let mut vfs = ae_vfs::Vfs::new();
+    vfs.mount_dir(games().join("content"))?;
+    vfs.mount_dir(games().join("maps/mesas"))?;
+    vfs.mount_dir(dir)?;
+    Ok(vfs)
+}
+
+/// A map may bring kinds of its own: they are props like the game's, whose
+/// kinds stay as they were. One with the name of one of the game's is refused.
+#[test]
+fn a_map_may_bring_its_own_kinds() -> Result<()> {
+    let first = |vfs: ae_vfs::Vfs| -> Result<(BTreeMap<u64, Prop>, BTreeMap<u64, Obstacle>)> {
+        let (mut rt, _, _) = game_as_mounted(vfs, 1)?;
+        let mut world = rt.world_for(0, 1)?;
+        rt.tick(&mut world, 1)?;
+        Ok((rows(&rt, &world, "Prop")?, rows(&rt, &world, "Obstacle")?))
+    };
+    let mut plain = ae_vfs::Vfs::new();
+    plain.mount_dir(games().join("content"))?;
+    plain.mount_dir(games().join("maps/mesas"))?;
+    let (before, _) = first(plain)?;
+    let (after, obstacles) = first(with_own("toadstool")?)?;
+    ensure!(before.len() == after.len());
+    let last = before.values().map(|p| p.index).max().context("no props")?;
+    for (e, p) in &after {
+        match p.index == last {
+            true => ensure!(p._kind == 11 && obstacles[e].strength < 60, "{p:?}, {:?}", obstacles[e]),
+            false => ensure!(p._kind == before[e]._kind, "{p:?}, {:?}", before[e]),
+        }
+    }
+    let clash = first(with_own("tree_a")?).expect_err("a kind of the game's");
+    ensure!(format!("{clash:#}").contains("tree_a"), "{clash:#}");
     Ok(())
 }
 

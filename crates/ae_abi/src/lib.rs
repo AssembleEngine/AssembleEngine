@@ -772,6 +772,10 @@ pub mod query {
     /// offset on, as many as fit; fewer than fit: the end. A file the
     /// catalogue does not have traps; [`MISSING`] means no catalogue.
     pub const CONTENT_READ: &str = "content:read";
+    /// Whether the catalogue has a content file [`CONTENT_READ`] reads, for
+    /// one that may be left out (what a map brings). Input: the path; output:
+    /// 1 or 0 (`u32`).
+    pub const CONTENT_HAS: &str = "content:has";
     /// The first entity index above every live sim entity's, as the tick
     /// left them (the runtime's answer; stream systems only). Input: none;
     /// output: the index (`u32`). A stream system's made-up rows (rows of

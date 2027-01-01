@@ -48,12 +48,21 @@ impl CatalogPlugin {
 
 impl HostPlugin for CatalogPlugin {
     fn queries(&self) -> Vec<u64> {
-        vec![ae_abi::name_id(ae_abi::query::CONTENT_READ)]
+        vec![
+            ae_abi::name_id(ae_abi::query::CONTENT_READ),
+            ae_abi::name_id(ae_abi::query::CONTENT_HAS),
+        ]
     }
 
     /// `content:read`: a data file's bytes from an offset
-    /// (`ae_abi::query::CONTENT_READ`).
+    /// (`ae_abi::query::CONTENT_READ`); `content:has`: whether there is one.
     fn query(&self, op: u64, input: &[u8], out: &mut [u8]) -> Result<usize> {
+        if op == ae_abi::name_id(ae_abi::query::CONTENT_HAS) {
+            let has = self.catalog.data.contains_key(std::str::from_utf8(input)?);
+            ensure!(out.len() >= 4, "content:has: {} output bytes", out.len());
+            out[..4].copy_from_slice(&(has as u32).to_le_bytes());
+            return Ok(4);
+        }
         ensure!(op == ae_abi::name_id(ae_abi::query::CONTENT_READ), "query {op:#x}");
         ensure!(input.len() >= 8, "content:read: {} input bytes", input.len());
         let offset = u64::from_le_bytes(input[..8].try_into().unwrap()) as usize;

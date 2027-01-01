@@ -147,6 +147,12 @@ impl Props {
             let of = first + kinds;
             kinds += names.len() as u32;
             assert!(kinds <= still, "{file} is not the engine's");
+            // `tall` and `flat` keep a bit for each.
+            assert!(
+                first + kinds <= 64,
+                "{file}: {} classes with the units', of 64",
+                first + kinds
+            );
             Some((rows, names, of))
         };
         let props = read(PROPS);

@@ -126,6 +126,8 @@ impl Made {
             sheet: Some(self.dir.join("sheet.png")),
             texels: 16,
             grain: 1.0,
+            props: PROPS,
+            gltf: Some(self.dir.join("gltf")),
         })?;
         let mut vfs = ae_vfs::Vfs::new();
         vfs.mount(&out)?;
@@ -214,8 +216,8 @@ fn a_map_keeps_its_ground_its_shore_and_its_starts() {
     assert_eq!(
         places,
         [
-            ("tree", 200.0, 300.0, 270.0),
-            ("tree", 400.0, 80.0, 90.0),
+            ("tree", 200.0, 300.0, 90.0),
+            ("tree", 400.0, 80.0, 270.0),
             ("boul", 320.0, 480.0, 0.0)
         ]
     );
@@ -356,4 +358,185 @@ fn a_map_cut_short_is_an_error() {
         std::fs::write(&path, &whole[..n]).unwrap();
         assert!(made.import(1.0).is_err(), "{n} bytes");
     }
+}
+
+/// A model of two pieces: a slab `wide` by 2 by 4 whose corners are the wrong
+/// way round, and on it, 2 up and 1 to the east, a roof of two triangles in a strip.
+fn model(wide: f32, textures: [&str; 2]) -> Vec<u8> {
+    let corner = |p: [f32; 3], n: [f32; 3], uv: [f32; 2]| -> Vec<u8> {
+        (p.iter().chain(&n).chain(&uv)).flat_map(|v| v.to_le_bytes()).collect()
+    };
+    let (w, d) = (wide / 2.0, 2.0);
+    let (mut slab, mut quads) = (Vec::new(), Vec::new());
+    for (axis, sign) in [(0, 1.0), (0, -1.0), (1, 1.0), (1, -1.0), (2, 1.0), (2, -1.0f32)] {
+        let mut n = [0.0; 3];
+        n[axis] = sign;
+        for (a, b) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (1.0, -1.0f32)] {
+            let mut p = [0.0; 3];
+            (p[axis], p[(axis + 1) % 3], p[(axis + 2) % 3]) = (sign, a, b);
+            quads.push((slab.len() / 32) as u32);
+            slab.extend(corner(
+                [p[0] * w, p[1] + 1.0, p[2] * d],
+                n,
+                [a * 0.5 + 0.5, b * 0.5 + 0.5],
+            ));
+        }
+    }
+    let up = [0.0, 1.0, 0.0];
+    let roof: Vec<u8> = [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [1.0, 0.0, 1.0]]
+        .iter()
+        .flat_map(|p| corner(*p, up, [p[0], p[2]]))
+        .collect();
+    let strip: Vec<u32> = vec![0, 1, 2, 3];
+    let words = |v: &[u32]| -> Vec<u8> { v.iter().flat_map(|w| w.to_le_bytes()).collect() };
+    // The header, then the two pieces, then what they point to.
+    let (root, child) = (52u32, 52 + 52);
+    let mut tail = Vec::new();
+    let mut put = |bytes: Vec<u8>| {
+        let at = child + 52 + tail.len() as u32;
+        tail.extend(bytes);
+        at
+    };
+    let names = textures.map(|t| put([t.as_bytes(), b"\0"].concat()));
+    let name = put(b"piece\0".to_vec());
+    let table = put(words(&[child]));
+    let (slab_at, quads_at) = (put(slab), put(words(&quads)));
+    let (roof_at, strip_at) = (put(roof), put(words(&strip)));
+    let mut out = b"Spring unit\0".to_vec();
+    out.extend(words(&[0]));
+    out.extend([9.0f32, 9.0, 0.0, 0.0, 0.0].iter().flat_map(|v| v.to_le_bytes()));
+    out.extend(words(&[root, 0, names[0], names[1]]));
+    let mut piece = |w: [u32; 10], at: [f32; 3]| {
+        out.extend(words(&w));
+        out.extend(at.iter().flat_map(|v| v.to_le_bytes()));
+    };
+    piece([name, 1, table, 24, slab_at, 0, 2, 24, quads_at, 0], [0.0; 3]);
+    piece([name, 0, 0, 4, roof_at, 0, 1, 4, strip_at, 0], [1.0, 2.0, 0.0]);
+    out.extend(tail);
+    out
+}
+
+#[test]
+fn a_model_is_read_as_it_stands() {
+    let bytes = model(8.0, ["Skin.TGA", ""]);
+    let mesh = s3o::read(&bytes).unwrap();
+    assert_eq!(mesh.textures, ["skin.tga", ""]);
+    assert_eq!((mesh.positions.len(), mesh.indices.len()), (28, 3 * (12 + 2)));
+    assert_eq!(
+        mesh.positions[24..],
+        [[1.0, 2.0, 0.0], [1.0, 2.0, 1.0], [2.0, 2.0, 0.0], [2.0, 2.0, 1.0]]
+    );
+    // Every triangle is seen from outside: all volumes from the middle are one way.
+    for t in mesh.indices.as_chunks::<3>().0 {
+        let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
+        let (p, q): ([f32; 3], [f32; 3]) = (
+            std::array::from_fn(|i| b[i] - a[i]),
+            std::array::from_fn(|i| c[i] - a[i]),
+        );
+        let n = [
+            p[1] * q[2] - p[2] * q[1],
+            p[2] * q[0] - p[0] * q[2],
+            p[0] * q[1] - p[1] * q[0],
+        ];
+        assert!(n[0] * a[0] + n[1] * (a[1] - 1.0) + n[2] * a[2] > 0.0, "{t:?}");
+    }
+    // Cut short or pointing nowhere, it is an error and no more.
+    for n in 0..bytes.len() {
+        assert!(s3o::read(&bytes[..n]).is_err(), "{n} bytes");
+    }
+    let mut round = bytes.clone();
+    round[bytes.len() - 4 * 4 - 4 * 32 - 24 * 4 - 24 * 32 - 4..][..4].copy_from_slice(&52u32.to_le_bytes());
+    assert!(s3o::read(&round).is_err(), "a piece in itself");
+}
+
+#[test]
+fn a_maps_own_models_come_with_it() {
+    let made = Made::new("own", [SIDE; 2], &info(""));
+    let put = |path: &str, bytes: &[u8]| {
+        let path = made.dir.join("map").join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    };
+    let speckled = |c: [u8; 4], speck: [u8; 4]| {
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut image = image::RgbaImage::from_pixel(8, 8, image::Rgba(c));
+        image.put_pixel(3, 3, image::Rgba(speck));
+        image.write_to(&mut out, image::ImageFormat::Tga).unwrap();
+        out.into_inner()
+    };
+    let picture = |c: [u8; 4]| speckled(c, c);
+    // (Its colour's alpha is a side's colour: the prop is not glass.)
+    put("unittextures/Cap_1.tga", &picture([200, 40, 10, 0]));
+    put("unittextures/Cap_2.tga", &picture([0, 20, 180, 255]));
+    put("objects3d/toadstool1.s3o", &model(8.0, ["Cap_1.tga", "Cap_2.tga"]));
+    put(
+        "features/rocks.lua",
+        b"for i = 1, 3 do\n\tlocal name = 'pdrock' .. i\n\tdef.object = 'rocks/stone' .. i .. '.s3o'\nend\n",
+    );
+    put("objects3d/rocks/stone2.s3o", &model(16.0, ["Cap_1.tga", "Cap_2.tga"]));
+    put(
+        "features/plants.lua",
+        b"-- toadstools\nlocal Base = {\n\tblocking = false,\n\tupright = true,\n}\n",
+    );
+    put(
+        "mapconfig/featureplacer/set.lua",
+        br#"return { objectlist = { { name = "Toadstool1", x = 400, z = 80, rot = 16384 }, { name = "toadstool1", x = 9000, z = 80 },
+            { name = "pdrock2", x = 320, z = 480, rot = 0 }, { name = "toadstool7", x = 320, z = 480, rot = 0 } } }"#,
+    );
+    let (map, vfs) = made.import(1.0).unwrap();
+    let props = Props::load(&vfs, PROPS_JSON, map.extent()).unwrap().unwrap();
+    assert_eq!(props.kinds[KINDS.len()..], ["pdrock2", "toadstool1"]);
+    let own: Vec<_> = props.props.iter().filter(|p| p.0 as usize >= KINDS.len()).collect();
+    let n = KINDS.len() as u32;
+    use ae_map::props::Prop;
+    // The slab's half length, a quarter as large. One stands upright, the other on the slope.
+    assert_eq!(
+        own,
+        [
+            &Prop(n + 1, 400.0, 80.0, 90.0, 1.0, 0.0, 0.0),
+            &Prop(n, 320.0, 480.0, 0.0, 2.0, 0.0, 1.0)
+        ]
+    );
+
+    let model = |name: &str| ae_model::Model::from_bytes(&vfs.read(&own::model_path(name)).unwrap()).unwrap();
+    let mut cap = model("toadstool1");
+    assert_eq!(
+        (cap.bounds.min, cap.bounds.max),
+        ([-4.0, 0.0, -2.0], [4.0, 2.0, 2.0]),
+        "as it stood"
+    );
+    assert!(cap.materials[0].emissive_texture.is_none() && cap.materials[0].metallic_roughness_texture.is_some());
+    assert_eq!(cap.materials[0].alpha, ae_model::AlphaMode::Opaque);
+    // A second texture that is black, but for a speck, is of a thing that reflects nothing.
+    put("unittextures/Cap_2.tga", &speckled([0, 0, 0, 255], [0, 0, 8, 255]));
+    let (_, matte) = made.import(1.0).unwrap();
+    let matte = ae_model::Model::from_bytes(&matte.read(&own::model_path("pdrock2")).unwrap()).unwrap();
+    let m = &matte.materials[0];
+    assert!(m.metallic_roughness_texture.is_none() && (m.metallic, m.roughness) == (0.0, 0.8));
+    put("unittextures/Cap_2.tga", &picture([0, 20, 180, 255]));
+    made.import(1.0).unwrap();
+    // It is what `ae-tool model convert` makes of its glTF.
+    let gltf = ae_gltf::convert_file(&made.dir.join("gltf/pdrock2.glb")).unwrap();
+    assert_eq!(gltf.warnings, [""; 0]);
+    assert!(gltf.model.to_bytes() == vfs.read(&own::model_path("pdrock2")).unwrap()[..]);
+    // The two share their textures, and only one has them.
+    assert!(cap.textures.iter().all(|t| t.is_empty()));
+    cap.fetch_textures(|f| vfs.read(f)).unwrap();
+    assert_eq!(cap.textures, model("pdrock2").textures);
+
+    let kinds: serde_json::Value = serde_json::from_slice(&vfs.read(own::KINDS_JSON).unwrap()).unwrap();
+    let (cap, rock) = (&kinds["kinds"]["toadstool1"], &kinds["kinds"]["pdrock2"]);
+    assert!(cap.get("cover").is_none() && cap["health"] == 1.0, "{cap}");
+    // 16 by 4, in half lengths.
+    assert_eq!(
+        (&rock["radius"], &rock["half"], &rock["turn"]),
+        (&0.25.into(), &0.75.into(), &0.into()),
+        "{rock}"
+    );
+    assert_eq!(rock["height"], 0.25);
+
+    // Without them it is as it was before.
+    std::fs::remove_dir_all(made.dir.join("map/objects3d")).unwrap();
+    let (_, vfs) = made.import(1.0).unwrap();
+    assert!(!vfs.exists(own::KINDS_JSON) && !vfs.exists(&own::model_path("toadstool1")));
 }

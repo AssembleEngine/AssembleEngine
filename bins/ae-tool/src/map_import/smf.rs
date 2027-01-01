@@ -20,14 +20,14 @@ const PAINT: usize = 512;
 /// regard to it.
 pub struct Files(BTreeMap<String, Vec<u8>>);
 
-/// What of an archive is of use here: a model only as its first bytes.
-fn wanted(path: &str) -> Option<usize> {
-    let end = path.rsplit_once('.')?.1;
-    match end {
-        "lua" | "smf" | "smt" => Some(usize::MAX),
-        "dds" | "tga" | "png" | "bmp" | "jpg" | "jpeg" if path.starts_with("maps/") => Some(usize::MAX),
-        "s3o" => Some(24),
-        _ => None,
+/// Whether a file of an archive is of use here.
+fn wanted(path: &str) -> bool {
+    match path.rsplit_once('.').map(|(_, end)| end) {
+        Some("lua" | "smf" | "smt" | "s3o") => true,
+        Some("dds" | "tga" | "png" | "bmp" | "jpg" | "jpeg") => {
+            path.starts_with("maps/") || path.starts_with("unittextures/")
+        }
+        _ => false,
     }
 }
 
@@ -38,9 +38,9 @@ impl Files {
         let mut total = 0;
         let mut keep = |path: &str, from: &mut dyn Read| -> std::io::Result<()> {
             let path = path.replace('\\', "/").to_lowercase();
-            if let Some(most) = wanted(&path) {
+            if wanted(&path) {
                 let mut bytes = Vec::new();
-                from.take((most as u64).min(MOST - total + 1)).read_to_end(&mut bytes)?;
+                from.take(MOST - total + 1).read_to_end(&mut bytes)?;
                 total += bytes.len() as u64;
                 if total > MOST {
                     return Err(std::io::Error::other("more than 4 GB unpacked"));
@@ -65,7 +65,7 @@ impl Files {
         } else if source.extension().is_some_and(|e| e.eq_ignore_ascii_case("sdz")) {
             let zip = ae_vfs::Archive::open(source)?;
             for path in zip.paths().map(String::from).collect::<Vec<_>>() {
-                if wanted(&path.to_lowercase()).is_some() {
+                if wanted(&path.to_lowercase()) {
                     keep(&path, &mut &*zip.read(&path).unwrap()?)?;
                 }
             }
