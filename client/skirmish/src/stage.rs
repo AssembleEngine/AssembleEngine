@@ -31,7 +31,7 @@
 use crate::bursts::{self, Burst, Part};
 use crate::edit::{Document, EFFECTS, View, WEAPONS};
 use crate::effects::{
-    self, Catalogue, DRAWN, FILE, Layer, LayerKind, MOST_BURSTS, MOST_SPARKS, PIECE, Shows, met, picture_at,
+    self, Catalogue, DRAWN, FILE, Layer, LayerKind, MOST_BURSTS, MOST_SPARKS, PIECE, Shows, met, picture_at, surface,
 };
 use crate::feed;
 use crate::fx::Placed;
@@ -96,6 +96,10 @@ const BODY_FROM_JOINT: [f32; 3] = [0.36, 0.1, -0.1];
 const NO_TRACK: f32 = 950.0;
 const LEAST_TRACK: f32 = 200.0;
 
+/// What starts the names of the effects that only aircraft have, but for their
+/// engines'.
+const AIRCRAFT: &str = "aircraft_";
+
 const CHANGED_UNDER: &str =
     "The file was changed outside the editor, and that is what it has now. Undo brings your edits back.";
 
@@ -129,19 +133,52 @@ impl Place {
     }
 }
 
-/// The unit beside the stage: its entity, its ground point, its radius and the
+/// A unit that can be beside the stage: its name in the panel, its entity, how high
+/// over the ground its middle is (an aircraft; 0: it stands), its radius and the
 /// joint what breaks out on it stays on. It faces east, to the stage.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Beside {
+    name: String,
     entity: u64,
-    at: [f32; 3],
+    lift: f32,
     radius: f32,
     joint: u32,
-    /// Forward, up and to the right of its ground point, metres: where its
-    /// shots leave, and the joint.
+    /// Forward, up and to the right of its ground point (an aircraft: its middle),
+    /// metres: where its shots leave, and the joint.
     gun: [f32; 3],
     body: [f32; 3],
 }
+
+impl Beside {
+    /// The `;`-separated units of the `stage.units` setting: name, entity, lift, radius,
+    /// joint, then `gun` and `body`.
+    fn all(text: &str) -> Vec<Self> {
+        let one = |s: &str| {
+            let (name, rest) = s.split_once(',')?;
+            let v: Vec<f32> = rest.split(',').filter_map(|v| v.parse().ok()).collect();
+            let [entity, lift, radius, joint, a, b, c, x, y, z] = v[..] else {
+                return None;
+            };
+            Some(Self {
+                name: name.to_owned(),
+                entity: entity as u64,
+                lift,
+                radius,
+                joint: joint as u32,
+                gun: [a, b, c],
+                body: [x, y, z],
+            })
+        };
+        text.split(';').filter_map(one).collect()
+    }
+
+    fn flies(&self) -> bool {
+        self.lift > 0.0
+    }
+}
+
+/// How hard an aircraft's engines can be had to run here, of their most.
+pub const POWERS: [(&str, f32); 3] = [("idle", 0.0), ("half", 0.5), ("full", 1.0)];
 
 /// One of the places the stage can be: the point, where the unit beside it stands,
 /// and how far shots may go from there and to where.
@@ -155,11 +192,12 @@ struct Site {
 /// Where a unit is shown (x, z), and its turn.
 type Shown = ([f32; 2], [f32; 4]);
 
-/// Where the stage's units are: the one that fires (x, z), and the one that is hit
-/// with its turn, where it is shown.
+/// Where the stage's units are: the one that is there of those that fire (x, z), with
+/// the ground's height, its own and its engines' power if it flies, and the one that is
+/// hit with its turn, where it is shown.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Laid {
-    unit: Option<(u64, [f32; 2])>,
+    unit: Option<(u64, [f32; 2], Option<[f32; 3]>)>,
     target: Option<(u64, Option<Shown>)>,
 }
 
@@ -245,7 +283,12 @@ pub struct Stage {
     /// of them they go to.
     shots: Vec<(f32, [f32; 3])>,
     pub shot: usize,
-    unit: Option<Beside>,
+    /// The units that can be beside it, which one is, and where that stands.
+    units: Vec<Beside>,
+    beside: usize,
+    stands: [f32; 3],
+    /// How hard its engines run, of their most.
+    pub power: f32,
     /// The unit its shots hit.
     target: Option<u64>,
     /// The stage at the water while it is on the land, and the other way round.
@@ -368,6 +411,13 @@ pub fn start(env: &Env) {
         _ => {}
     }
     stage.hold = hold;
+    if let Some(k) = stage
+        .units
+        .iter()
+        .position(|u| Some(&*u.name) == env.setting("stage.unit"))
+    {
+        stage.set_unit(k);
+    }
     // (For a picture: `--set stage.layer=2`, `--set stage.adding=1`.)
     stage.select(env.setting("stage.layer").and_then(|k| k.parse().ok()).unwrap_or(0));
     stage.adding = env.setting("stage.adding").is_some();
@@ -427,17 +477,7 @@ impl Stage {
             _ => [0.0; 3],
         };
         let at = point("stage.at");
-        let unit = match numbers("stage.unit")[..] {
-            [entity, x, y, z, radius, joint] => Some(Beside {
-                entity: entity as u64,
-                at: [x, y, z].map(|v| v as f32),
-                radius: radius as f32,
-                joint: joint as u32,
-                gun: point("stage.gun"),
-                body: point("stage.body"),
-            }),
-            _ => None,
-        };
+        let units = Beside::all(setting("stage.units").unwrap_or_default());
         let shots = |key: &str| -> Vec<(f32, [f32; 3])> {
             (setting(key).unwrap_or_default().split(';'))
                 .filter_map(|s| {
@@ -457,16 +497,19 @@ impl Stage {
         };
         let shots = shots("stage.shots");
         let shot = number("stage.range").and_then(|range| shots.iter().position(|s| s.0 == range));
-        let radius = unit.map_or(1.0, |u| u.radius);
+        let radius = units.first().map_or(1.0, |u| u.radius);
         let first = cat.effects.iter().find(|e| !e.layers.is_empty());
         // (A weapon is opened once its file is read.)
         let there = |e: &&str| *e == BEAM || cat.effect(e).is_some();
         let effect = setting("stage.effect").filter(there).map(String::from);
-        Self {
+        let mut stage = Self {
             at,
             shots,
             shot: shot.unwrap_or(0),
-            unit,
+            units,
+            beside: 0,
+            stands: point("stage.stands"),
+            power: number("stage.power").unwrap_or(1.0).clamp(0.0, 1.0),
             target: setting("stage.target").and_then(|v| v.parse().ok()),
             other,
             laid: None,
@@ -519,7 +562,9 @@ impl Stage {
             made: 0,
             again: true,
             stale: false,
-        }
+        };
+        stage.set_unit(stage.own_unit());
+        stage
     }
 
     /// The file `k` of [`FILES`] is `bytes` now (`None`: there is none).
@@ -1732,6 +1777,7 @@ impl Stage {
         }
         self.drop_track();
         self.list = Listed::default();
+        self.set_unit(self.own_unit());
         self.stale = true;
         self.restart();
     }
@@ -1763,12 +1809,12 @@ impl Stage {
     pub fn hits(&mut self, on: u8) -> bool {
         let goes = self.water != (on == met::WATER);
         (self.armour, self.water) = (on == met::UNIT, on == met::WATER);
-        let other = self.other.as_mut().zip(self.unit.as_mut()).filter(|_| goes);
+        let other = self.other.as_mut().filter(|_| goes && !self.units.is_empty());
         let went = other.is_some();
-        if let Some((other, unit)) = other {
+        if let Some(other) = other {
             let range = self.shots.get(self.shot).map(|s| s.0);
             std::mem::swap(&mut self.at, &mut other.at);
-            std::mem::swap(&mut unit.at, &mut other.stands);
+            std::mem::swap(&mut self.stands, &mut other.stands);
             std::mem::swap(&mut self.shots, &mut other.shots);
             self.shot = self.shots.iter().position(|s| Some(s.0) == range).unwrap_or(0);
         }
@@ -1785,15 +1831,18 @@ impl Stage {
     /// where something hits it.
     fn victim(&self) -> Option<([f32; 2], [f32; 4])> {
         let met = self.armour && matches!(self.place(), Place::Ground | Place::Shot);
-        let u = self.unit.filter(|_| met && self.target.is_some())?;
-        let [x, _, z] = self.target();
-        let turn = Quat::from_axis_angle(Vec3::Y, (z - u.at[2]).atan2(u.at[0] - x));
+        self.unit().filter(|_| met && self.target.is_some())?;
+        let ([x, _, z], [a, _, b]) = (self.target(), self.foot());
+        let turn = Quat::from_axis_angle(Vec3::Y, (z - b).atan2(a - x));
         Some(([x, z], turn.to_array()))
     }
 
     fn lay_out(&self) -> Laid {
         Laid {
-            unit: self.unit.map(|u| (u.entity, [u.at[0], u.at[2]])),
+            unit: self.unit().map(|u| {
+                let [x, y, z] = self.foot();
+                (u.entity, [x, z], u.flies().then_some([y, y + u.lift, self.power]))
+            }),
             target: self.target.map(|t| (t, self.victim())),
         }
     }
@@ -1808,8 +1857,20 @@ impl Stage {
     pub fn lay(&self, rows: &mut Vec<feed::Row<'_>>) {
         let laid = self.lay_out();
         rows.retain_mut(|r| {
-            if let Some((_, at)) = laid.unit.filter(|u| u.0 == r.entity) {
+            if let Some((_, at, air)) = laid.unit.filter(|u| u.0 == r.entity) {
                 (r.pos, r.prev) = (at, at);
+                if let Some([under, height, burn]) = air {
+                    // (As an aircraft's is in the sim: its own height.)
+                    r.ground = Some(height);
+                    r.air = Some(feed::Air {
+                        height,
+                        prev: height,
+                        under,
+                        burn,
+                    });
+                }
+            } else if self.units.iter().any(|u| u.entity == r.entity) {
+                return false;
             }
             match laid.target.filter(|t| t.0 == r.entity) {
                 Some((_, None)) => return false,
@@ -1827,6 +1888,53 @@ impl Stage {
             Place::Shot => self.whole_shot(),
             _ => ([x, z], LEAST_VIEW),
         }
+    }
+
+    /// The unit beside the stage.
+    fn unit(&self) -> Option<&Beside> {
+        self.units.get(self.beside)
+    }
+
+    /// The point on the ground that is under it. What an aircraft shows on itself is
+    /// shown on the stage: it has nothing to face there.
+    fn foot(&self) -> [f32; 3] {
+        let shows = self.unit().is_some_and(Beside::flies) && self.place() == Place::Body;
+        if shows { self.at } else { self.stands }
+    }
+
+    /// Its middle, if it flies, or its foot.
+    fn middle(&self, u: &Beside) -> Vec3 {
+        Vec3::from(self.foot()) + Vec3::Y * u.lift
+    }
+
+    /// The names of those that can be there, and whether each is.
+    pub fn units(&self) -> Vec<(&str, bool)> {
+        let all = self.units.iter().enumerate();
+        all.map(|(k, u)| (&*u.name, k == self.beside)).collect()
+    }
+
+    /// The one that has what plays: an aircraft for what is an aircraft's alone.
+    fn own_unit(&self) -> usize {
+        let flies = self.has_engines() || self.effect.starts_with(AIRCRAFT);
+        let own = self.units.iter().position(|u| u.flies() == flies);
+        own.unwrap_or(0)
+    }
+
+    /// Have the `k`th there, until another effect is opened.
+    pub fn set_unit(&mut self, k: usize) {
+        let Some(u) = self.units.get(k) else { return };
+        (self.beside, self.radius) = (k, u.radius);
+        self.usual = usual(self.file.as_ref().map_or(&Value::Null, |f| f.weapons()), self.radius);
+        self.changed();
+    }
+
+    fn has_engines(&self) -> bool {
+        self.layers().iter().any(|l| l.kind == LayerKind::Engine)
+    }
+
+    /// Whether how hard the engines run is to be seen.
+    pub fn has_power(&self) -> bool {
+        self.has_engines() && self.unit().is_some_and(Beside::flies)
     }
 
     pub fn set_place(&mut self, place: Place) {
@@ -1860,7 +1968,11 @@ impl Stage {
     /// The middle of a shot, and the distance that all of it is seen from.
     pub fn whole_shot(&self) -> ([f32; 2], f32) {
         let ([x, _, z], range) = (self.target(), self.shots.get(self.shot).map_or(0.0, |s| s.0));
-        let [a, b] = self.unit.map_or([x, z], |u| [u.at[0], u.at[2]]);
+        let [a, _, b] = if self.units.is_empty() {
+            [x, 0.0, z]
+        } else {
+            self.foot()
+        };
         ([0.5 * (x + a), 0.5 * (z + b)], (WHOLE * range).max(LEAST_VIEW))
     }
 
@@ -1908,7 +2020,7 @@ impl Stage {
         self.usual.get(&self.effect).copied().unwrap_or(Usual {
             place: match () {
                 () if self.is_beam() || is(|k| matches!(k, LayerKind::Line(_))) => Place::Shot,
-                () if is(|k| matches!(k, LayerKind::Fire(_))) => Place::Body,
+                () if is(|k| matches!(k, LayerKind::Fire(_) | LayerKind::Engine)) => Place::Body,
                 () => Place::Ground,
             },
             scale: 1.0,
@@ -1931,7 +2043,7 @@ impl Stage {
     /// the start.
     fn span(&self, l: &Layer) -> (f32, f32) {
         let cat = self.catalogue();
-        let gun = self.unit.map(|u| Vec3::from(u.at) + Vec3::from(u.gun));
+        let gun = self.unit().map(|u| self.middle(u) + Vec3::from(u.gun));
         let way = gun.map_or(1.0, |gun| gun.distance(self.target().into()));
         let arrival = self.entry().and_then(|e| e.arrival());
         let lasts = if l.duration.is_infinite() { HELD_FOR } else { l.duration };
@@ -1948,7 +2060,7 @@ impl Stage {
                 Shows::Flash { life, .. } => life,
                 Shows::Bolt { speed, length, .. } => (way + length) / speed,
             },
-            LayerKind::Fire(_) => HELD_FOR,
+            LayerKind::Fire(_) | LayerKind::Engine => HELD_FOR,
             LayerKind::Scar(_) | LayerKind::Stain(_) | LayerKind::Blast(_) | LayerKind::Burns => MARK_FOR,
         };
         (start, start + emits + one)
@@ -2073,35 +2185,40 @@ impl Stage {
             let under = if self.water { self.depth } else { 0.0 };
             Placed::at(x + dx, lift - under, z + dz, self.water, scale, seed)
         };
-        let gun = self.unit.map(|u| Vec3::from(u.at) + Vec3::from(u.gun));
+        let gun = self.unit().map(|u| self.middle(u) + Vec3::from(u.gun));
         // (A shot comes from the unit's gun, and one at the unit from the stage.)
         let shot = gun.map_or(Vec3::X, |gun| Vec3::new(x, y, z) - gun);
         // On the armour, on the side that faces the gun, as high as the chest.
-        let chest = self.unit.filter(|_| self.armour).map(|u| {
+        // (The one that is hit is as the first of the units.)
+        let chest = self.units.first().filter(|_| self.armour).map(|u| {
             let back = Vec3::new(-shot.x, 0.0, -shot.z).normalize_or_zero() * CHEST * u.radius;
             Vec3::new(x + back.x, u.body[1], z + back.z)
         });
-        let Some(u) = self.unit.filter(|_| self.place() != Place::Ground) else {
+        let Some(u) = self.unit().filter(|_| self.place() != Place::Ground) else {
             let [x, lift, z] = (chest.filter(|_| k == 0)).map_or([x, usual.lift, z], |c| c.to_array());
             return Placed {
                 way: shot,
                 ..on_ground(x, lift, z)
             };
         };
-        let from_joint = BODY_FROM_JOINT.map(|v| v * u.radius);
+        // (An aircraft's is at the joint: `air_script.rs`.)
+        let from_joint = BODY_FROM_JOINT.map(|v| if u.flies() { 0.0 } else { v * u.radius });
         let local = match self.place() {
             Place::Body => [0, 1, 2].map(|k| u.body[k] + from_joint[k]),
             _ => u.gun,
         };
-        let (gx, gz) = (u.at[0] + local[0], u.at[2] + local[2]);
-        let mut at = on_ground(gx, local[1], gz);
+        let [gx, gy, gz] = (self.middle(u) + Vec3::from(local)).to_array();
+        let mut at = on_ground(gx, u.lift + local[1], gz);
+        if u.flies() && self.place() == Place::Body {
+            at.surface = surface::AIR;
+        }
         at.way = match self.place() {
             Place::Body => -Vec3::X,
             Place::Gun => Vec3::X,
             _ => shot,
         };
         if self.place() == Place::Shot {
-            at.sent = [gx + dx, u.at[1] + local[1], gz + dz];
+            at.sent = [gx + dx, gy, gz + dz];
             let [ex, up, ez] = chest.map_or([x, 0.0, z], |c| c.to_array());
             at.end = Some([ex + dx, y + up, ez + dz]);
             at.met = true;
@@ -2244,6 +2361,7 @@ fn cells(cat: &Catalogue, layers: &[(&Layer, (f32, f32))], start: f32, end: f32)
         LayerKind::Stain(s) => (s.color, 1.0),
         LayerKind::Line(l) => (l.color, 1.0 - t),
         LayerKind::Fire(f) => (f.tint, 1.0),
+        LayerKind::Engine => (cat.engines.first().map_or([0.0; 3], |e| e.color), 1.0),
         LayerKind::Blast(_) => ([0.1, 0.3, 0.4], 1.0 - t),
     };
     let share = |k: usize| (k as f32 + 0.5) / CELLS as f32;
@@ -2279,7 +2397,7 @@ fn kept(cat: Catalogue) -> &'static Catalogue {
 
 /// How the game plays its effects, by name: a weapon's as `file` (the
 /// content's `weapons.json`) has it, with a unit of `radius` firing; the others
-/// as the sim's scripts do (`games/skirmish/src/damage.rs`, `deaths.rs`,
+/// as the sim's scripts do (`games/skirmish/src/damage.rs`, `air_script.rs`, `deaths.rs`,
 /// `wreck_scripts.rs`, `props.rs`).
 fn usual(file: &Value, radius: f32) -> BTreeMap<String, Usual> {
     let on = |place, scale, lift| Usual { place, scale, lift };
@@ -2291,6 +2409,9 @@ fn usual(file: &Value, radius: f32) -> BTreeMap<String, Usual> {
         ("wound_spurt", on(Place::Body, hurt, 0.0)),
         ("wound_open", on(Place::Body, hurt, 0.0)),
         ("wound_dire", on(Place::Body, hurt, 0.0)),
+        ("aircraft_smoke", on(Place::Body, hurt, 0.0)),
+        ("aircraft_fire", on(Place::Body, hurt, 0.0)),
+        ("aircraft_burst", on(Place::Body, radius, 0.0)),
         ("wreck_smoke", on(Place::Ground, radius, 0.2 * radius)),
         ("wreck_burst", on(Place::Ground, radius, 0.3 * radius)),
         (
@@ -2336,6 +2457,7 @@ fn describe(cat: &Catalogue, l: &Layer, name: Option<&str>) -> String {
         LayerKind::Line(_) => "line",
         LayerKind::Fire(_) => "fire on the unit",
         LayerKind::Burns => "burnt ground",
+        LayerKind::Engine => "aircraft's engines",
     };
     let mut text = what.replace('_', " ");
     if l.rate > 0.0 {
@@ -2369,9 +2491,10 @@ mod tests {
         let cat = kept(Catalogue::parse(&content(FILE)).unwrap());
         let setting = |key: &str| match key {
             "stage.at" => Some("100,20,200"),
-            "stage.unit" => Some("1,86,19,200,5,7"),
-            "stage.gun" => Some("2,4,1"),
-            "stage.body" => Some("0,5,0"),
+            "stage.stands" => Some("86,19,200"),
+            "stage.units" => {
+                Some("robot,1,0,5,7,2,4,1,0,5,0;jet,7,7,5,2,4,-1,0,-4,0.5,0;gunship,8,7,5,2,3,-1,0,-2,0,0")
+            }
             _ => more.iter().find(|s| s.0 == key).map(|s| s.1),
         };
         let mut s = Stage::new(&setting, cat);
@@ -2465,6 +2588,55 @@ mod tests {
         assert!(hit.pos[0] < 100.0 && hit.pos[1] == 5.0, "{:?}", hit.pos);
         s.set_place(Place::Body);
         assert_eq!(laid(&s).len(), 2);
+    }
+
+    #[test]
+    fn an_aircraft_takes_the_robot_s_place() {
+        let mut s = stage(&[("stage.effect", "engine_exhaust"), ("stage.target", "2")]);
+        let laid = |s: &Stage| {
+            let mut rows = vec![row(1), row(2), row(5), row(7), row(8)];
+            s.lay(&mut rows);
+            rows
+        };
+        let beside = |s: &Stage| laid(s).into_iter().find(|r| [1, 7, 8].contains(&r.entity)).unwrap();
+        let there = |s: &Stage| s.units().into_iter().find(|u| u.1).unwrap().0.to_owned();
+        // Engines are an aircraft's, which is over the stage.
+        assert_eq!((&*there(&s), s.place(), s.has_power()), ("jet", Place::Body, true));
+        let rows = laid(&s);
+        assert_eq!(rows.iter().map(|r| r.entity).collect::<Vec<_>>(), [5, 7]);
+        let air = rows[1].air.unwrap();
+        assert_eq!(
+            (rows[1].pos, air.under, air.height, air.burn),
+            ([100.0, 200.0], 20.0, 27.0, 1.0)
+        );
+        let at = s.placed(0, 1);
+        assert_eq!(
+            (at.from, at.local, at.surface),
+            (7, Some([-4.0, 0.5, 0.0]), surface::AIR)
+        );
+        assert_eq!(at.joint, Some((2, [0.0; 3])));
+        assert!(s.moved() && !s.moved());
+        s.power = 0.0;
+        assert!(s.moved());
+        assert_eq!(beside(&s).air.unwrap().burn, 0.0);
+        // Another one, until another effect is opened.
+        s.set_unit(2);
+        assert_eq!((&*there(&s), beside(&s).entity), ("gunship", 8));
+        s.choose("aircraft_fire");
+        assert_eq!((&*there(&s), s.place(), s.has_power()), ("jet", Place::Body, false));
+        s.choose("laser_bolts");
+        assert_eq!((&*there(&s), beside(&s).entity), ("robot", 1));
+        assert!(beside(&s).air.is_none());
+        // It shoots from where the robot stands, and hits the other as high as that is.
+        s.set_unit(1);
+        s.hits(met::UNIT);
+        let shot = s.placed(0, 1);
+        assert_eq!((shot.sent, shot.end.unwrap()[1]), ([90.0, 25.0, 200.0], 25.0));
+        assert_eq!(beside(&s).pos, [86.0, 200.0]);
+        // The robot has no engines to run.
+        s.choose("engine_exhaust");
+        s.set_unit(0);
+        assert!(!s.has_power());
     }
 
     #[test]

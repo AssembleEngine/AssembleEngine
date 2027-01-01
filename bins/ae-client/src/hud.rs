@@ -2255,6 +2255,54 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// The unit on the stage is swapped for another, and its engines turned down.
+    #[test]
+    #[ignore = "needs the wasm32-wasip1-threads target and installed outline fonts"]
+    fn the_effect_editor_swaps_its_unit() -> Result<()> {
+        const EFFECTS: &str = "ui/effects.rml";
+        let _turn = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+        let source = Source::from_source_game("skirmish").context("Skirmish has no source UI")?;
+        let (mut hud, _) = hearing(&source)?;
+        let target = ae_render::module::DeclareTarget {
+            width: 1280,
+            height: 720,
+            color_format: ash::vk::Format::B8G8R8A8_SRGB,
+            flags: 0,
+            encoding: ae_render::encode::OutputEncoding::Sdr,
+            levels: ae_render::encode::DisplayLevels::FLAT,
+            working: ae_render::colorspace::WorkingSpace::Bt709,
+            gamut: ae_render::colorspace::Gamut::Bt709,
+        };
+        let settings = "stage.at=100,20,200\nstage.effect=engine_exhaust\nstage.stands=86,20,200\n\
+                        stage.units=robot,2,0,5,7,2,4,1,0,5,0;jet,3,7,5,2,4,-1,0,-4,0,0;gunship,4,7,5,2,3,-1,0,-2,0,0\n";
+        hud.wasm.declare(&target, settings, 2)?;
+        let press = |hud: &mut Rig, id: &str| -> Result<()> {
+            click(hud, EFFECTS, id)?;
+            (0..3).for_each(|_| hud.update([1280, 720], None, None));
+            Ok(())
+        };
+        (0..3).for_each(|_| hud.update([1280, 720], None, None));
+        let on = |hud: &Rig, field: &str| -> Option<String> {
+            let all = hud.context.get("stage", field)?;
+            let on = all.as_array()?.iter().find(|u| u["on"] == true)?;
+            Some(on["text"].as_str()?.to_owned())
+        };
+        assert_eq!(
+            (on(&hud, "units").as_deref(), on(&hud, "powers").as_deref()),
+            (Some("Jet"), Some("Full"))
+        );
+        press(&mut hud, "power-0")?;
+        press(&mut hud, "unit-2")?;
+        assert_eq!(
+            (on(&hud, "units").as_deref(), on(&hud, "powers").as_deref()),
+            (Some("Gunship"), Some("Idle"))
+        );
+        // The robot has no engines.
+        press(&mut hud, "unit-0")?;
+        assert_eq!(hud.context.get("stage", "powered"), Some(false.into()));
+        Ok(())
+    }
+
     /// A curve of the effect editor's: its graph's points under the pointer, the
     /// file's curves, and what a layer flies toward.
     #[test]

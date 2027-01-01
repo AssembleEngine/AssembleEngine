@@ -27,6 +27,7 @@ mod command;
 mod decals;
 mod edit;
 mod effects;
+mod engines;
 mod feed;
 mod flares;
 #[cfg(test)]
@@ -277,6 +278,7 @@ struct Scene {
     /// The shots in flight, and the particle kind they are drawn with.
     shells: shells::Shells,
     shell_kind: Option<shells::Trails>,
+    engines: engines::Engines,
     /// The beams that are on (with units).
     beams: Option<beams::Beams>,
     /// Per class: it floats on the water (`units.class.N`'s fourth word,
@@ -749,6 +751,7 @@ impl SceneModule for Scene {
             sim_rate: sound::SimRate::default(),
             shells: shells::Shells::default(),
             shell_kind: shells::Trails::load(fx::catalogue()),
+            engines: engines::Engines::default(),
             started: fx::Started::default(),
             beams,
             floats,
@@ -945,6 +948,12 @@ impl SceneModule for Scene {
             let lines = &mut self.started.lines;
             let at = (tick, alpha);
             solid = (self.shells).models(fx::catalogue(), class, at, TICKS_PER_SECOND as f32, lines);
+        }
+        if let (Some(u), Some(made), true) = (&self.units, &self.made, shown.is_some()) {
+            let (at, seen) = ((alpha, now), seen::Seen::new(f));
+            let icons = u.icon_drop(&made.feed, f.height);
+            let (on, lines) = (&self.started.engines, &mut self.started.lines);
+            (self.engines).draw(fx::catalogue(), on, &made.feed, at, &seen, &icons, lines);
         }
         if self.config.shots_show > 0 {
             let focus = glam::Vec3::new(f.focus[0], f.focus[1], f.focus[2]);

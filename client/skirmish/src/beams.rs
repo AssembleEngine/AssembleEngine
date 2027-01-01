@@ -196,7 +196,8 @@ struct PlasmaUbo {
     stir: [f32; 4],
     /// The flow, the head's gain and length, the bloom.
     flow: [f32; 4],
-    /// The filaments' radius, width, pitch and spin; their breakup.
+    /// The filaments' radius, width, pitch and spin; their breakup, and how bright
+    /// the diamonds are and how far apart.
     wind: [f32; 4],
     broken: [f32; 4],
 }
@@ -245,7 +246,7 @@ impl PlasmaUbo {
             stir: [t.along, t.across, t.warp, t.amount],
             flow: [t.flow, p.head, p.head_length, p.bloom],
             wind: [f.radius, f.width, f.pitch, f.spin],
-            broken: [f.breakup, 0.0, 0.0, 0.0],
+            broken: [f.breakup, p.diamonds.bright, p.diamonds.spacing.max(0.1), 0.0],
         }
     }
 }

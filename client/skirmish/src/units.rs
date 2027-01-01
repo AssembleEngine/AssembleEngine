@@ -1295,8 +1295,7 @@ impl Units {
                 self.props.decor_class,
             ],
             icon_drop: {
-                let px: [f32; MAX_CLASSES] =
-                    crate::icons::drop_pixels(&self.shape.icons, feed.shape.looks, f.height as f32);
+                let px = self.icon_drop(feed, f.height);
                 std::array::from_fn(|k| [px[4 * k], px[4 * k + 1], px[4 * k + 2], px[4 * k + 3]])
             },
         };
@@ -1402,6 +1401,12 @@ impl Units {
         r.push(&self.with_words([0; 4]));
         r.dispatch(self.rows.div_ceil(64), 1, 1);
         true
+    }
+
+    /// Per class, the pixels across under which a unit of `feed` is only its icon on
+    /// a screen `height` pixels high ([`crate::icons::drop_pixels`]).
+    pub fn icon_drop(&self, feed: &crate::feed::Feed, height: u32) -> [f32; MAX_CLASSES] {
+        crate::icons::drop_pixels(&self.shape.icons, feed.shape.looks, height as f32)
     }
 
     /// The units' model lights this frame (the lights' frame block counts

@@ -36,6 +36,10 @@
 //!
 //! Three pictures are none of the content's: the shader draws them ([`DRAWN`]).
 //!
+//! **Engines** ([`Engine`], the file's `engines`, by the model of the aircraft that
+//! has them): where its nozzles are and what burns behind them (`engines.rs`), for
+//! as long as its script holds an effect with an `engine` layer.
+//!
 //! The sim reads the same file for each effect's name, `life` and `held`.
 
 use crate::colorspace::Gamut;
@@ -387,6 +391,9 @@ pub enum LayerKind {
     Fire(Fire),
     /// A beam burns here: says no more than where (`flares::Flares::burns`).
     Burns,
+    /// The engines of the aircraft it is on burn ([`Catalogue::engines`]), for as
+    /// long as the effect is held.
+    Engine,
 }
 
 /// Something wet lands on the ground: how far it spreads (metres a unit of
@@ -484,7 +491,20 @@ pub struct Plasma {
     pub bloom: f32,
     pub turbulence: Turbulence,
     pub filaments: Filaments,
+    #[serde(default)]
+    pub diamonds: Diamonds,
     pub light: ShotLight,
+}
+
+/// Shock diamonds: bright knots that stand still in the core of a jet that leaves its
+/// nozzle faster than sound, one behind the other from its head on, each fainter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Diamonds {
+    /// How much brighter one is than the core there (0: none).
+    pub bright: f32,
+    /// From one to the next, in the plasma's radii.
+    pub spacing: f32,
 }
 
 /// The most plasmas the catalogue names.
@@ -499,6 +519,9 @@ impl Plasma {
         }
         if self.filaments.count > 4 || self.filaments.width <= 0.0 {
             return Err("up to 4 filaments, their `width` above 0");
+        }
+        if self.diamonds.bright < 0.0 || (self.diamonds.bright > 0.0 && self.diamonds.spacing <= 0.0) {
+            return Err("its `diamonds`: `bright` is not below 0 and `spacing` is above it");
         }
         if self.head_length <= 0.0 || self.wake < 0.0 {
             return Err("`head_length` is above 0 and `wake` not below it");
@@ -1045,7 +1068,7 @@ impl Layer {
 
     /// Whether it goes on for as long as a script holds its effect.
     pub fn is_endless(&self) -> bool {
-        self.duration.is_infinite() || matches!(self.kind, LayerKind::Fire(_))
+        self.duration.is_infinite() || matches!(self.kind, LayerKind::Fire(_) | LayerKind::Engine)
     }
 
     /// It, `times` as large.
@@ -1062,6 +1085,31 @@ impl Layer {
             ..self
         }
     }
+}
+
+fn engine(f: &FileSpec, model: &str, e: &EngineSpec) -> Result<Engine, String> {
+    let above = |v: f32| v.is_finite() && v > 0.0;
+    let plasma = f.plasmas.keys().position(|n| *n == e.plasma);
+    let plasma = plasma.ok_or_else(|| format!("no plasma `{}`", e.plasma))? as u8;
+    if !e
+        .length
+        .into_iter()
+        .chain(e.nozzles.iter().map(|n| n.radius))
+        .all(above)
+    {
+        return Err("its `length`s and its nozzles' `radius` are above 0".into());
+    }
+    if !e.bright.iter().all(|b| (0.0..=10.0).contains(b)) {
+        return Err("`bright` is 0 to 10".into());
+    }
+    Ok(Engine {
+        model: ae_sdk::abi::name_id(model),
+        plasma,
+        color: e.color,
+        length: e.length,
+        bright: e.bright,
+        nozzles: e.nozzles.clone(),
+    })
 }
 
 /// What the file calls one of an effect's layers, and the piece it is.
@@ -1115,6 +1163,31 @@ pub struct Exhaust {
     /// Its light's colour, BT.709.
     pub color: [f32; 3],
     pub light: ShotLight,
+}
+
+/// An aircraft's engine: a plasma behind each of its nozzles, as long and as bright
+/// as the engine runs hard.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Engine {
+    /// The model that has it, by its name as an id (`ae_abi::name_id`).
+    pub model: u64,
+    /// Of [`Catalogue::plasmas`], and what it takes for the bolt's colour (BT.709).
+    pub plasma: u8,
+    pub color: [f32; 3],
+    /// How long it burns, in its nozzle's radii, and how bright, of 1: with the
+    /// engine idle and at its most.
+    pub length: [f32; 2],
+    pub bright: [f32; 2],
+    pub nozzles: Vec<Nozzle>,
+}
+
+/// Where a plume leaves, in the aircraft's body radii.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Nozzle {
+    /// From its middle: ahead, up, to its right.
+    pub at: [f32; 3],
+    pub radius: f32,
 }
 
 /// What an effect's name starts with that is a piece of the file.
@@ -1188,6 +1261,7 @@ pub struct Catalogue {
     pub effects: Vec<Effect>,
     /// By name.
     pub shots: Vec<ShotModel>,
+    pub engines: Vec<Engine>,
 }
 
 #[derive(Deserialize)]
@@ -1210,6 +1284,9 @@ struct FileSpec {
     pieces: std::collections::BTreeMap<String, PieceSpec>,
     #[serde(default)]
     shots: std::collections::BTreeMap<String, ShotSpec>,
+    /// By the aircraft's model.
+    #[serde(default)]
+    engines: std::collections::BTreeMap<String, EngineSpec>,
     effects: Vec<EffectSpec>,
 }
 
@@ -1238,6 +1315,17 @@ struct ExhaustSpec {
     smoke: String,
     color: [f32; 3],
     light: ShotLight,
+}
+
+/// An [`Engine`], its plasma by name.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EngineSpec {
+    plasma: String,
+    color: [f32; 3],
+    length: [f32; 2],
+    bright: [f32; 2],
+    nozzles: Vec<Nozzle>,
 }
 
 #[derive(Deserialize)]
@@ -1592,6 +1680,8 @@ struct LayerSpec {
     uneven: bool,
     #[serde(default)]
     burns: bool,
+    #[serde(default)]
+    engine: bool,
     aim: Option<Aim>,
     cone: Option<[f32; 2]>,
 }
@@ -1826,6 +1916,10 @@ impl Catalogue {
             let shot = c.shot(name, s).map_err(|e| format!("{FILE}: shot `{name}`: {e}"))?;
             c.shots.push(shot);
         }
+        for (model, e) in &f.engines {
+            let engine = engine(&f, model, e).map_err(|e| format!("{FILE}: the engine of `{model}`: {e}"))?;
+            c.engines.push(engine);
+        }
         for (n, e) in f.effects.iter().enumerate() {
             let Some(flies) = &e.flies else { continue };
             let bolt = c
@@ -1906,6 +2000,7 @@ impl Catalogue {
         }
         let kind = match (&l.particles, l.scar, l.blast, &l.line, l.fire) {
             (None, None, None, None, None) if l.burns => LayerKind::Burns,
+            (None, None, None, None, None) if l.engine && held => LayerKind::Engine,
             (None, None, None, None, None) if let Some(s) = l.stain => LayerKind::Stain(s),
             (Some(p), None, None, None, None) => {
                 let k = self.kind(p).ok_or_else(|| format!("no particle kind `{p}`"))?;
@@ -1944,7 +2039,7 @@ impl Catalogue {
                 },
             }),
             _ => {
-                return Err("a layer has a `picture` or is one of `particles`, `scar`, `blast`, `stain`, `line` or (held) `fire`".into());
+                return Err("a layer has a `picture` or is one of `particles`, `scar`, `blast`, `stain`, `line` or (held) `fire` and `engine`".into());
             }
         };
         let on = surfaces(&l.on)?;

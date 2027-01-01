@@ -17,7 +17,7 @@ struct Plasma {
     vec4 stir;      // waves a radius along, across; warp (radii); amount
     vec4 flow;      // metres a second; the head's gain, its length (of the bolt's); bloom
     vec4 wind;      // the filaments' radius, width; radians a radius, a second
-    vec4 broken;    // x: how much of them breaks up at the tail
+    vec4 broken;    // x: how much of them breaks up at the tail; y, z: how bright the shock diamonds are, radii apart
 };
 
 // A beam's look (src/effects.rs `BeamLook`); radii are the beam's. A layer's

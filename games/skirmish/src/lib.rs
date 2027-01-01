@@ -613,7 +613,7 @@ fn start(run: &Run) {
     if run.tick() != 0 {
         return;
     }
-    data::check(&[WRECK_SMOKE]);
+    data::check(&[WRECK_SMOKE, air_script::EXHAUST]);
     let units = match (run.param() >> 40) & 0xFFFF {
         0 => START_UNITS,
         n => n,

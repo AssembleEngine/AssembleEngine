@@ -139,6 +139,7 @@ input.text.wide { width: auto; flex: 1; }
 #player { bottom: 20dp; left: 242dp; right: 403dp; width: auto; padding: 8dp 14dp 9dp; }
 #player .volume { width: 300dp; }
 .gap { display: inline-block; width: 12dp; }
+.hint.before { margin-right: 6dp; }
 #time { margin-top: 4dp; font-size: 13dp; }
 #error { top: 20dp; left: 242dp; width: 460dp; border-color: #d0705a; }
 #error h2 { color: #f0a08c; }

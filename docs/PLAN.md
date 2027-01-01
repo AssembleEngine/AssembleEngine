@@ -17174,6 +17174,11 @@ edited in the window's panel or in a text editor; the window plays either as it 
     at the ranges that the lake is wide enough for. On a map with no water the layers for water play on
     the ground.
   - `--hits unit` (or `water`; `--depth D`: D metres under it) starts it so, and `--set stage.end=line.impact` (or `line.muzzle`) opens an end.
+- **Whose it is** (2027-01-01). The panel swaps the unit beside the stage: the robot, the jet or the gunship (`UNITS` in `bins/ae-client/src/effects.rs`).
+  An effect opens with the one that has it: an aircraft for the engines' exhaust and what starts with `aircraft_`, else the robot; another one stays until another
+  effect is opened. An aircraft hangs 7 m over the ground, over the stage itself for what it shows on its body and where the robot stands for what it shoots.
+  Nothing flies here, so `Engines` in the panel says how hard they run: idle, half or full. The host puts all the units in the stage's world and the module
+  shows one (`Stage::lay`). `--unit NAME` and `--power P` (0 to 1) start it so. The unit that is hit is always the robot.
 - **Undo and saving** (`client/skirmish/src/edit.rs`): 200 steps, a lever's way being one. Saving
   writes the file's own text with only what changed written anew, so that its layout and the diff
   stay; a new entry too long for a line is broken over several. A step may be of any part of the file,
@@ -17195,7 +17200,7 @@ edited in the window's panel or in a text editor; the window plays either as it 
 
 Not built yet:
 
-- rows of the panel for `heat`, `wear` and `relief`;
+- rows of the panel for `heat`, `wear` and `relief`, and for the plumes (`engines`, and the plasma `exhaust`: they are changed in the file, which plays as it is saved);
 - a flying look of its own for the rockets;
 - a weapon's flash, its shot and its hits on water and on a unit in the weapon's view, and the lasers';
 - more than two colours over a life; quads that lie on the ground; pictures with more than one frame;
@@ -18019,6 +18024,24 @@ engine added by `tools/aircraft.py`. The drone is Adam Marc Williams' "Anti-Grav
 no animation: `tools/wyvern.py` writes its flight (beats and a glide), its shot and its death, and marks the wings for the
 side's colour.
 
+**Engines (2027-01-01, branch `jet-exhaust`).** A plume of plasma burns behind each nozzle of the jet (one large, two small) and the
+gunship (three in its wide one, and its two slots). The dragon, the drake and the imp have no engine, and the drone no nozzle.
+
+- **Content.** `effects.json` has `engines`, by model: the plasma, its colour, how long (in nozzle radii) and how bright it is with the engine idle and
+  at its most, and the nozzles' places in body radii. The plasma `exhaust` is drawn as the bolts are (`bolts.frag`), with one thing more that any plasma may have:
+  `diamonds`, the bright knots that stand in the core of a fast jet.
+- **When they burn** is the aircraft's script's to say (`air_script.rs`): it holds the effect `engine_exhaust`, whose one layer is `{"engine": true}`, as it holds the
+  smoke and the fire, and the plumes are there until it lets go of it. `aircraft` holds it from its first tick until the aircraft is killed, if its model has an entry in `engines`.
+  They come on in half a second and go out in 0.7 s. An effect that is held is an entity, so entities made later have other ids than before, and a shot's spread is drawn from its
+  shooter's: the golden match is another one (§ below).
+- **How hard an engine runs** is not sent. The client finds it from two ticks of `Aloft` and the aircraft's `Airframe`, which now reaches it in line of
+  sight (`Airframe::burn`: for a jet `air.rs`' own forces solved for the engine, for a gunship what drives it the way it points). About half at cruise, all of it in a fight's turns, next to
+  nothing for a gunship that hovers. The plume follows with a delay of 0.15 s.
+- **Where none is drawn** (`client/skirmish/src/engines.rs`), whatever the script says: on one not in sight, out of view, and where the aircraft is only its icon or under 3 pixels wide.
+- They give no light to what is round them (`light.intensity` is 0): the 50 jets and 50 gunships of a large match have 400 plumes, whose lights would compete with the shots'.
+
+Not measured: what they cost a frame.
+
 **Bolts at aircraft.** A shot hits in the tick it is fired and its bolts are only drawn, at 350 m/s, so an aircraft has flown on for 0.3 to 0.6 s
 when they get there. The client followed it across the map but not up or down, and let bolts fly on through a unit dead for more than
 0.2 s, though an aircraft shot down is still falling in view. In fights of 6, 12 and 24 a side every shot of the jets' cannon hit an
@@ -18094,11 +18117,14 @@ Bot matches of 26 sizes (4 to 29 units a side at the start), and how many were d
 With aircraft among the wave the bots' matches stalled more often; as merged 12 of 26 end, against 15 with none (before deaths hurt). Any change
 reshuffles which sizes end, so a difference of a few is within chance: the bots do not use what their scouts see. The jets' bombs on the factory are what ends many: with
 all of the jets sent there at once, none of 8 sizes ended, for they die over the base. Allyteam 1, whose bot attacks in larger
-waves, won all of the decided ones. The golden match starts with 12 units a side (the one of these that ends soonest): allyteam 1 at tick
-13,939, digest `70b3ebb8…` (`41b9742b…` before ground heights were `f32`), the same at 4 and 1 workers.
+waves, won all of the decided ones. The golden match starts with 12 units a side (the one of these that ended soonest): allyteam 1 at tick
+13,872, digest `e0660881…` (`b7ee76be…` before ground heights were `f32`), the same at 4 and 1 workers (13,939 before the engines' effects; the sizes were not played again with them).
 
 **Tests.** `cargo test -p ae_services --test air`: idle ones keep about their base, jets shoot each other down, missiles hit what falls, jets bomb what they are told to, gunships
 fight the ground, scouts patrol the whole map and keep clear, the bots' aircraft keep to their army, aircraft go where they are told, and a battle is the same at 1 and 4 workers.
+
+`engines_burn_until_their_aircraft_is_killed` (the same file) has the script's part of the plumes: on from the first ticks, on one in flames too, and off once it is killed. The client module's host tests
+(`engines`, `fliers`) have the rest: their places, what they follow, how they come on and go out, and who has none.
 
 The shadow levels are tested on ground units (`cargo test -p ae_render --test skirmish -- --ignored shadow`). Bolts at aircraft are tested in the client module's host tests (`aircraft`). No GPU test draws an aircraft: their height, shadows, icons and the bolts' hits were checked in captures. No capture
 shows a bomb run; the test `jets_bomb_what_they_are_told_to` covers what bombs do.
