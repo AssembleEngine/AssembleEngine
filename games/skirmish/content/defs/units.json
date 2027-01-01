@@ -70,7 +70,8 @@
         },
         "Loadout": {
           "w0": "amphibian_gun",
-          "w1": "amphibian_rockets"
+          "w1": "amphibian_rockets",
+          "w2": "crawler_torpedoes"
         },
         "Look": {
           "class": 3

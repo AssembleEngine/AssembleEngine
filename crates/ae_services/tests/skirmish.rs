@@ -1643,12 +1643,17 @@ impl Fight {
 
     /// Every shot of fighter `who`'s slot 0: the tick, what it hit.
     fn shots(&self, who: usize) -> Vec<(usize, u32)> {
-        let mut was = self.start[who].arms.shots[0];
+        self.shots_of(who, 0)
+    }
+
+    /// [`Fight::shots`], of slot `s`.
+    fn shots_of(&self, who: usize, s: usize) -> Vec<(usize, u32)> {
+        let mut was = self.start[who].arms.shots[s];
         let mut out = Vec::new();
         for (k, t) in self.ticks.iter().enumerate() {
-            if t[who].health > 0 && t[who].arms.shots[0] != was {
-                was = t[who].arms.shots[0];
-                out.push((k, t[who].arms.outcome[0]));
+            if t[who].health > 0 && t[who].arms.shots[s] != was {
+                was = t[who].arms.shots[s];
+                out.push((k, t[who].arms.outcome[s]));
             }
         }
         out
@@ -4083,6 +4088,43 @@ fn a_unit_told_to_attack_comes_out_of_the_water_to_shoot() -> Result<()> {
             "told {told}: it shoots once it is out: {first:?}"
         );
     }
+    Ok(())
+}
+
+/// On the bed the Amphibian and the frog fight with their torpedoes, where they
+/// stand, told to attack and on an attack-move, which stops in range of an
+/// enemy as one on land does; on land these stay where they are.
+#[test]
+fn amphibians_fight_on_the_bed_with_torpedoes() -> Result<()> {
+    const TORPEDOES: usize = 2;
+    let mut wrong = Vec::new();
+    for team in [0, 1] {
+        for how in ["stands", "told", "attack-move", "on land"] {
+            let y = if how == "on land" { -20.0 } else { 110.0 };
+            let who = [
+                Fighter::new("amphibian_gun", team, (-70.0, y)),
+                Fighter::new("amphibian_gun", 1 - team, (70.0, y)).passive(),
+            ];
+            let game = Game::new()?;
+            let f = fight_with(game, Spot::Lake(0.0, 0.0, 150), &who, false, 420, &mut |seen| match (
+                seen.ticks.len(),
+                how,
+            ) {
+                (1, "told") => vec![Order::Target(0, 1, false)],
+                (1, "attack-move") => vec![Order::Attack(0, (70.0, y))],
+                _ => Vec::new(),
+            })?;
+            let (gun, torpedoes) = (f.shots(0).len(), f.shots_of(0, TORPEDOES).len());
+            let hits = f.hurts(1).len();
+            let strayed = (0..f.ticks.len()).map(|k| f.strayed(0, k)).fold(0.0, f32::max);
+            println!("{team} {how}: {gun} of its gun, {torpedoes} torpedoes, {hits} hits, {strayed} m on");
+            let wet = how != "on land";
+            if (torpedoes > 1) != wet || (gun > 0) == wet || hits == 0 || strayed > 20.0 {
+                wrong.push((team, how, gun, torpedoes, hits, strayed));
+            }
+        }
+    }
+    ensure!(wrong.is_empty(), "{wrong:?}");
     Ok(())
 }
 
@@ -7005,8 +7047,9 @@ fn with_a_lake(mut game: Game) -> Game {
 
 /// A side by deep water has its navy: each builds it in a yard on the water,
 /// ships are on the surface, submarines at their depth, crawlers on the bed.
-/// Told to attack, the fleets meet, and every weapon of theirs is fired:
-/// shells, depth charges, torpedoes; some of them sink. No ship and no
+/// Told to attack, the fleets meet and fire shells, depth charges (the
+/// battleship; nothing that dives comes near enough to the galleon here, see
+/// [`depth_charges_hurt_a_submarine`]) and torpedoes; some of them sink. No ship and no
 /// submarine backs off, stern first, from what it outranges. The same at 1 and
 /// 4 workers.
 #[test]
@@ -7173,7 +7216,6 @@ fn navies_start_in_deep_water_and_fight() -> Result<()> {
             ("submarine", 0),
             ("crawler", 1),
             ("galleon", 0),
-            ("galleon", 1),
             ("shark", 0),
             ("crab", 1),
         ] {
@@ -7526,12 +7568,21 @@ fn torpedoes_reach_as_far_as_their_range() -> Result<()> {
     Ok(())
 }
 
-/// Depth charges reach a submarine at its depth, standing or under way.
+/// Each side's ship reaches the other's submarine at its depth with its depth
+/// charges, standing or under way.
 #[test]
 fn depth_charges_hurt_a_submarine() -> Result<()> {
     let _turn = turn();
     let game = with_a_lake(Game::new()?);
-    for moves in [false, true] {
+    for (team, ship, sub, moves) in [
+        (0, "battleship", "shark", false),
+        (0, "battleship", "shark", true),
+        (1, "galleon", "submarine", false),
+        (1, "galleon", "submarine", true),
+    ] {
+        let (name, foe) = (ship, 1 - team);
+        // The side of the middle it comes from.
+        let side = if team == 0 { -80.0 } else { 80.0 };
         let mut rt = game.runtime(RuntimeConfig::default(), None)?;
         let mut world = rt.world_for(EXTENT << 24 | UNITS << 40, 1)?;
         for _ in 0..40 {
@@ -7545,7 +7596,7 @@ fn depth_charges_hurt_a_submarine() -> Result<()> {
                 .context("a unit")?
                 .0)
         };
-        let (ship, sub) = (find(&rt, &world, "battleship")?, find(&rt, &world, "shark")?);
+        let (ship, sub) = (find(&rt, &world, ship)?, find(&rt, &world, sub)?);
         let stream = rt.schema.components.iter().find(|c| c.name == "Order").unwrap().id;
         let mid = 0.5 * EXTENT as f32;
         let tell = |rt: &mut Runtime, w: &mut World, commands: Vec<_>| -> Result<()> {
@@ -7557,17 +7608,17 @@ fn depth_charges_hurt_a_submarine() -> Result<()> {
             &mut rt,
             &mut world,
             vec![
-                ae_bot::stance_command(1, stream, sub, Stance::HOLD, 0),
-                ae_bot::stance_command(0, stream, ship, Stance::HOLD, 0),
-                ae_bot::unit_command(0, stream, ship, ae_bot::MOVE, false, mid - 80.0, mid),
-                ae_bot::unit_command(1, stream, sub, ae_bot::MOVE, false, mid + 80.0, mid),
+                ae_bot::stance_command(foe, stream, sub, Stance::HOLD, 0),
+                ae_bot::stance_command(team, stream, ship, Stance::HOLD, 0),
+                ae_bot::unit_command(team, stream, ship, ae_bot::MOVE, false, mid + side, mid),
+                ae_bot::unit_command(foe, stream, sub, ae_bot::MOVE, false, mid - side, mid),
             ],
         )?;
         for _ in 0..1800 {
             rt.tick(&mut world, 1)?;
         }
         let mut go = vec![ae_bot::stance_command(
-            0,
+            team,
             stream,
             ship,
             Stance::AT_WILL,
@@ -7575,12 +7626,12 @@ fn depth_charges_hurt_a_submarine() -> Result<()> {
         )];
         if moves {
             go.push(ae_bot::unit_command(
-                1,
+                foe,
                 stream,
                 sub,
                 ae_bot::MOVE,
                 false,
-                mid + 80.0,
+                mid - side,
                 mid + 300.0,
             ));
         }
@@ -7604,8 +7655,8 @@ fn depth_charges_hurt_a_submarine() -> Result<()> {
             }
             was = now;
         }
-        println!("moves {moves}: hurt {hurt:?}");
-        ensure!(hurt.len() >= 3, "moves {moves}: hurt {hurt:?}");
+        println!("{name} moves {moves}: hurt {hurt:?}");
+        ensure!(hurt.len() >= 3, "{name} moves {moves}: hurt {hurt:?}");
     }
     Ok(())
 }
