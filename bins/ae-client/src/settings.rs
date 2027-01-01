@@ -554,7 +554,7 @@ const TABLE: &[Def] = &[
         "msaa",
         "Smooth edges",
         Kind::Choice(|| vec![("1", "Off"), ("2", "2x"), ("4", "4x"), ("8", "8x")]),
-        |g| g.o.msaa.to_string(),
+        |g| g.o.msaa.unwrap_or(crate::MSAA).to_string(),
         "Samples a pixel at edges",
     ),
     def(

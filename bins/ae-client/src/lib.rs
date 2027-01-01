@@ -133,8 +133,8 @@
 //! `--capture`, `--gpu-profile` prints the same table for the captured
 //! frames.
 //!
-//! `--msaa 1|2|4|8` sets the scene's samples a pixel (1, the default, is
-//! none): the depth prepass and the shading of the terrain and the units
+//! `--msaa 1|2|4|8` sets the scene's samples a pixel (default 4, and 1 in a
+//! benchmark; 1 is none): the depth prepass and the shading of the terrain and the units
 //! are multisampled; the water, the particles and the overlays are not.
 //!
 //! `--render-scale S` renders the scene at the window's size times S (0.5 to
@@ -356,7 +356,8 @@ struct Options {
     reflection_scale: u32,
     /// The scene's depth prepass's samples a pixel (`--msaa N`: 1, 2, 4 or
     /// 8; 1 is none): the terrain's and the units' edges are antialiased.
-    msaa: u32,
+    /// None: [`MSAA`], and 1 in a benchmark.
+    msaa: Option<u32>,
     /// The sun's shadows.
     shadows: bool,
     /// The sun's angular diameter in degrees (`--sun-angle`).
@@ -545,7 +546,7 @@ impl Default for Options {
             materials: ae_map::MATERIALS.map(String::from).to_vec(),
             tileset_of_map: false,
             reflection_scale: 2,
-            msaa: 1,
+            msaa: None,
             shadows: true,
             sun_angle: ae_render::terrain::sun::ANGLE.to_degrees(),
             shadow_lod: String::new(),
@@ -618,6 +619,10 @@ impl Default for Options {
 
 /// `--unit-min-pixels`' default.
 const UNIT_MIN_PIXELS: f32 = 1.0;
+
+/// The scene's samples a pixel where `--msaa` names none: a lamp, a mast or a
+/// gun seen from afar is a pixel wide, and with one sample comes and goes.
+const MSAA: u32 = 4;
 
 const USAGE: &str = "ae-client [--camera X,Z,DIST,YAW,PITCH[,FOCUS_Y]] [--seconds S] [--sim-speed X|max] [--exercise] [--gpu-profile] [--probe-display] [--no-audio] [--audio headphones|speakers] [--listener T] [--audio-debug] [--volume V] [--volume-world V] [--volume-ui V] [--volume-music V] [--music DIR|off] [--mailbox] [--maximized] [--fullscreen] [--native-resolution] [--frames-in-flight N] [--prepare-early never|tick|always] [--units N] [--workers N] [--ticks N] [--menu] [--client-module NAME|FILE.wasm] [--menu-module NAME|FILE.wasm] [--quake TICK] [--tileset NAME|none] [--weights] [--no-water] [--water-quality off|m7|reflect|refract|full] [--water-reflection half|full] [--msaa 1|2|4|8] [--no-shadows] [--sun-angle DEG] [--shadow-blend X] [--ev100 X] [--auto-exposure|--no-auto-exposure] [--sun-lux X] [--sky-lux X] [--bloom X] [--clouds X] [--no-particles] [--no-decals] [--decal-debug VIEW] [--decal-relief off|normal|rcsm] [--decal-relief-strength N] [--rcsm-overlap safe|dominant|independent] [--rcsm-steps N] [--rcsm-refine N] [--rcsm-min-pixels N] [--rcsm-full-pixels N] [--rcsm-min-view-dot N] [--rcsm-force] [--scars DIR|generated] [--particles-full|--particles-half] [--no-particle-checkerboard] [--unit-lod-pixels P] [--unit-lod-budget B] [--unit-min-pixels N] [--particle-blend sorted|packets] [--working-space bt709|bt2020] [--display-gamut bt709|p3|bt2020] [--hdr off|auto|hdr10|scrgb] [--paper-white N] [--peak N] [--render-scale S] [--sharpen X] [--explode N] [--bolts-show N] [--set KEY=VALUE ...] [--capture-size WxH] [--capture-frames N] [--capture-seconds S] [--lights N] [--record-threads N] [--teams N] [--observer K|all] [--battle|--battle2] [--connect ADDR --invite INVITE [--trust-images]] [--game skirmish|NAME] [--content DIR] [--package SPEC|PATH ... [--packages DIR]] [--map NAME|PATH] [--load NAME|FILE] [--saves DIR] [--settings FILE|none] [--param N] [--param2 N] [--crater-scale X] [--air JETS,GUNSHIPS,SCOUTS] [--model [CLASS=]FILE.aemodel ...] [--capture FILE.ppm]
        ae-client --bench SCENE[,SCENE...]|all|list [--frames N] [--warmup N] [--label NAME] [--out DIR] [--no-save] [--bench-output sdr|hdr10|scrgb] [--bench-size WxH] [--bench-scars N] [--bench-scar-spread METRES] [--bench-water-quality off|m7|reflect|refract|full] [--bench-reflection half|full] [--bench-shadow-pages] [--bench-vision]";
@@ -794,10 +799,11 @@ fn read_args(mut args: impl Iterator<Item = String>) -> Result<Given> {
                 }
             }
             "--msaa" => {
-                o.msaa = value("--msaa", &mut args)?.parse().context("--msaa")?;
-                if !matches!(o.msaa, 1 | 2 | 4 | 8) {
-                    bail!("--msaa {}: expected 1 (none), 2, 4 or 8", o.msaa);
+                let n = value("--msaa", &mut args)?.parse().context("--msaa")?;
+                if !matches!(n, 1 | 2 | 4 | 8) {
+                    bail!("--msaa {n}: expected 1 (none), 2, 4 or 8");
                 }
+                o.msaa = Some(n);
             }
             "--water-quality" => {
                 o.water_quality = match value("--water-quality", &mut args)?.as_str() {
@@ -2515,7 +2521,7 @@ fn scene_inputs(source: Arc<TerrainSource>, o: &Options, readback: bool) -> Resu
     if let Some(dir) = &o.music {
         inputs.options += &format!("audio.music={dir}\n");
     }
-    inputs.options += &format!("msaa={}\n", o.msaa);
+    inputs.options += &format!("msaa={}\n", o.msaa.unwrap_or(MSAA));
     inputs.options += &format!("clouds.cover={}\n", o.clouds);
     inputs.options += &o.shadow_lod;
     // The module's own bursts and test lights (the engine gathers none).
@@ -2873,7 +2879,7 @@ fn run(mut o: Options, settings: Option<Settings>) -> Result<ExitCode> {
         return bench::run(&bench::BenchOptions {
             record_threads: o.record_threads,
             particles_full: o.particles_full,
-            msaa: o.msaa,
+            msaa: o.msaa.unwrap_or(1),
             particle_checkerboard: o.particle_checkerboard,
             particle_blend: o.particle_blend,
             unit_lod_pixels: o.unit_lod_pixels,

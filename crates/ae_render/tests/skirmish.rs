@@ -13573,7 +13573,7 @@ fn auto_exposure_meters_the_glow_and_the_centre() {
     eprintln!(
         "edge scar at x {eu:.0}; ground luma: centre scar with bloom {centre_bloom:.1}, without {centre_plain:.1}; edge scar without bloom {edge_plain:.1}"
     );
-    // The glow joins at the bloom's strength (0.3) on top of the same light
+    // The glow joins at the bloom's strength on top of the same light
     // in the scene, so it moves the exposure a little; readback is
     // deterministic, so a small margin is a real difference.
     assert!(
