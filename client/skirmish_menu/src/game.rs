@@ -83,6 +83,15 @@ pub fn map_title(name: &str) -> String {
         .map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
 }
 
+/// How large a map with sides of `size` metres is.
+fn across(size: [f32; 2]) -> String {
+    let [w, h] = size.map(|v| v / 1000.0);
+    match w == h {
+        true => format!("{w:.1} km across"),
+        false => format!("{w:.1} by {h:.1} km"),
+    }
+}
+
 /// `10000` as "10,000".
 fn thousands(n: &str) -> String {
     match n.len() {
@@ -163,7 +172,7 @@ impl Game {
                     "name": m.name,
                     "title": map_title(&m.name),
                     "about": about,
-                    "across": format!("{:.1} km across", m.size / 1000.0),
+                    "across": across(m.size),
                     "picture": m.picture.as_deref().unwrap_or_default(),
                     "on": m.name == self.map,
                 })

@@ -348,6 +348,8 @@ struct Options {
     water_quality: WaterQuality,
     /// The loaded map's water settings (a map package's `water` object).
     water_look: Option<ae_map::WaterLook>,
+    /// The map's own colours (`tint.ktx2`), if it has them.
+    tint: Option<Arc<ae_model::ktx::Image>>,
     /// The map's material names by id (`MapInfo::materials`).
     materials: Vec<String>,
     /// The tileset is the one the map names: it must have them all.
@@ -544,6 +546,7 @@ impl Default for Options {
             water: true,
             water_quality: WaterQuality::Full,
             water_look: None,
+            tint: None,
             materials: ae_map::MATERIALS.map(String::from).to_vec(),
             tileset_of_map: false,
             reflection_scale: 2,
@@ -1158,7 +1161,7 @@ fn complete(given: Given) -> Result<Options> {
     let mut laid_out = None;
     let mut mesas = false;
     if !o.packages.is_empty() {
-        let mut packages = ae_vfs::resolve_specs(&o.package_dirs, &o.packages)?;
+        let mut packages = ae_vfs::resolve_specs(&o.package_dirs, &ae_sim::build::engine_packages(), &o.packages)?;
         if o.map.is_some() {
             packages.retain(|p| p.manifest.kind != "map");
         }
@@ -1255,11 +1258,16 @@ fn complete(given: Given) -> Result<Options> {
     }
     // The bench's scenes load their own, and have cameras of their own.
     if o.loaded_map.is_none() && o.bench.is_none() {
-        let map = load_own_map(&mut o, tileset_given)?;
-        mesas = map.name == MESAS;
-        laid_out = battle_on(&map.name);
+        let added = load_own_map(&mut o, tileset_given)?;
+        mesas = added.iter().any(|p| p.name == MESAS);
+        laid_out = added.iter().find_map(|p| battle_on(&p.name));
         if let Some(online) = &mut o.online {
-            online.packages.push(format!("{}@{}", map.name, map.version));
+            for p in added {
+                let name = format!("{}@{}", p.name, p.version);
+                if !online.packages.contains(&name) {
+                    online.packages.push(name);
+                }
+            }
         }
     }
     // A game opens on the player's own base, looking to the map's middle.
@@ -1270,9 +1278,9 @@ fn complete(given: Given) -> Result<Options> {
         && !((battle && laid_out.is_some()) || (battle2 && mesas))
         && let Some(&[x, z]) = starts.get(o.observer.unwrap_or(0) as usize)
     {
-        let side = terrain.geom.world_width();
-        let yaw = (x - side * 0.5).atan2(z - side * 0.5);
-        o.camera = Some([x, z, (side * 0.25).min(1200.0), yaw, 0.8]);
+        let (w, h) = (terrain.geom.world_width(), terrain.geom.world_height());
+        let yaw = (x - w * 0.5).atan2(z - h * 0.5);
+        o.camera = Some([x, z, (w.max(h) * 0.25).min(1200.0), yaw, 0.8]);
     }
     if !game_package
         && let Some(content) = &o.content
@@ -1516,7 +1524,7 @@ fn sim_options_for(o: &Options, units: u32) -> Result<Option<sim::SimOptions>> {
     };
     Ok(Some(sim::SimOptions {
         map: Map::Loaded,
-        map_cells: terrain.geom.cells_x,
+        map_cells: [terrain.geom.cells_x, terrain.geom.cells_y],
         units,
         workers: o.workers,
         quake: o.quake,
@@ -1577,8 +1585,8 @@ fn skirmish_mounts() -> ae_vfs::Vfs {
 
 /// Play on `--map`'s map, or, for a game whose packages bring none, on the
 /// client's own: the Mesas of the source tree (the checkout, or the SDK).
-/// Returns the package's manifest.
-fn load_own_map(o: &mut Options, tileset_given: bool) -> Result<ae_vfs::Manifest> {
+/// Returns the manifests of its package and of those that one depends on.
+fn load_own_map(o: &mut Options, tileset_given: bool) -> Result<Vec<ae_vfs::Manifest>> {
     let package = match &o.map {
         Some(map) => maps::find(o, map)?,
         None => {
@@ -1596,15 +1604,14 @@ fn load_own_map(o: &mut Options, tileset_given: bool) -> Result<ae_vfs::Manifest
         package.manifest.name,
         package.manifest.kind
     );
-    let package = [package];
+    let packages = ae_vfs::with_dependencies(&o.package_dirs, &ae_sim::build::engine_packages(), package)?;
     // The tileset it names is in Skirmish's content, not in a test guest's.
     let tileset_given = tileset_given || o.game != "skirmish";
     let mut vfs = ae_vfs::Vfs::new();
-    vfs.mount_packages(&package);
+    vfs.mount_packages(&packages);
     load_map(o, &vfs, tileset_given)?;
-    o.mounts.mount_packages(&package);
-    let [package] = package;
-    Ok(package.manifest)
+    o.mounts.mount_packages(&packages);
+    Ok(packages.into_iter().map(|p| p.manifest).collect())
 }
 
 /// Play on the map package in `vfs`, drawn with the tileset it names unless
@@ -1613,6 +1620,17 @@ fn load_map(o: &mut Options, vfs: &ae_vfs::Vfs, tileset_given: bool) -> Result<(
     let map = ae_map::GameMap::load(vfs)?;
     o.loaded_map = Some((Arc::new(map.to_terrain()), map.info.starts.clone()));
     o.water_look = map.info.water;
+    o.tint = None;
+    if vfs.exists(ae_map::TINT_KTX2) {
+        let image = ae_render::scene::ground::load_tint(&vfs.read(ae_map::TINT_KTX2)?).context(ae_map::TINT_KTX2)?;
+        eprintln!(
+            "the map's own colours: {}x{}, {:.1} MB with mips",
+            image.width,
+            image.height,
+            image.levels.iter().map(Vec::len).sum::<usize>() as f64 / (1 << 20) as f64
+        );
+        o.tint = Some(Arc::new(image));
+    }
     o.materials = map.info.materials;
     if !tileset_given && let Some(name) = map.info.tileset {
         o.tileset = Some(name);
@@ -1698,7 +1716,7 @@ fn add_still(
 ) -> Result<Vec<Still>> {
     use ae_map::props::{DECOR_JSON, PROPS_JSON, Props};
     let vfs = &s.mounts;
-    let extent = s.map_cells as f32 * ae_nav::service::NavConfig::default().cell_size;
+    let extent = (s.map_cells).map(|n| n as f32 * ae_nav::service::NavConfig::default().cell_size);
     let mut still = Vec::new();
     let mut add = |file: String, as_: Still| -> Result<()> {
         let mut model = ae_model::Model::from_bytes(&vfs.read(&file)?).with_context(|| file.clone())?;
@@ -1956,7 +1974,7 @@ fn game_package(o: &Options) -> Result<Option<ae_vfs::Package>> {
     if o.packages.is_empty() {
         return Ok(None);
     }
-    let packages = ae_vfs::resolve_specs(&o.package_dirs, &o.packages)?;
+    let packages = ae_vfs::resolve_specs(&o.package_dirs, &ae_sim::build::engine_packages(), &o.packages)?;
     Ok(packages.into_iter().rev().find(|p| p.manifest.kind == "game"))
 }
 
@@ -2484,7 +2502,7 @@ fn scene_inputs(source: Arc<TerrainSource>, o: &Options, readback: bool) -> Resu
     view.decal_debug = o.decal_debug;
     place_camera(&mut view, o.camera, o.camera_focus);
     let view = Arc::new(Mutex::new(view));
-    let ground = Ground::new(source.clone(), tileset(o)?, o.shadows);
+    let ground = Ground::new(source.clone(), tileset(o)?, o.shadows).with_tint(o.tint.clone());
     let mut inputs = GameInputs::new(ground, view, readback).with_working_space(o.working_space);
     if o.shadows {
         inputs = inputs.with_shadows();
@@ -4472,7 +4490,7 @@ mod tests {
         let starts = vec![[520.0, 1480.0], [1530.0, 610.0]];
         let o = sim::SimOptions {
             map: Map::LandCrossing,
-            map_cells: 256,
+            map_cells: [256; 2],
             units: 8,
             workers: 1,
             quake: 0,
@@ -4503,6 +4521,30 @@ mod tests {
             (9, 9),
             "a factory and 8 units a side"
         );
+    }
+
+    /// A map that depends on one of the engine's own packages has its files
+    /// under the map's, with no `--packages` that names it.
+    #[test]
+    fn a_map_brings_what_it_depends_on() {
+        let dir = std::env::temp_dir().join(format!("ae-map-depends-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mesas = ae_sim::build::repo_root().join("games/skirmish/maps/mesas");
+        for file in ["map.json", "height.png", "types.png"] {
+            std::fs::copy(mesas.join(file), dir.join(file)).unwrap();
+        }
+        let manifest = r#"{"name":"wooded","version":"1","kind":"map","depends":["ae-standard@1"]}"#;
+        std::fs::write(dir.join(ae_vfs::MANIFEST), manifest).unwrap();
+        let mut o = Options {
+            map: Some(dir.to_string_lossy().into()),
+            ..Options::default()
+        };
+        let added = load_own_map(&mut o, true).unwrap();
+        let names: Vec<&str> = added.iter().map(|p| &p.name[..]).collect();
+        assert_eq!(names, ["ae-standard", "wooded"]);
+        assert!(o.mounts.exists("models/props/standard_fir_tree_a.aemodel") && o.loaded_map.is_some());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A match (both bots) from the bases of `AE_CENSUS_START` (`battle`,
@@ -4568,7 +4610,7 @@ mod tests {
         let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
         let o = sim::SimOptions {
             map: Map::LandCrossing,
-            map_cells: 256,
+            map_cells: [256; 2],
             units: 8,
             workers: 1,
             quake: 0,
@@ -4621,7 +4663,7 @@ mod tests {
         let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
         let o = sim::SimOptions {
             map: Map::LandCrossing,
-            map_cells: 256,
+            map_cells: [256; 2],
             units: 2,
             workers: 1,
             quake: 0,
@@ -4693,7 +4735,7 @@ mod tests {
         let _one = ONE_RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
         let o = sim::SimOptions {
             map: Map::LandCrossing,
-            map_cells: 256,
+            map_cells: [256; 2],
             units: 8,
             workers: 1,
             quake: 0,

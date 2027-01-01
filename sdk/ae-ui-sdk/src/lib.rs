@@ -244,8 +244,8 @@ pub struct Map {
     pub name: String,
     /// What the map says of itself.
     pub about: String,
-    /// Its side, metres.
-    pub size: f32,
+    /// Its sides, metres: west to east and north to south.
+    pub size: [f32; 2],
     /// How many start points it has.
     pub starts: u32,
     /// Its picture for a document's `img`, under the package's `ui/` as any

@@ -27,11 +27,11 @@
 //! much as the whole bowl did. In the evening out the softer of two corners
 //! moves more, by the same measure, so a pit beside hard ground slopes up to it
 //! and hardly wears it.
-//! Ground stays within 0..=2400 decimetres; the water surface stays.
+//! Ground stays within 0 and [`MAX_GROUND`]; the water surface stays.
 
 use serde::{Deserialize, Serialize};
 
-use crate::version::CM_PER_DM;
+use crate::version::{CM_PER_DM, MAX_GROUND};
 
 /// The ground a crater works on: the corners of a cell grid, addressed by
 /// `(x, y)`. The crater only touches corners inside its window, which lies
@@ -46,8 +46,8 @@ pub trait GroundCorners {
     }
     /// The ground's height at corner `(x, y)`, under any water,
     /// centimetres.
-    fn height(&self, x: i32, y: i32) -> i16;
-    fn set_height(&mut self, x: i32, y: i32, cm: i16);
+    fn height(&self, x: i32, y: i32) -> i32;
+    fn set_height(&mut self, x: i32, y: i32, cm: i32);
 }
 
 /// Ejecta thickness falls off as the cube of the distance in radii.
@@ -55,8 +55,6 @@ const EJECTA_EXPONENT: i32 = 3;
 /// Sweeps of the evening out at most (it stops at the first sweep that
 /// moves nothing).
 const MAX_SWEEPS: usize = 64;
-/// Highest ground (centimetres), as for height edits.
-const MAX_GROUND: i32 = 2400 * CM_PER_DM;
 
 /// A crater in cell units: the centre `(cx, cy)` in cells (cell `(x, y)`
 /// spans `x..x + 1`), the radius in cells, the bowl's depth and the
@@ -210,7 +208,7 @@ impl Crater {
         let before: Vec<i32> = (0..w * h)
             .map(|k| {
                 let (x, y) = corner(k);
-                terrain.height(x, y) as i32
+                terrain.height(x, y)
             })
             .collect();
         let (low, high) = bounds(&before, &fixed, w, h, max_step);
@@ -230,7 +228,7 @@ impl Crater {
                 if open[k] && !fixed[k] {
                     let d = shape[k] >> halving;
                     let (lo, hi) = (low[k].min(before[k]), high[k].max(before[k]));
-                    g[k] = (before[k] + d).clamp(lo, hi).clamp(0, MAX_GROUND);
+                    g[k] = (before[k] + d).clamp(lo, hi).clamp(0, MAX_GROUND as i32 * 100);
                 }
             }
             even_out(&mut g, &before, &open, &fixed, &hard, w, h, max_step);
@@ -240,7 +238,7 @@ impl Crater {
             for k in 0..w * h {
                 if g[k] != before[k] {
                     let (x, y) = corner(k);
-                    terrain.set_height(x, y, g[k] as i16);
+                    terrain.set_height(x, y, g[k]);
                 }
             }
             return;
@@ -423,7 +421,7 @@ mod tests {
     /// A square grid of corners, heights in centimetres.
     struct Terrain {
         cells: i32,
-        height: Vec<i16>,
+        height: Vec<i32>,
         blocked: Vec<u8>,
         hard: Vec<i32>,
     }
@@ -441,17 +439,17 @@ mod tests {
         fn hardness(&self, x: i32, y: i32) -> i32 {
             self.hard[self.index(x, y)]
         }
-        fn height(&self, x: i32, y: i32) -> i16 {
+        fn height(&self, x: i32, y: i32) -> i32 {
             self.height[self.index(x, y)]
         }
-        fn set_height(&mut self, x: i32, y: i32, ground: i16) {
+        fn set_height(&mut self, x: i32, y: i32, ground: i32) {
             let i = self.index(x, y);
             self.height[i] = ground;
         }
     }
 
     /// `height` decimetres everywhere.
-    fn flat(cells: i32, height: i16) -> Terrain {
+    fn flat(cells: i32, height: i32) -> Terrain {
         let n = (cells * cells) as usize;
         let height = height * 10;
         Terrain {
@@ -487,7 +485,7 @@ mod tests {
                 for (dx, dy) in [(1, 0), (-1, 1), (0, 1), (1, 1)] {
                     let (a, b) = (x + dx, y + dy);
                     if (0..n).contains(&a) && (0..n).contains(&b) {
-                        count += ((t.height(x, y) - t.height(a, b)).abs() as i32 > limit * 10) as usize;
+                        count += ((t.height(x, y) - t.height(a, b)).abs() > limit * 10) as usize;
                     }
                 }
             }
@@ -542,10 +540,7 @@ mod tests {
                 c.apply(&mut t);
             }
             let lowest = *t.height.iter().min().unwrap();
-            println!(
-                "depth {depth}, {count} craters: basin {} cm deep",
-                20_000 - lowest as i32
-            );
+            println!("depth {depth}, {count} craters: basin {} cm deep", 20_000 - lowest);
             assert_eq!(steep(&t, 60), 0, "depth {depth}, {count} craters");
         }
         // A front: overlapping craters scattered over 24 by 24 cells.
@@ -574,7 +569,7 @@ mod tests {
             let mean = |xs: std::ops::Range<i32>| {
                 let n = xs.len() as i32 * 5;
                 let all = xs.flat_map(|x| (46..51).map(move |y| (x, y)));
-                all.map(|(x, y)| 20_000 - t.height(x, y) as i32).sum::<i32>() / n
+                all.map(|(x, y)| 20_000 - t.height(x, y)).sum::<i32>() / n
             };
             [mean(40..46), mean(48..50), mean(52..58)]
         };

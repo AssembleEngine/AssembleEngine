@@ -75,9 +75,9 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Frame
     uvec4 cloudMap;      // their noise's and sampler's indices, the wind's offset (float bits)
     uvec4 sky;           // the sky's map, its sampler, its diffuse light, 1 = reflected (sky_map.glsl)
     vec4 vision;         // the vision grid (vision.glsl), w 0: everything is seen
-    uvec4 decor;         // x: the decor's first row (isDecor); y, z: the classes that cast no shadow, a bit each (castsNone); w: the fog of war's look (vision.glsl)
+    uvec4 decor;         // x: the decor's first row (isDecor); y, z: its classes that cast no shadow, a bit each from the first on (castsNone); w: the fog of war's look (vision.glsl)
     uvec4 wrecks;        // the wrecks of units (src/props.rs, Wrecks): x their first row, y their rows, z the palette's first entry of their ranges, w the joints a range (0: no wreck's pieces are fitted; units_wrecks_fit.comp)
-    uvec4 shots;         // the shots in flight that have a model (src/shells.rs): x their first row (isShot; the decor's follows their last), y how many there are this frame, z: 1 = they cast shadows
+    uvec4 shots;         // the shots in flight that have a model (src/shells.rs): x their first row (isShot; the decor's follows their last), y how many there are this frame, z: 1 = they cast shadows; w: the decor's first class (castsNone)
     vec4 iconDrop[MAX_CLASSES / 4]; // per class: the pixels wide under which only its icon is drawn (0: never; src/icons.rs, drop_pixels)
 // The mirror frame (src/water/reflect.rs) and the camera's inverse
 // view-projection: written whenever the scene has water (the cull reads
@@ -202,7 +202,10 @@ bool isDecor(uint i) { return i >= u.decor.x; }
 bool isShot(uint i) { return i >= u.shots.x && i < u.decor.x; }
 // A class so low that the shadow map loses it (src/props.rs, FLAT).
 // Those are among the first 64: only wrecks come after.
-bool castsNone(uint cls) { return cls < 64u && (u.decor[1u + (cls >> 5u)] >> (cls & 31u) & 1u) != 0u; }
+bool castsNone(uint cls) {
+    uint k = cls - u.shots.w; // (of an earlier class: beyond 64)
+    return k < 64u && (u.decor[1u + (k >> 5u)] >> (k & 31u) & 1u) != 0u;
+}
 float groundAt(vec2 p) {
     vec2 uv = (p / u.map.x + 0.5) * u.map.yz;
     return textureLod(heightTex, uv, 0.0).r * u.height.x + u.height.y;

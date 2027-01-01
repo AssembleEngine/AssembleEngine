@@ -91,8 +91,16 @@ void main() {
     float x = ox + t * dx;
     vec2 at = o + d * t;
     float near2 = min(dot(at, at), REACH * REACH);
-    float v = x / len;
     float clear = smoothstep(-0.5, 0.5, scene - mid);
+    if (p.broken.y > 0.0) {
+        // Straight into a nozzle the ray ends at its back wall, before it is nearest
+        // the line and past the plume's head: what it went through on the way
+        // stands for it.
+        float beyond = smoothstep(0.05, 0.35, across);
+        x = min(x, len * mix(0.75, 1.0, beyond));
+        clear = mix(1.0, clear, beyond);
+    }
+    float v = x / len;
     float back = len - x;                  // from its nose
     float stream = age * p.flow.x / radius;  // how far its plasma has run back
     float along = min(1.0 / across, 4.0);  // how much longer than across it looks through it
@@ -129,6 +137,14 @@ void main() {
     float sharp = p.core.w / (wide * wide);
     float soft = sharp / (1.0 + 0.5 * sharp * px * px);
     float hot = sqrt(soft / sharp) * exp(-soft * near2) * along * clear;
+    if (p.broken.y > 0.0) {
+        // Shock diamonds: where the jet has narrowed again behind its nozzle, each
+        // fainter than the one before. Too small to tell apart, they are their mean.
+        float nth = back / p.broken.z;
+        float ring = 0.5 + 0.5 * cos(6.2831853 * nth);
+        ring = mix(0.3125, ring * ring * ring, smoothstep(3.0, 8.0, detail * p.broken.z * across));
+        hot *= 1.0 + p.broken.y * ring * smoothstep(0.3, 0.8, nth) * exp(-0.35 * nth);
+    }
     hot *= knots * smoothstep(0.05, 0.6, v) * (1.0 - smoothstep(0.94, 0.985, v)) * (0.8 + 0.4 * swell) * (1.0 + 0.5 * head);
 
     // The corona, and the wake it leaves.

@@ -2,7 +2,7 @@
 //!
 //! Content is a stack of mounts ([`ae_vfs`]): the packages named with
 //! `--package SPEC|PATH` (repeatable; each with its dependencies, found in
-//! the `--packages DIR` libraries), then `--content DIR` directories on top.
+//! the `--packages DIR` libraries or among the engine's own), then `--content DIR` directories on top.
 //! The stack decides the rest:
 //! * a `module.wasm` in it is the sim module (else `--game NAME` is built);
 //! * `defs/*.json` are the catalogue, loaded against the module's schema;
@@ -70,7 +70,7 @@ impl Setup {
             );
             specs = p.split(',').map(String::from).collect();
         }
-        let packages = ae_vfs::resolve_specs(&o.package_dirs, &specs)?;
+        let packages = ae_vfs::resolve_specs(&o.package_dirs, &ae_sim::build::engine_packages(), &specs)?;
         let mut vfs = Vfs::new();
         vfs.mount_packages(&packages);
         for dir in &o.content {
@@ -98,7 +98,7 @@ impl Setup {
         let nav = if vfs.exists(ae_map::MAP_JSON) {
             let map = ae_map::GameMap::load(&vfs)?;
             let terrain = map.to_terrain();
-            let props = ae_map::props::Props::load(&vfs, ae_map::props::PROPS_JSON, terrain.geom.world_width())?;
+            let props = ae_map::props::Props::load(&vfs, ae_map::props::PROPS_JSON, map.extent())?;
             Some(NavPlugin {
                 teams,
                 props: props.map(Arc::new),
@@ -171,7 +171,7 @@ impl Setup {
         let mut plugins: Vec<Arc<dyn HostPlugin>> = Vec::new();
         if let Some(n) = &self.nav {
             plugins.push(Arc::new(n.clone()));
-            plugins.push(Arc::new(SpatialPlugin::square(n.extent(), 64.0)));
+            plugins.push(Arc::new(SpatialPlugin::new(n.extent(), 64.0)));
             plugins.push(Arc::new(ae_services::sensors::SensorsPlugin::new(n.extent())));
         }
         if let Some(c) = self.content.as_ref().and_then(|c| c.catalog.clone()) {

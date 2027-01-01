@@ -40,3 +40,20 @@ pub fn read(path: &str) -> Option<Vec<u8>> {
         }
     }
 }
+
+/// Whether the content has the file `path`, for one it may leave out; `false`
+/// too when the sim has no content.
+pub fn has(path: &str) -> bool {
+    let mut out = [0u8; 4];
+    // SAFETY: the host reads `path` and writes at most the four bytes.
+    let n = unsafe {
+        crate::host::ae_query(
+            abi::name_id(abi::query::CONTENT_HAS),
+            path.as_ptr() as usize as u32,
+            path.len() as u32,
+            out.as_mut_ptr() as usize as u32,
+            out.len() as u32,
+        )
+    };
+    n != abi::query::MISSING && u32::from_le_bytes(out) != 0
+}

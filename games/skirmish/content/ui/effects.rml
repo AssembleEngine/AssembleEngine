@@ -139,6 +139,14 @@
             <button id="keep" data-event-click="keep()">Keep as before</button>
             <span class="hint">{{differs ? 'Changed since' : 'As it was'}}</span>
         </div>
+        <div class="tabs" data-if="swaps">
+            <button data-for="u : units" data-attr-id="'unit-' + u.id" data-class-selected="u.on" data-event-click="set_unit(u.id)">{{u.text}}</button>
+            <span data-if="powered">
+                <span class="gap"/>
+                <span class="hint before">Engines</span>
+                <button data-for="p : powers" data-attr-id="'power-' + p.id" data-class-selected="p.on" data-event-click="set_power(p.id)">{{p.text}}</button>
+            </span>
+        </div>
         <div id="tracks">
             <div id="ruler" data-if="timeline"><span class="tick" data-for="t : ticks" data-style-left="t.x">{{t.text}}</span></div>
             <p data-if="empty">It has no layers: nothing plays. Add one.</p>

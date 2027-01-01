@@ -3,14 +3,15 @@
 //! running.
 //!
 //! ```text
-//! ae-effects [EFFECT] [--at X,Z] [--distance D] [--range R] [--speed X] [--size X] [--crowd] [--hits unit|water] [--depth D] [--time T] [any option of ae-client]
+//! ae-effects [EFFECT] [--at X,Z] [--distance D] [--range R] [--speed X] [--size X] [--crowd] [--hits unit|water] [--depth D] [--unit robot|jet|gunship] [--power P] [--time T] [any option of ae-client]
 //! ```
 //!
 //! The editor is the game's: its client module draws the effect and fills the
 //! editor's panels (Skirmish's `client/skirmish/src/stage.rs`, `stage_ui.rs`
 //! and the content's `ui/effects.rml`). This side opens the window on a stage
-//! ([`Stage`]): a place on the map (`--at`), one unit standing beside it, no
-//! sim, no sound, and the module's `stage.*` settings. A second unit is for shots
+//! ([`Stage`]): a place on the map (`--at`), one unit beside it ([`UNITS`]), no
+//! sim, no sound, and the module's `stage.*` settings. Which unit is the effect's to say
+//! (an aircraft for the exhaust), or the panel's, or `--unit`'s. A second unit is for shots
 //! to hit (`--hits unit`), and the shore closest to that place for what falls in
 //! water (`--hits water`; `--depth D`: it goes off `D` metres under it): the module
 //! shows them when they are asked for.
@@ -23,7 +24,7 @@
 //! `EFFECT` is the effect shown first; `--speed`, `--size` (times the size the
 //! game gives it) and `--crowd` (many of them at once) are how it is played
 //! first. `--range R` is how far a shot goes, metres: the panel has a few to pick
-//! from, and this one with them. `--time T` stops it `T` seconds after it starts: with `--capture
+//! from, and this one with them. `--power P` is how hard an aircraft's engines run, 0 to 1. `--time T` stops it `T` seconds after it starts: with `--capture
 //! FILE.ppm`, the frame that is written.
 
 use crate::sim::{SPECTATOR, UiView};
@@ -40,7 +41,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "ae-effects [EFFECT|piece:NAME|weapon:NAME] [--at X,Z] [--distance D] [--range R] [--speed X] [--size X] [--crowd] [--hits unit|water] [--depth D] [--time T] [any option of ae-client, such as --capture FILE.ppm, --capture-size WxH, --content DIR, --seconds S]";
+const USAGE: &str = "ae-effects [EFFECT|piece:NAME|weapon:NAME] [--at X,Z] [--distance D] [--range R] [--speed X] [--size X] [--crowd] [--hits unit|water] [--depth D] [--unit robot|jet|gunship] [--power P] [--time T] [any option of ae-client, such as --capture FILE.ppm, --capture-size WxH, --content DIR, --seconds S]";
 
 /// How close the wheel brings the camera here, metres.
 pub(crate) const CLOSEST: f32 = 5.0;
@@ -61,10 +62,46 @@ pub(crate) const WINDOW: (u32, u32) = (1600, 900);
 /// while the ground's detail and the exposure settle.
 const SETTLES: f32 = 1.5;
 
-/// The units of the stage: a look of [`crate::LOOK_MODELS`] (the cannon's),
-/// its radius, and how far to the west of the stage the one that fires stands,
-/// facing it.
-const LOOK: (&str, u32) = ("mike", 2);
+/// A unit that can be on the stage.
+struct Unit {
+    name: &'static str,
+    /// Of [`crate::LOOK_MODELS`].
+    model: &'static str,
+    /// How high over the ground its middle is, metres; 0: it stands.
+    lift: f32,
+    /// The joint what breaks out on it stays on, and the one its shots leave from.
+    joint: &'static str,
+    gun: &'static str,
+}
+
+/// They take each other's place; the first (the cannon's) is the one that is hit, too.
+const UNITS: [Unit; 3] = [
+    Unit {
+        name: "robot",
+        model: "mike",
+        lift: 0.0,
+        joint: "Chest",
+        gun: "UpperArm.R",
+    },
+    Unit {
+        name: "jet",
+        model: "jet",
+        lift: FLIES,
+        joint: "Engine",
+        gun: "Gun",
+    },
+    Unit {
+        name: "gunship",
+        model: "gunship",
+        lift: FLIES,
+        joint: "Engine",
+        gun: "Gun",
+    },
+];
+/// How high the aircraft are here, metres: lower than in a match, for the camera that
+/// looks at the ground to have them in the picture.
+const FLIES: f32 = 7.0;
+/// Their radius, and how far to the west of the stage the one that fires is, facing it.
 const RADIUS: f32 = 5.0;
 const AWAY: f32 = 14.0;
 /// How far shots may go, metres: to the stage, and farther over the ground.
@@ -74,17 +111,14 @@ const RANGES: [f32; 4] = [AWAY, 50.0, 100.0, 160.0];
 const ASIDE: i32 = 40;
 const ASIDE_STEP: i32 = 4;
 const CLEARS: f32 = 1.0;
-/// The clip it stands in, and the joint what breaks out on it stays on.
+/// The clip a unit is in, where its model has it.
 const STANDS: &str = "Idle";
-const JOINT: &str = "Chest";
-/// The joint its shots leave from, and how far ahead of it, in its radii: the
-/// sim's own rule (`muzzle` and `FLASH_OFFSET` in `games/skirmish/src/lib.rs`),
-/// with the arm up at the stage.
-const SHOULDER: &str = "UpperArm.R";
+/// How far ahead of the gun's joint its shots leave, in its radii: the sim's own rule
+/// (`muzzle` and `FLASH_OFFSET` in `games/skirmish/src/lib.rs`), with an arm up at the
+/// stage.
 const AHEAD: f32 = 0.3;
-const UNIT: u64 = 1;
-/// The one that is hit: another side's.
-const TARGET: u64 = 2;
+/// The one that is hit: another side's. The [`UNITS`] follow it.
+const TARGET: u64 = 1;
 /// The shore ([`shore`]): how high over the water the unit stands there and how
 /// deep it is where a shot goes, metres; how far apart the places are that are
 /// tried, and how far they stay from the map's edge.
@@ -113,25 +147,47 @@ impl Stage {
         let mut s = sim_options_for(o, 2)?.context("the editor needs a map")?;
         s.observer = None;
         let stands = self.at - Vec2::new(AWAY, 0.0);
-        let model = (s.models.iter())
-            .find(|m| m.name == LOOK.0)
-            .with_context(|| format!("the content has no `{}`", LOOK.0))?
-            .model
-            .clone();
-        let joint = model.bone(JOINT).with_context(|| format!("no joint `{JOINT}`"))?;
-        let shoulder = model.bone(SHOULDER).with_context(|| format!("no joint `{SHOULDER}`"))?;
-        // At rest, as the sim has them: it samples no clips.
-        let rest = ae_model::pose::globals(&model, &ae_model::pose::Pose::rest(&model).locals(&model));
-        let of = |bone: usize| rest[bone].w_axis.truncate() * (RADIUS / model.footprint());
-        let (gun, body) = (of(shoulder) + glam::Vec3::X * AHEAD * RADIUS, of(joint));
-        let clip = (model.clips.iter())
-            .position(|c| c.name.ends_with(STANDS))
-            .map_or(0, |k| k as u16 + 1);
+        let mut units = Vec::new();
+        let (mut clips, mut eye) = ([0; UNITS.len()], 0.0);
+        for (k, u) in UNITS.iter().enumerate() {
+            let model = (s.models.iter())
+                .find(|m| m.name == u.model)
+                .with_context(|| format!("the content has no `{}`", u.model))?
+                .model
+                .clone();
+            let bone = |name: &str| {
+                let bone = model.bone(name);
+                bone.with_context(|| format!("no joint `{name}` in `{}`", u.model))
+            };
+            let (joint, gun) = (bone(u.joint)?, bone(u.gun)?);
+            // At rest, as the sim has them: it samples no clips.
+            let rest = ae_model::pose::globals(&model, &ae_model::pose::Pose::rest(&model).locals(&model));
+            let of = |bone: usize| rest[bone].w_axis.truncate() * (RADIUS / model.footprint());
+            let (gun, body) = (of(gun) + glam::Vec3::X * AHEAD * RADIUS, of(joint));
+            clips[k] = (model.clips.iter())
+                .position(|c| c.name.ends_with(STANDS))
+                .map_or(0, |k| k as u16 + 1);
+            if k == 0 {
+                eye = gun.y;
+            }
+            units.push(format!(
+                "{},{},{},{RADIUS},{joint},{},{},{},{},{},{}",
+                u.name,
+                TARGET + 1 + k as u64,
+                u.lift,
+                gun.x,
+                gun.y,
+                gun.z,
+                body.x,
+                body.y,
+                body.z
+            ));
+        }
         // Its components are the sim's, which is built for them and not run.
         let link = Arc::into_inner(s.render_link()?).context("the world is new")?;
         let target = self.at;
         let link = Arc::new(link.with_frame(move |w| {
-            if let Err(e) = stand(w, stands, target, clip) {
+            if let Err(e) = stand(w, stands, target, clips) {
                 eprintln!("the stage's units: {e:#}");
             }
         }));
@@ -143,7 +199,7 @@ impl Stage {
                 let to = if range == AWAY {
                     self.at
                 } else {
-                    reaches(stands, under + gun.y, range, height, |_| true).map_or(self.at, |r| r.1)
+                    reaches(stands, under + eye, range, height, |_| true).map_or(self.at, |r| r.1)
                 };
                 format!("{range},{},{},{}", to.x, height(to), to.y)
             })
@@ -151,7 +207,7 @@ impl Stage {
         inputs.options += &format!("stage.shots={}\n", shots.join(";"));
         if let Some(level) = source.info.water_level
             && let (w, h) = source.info.extent()
-            && let Some((from, shots)) = shore(self.at, Vec2::new(w, h), level, gun.y, &self.ranges, height)
+            && let Some((from, shots)) = shore(self.at, Vec2::new(w, h), level, eye, &self.ranges, height)
         {
             if let Some((range, distance)) = self.at_shore {
                 let to = shots.iter().find(|s| s.0 == range).or(shots.first());
@@ -172,9 +228,13 @@ impl Stage {
             );
         }
         inputs.options += &format!(
-            "stage.at={},{y},{}\nstage.unit={UNIT},{},{under},{},{RADIUS},{joint}\nstage.target={TARGET}\n\
-             stage.gun={},{},{}\nstage.body={},{},{}\n{}",
-            self.at.x, self.at.y, stands.x, stands.y, gun.x, gun.y, gun.z, body.x, body.y, body.z, self.settings
+            "stage.at={},{y},{}\nstage.stands={},{under},{}\nstage.units={}\nstage.target={TARGET}\n{}",
+            self.at.x,
+            self.at.y,
+            stands.x,
+            stands.y,
+            units.join(";"),
+            self.settings
         );
         Ok(inputs)
     }
@@ -264,24 +324,28 @@ fn shore(
     best
 }
 
-/// Write the stage's units into a module's new world, facing east, in clip `clip`
-/// of their model (0: none): the one that fires at `at`, and the one that is hit.
-fn stand(w: &mut Writer, at: Vec2, target: Vec2, clip: u16) -> Result<()> {
+/// Write the stage's units into a module's new world, facing east, each in its clip of
+/// `clips` (0: none): the [`UNITS`] at `at`, of which the module shows one, and the one
+/// that is hit.
+fn stand(w: &mut Writer, at: Vec2, target: Vec2, clips: [u16; UNITS.len()]) -> Result<()> {
     let bytes = |v: &[f32]| -> Vec<u8> { v.iter().flat_map(|f| f.to_le_bytes()).collect() };
-    let mut layers = Layers::new(model_id(LOOK.0));
-    layers.layer[0] = Layer {
-        clip,
-        speed: 1.0,
-        w_from: 1.0,
-        w_to: 1.0,
-        ..Layer::default()
-    };
-    // SAFETY: `Layers` is plain data with no implicit padding (its pads are
-    // fields).
-    let layers = unsafe { std::slice::from_raw_parts((&raw const layers).cast::<u8>(), size_of::<Layers>()) };
     let turn = bytes(&[0.0, 0.0, 0.0, 1.0]);
     let mut frame = w.begin();
-    for (entity, at, side) in [(UNIT, at, 0u32), (TARGET, target, 1)] {
+    let beside = (0..UNITS.len()).map(|k| (TARGET + 1 + k as u64, at, 0u32, k));
+    for (entity, at, side, k) in std::iter::once((TARGET, target, 1, 0)).chain(beside) {
+        let look = crate::LOOK_MODELS.iter().find(|m| m.0 == UNITS[k].model);
+        let look = look.context("a unit's model is one of a look")?.1;
+        let mut layers = Layers::new(model_id(UNITS[k].model));
+        layers.layer[0] = Layer {
+            clip: clips[k],
+            speed: 1.0,
+            w_from: 1.0,
+            w_to: 1.0,
+            ..Layer::default()
+        };
+        // SAFETY: `Layers` is plain data with no implicit padding (its pads are
+        // fields).
+        let layers = unsafe { std::slice::from_raw_parts((&raw const layers).cast::<u8>(), size_of::<Layers>()) };
         let pos = bytes(&at.to_array());
         let values: [(&str, &[u8]); 8] = [
             ("Position", &pos),
@@ -290,7 +354,7 @@ fn stand(w: &mut Writer, at: Vec2, target: Vec2, clip: u16) -> Result<()> {
             ("Orientation.prev", &turn),
             ("Body", &bytes(&[0.0, 0.0, RADIUS])),
             ("Team", &side.to_le_bytes()),
-            ("Look", &LOOK.1.to_le_bytes()),
+            ("Look", &look.to_le_bytes()),
             ("Layers", layers),
         ];
         let values = values.map(|(name, v)| (ComponentId(ae_abi::name_id(name)), v));
@@ -401,6 +465,16 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Options> {
                 }
                 _ => bail!("--hits takes unit or water"),
             },
+            "--unit" => {
+                let name = args.next().unwrap_or_default();
+                ensure!(
+                    UNITS.iter().any(|u| u.name == name),
+                    "--unit takes one of {}",
+                    UNITS.map(|u| u.name).join(", ")
+                );
+                settings += &format!("stage.unit={name}\n");
+            }
+            "--power" => settings += &format!("stage.power={}\n", number(0.0)?),
             "--depth" => settings += &format!("stage.depth={}\n", number(0.0)?),
             "--time" => time = Some(number(0.0)?),
             // (After an option of the client's, a name is its value.)

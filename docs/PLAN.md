@@ -15377,7 +15377,7 @@ Every run ended on the replay's digest.
 The sim stored a height a cell and averaged cells into corners at every query; nav compared the heights of
 neighbouring cells. Now (`ae_ground::version`):
 
-- **Stored and hashed**: a height per corner of the cell grid, 16-bit centimetres (`cells + 1` a side), and per cell
+- **Stored and hashed**: a height per corner of the cell grid, `f32` metres since 2027-01-01 (16-bit centimetres before; `cells + 1` a side), and per cell
   its blocked flag and material. The renderer's height texture takes the corners as they are.
 - **Derived, out of the digest**, refreshed around each edit:
   - each corner's slopes (the Sobel the renderer uses, 2 × 16-bit): a unit reads 4 heights and 4 slopes, a ray 4
@@ -15396,7 +15396,7 @@ neighbouring cells. Now (`ae_ground::version`):
   over the step's cost where it is and goes, so a path's cost is its time: 1.25 times on a road (the most), 0.67 in a
   forest, 0.59 in mud, slower uphill, no faster downhill. Uphill it gathers speed more slowly and downhill it brakes
   more slowly, to a quarter at the least. Overlays draw paths only. The reference simulation does the same.
-- **Map files**: `height.png` has a pixel per corner, in centimetres (0..=24000). The generators still make cells; each corner is the mean of those around it.
+- **Map files**: `height.png` has a pixel per corner: 0 to 65535 over `map.json`'s `heights` (lowest and highest, metres, at most 8,192), or centimetres without that field. The generators still make cells; each corner is the mean of those around it.
 
 Passable cells per movement class, before and after, on land maps of 256, 1,024 and 2,560 cells: the same cells in
 number, and the same places reachable. On the water and coast maps they differ by at most 0.2% at 2,560 cells and 1%
@@ -15809,8 +15809,8 @@ user, 2026-12-19): **props** are the sim's, **decor** is the client's.
 |---|---|---|
 | What | rocks, trees, fallen trunks, crashed ships; wrecks | stones under 1.5 m in radius; grass, bushes, branches, tumbleweeds |
 | In the sim | an entity with health, solid or crushed; a rock stops shots | nothing: units walk over it, shots pass through it |
-| Named in | the map's `props.json`, what each kind is like in `content/data/props.json` | the map's `decor.json`, which the sim never reads |
-| Models in | `content/models/props/` | `content/client/decor/`, which the lockstep hash leaves out |
+| Named in | the map's `props.json`, what each kind is like in `content/data/props.json`, or the map's own `data/map_props.json` | the map's `decor.json`, which the sim never reads |
+| Models in | `content/models/props/`, or the map's `models/props/` | `content/client/decor/`, which the lockstep hash leaves out |
 | Placed by | the map, one by one; a death script (wrecks) | the map, one by one |
 | Drawn by | `client/skirmish/src/props.rs`: rows after the units' | the same, the last rows; it shrinks away where it is too small to see, and `decor=0` leaves it out |
 | How many | 13,098 on the Mesas | 116,638 on the Mesas |
@@ -17182,6 +17182,11 @@ edited in the window's panel or in a text editor; the window plays either as it 
     at the ranges that the lake is wide enough for. On a map with no water the layers for water play on
     the ground.
   - `--hits unit` (or `water`; `--depth D`: D metres under it) starts it so, and `--set stage.end=line.impact` (or `line.muzzle`) opens an end.
+- **Whose it is** (2027-01-01). The panel swaps the unit beside the stage: the robot, the jet or the gunship (`UNITS` in `bins/ae-client/src/effects.rs`).
+  An effect opens with the one that has it: an aircraft for the engines' exhaust and what starts with `aircraft_`, else the robot; another one stays until another
+  effect is opened. An aircraft hangs 7 m over the ground, over the stage itself for what it shows on its body and where the robot stands for what it shoots.
+  Nothing flies here, so `Engines` in the panel says how hard they run: idle, half or full. The host puts all the units in the stage's world and the module
+  shows one (`Stage::lay`). `--unit NAME` and `--power P` (0 to 1) start it so. The unit that is hit is always the robot.
 - **Undo and saving** (`client/skirmish/src/edit.rs`): 200 steps, a lever's way being one. Saving
   writes the file's own text with only what changed written anew, so that its layout and the diff
   stay; a new entry too long for a line is broken over several. A step may be of any part of the file,
@@ -17203,7 +17208,7 @@ edited in the window's panel or in a text editor; the window plays either as it 
 
 Not built yet:
 
-- rows of the panel for `heat`, `wear` and `relief`;
+- rows of the panel for `heat`, `wear` and `relief`, and for the plumes (`engines`, and the plasma `exhaust`: they are changed in the file, which plays as it is saved);
 - a flying look of its own for the rockets;
 - a weapon's flash, its shot and its hits on water and on a unit in the weapon's view, and the lasers';
 - more than two colours over a life; quads that lie on the ground; pictures with more than one frame;
@@ -18027,6 +18032,38 @@ engine added by `tools/aircraft.py`. The drone is Adam Marc Williams' "Anti-Grav
 no animation: `tools/wyvern.py` writes its flight (beats and a glide), its shot and its death, and marks the wings for the
 side's colour.
 
+**Engines (2027-01-01, branch `jet-exhaust`).** A plume of plasma burns behind each nozzle of the jet (one large, two small) and the
+gunship (three in its wide one, and its two slots). The dragon, the drake and the imp have no engine, and the drone no nozzle.
+
+- **Content.** `effects.json` has `engines`, by model: the plasma, its colour, how long (in nozzle radii) and how bright it is with the engine idle and
+  at its most, and the nozzles' places in body radii. The plasma `exhaust` is drawn as the bolts are (`bolts.frag`), with one thing more that any plasma may have:
+  `diamonds`, the bright knots that stand in the core of a fast jet.
+- **When they burn** is the aircraft's script's to say (`air_script.rs`): it holds the effect `engine_exhaust`, whose one layer is `{"engine": true}`, as it holds the
+  smoke and the fire, and the plumes are there until it lets go of it. `aircraft` holds it from its first tick until the aircraft is killed, if its model has an entry in `engines`.
+  They come on in half a second and go out in 0.7 s. An effect that is held is an entity, so entities made later have other ids than before, and a shot's spread is drawn from its
+  shooter's: the golden match is another one (§ below).
+- **How hard an engine runs** is not sent. The client finds it from two ticks of `Aloft` and the aircraft's `Airframe`, which now reaches it in line of
+  sight (`Airframe::burn`: for a jet `air.rs`' own forces solved for the engine, for a gunship what drives it the way it points). About half at cruise, all of it in a fight's turns, next to
+  nothing for a gunship that hovers. The plume follows with a delay of 0.15 s.
+- **Where none is drawn** (`client/skirmish/src/engines.rs`), whatever the script says: on one not in sight, out of view, and where the aircraft is only its icon or under 3 pixels wide.
+- They give no light to what is round them (`light.intensity` is 0): the 50 jets and 50 gunships of a large match have 400 plumes, whose lights would compete with the shots'.
+
+**Cost of the plumes** (2027-01-01, Ryzen 9 5900X, RTX 3060 Ti, 3072x1208; `--battle --units 10000 --air 50,50,6` for four seconds from tick 300, when all of the
+aircraft fly; the same frames with the plumes and with none, by turns, medians of 3 runs each):
+
+| View | GPU frame with none | The plumes add | of it `beams` |
+|---|---|---|---|
+| `--battle`'s camera, 3.6 km (aircraft are icons) | 6.65 ms | 0 | 0 |
+| The robots' base from 900 m | 9.1 ms | 0.08 ms | 0.03 ms |
+| From 110 m | 7.6 ms | 0.12 ms | 0.07 ms |
+| From 40 m | 7.6 ms | 0.14 ms | 0.09 ms |
+
+"Add" is the sum of `beams`, `effects clear` and `particles packets`, which repeat within 0.003 ms; the whole frame varies by more. About 0.05 ms is
+there as soon as anything blended is in view (`effects clear`, `particles packets`), so a fight pays it already. The CPU of a frame varied by 0.2 ms between
+runs, more than the plumes cost: ten times as many took about 0.3 ms longer, so these take about 0.03 ms. The bench's scenes do not show the cost: the still ones draw
+no effects, and `live-mech` starts when most of the robots' aircraft are down. The runs were captures (`--capture-seconds 4 --gpu-profile`, `AE_GPU_FRAMES`) with a copy
+of the content whose `nozzles` were emptied, which leaves the sim as it is. Not measured: the sim's part (an entity for each aircraft), and a plume that fills the screen.
+
 **Bolts at aircraft.** A shot hits in the tick it is fired and its bolts are only drawn, at 350 m/s, so an aircraft has flown on for 0.3 to 0.6 s
 when they get there. The client followed it across the map but not up or down, and let bolts fly on through a unit dead for more than
 0.2 s, though an aircraft shot down is still falling in view. In fights of 6, 12 and 24 a side every shot of the jets' cannon hit an
@@ -18102,11 +18139,14 @@ Bot matches of 26 sizes (4 to 29 units a side at the start), and how many were d
 With aircraft among the wave the bots' matches stalled more often; as merged 12 of 26 end, against 15 with none (before deaths hurt). Any change
 reshuffles which sizes end, so a difference of a few is within chance: the bots do not use what their scouts see. The jets' bombs on the factory are what ends many: with
 all of the jets sent there at once, none of 8 sizes ended, for they die over the base. Allyteam 1, whose bot attacks in larger
-waves, won all of the decided ones. The golden match starts with 12 units a side (the one of these that ends soonest): allyteam 1 at tick
-13,939, digest `41b9742b…`, the same at 4 and 1 workers.
+waves, won all of the decided ones. The golden match starts with the size of these that ends soonest: 11 units a side since the navies were joined
+(§ Navies, where its digest is), 12 before, which ended at tick 13,939, and at 13,872 with the engines' effects.
 
 **Tests.** `cargo test -p ae_services --test air`: idle ones keep about their base, jets shoot each other down, missiles hit what falls, jets bomb what they are told to, gunships
 fight the ground, scouts patrol the whole map and keep clear, the bots' aircraft keep to their army, aircraft go where they are told, their shots last for their range, and a battle is the same at 1 and 4 workers.
+
+`engines_burn_until_their_aircraft_is_killed` (the same file) has the script's part of the plumes: on from the first ticks, on one in flames too, and off once it is killed. The client module's host tests
+(`engines`, `fliers`) have the rest: their places, what they follow, how they come on and go out, and who has none.
 
 The shadow levels are tested on ground units (`cargo test -p ae_render --test skirmish -- --ignored shadow`). Bolts at aircraft are tested in the client module's host tests (`aircraft`). No GPU test draws an aircraft: their height, shadows, icons and the bolts' hits were checked in captures. No capture
 shows a bomb run; the test `jets_bomb_what_they_are_told_to` covers what bombs do.
@@ -18136,13 +18176,17 @@ Not built yet:
 - Sounds of engines and rotors.
 - Aircraft in formation.
 
-## Navies (2026-12-31, branch `naval`)
+## Navies (2026-12-31)
 
 Ships, submarines and amphibians that drive on the sea bed, with shells, torpedoes and depth charges, and a map where
 they matter. Where a base has open deep water within 1 km (`YARD_REACH`), `start` puts a shipyard there and four naval units; with
 none, as on the Mesas (7 m deep at most, in pools), a match is as it was: with the shots' times as they were set before (below) the
-golden match ends at the same tick, 13,939. Its digest differs, as scripts' states have another size and `Match` says where the yards
-are, and the shots' times move its end. Pinned anew on 2027-01-01: tick 17,761, allyteam 1, digest `cc32fd1d…`, the same at 4 and 1 workers, and `3cd9e8a0…` for the match
+golden match ended at the same tick, 13,939. Its digest differed, as scripts' states have another size and `Match` says where the yards
+are, and the shots' times moved its end to 17,761.
+
+As merged with the Recoil maps and the exhaust plumes (2027-01-01), the 26 sizes of § Aircraft were played again: 8 are decided by tick 45,000 (8, 9,
+11, 12, 13, 15, 20 and 24 a side, all by allyteam 1), against 13 before the merge, which is within what any change reshuffles. 12 a side ends at
+tick 42,152 there, so the golden match starts with 11: tick 14,771, allyteam 1, digest `11e6a225…`, the same at 4 and 1 workers, and `e4228b5e…` for the match
 from archives (`packages.rs`, `ae-headless`).
 
 | | Allyteam 0 | Allyteam 1 | Weapons |
@@ -18251,7 +18295,7 @@ from archives (`packages.rs`, `ae-headless`).
   bots on the Straits (9,000 ticks) no shot or beam starts or ends under the water.
 - **The Amphibian and the frog carry the crawler's torpedoes** too (`crawler_torpedoes`, slot 2, the user's choice): their rail guns and rockets are under water for
   45% of the time on the Straits (44% for the frogs'), and they could shoot at nothing there. In the match above one fired up to 8 torpedoes.
-  The golden match ends as before (17,761, the same side) with another digest, as each has a slot more.
+  The golden match ended as before (17,761, the same side) with another digest, as each has a slot more.
 - **Models**: four from Quaternius (CC0) and two under CC BY 3.0 (`content/models/naval.LICENSE.md`), painted and
   given bones by `tools/blender/naval.py`; the yards are our own (`tools/blender/yards.py`). A dead yard goes down and leaves its
   own wreck on the bed. Icons have a shape for ships and one for submarines.
@@ -18330,6 +18374,44 @@ Not built yet, or known:
 - Ships and submarines stand in each other's way, though they are at different depths.
 - Everyone sees a submarine as they see a ship: no sonar.
 - A submarine keeps to one depth (`Dive.target` exists, nothing changes it).
+
+## Layers a pixel in place of the effects' lists (MLAB), tried and not kept (2027-01-01)
+
+Multi-layer alpha blending (Salvi and Vaidyanathan, 2014) was built beside the sorted lists that keep the effects'
+transparent fragments (`docs/GAME_RENDERING_NOTES.md`), with four and with eight layers a pixel, changed by a setting
+and a key in a match. It is slower in a fight and less exact, so it is not in the tree.
+
+How it worked: each pixel had a fixed row of layers in the lists' buffer, the nearest first. A fragment went in at its
+depth as it was drawn; in a full row the two farthest became one. A pixel's fragments took turns in the order of the
+draws (`pixel_interlock_ordered`), so equal frames were equal. The blend read the row in order, with no sort and no bins.
+The buffer's 512 MiB held eight layers at 3072x1208 and five at 3840x1600.
+
+Timed on an RTX 3060 Ti at 3072x1208, one build, by turns (`--capture --gpu-profile --msaa 4`; each value is the mean of
+the runs' medians over their last 120 frames). The fights are 400 a side from tick 600 on the `shelf` map; the beams end
+at one place (`beams.show`, `beams.converge=1`), close up with six explosions a frame on them. All passes in ms, with the
+difference from the lists, and the pixels of the last frame that are more than 8 levels of 255 from the lists':
+
+| Scene | Runs of each | Lists | Four layers | Eight layers | Pixels off, four | Eight |
+|---|---|---|---|---|---|---|
+| Fight, camera at 80 m | 4 | 18.19 | 18.35 (+0.16) | 18.72 (+0.53) | 1,438 | 18 |
+| Fight, 50 m | 2 | 17.75 | 18.15 (+0.39) | 18.87 (+1.12) | 2,869 | 60 |
+| Fight, 50 m, 3840x1600 (eight: five fit) | 2 | 25.90 | 26.94 (+1.04) | 27.38 (+1.48) | 4,857 | 1,775 |
+| 40 beams, close up | 2 | 14.70 | 14.63 (-0.07) | 14.79 (+0.09) | 3,850 | 3,053 |
+| 200 beams, close up | 2 | 28.26 | 28.43 (+0.18) | 29.74 (+1.48) | 13,071 | 10,026 |
+| 40 beams from 130 m, no explosions | 2 | 8.74 | 8.19 (-0.55) | 8.27 (-0.47) | 1,356 | 1,247 |
+
+- Two pictures of the lists differ by 1 level at most. In a fight four layers are off along whole beams where several lie
+  over each other. Where 200 beams meet, the glow of both is pinker and hides most of the sparks.
+- The blend is cheaper with layers in every scene, and the beams' pass dearer: in the fight at 80 m 2.47 → 1.85 ms and
+  4.17 → 4.97 with four, 2.02 and 5.12 with eight. A list takes three atomics and one write a fragment, in any order; a
+  layer is put in by reading and moving the row, after the fragments before it at that pixel. Half the row gives back
+  0.15 of the 0.95 ms, so most of it does not depend on the row's length. What the turns cost and what the memory
+  traffic does was not measured apart.
+- There is little for the bound to save in a fight: about 3 fragments are shaded a pixel of the screen, and the lists' dense shader
+  takes about 0.4 ms. It sorts the nearest 16 only and bins the rest. Layers win where a few deep pixels are most of the
+  blend: in the last scene that shader took 1.1 of its 1.5 ms.
+
+Not seen: a battle in motion (the pictures are single frames). Not tried: another GPU.
 
 ## TODO (open, not a priority now)
 
@@ -20419,6 +20501,46 @@ consent.
     skirmish game package, the map package, the Fox model and a texture-heavy library against
     today's deflate; adopt zstd as the default only if the win is clear. "If possible" is the point
     of the item: the format work is small once the numbers ask for it.
+
+## Maps from Recoil (2027-01-01, branch `recoil-maps`)
+
+`ae-tool map-import` turns a Recoil map into a package with a tileset of its own; how, and fourteen results, are in
+`docs/recoil-maps.md`. Materials alone (8 m cells, a dozen tones) lost most of a painting's detail, so a map may now
+bring its ground's colours (`tint.ktx2`, `docs/tilesets.md` § A map's own colours), a prototype: its look is not rated and its cost not measured. At 2 m a texel it lost 30 to 40% of the painting's fine contrast,
+so it is as fine as the painting, and in the painting's format, BC1.
+Cliffs are of Skirmish's own rock: Recoil's textures, laid on from above, are drawn out down a face. Skirmish's other layers work
+under such colours too, as a layer gives them only its brightness; the ground keeps the map's own detail textures.
+
+**Ground heights are `f32` metres** (2027-01-01), for maps higher than the 327 m an `i16` of centimetres holds: 95 of the 121 square maps of at most 1,536 cells at hand.
+The map file keeps 16 bits, over a range it names. What moves a corner (craters, lowering) still counts whole centimetres, and the slopes, the
+steepness and the water's depth derive from the corners to the centimetre in `i16`s as before, so path searches read what they read. On the maps
+there were nothing plays otherwise: hashed as centimetres again, three battles (Mesas, land, water; 600 to 900 ticks) have master's digests, and of the golden
+match's 58 parts only the ground's own changed. It costs 2 bytes a corner in each version of the ground and in snapshots. Not timed.
+
+**Maps need not be square** (2027-01-01, branch `rect-maps`): `map.json`'s `cells` is a number for a square map and `[across, down]`
+for another, so the files of square maps are as they were. Nav, the ground, the sensors' grid and the renderer had two sides
+already; what had one were the map file, the nav plugin's `extent` and what took it (`host(spatial)`, `host(sensors)`,
+`host(nav_obstacles)`, the props), the client's opening camera, the menu's list and the importer. `MapStart` has `extent_x` and `extent_y`. The generated maps
+(`--map-cells`) are still square, and so are the bases of a map with fewer than two start points, which are placed by its shorter side.
+The Mesas play as before: after 900 ticks of two bots the digest and its 57 parts are the same, and so is the golden match's.
+The terrain's LOD still pads a map to a power of two of its longer side.
+
+**The engine has a package of its own** (2027-01-01): `packages/standard` (`ae-standard`, kind `library`), with Recoil's standard firs (0 A.D.'s art,
+CC BY-SA 3.0). A package's dependencies are looked for in the `--packages` directories, then in `packages/`; `--map` and the menu resolve them too, where they
+mounted the map alone before. It holds models only: what a kind is to the game (health, what stands in the way) is said by the map or the game that uses it.
+
+TODO:
+- A cliff rock for each kind of map: all have the same one.
+- **The map's own colours:** the GPU cost in a fight; whether a crater should fade them to bare earth.
+- The rock on cliffs hundreds of metres high repeats visibly.
+- **128 classes** are all the client draws: the looks of both sides, a blip, the units' wrecks and the shots are 56 of them, so a map's own kinds stop at 48. More
+  unit looks (the naval units') need `MAX_CLASSES` raised, or fewer kinds a map.
+- What is left of a map's own tree once it has fallen: it goes into the ground, where Skirmish's leave a trunk.
+- **The Mesas' long props stand in the way across themselves.** What `content/data/props.json` says of where a kind stands (`at`, `turn`, `cover`) was
+  measured on the models' corners before the root bone's quarter turn, and so does the `props` test, but the client draws them after it. A
+  log that lies north to south is an obstacle from west to east (seen from above at (4814, 2698)). All of the game's kinds are so; to mend it is
+  to turn the data and the test, and to pin the matches anew.
+- The water's and the sun's settings.
 
 ## Not yet researched
 

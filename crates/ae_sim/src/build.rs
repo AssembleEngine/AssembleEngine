@@ -3,7 +3,7 @@
 //! tools and tests.
 
 use ae_modules::{Kind, Module};
-pub use ae_modules::{not_built, source_root as repo_root};
+pub use ae_modules::{engine_packages, not_built, source_root as repo_root};
 use anyhow::{Context, Result, ensure};
 use std::path::{Path, PathBuf};
 

@@ -51,7 +51,7 @@ WINDOWS_RUNTIME = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"]
 
 # The SDK archive: the crates a game builds against, and Skirmish.
 SDK_CRATES = ["crates/ae_abi", "crates/ae_math", "crates/ae_model", "crates/ae_render_abi"]
-SDK_PATHS = ["sdk", *SDK_CRATES, "games/skirmish", "client/skirmish", "client/skirmish_menu", "games/clippy.toml", "rust-toolchain.toml"]
+SDK_PATHS = ["sdk", *SDK_CRATES, "games/skirmish", "client/skirmish", "client/skirmish_menu", "packages", "games/clippy.toml", "rust-toolchain.toml"]
 
 
 def version():
@@ -172,6 +172,7 @@ def notices(out):
         *sorted((content / "models").glob("*.LICENSE.md")),
         *sorted((content / "tilesets").glob("*/LICENSE.md")),
         content / "audio/music/LICENSE.md",
+        *sorted((ROOT / "packages").glob("*/LICENSE.md")),
         ROOT / "games/skirmish/sounds/SOURCES.md",
     ]
     for path in notices:
@@ -237,6 +238,9 @@ def bundle(platform, bins, game, notice, out_dir):
             files[name] = ((bins / name).read_bytes(), False)
     for name in ["skirmish.aegame", "mesas.aemap", "straits.aemap"]:
         files[name] = ((game / name).read_bytes(), False)
+    # The engine's own packages, where the programs look for them (`ae_modules::engine_packages`).
+    for package in sorted((game / "packages").iterdir()):
+        files[f"packages/{package.name}"] = (package.read_bytes(), False)
     for script in sorted((HERE / "scripts").glob("*.bat" if windows else "*.sh")):
         data = script.read_bytes()
         files[script.name] = (data.replace(b"\n", b"\r\n") if windows else data, True)

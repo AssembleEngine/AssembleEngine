@@ -44,7 +44,12 @@ fn converted(name: &str, source: &str, stance: Option<&str>, footprint: Option<f
 /// [--footprint F]` does, is `file`.
 fn converted_to(file: &str, source: &str, stance: Option<&str>, footprint: Option<f32>) -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut fresh = ae_gltf::convert_file(&root.join(source))?.model;
+    let fresh = ae_gltf::convert_file(&root.join(source))?.model;
+    is_file(file, fresh, stance, footprint)
+}
+
+fn is_file(file: &str, mut fresh: ae_model::Model, stance: Option<&str>, footprint: Option<f32>) -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     if let Some(clip) = stance {
         let clip = fresh.clip(clip).context("stance clip")?;
         fresh.stance = Some(ae_model::pose::clip_bounds(&fresh, clip));
@@ -151,6 +156,24 @@ fn shots() -> Result<()> {
     converted("shots/rocket", "assets/models/shots/rocket.glb", None, None)?;
     converted("shots/missile", "assets/models/shots/missile.glb", None, None)?;
     converted("shots/bomb", "assets/models/shots/bomb.glb", None, None)
+}
+
+/// The engine's own (`packages/standard`), with the levels their files bring.
+#[test]
+#[ignore = "converts a whole model: run after a converter, format or model change"]
+fn standard_firs() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let options = ae_gltf::Options {
+        levels: true,
+        ..Default::default()
+    };
+    for t in ["a", "b", "c"] {
+        let source = root.join(format!("assets/models/firs/standard_fir_tree_{t}.glb"));
+        let fresh = ae_gltf::convert_file_with(&source, &options)?.model;
+        let file = format!("packages/standard/models/props/standard_fir_tree_{t}.aemodel");
+        is_file(&file, fresh, None, None)?;
+    }
+    Ok(())
 }
 
 #[test]

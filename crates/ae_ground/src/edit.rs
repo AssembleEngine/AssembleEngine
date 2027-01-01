@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::crater::{Crater, GroundCorners};
 use crate::page::PageSet;
-use crate::version::{CM_PER_DM, GroundVersion};
+use crate::version::{CM_PER_DM, GroundVersion, centimetres, metres};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Material {
@@ -61,9 +61,6 @@ impl CellEdit {
     }
 }
 
-/// Highest ground (decimetres) a height edit sets.
-const MAX_GROUND: i16 = 2400;
-
 /// The pages [`apply_ground`] wrote.
 pub struct Written {
     /// Of the cells' flags and materials.
@@ -83,7 +80,7 @@ pub struct Written {
 ///
 /// The heights of all cell edits land together, on the ground as it was
 /// before them: each edited cell asks for a height at its four corners (its
-/// `height`, clamped to 0..=2400, or the corner as it is, less `lower`, at
+/// `height`, at least 0, or the corner as it is, less `lower`, at
 /// least 0), and a corner takes the mean of what the edited cells around it
 /// ask for. So a rectangle of equal edits is flat to its border, or lowered
 /// by the same everywhere, however many of its cells share a corner.
@@ -115,7 +112,7 @@ pub fn apply_ground(v: &mut GroundVersion, cells: &[CellEdit], craters: &[Crater
         if e.moves_corners() {
             let at = heights.entry((y, x)).or_default();
             if let Some(h) = e.height {
-                *at = (Some(h.clamp(0, MAX_GROUND) as i32 * CM_PER_DM), 0);
+                *at = (Some(h.max(0) as i32 * CM_PER_DM), 0);
             }
             at.1 =
                 at.1.saturating_add(e.lower.unwrap_or(0).max(0).saturating_mul(CM_PER_DM));
@@ -134,14 +131,14 @@ pub fn apply_ground(v: &mut GroundVersion, cells: &[CellEdit], craters: &[Crater
     let mut asked: BTreeMap<(i32, i32), (i32, i32)> = BTreeMap::new();
     for (&(y, x), &(set, lower)) in &heights {
         for (cx, cy) in [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)] {
-            let from = set.unwrap_or(w.v.corner(cx, cy) as i32);
+            let from = set.unwrap_or_else(|| centimetres(w.v.corner(cx, cy)));
             let at = asked.entry((cy, cx)).or_default();
             at.0 += from.saturating_sub(lower / w.v.hardness(cx, cy)).max(0);
             at.1 += 1;
         }
     }
     for (&(cy, cx), &(sum, n)) in &asked {
-        w.set_height(cx, cy, ((2 * sum + n) / (2 * n)) as i16);
+        w.set_height(cx, cy, (2 * sum + n) / (2 * n));
         w.note();
     }
     for c in craters {
@@ -199,11 +196,11 @@ impl GroundCorners for Recording<'_> {
     fn hardness(&self, x: i32, y: i32) -> i32 {
         self.v.hardness(x, y)
     }
-    fn height(&self, x: i32, y: i32) -> i16 {
-        self.v.corner(x, y)
+    fn height(&self, x: i32, y: i32) -> i32 {
+        centimetres(self.v.corner(x, y))
     }
-    fn set_height(&mut self, x: i32, y: i32, cm: i16) {
-        if self.v.set_corner(x, y, cm) {
+    fn set_height(&mut self, x: i32, y: i32, cm: i32) {
+        if self.v.set_corner(x, y, metres(cm)) {
             self.written.corners.insert(self.v.corner_page_of(x, y));
             let r = self.changed.unwrap_or((x, y, x, y));
             self.changed = Some((r.0.min(x), r.1.min(y), r.2.max(x), r.3.max(y)));

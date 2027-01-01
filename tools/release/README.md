@@ -47,6 +47,7 @@ For a larger or smaller battle, change `UNITS` in the script or add `--units 500
 | `ae-relay` | The server of a network game |
 | `ae-tool` | Packs games and maps, and converts models |
 | `skirmish.aegame`, `mesas.aemap`, `straits.aemap` | The game and its maps |
+| `packages` | The engine's own packages, which a map or a game may use: trees |
 | `LICENSE` | The licence of AssembleEngine and Skirmish |
 | `THIRD_PARTY.txt` | The licences of the code and data used |
 

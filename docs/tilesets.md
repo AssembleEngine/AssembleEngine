@@ -25,7 +25,8 @@ Code:
 
 ## The idea
 
-**The ground shows what its authors put there and nothing else.** Three places decide the look:
+**The ground shows what its authors put there and nothing else.** Three places decide the look (a map may also
+bring its own colours, § A map's own colours):
 
 | Where | What it decides |
 |---|---|
@@ -229,6 +230,22 @@ is one ground shader for every set.
   a sheen than the solid surface the formula describes: at 1 the sands turn pale towards a low sun.
   Decals over the layer keep their whole reflection.
 - **`relief_tint`**, per set: the ground's curvature over 3 and 10 cells in the colour.
+
+### A map's own colours
+
+A map's package may hold `tint.ktx2`: one sRGB texture with every mip over the whole map, x east and y south, of any
+size (`ae_map::TINT_KTX2`), in BC1 (half a byte a texel) or BC7 (a byte, and finer colours). The ground is then drawn in its colours, and a layer gives only what its texel differs from the
+layer's mean: `colour = tint × texel ÷ mean`, of the two's brightness in linear light, with at most four times the mean. Everything else is the
+tileset's as before: normals, roughness, the borders, the effects it declares.
+
+- **On cliffs** nothing finer than 16 m of it is read: from above it would be drawn out down a face into streaks.
+- **Without the file** nothing changes: the shading is compiled without it (the constant `TINT`), and the Mesas are drawn byte for byte as before.
+- **Any tileset** works under it, as the layers' own colours drop out. A set for such a map leaves `macro_variation` and
+  `relief_tint` at 0, or they come on top.
+- **Edits** (craters) do not change it. Decals are drawn over it.
+
+`ae-tool map-import` writes it ([recoil-maps.md](recoil-maps.md)). The GPU test `a_maps_own_colours_show_through_its_layers` holds the
+rules above. Its cost is not measured: one more texture read a pixel, two where a cliff shows.
 
 ### Painting a map
 

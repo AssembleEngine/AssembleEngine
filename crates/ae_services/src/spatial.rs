@@ -99,14 +99,14 @@ pub struct SpatialPlugin {
 }
 
 impl SpatialPlugin {
-    /// A square map from the origin.
-    pub fn square(extent: f32, cell: f32) -> Self {
+    /// A map with sides of `extent` world units, from the origin.
+    pub fn new(extent: [f32; 2], cell: f32) -> Self {
         Self {
             bounds: Bounds {
                 min_x: 0.0,
                 min_y: 0.0,
-                max_x: extent,
-                max_y: extent,
+                max_x: extent[0],
+                max_y: extent[1],
             },
             cell,
         }

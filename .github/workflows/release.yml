@@ -86,7 +86,7 @@ jobs:
           path: glslc
       - name: Pack Skirmish and its maps
         run: |
-          mkdir out/game
+          mkdir -p out/game/packages
           chmod +x out/bins/ae-tool glslc/glslc
           export GLSLC="$PWD/glslc/glslc"
           "$GLSLC" --version
@@ -94,6 +94,7 @@ jobs:
             --module skirmish --client-module skirmish --menu-module skirmish_menu
           out/bins/ae-tool pack games/skirmish/maps/mesas out/game/mesas.aemap
           out/bins/ae-tool pack games/skirmish/maps/straits out/game/straits.aemap
+          out/bins/ae-tool pack packages/standard out/game/packages/ae-standard.aepkg
       - name: The SDK and the third-party notices
         run: |
           python3 tools/release/release.py sdk out/sdk

@@ -658,13 +658,15 @@ hash, so "missing" cannot differ between machines.
         │      (an archive is mapped once; its stored files are read in place)
         │
         ├─ manifest.json ─▸ Library: name, version, kind, depends
-        │                   resolves a mount order, dependencies first
+        │                   resolves a mount order, dependencies first; the engine's
+        │                   own packages (packages/: ae-standard, trees) need no naming
         ├─ content hash ──▸ session handshake, replay header, desync checks
         │
         ├─ defs/*.json ───▸ ae_catalog: extends / abstract, field by field
         │                   → component bytes, validated against the schema
         ├─ maps/*.aemap ──▸ ae_map: map.json (size, seed, water, types, starts)
-        │                   height.png (16-bit) + types.png → nav terrain
+        │                   height.png (16-bit, over a range) + types.png → nav terrain
+        │                   (tint.ktx2, if any: the ground's colours, for the client)
         └─ models/*.aemodel ▸ ae_model: bones, joints, primitives, KTX2, clips
 ```
 
@@ -741,7 +743,7 @@ rows below.
    ae-client            window + sim thread + render thread + ground thread + sound device
    ae-headless          sim only: digests, timings, replay verify, bots
    ae-relay             lockstep pacing and digest comparison, no world
-   ae-tool              bench, bench-diff, navbench, pack, catalog-fmt, map-export, hrir, sounds, music
+   ae-tool              bench, bench-diff, navbench, pack, catalog-fmt, map-export, map-import, hrir, sounds, music
 
  BENCH
    ae_bench             drives each subsystem standalone; writes diffable records

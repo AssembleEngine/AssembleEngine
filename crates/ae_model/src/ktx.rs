@@ -15,6 +15,8 @@ pub struct Format(pub u32);
 impl Format {
     pub const RGBA8_UNORM: Format = Format(37);
     pub const RGBA8_SRGB: Format = Format(43);
+    /// Four colours a block and no alpha, half a byte a texel.
+    pub const BC1_SRGB: Format = Format(132);
     /// One channel, half a byte a texel.
     pub const BC4_UNORM: Format = Format(139);
     /// Two channels, a byte a texel: two of BC4's blocks.

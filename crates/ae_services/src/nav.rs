@@ -102,8 +102,9 @@ pub enum Map {
 #[derive(Clone, Debug)]
 pub struct NavPlugin {
     pub map: Map,
-    /// Map side in cells (8 world units each); 2560 is pathsim's full map.
-    pub map_cells: i32,
+    /// The map's cells across and down (8 world units each). A generated map
+    /// is square; 2560 is pathsim's full one.
+    pub map_cells: [i32; 2],
     /// Where the world's ground commits go, each the tick `ground` commits
     /// it (render, tools): the latest ground version and the rects changed
     /// since a reader took it ([`GroundOut`]); `None` publishes none.
@@ -161,15 +162,22 @@ impl NavPlugin {
     pub fn config(&self) -> [(String, String); 3] {
         [
             ("map".into(), self.map.name().into()),
-            ("map_cells".into(), self.map_cells.to_string()),
+            (
+                "map_cells".into(),
+                match self.map_cells {
+                    [w, h] if w == h => w.to_string(),
+                    [w, h] => format!("{w}x{h}"),
+                },
+            ),
             ("teams".into(), self.teams.to_string()),
         ]
     }
 
+    /// A generated map, `map_cells` cells a side.
     pub fn new(map: Map, map_cells: i32) -> Self {
         Self {
             map,
-            map_cells,
+            map_cells: [map_cells; 2],
             ground: None,
             teams: 0,
             terrain: None,
@@ -189,7 +197,7 @@ impl NavPlugin {
     pub fn loaded(terrain: Arc<ae_nav::terrain::Terrain>, starts: Vec<[f32; 2]>) -> Self {
         Self {
             map: Map::Loaded,
-            map_cells: terrain.geom.cells_x,
+            map_cells: [terrain.geom.cells_x, terrain.geom.cells_y],
             ground: None,
             teams: 0,
             terrain: Some(terrain),
@@ -204,9 +212,9 @@ impl NavPlugin {
     pub fn start_terrain(&self) -> &ae_nav::terrain::Terrain {
         self.start.get_or_init(|| match (&self.terrain, self.map) {
             (Some(t), _) => Arc::clone(t),
-            (None, Map::WaterCrossing) => Arc::new(scenario::water_crossing_terrain(self.map_cells)),
-            (None, Map::LandCrossing) => Arc::new(scenario::land_crossing_terrain(self.map_cells)),
-            (None, Map::Coast) => Arc::new(scenario::coast_terrain(self.map_cells)),
+            (None, Map::WaterCrossing) => Arc::new(scenario::water_crossing_terrain(self.map_cells[0])),
+            (None, Map::LandCrossing) => Arc::new(scenario::land_crossing_terrain(self.map_cells[0])),
+            (None, Map::Coast) => Arc::new(scenario::coast_terrain(self.map_cells[0])),
             (None, Map::Loaded) => panic!("Map::Loaded without a terrain"),
         })
     }
@@ -251,9 +259,9 @@ impl NavPlugin {
         // copied); else the map kind's own is generated.
         let Some(terrain) = &self.terrain else {
             return match self.map {
-                Map::WaterCrossing => scenario::water_crossing_plan_with(units, self.map_cells, workers, profiles),
-                Map::LandCrossing => scenario::land_crossing_plan_with(units, self.map_cells, workers, profiles),
-                Map::Coast => scenario::coast_plan_with(units, self.map_cells, workers, profiles),
+                Map::WaterCrossing => scenario::water_crossing_plan_with(units, self.map_cells[0], workers, profiles),
+                Map::LandCrossing => scenario::land_crossing_plan_with(units, self.map_cells[0], workers, profiles),
+                Map::Coast => scenario::coast_plan_with(units, self.map_cells[0], workers, profiles),
                 Map::Loaded => panic!("Map::Loaded without a terrain"),
             };
         };
@@ -322,9 +330,10 @@ impl NavPlugin {
         Ok(4)
     }
 
-    /// World extent in world units (the map is square, from the origin).
-    pub fn extent(&self) -> f32 {
-        self.map_cells as f32 * ae_nav::service::NavConfig::default().cell_size
+    /// The map's sides in world units, x and y (it starts at the origin).
+    pub fn extent(&self) -> [f32; 2] {
+        self.map_cells
+            .map(|n| n as f32 * ae_nav::service::NavConfig::default().cell_size)
     }
 }
 
@@ -438,10 +447,10 @@ impl HostPlugin for NavPlugin {
         // map's far edge, whose cell is one past the last.
         let (x, y) = (at(0).clamp(0, w - 1), at(4).clamp(0, h - 1));
         let value = match water {
-            true => t.depth(x, y),
-            false => t.surface(x, y),
+            true => t.depth(x, y) as i32,
+            false => t.ground.middle(x, y).max(t.water_level() as i32),
         };
-        out[..4].copy_from_slice(&(value as i32).to_le_bytes());
+        out[..4].copy_from_slice(&value.to_le_bytes());
         Ok(4)
     }
 
@@ -533,7 +542,7 @@ impl HostPlugin for NavPlugin {
 /// `map_starts`: one [`MapStart`] per start point, at tick 0.
 struct Starts {
     starts: Vec<[f32; 2]>,
-    extent: f32,
+    extent: [f32; 2],
 }
 
 impl HostSystem for Starts {
@@ -554,8 +563,8 @@ impl HostSystem for Starts {
                     count: self.starts.len() as u32,
                     x,
                     y,
-                    extent: self.extent,
-                    reserved: 0,
+                    extent_x: self.extent[0],
+                    extent_y: self.extent[1],
                 }),
             )?;
         }
@@ -1144,8 +1153,8 @@ pub fn terrain_patch(edits: &[TerrainEdit], cells_x: i32, cells_y: i32) -> Resul
             e.blocked
         );
         ensure!(
-            height.is_none_or(|h| (0..=2400).contains(&h)),
-            "terrain edit: height {} outside 0..=2400 decimetres",
+            height.is_none_or(|h| (0..=i16::MAX as i32).contains(&h)),
+            "terrain edit: height {} outside 0..=32767 decimetres",
             e.height
         );
         ensure!(

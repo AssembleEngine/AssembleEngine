@@ -223,9 +223,13 @@ pub fn terrain_plan_with(
     workers: usize,
     profiles: Vec<MovementProfile>,
 ) -> (NavService, Plan) {
+    let across = config(units, terrain.geom.cells_x, workers);
+    let down = config(units, terrain.geom.cells_y, workers);
     let cfg = NavConfig {
         seed: terrain.seed,
-        ..config(units, terrain.geom.cells_x, workers)
+        spawn_center_cell: (across.spawn_center_cell.0, down.spawn_center_cell.1),
+        spawn_radius_cells: across.spawn_radius_cells.min(down.spawn_radius_cells),
+        ..across
     };
     #[allow(unused_mut)]
     let mut nav = NavService::with_terrain(cfg, terrain, profiles);

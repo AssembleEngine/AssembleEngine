@@ -42,6 +42,7 @@ ae-client --package mygame.aegame --battle --units 200
 | `games/skirmish/maps` | A map |
 | `client/skirmish` | The client module: the HUD and the renderer, with its shaders |
 | `client/skirmish_menu` | The menu: the start menu (`ae-client --menu`), a match's and the settings |
+| `packages` | The engine's own packages, which a game or a map may depend on: `standard` has trees (CC BY-SA 3.0, its `LICENSE.md`) |
 | `sdk/` | The crates a game uses: `ae-sdk`, `ae-render-sdk`, `ae-ui-sdk` |
 | `crates/` | What those crates need |
 
