@@ -74,7 +74,8 @@ def shipyard():
     deck = material("deck", (0.17, 0.175, 0.17), 0.2, 0.75)
     steel = material("steel", (0.30, 0.32, 0.33), 0.6, 0.45)
     trim = material("trim", (0.55, 0.30, 0.02), 0.1, 0.5)
-    lamp = material("lamps", (0.9, 0.8, 0.6), 0.0, 0.4, (1.0, 0.72, 0.38))
+    # (Of a strong colour, over dark glass: pale ones look like white paint by day.)
+    lamp = material("lamps", (0.5, 0.21, 0.04), 0.0, 0.4, (1.0, 0.42, 0.08), 10.5)
     for s in (-1, 1):
         box((s * 14.5, 0, -1.2), (7.5, 38, 2.6), red)
         box((s * 14.5, 0, 0.9), (7.5, 38, 2.0), hull)
@@ -117,7 +118,6 @@ def shipyard():
     box((-14.5, -11.5, 12.3), (4.75, 5.6, 1.8), lamp, bevel=0)
     tube((-14.5, -9.6, 14.4), (-14.5, -9.6, 21.5), 0.2, steel, 0.08, 6)
     tube((-16.0, -9.6, 18.6), (-13.0, -9.6, 18.6), 0.1, steel, sides=5)
-    light(lamp, 34.0, len(decklights) * 1.8 * 1.8 + 2 * 5.6 * 1.8 + 3.6 * 1.4)
 
 
 def wharf():
