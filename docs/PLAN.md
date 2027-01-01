@@ -20234,12 +20234,18 @@ steepness and the water's depth derive from the corners to the centimetre in `i1
 there were nothing plays otherwise: hashed as centimetres again, three battles (Mesas, land, water; 600 to 900 ticks) have master's digests, and of the golden
 match's 58 parts only the ground's own changed. It costs 2 bytes a corner in each version of the ground and in snapshots. Not timed.
 
+**Maps need not be square** (2027-01-01, branch `rect-maps`): `map.json`'s `cells` is a number for a square map and `[across, down]`
+for another, so the files of square maps are as they were. Nav, the ground, the sensors' grid and the renderer had two sides
+already; what had one were the map file, the nav plugin's `extent` and what took it (`host(spatial)`, `host(sensors)`,
+`host(nav_obstacles)`, the props), the client's opening camera, the menu's list and the importer. `MapStart` has `extent_x` and `extent_y`. The generated maps
+(`--map-cells`) are still square, and so are the bases of a map with fewer than two start points, which are placed by its shorter side.
+The Mesas play as before: after 900 ticks of two bots the digest and its 57 parts are the same, and so is the golden match's.
+The terrain's LOD still pads a map to a power of two of its longer side.
+
 TODO:
 - A cliff rock for each kind of map: all have the same one.
 - **The map's own colours:** the GPU cost in a fight; whether a crater should fade them to bare earth.
 - The rock on cliffs hundreds of metres high repeats visibly.
-- **Maps that are not square:** 89 of 220. They lie in the middle of a square with closed, darkened sides, which costs memory and
-  sim work for ground nobody can enter; the engine has no other shape.
 - The map's own trees and rocks (`.s3o` models) in place of Skirmish's.
 - The water's and the sun's settings.
 

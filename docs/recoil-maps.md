@@ -11,14 +11,14 @@ ae-client --map ~/ae-maps/altair                                 # or straight o
 | Option | |
 |---|---|
 | `--name NAME` | the package's name (default: `bar-` and the map's own) |
-| `--scale S` | the whole map smaller or larger, heights too, so every slope stays; rounded to whole sectors of 64 cells |
+| `--scale S` | the whole map smaller or larger, heights too, so every slope stays; rounded so that both sides are whole sectors of 64 cells |
 | `--sheet FILE.png` | the map's texture, and beside it the colours its cells have here |
 
 **A converted map is its authors' work.** Their licence holds for the package as for the map, and it is not known to
 the tool. No converted map is in this repository.
 
 Code: `bins/ae-tool/src/map_import/`: `smf.rs` (the archive, `.smf`, `.smt`), `lua.rs`, `picture.rs` (DDS, DXT1), `look.rs`
-(the tileset and the colours), `tint.rs` (their file), `frame.rs` (the square a map lies in), `mod.rs` (the land, types, starts, props).
+(the tileset and the colours), `tint.rs` (their file), `mod.rs` (the land, types, starts, props).
 
 ## What becomes of what
 
@@ -68,11 +68,8 @@ adds to it close up (the detail textures) goes into the materials, fitted to it,
 - **Light.** The colours take the tint of the map's own sun and ambient light. Brightness is the game's: its exposure makes
   a dark map lighter than it is in Recoil.
 
-## What does not fit
-
-- **The map is not square.** The engine's maps are. Such a map lies in the middle of a square. Beside it its ground and its
-  colours go on mirrored, darkened to 40% over 64 m, and every cell there is solid. So what one plays on is the map's own, and the
-  package is as large as the square. Of the 220 maps of Beyond All Reason that were at hand (the site lists 230), 131 are square.
+- **Sides.** A map has the sides it has in Recoil. Of the 220 maps of Beyond All Reason that were at hand (the site lists
+  230), 89 are not square. Only the menu's picture is square, with the map in the middle of it.
 
 ## Converted so far
 
@@ -92,12 +89,16 @@ Fourteen maps of <https://www.beyondallreason.info/maps> (2027-01-01; 24 to 110 
 | Hide and Seek 2.2.3 | 896 | 5 to 408 | dry | connected |
 | Argent Strata 1.1 | 1,024 | 5 to 359 | 27% | connected |
 | Angel Crossing 1.5.1 | 1,024 | 5 to 563 | 26% | connected |
-| All That Glitters 2.2.3 | 1,280, of which 768 across are the map | 5 to 384 | dry | connected |
+| All That Glitters 2.2.3 | 768 by 1,280 (converted that day in a square of 1,280, before maps could have two sides) | 5 to 384 | dry | connected |
 | Ascendancy 2.2 | 1,536 | 5 to 4,217 | 11% | connected |
 
 All were drawn in the client, with no validation messages. The sim's digests are the same at 1 and 4
 workers on Altair Crossing, Evad River and All That Glitters (200 ticks), and on Ascendancy and Angel Crossing (300), at about 5,000 units a
 side. No match was played on any of them.
+
+Four that are not square were converted to check that (2027-01-01) and drawn, with no validation messages: Great Divide V1 (384
+by 512 cells), Coast To Coast 1.0 (768 by 512), All That Glitters 2.2.3 (768 by 1,280) and Speed Metal 2 (1,664 by 256). On the
+first three, 900 ticks of two bots with 500 units a side have the same digest at 1 and 4 workers.
 
 **Known.** Metal spots
 are in the maps' textures, so they show. On cliffs hundreds of metres high (Ascendancy) the rock's
