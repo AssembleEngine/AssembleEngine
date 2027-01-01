@@ -14547,7 +14547,7 @@ weapons physical and re-pins.
   (it goes off where the shot passes nearest the middle of a unit, or leaves the fuse's reach) and shots
   that meet shots. `ae_spatial`'s `Solid::grown` and `Solid::leave` are for the fuse.
 - **Content**: the Amphibious carries `marsh_fox_rockets` in slot 1 (240 m, 45 damage, every 3 s, 15 m up,
-  16 health, 40 since 2026-12-29, retargeting within 60 m), and the Heavy's machine gun also picks rockets. Torpedoes,
+  16 health, 40 since 2026-12-29, retargeting within 60 m; torpedoes in slot 2 since § Navies), and the Heavy's machine gun also picks rockets. Torpedoes,
   depth charges and flying interceptors are in tests only (torpedoes and depth charges until § Navies).
 - **Against the design**:
   - Content: the agreed list gives the Amphibious a depth charge, the Hover guided rockets and the Ship a
@@ -18168,6 +18168,8 @@ are, and the shots' times move its end, so the pinned digest has to be renewed a
   does not stop in range with such a slot but goes on until it can shoot, and gives up when it comes no closer. An arm hangs
   down at rest, so a wading unit's muzzle can be under water until it aims: the slot takes a target when its muzzle or the
   height it aims from is in the right medium, and the shot goes by where the muzzle then is.
+  An attack-move stops for what the first slot that can shoot from there picks, in that weapon's range: on the bed the torpedoes of a
+  crawler or an Amphibian, on land its gun. It went by slot 0 alone at first, and walked past everything under the water.
   What only the unit knows (it unfolds, a hatch is shut) is for the hook `UnitHooks::can_fire`, which Skirmish does not use yet.
 - **What the weapons pick**: shells the ground and the surface, depth charges only what is
   under water, torpedoes both the surface and under it. The depth charge's range is under the torpedo's, so a
@@ -18237,8 +18239,10 @@ are, and the shots' times move its end, so the pinned digest has to be renewed a
     its wreck was made upright: `naval.py` leaves those frames off.
 - **No shots from the bed but torpedoes.** Crabs under water shot their rockets at ships, and the Amphibians their rail guns: where the
   muzzle is was asked only of weapons with a phase in the water, then only of those with phases. Every weapon goes by its path now. In a match of the
-  bots on the Straits (9,000 ticks) no shot or beam starts or ends under the water. The Amphibians' rail guns are under water for 45% of the
-  time (41% for the frogs'), and fired no shot in it.
+  bots on the Straits (9,000 ticks) no shot or beam starts or ends under the water.
+- **The Amphibian and the frog carry the crawler's torpedoes** too (`crawler_torpedoes`, slot 2, the user's choice): their rail guns and rockets are under water for
+  45% of the time on the Straits (44% for the frogs'), and they could shoot at nothing there. In the match above one fired up to 8 torpedoes.
+  The golden match ends as before (17,761, the same side) with another digest, as each has a slot more.
 - **Models**: four from Quaternius (CC0) and two under CC BY 3.0 (`content/models/naval.LICENSE.md`), painted and
   given bones by `tools/blender/naval.py`; the yards are our own (`tools/blender/yards.py`). A dead yard goes down and leaves its
   own wreck on the bed. Icons have a shape for ships and one for submarines.
@@ -18285,8 +18289,8 @@ are, and the shots' times move its end, so the pinned digest has to be renewed a
   `navies_start_in_deep_water_and_fight`, `what_dives_and_the_yards_sink_as_well`, `a_wreck_in_shallow_water_is_in_the_ships_way` (one worker
   count), `the_bots_navies_leave_for_the_enemys_yard` and `depth_charges_hurt_a_submarine` (`ae_services`, the same digest at 1
   and 4 workers). So had a match of the bots on the Straits with 6 units and 19 aircraft a side, every 3,000 ticks up to 24,000. For the weapons' paths: `a_weapons_shots_start_and_end_in_their_own_medium` (eight kinds of weapon, shooter and target
-  each in and out of the water), `a_beam_goes_off_under_the_water`, `a_wading_unit_raises_its_gun_and_shoots` and
-  `a_unit_told_to_attack_comes_out_of_the_water_to_shoot`.
+  each in and out of the water), `a_beam_goes_off_under_the_water`, `a_wading_unit_raises_its_gun_and_shoots`,
+  `a_unit_told_to_attack_comes_out_of_the_water_to_shoot` and `amphibians_fight_on_the_bed_with_torpedoes`.
   A match of the bots with 6 units a side, seen at 11 and at 25 minutes: the fleets fight in the strait, the
   armies go round by the bars, and neither side had won. No validation message in any capture.
 - **Not measured**: what a navy costs a tick or a frame, what nav's two more classes cost on a map without one, and what the weapons' paths cost a tick.
