@@ -271,17 +271,12 @@ void main()
 #ifdef REFLECT
     // Points on the water plane project to the same UV in both views.
     vec4 clip = u.viewProj * vec4(P, 1.0);
-    vec2 shift = 0.025 * N.xz;
 #ifdef WATER_MESH
-    // Churned water breaks the reflection into fragments.
-    shift += ocean.ripples * 0.035 + ocean.churnN * 0.03;
+    vec4 planar = mirrored(P, E, clip, ocean.mirror.slope, ocean.mirror.unseen);
+#else
+    // (`lost` is the trains' full steepness: a sine's mean square is half.)
+    vec4 planar = mirrored(P, E, clip, -slope, 0.5 * lost);
 #endif
-    // Bounded: the units' mirror cull keeps only what this can reach.
-    vec2 uv = clip.xy / clip.w * 0.5 + 0.5 + clamp(shift, -REFLECT_SHIFT, REFLECT_SHIFT);
-    // Ripples finer than a pixel send neighbours to places far apart in the
-    // mirror: each then shows what lies between, from the blurred levels
-    // (mirror_mips.comp), and not a speck of its own.
-    vec4 planar = texture(AE_S2D(12, 7), clamp(uv, vec2(0.0), vec2(1.0)));
     // The clear alpha is zero, so open sky keeps the analytic hemisphere.
     reflection = reflection * (1.0 - planar.a) + planar.rgb / max(u.photometry.x, 1e-6);
 #endif

@@ -15235,7 +15235,6 @@ fn coast_planar_reflection_is_clipped_and_observer_safe() {
     tower.validate().unwrap();
     let feed = Arc::new(ae_render::units::RenderLink::new(unit_components()));
     let mut app = App::new(source.clone())
-        .with_probe("water.reflection")
         .with_probe("water.reflection.mips")
         .with_water()
         .with_water_tiers(WaterTiers {
@@ -15336,11 +15335,9 @@ fn coast_planar_reflection_is_clipped_and_observer_safe() {
                 last = Some(token);
             }
             executor.wait(last.unwrap()).unwrap();
-            let mirror = app.probed().unwrap();
-            if app.view().lock().unwrap().water {
-                let levels = app.probed_at(1).unwrap();
-                assert!(levels.starts_with(&mirror), "the surface samples the mirror");
-            }
+            // What the surface samples: the first level, without the blurred ones.
+            let mut mirror = app.probed().unwrap();
+            mirror.truncate((rw * rh * 8) as usize);
             (mirror, app.readback().unwrap())
         };
         publish(1, false);
@@ -15350,14 +15347,13 @@ fn coast_planar_reflection_is_clipped_and_observer_safe() {
         publish(2, true);
         let (filtered, surface_filtered) = render();
         assert_ne!(surface_all, surface_filtered, "water samples the reflected geometry");
+        // (The units of the first tick again, which the mirror would show.)
+        publish(3, false);
         view.lock().unwrap().water = false;
         let (off, _) = render();
         (all, filtered, off)
     };
-    assert!(
-        off.iter().all(|&byte| byte == 0),
-        "the water toggle skips the mirror draws"
-    );
+    assert!(off == filtered, "the water toggle skips the mirror draws");
 
     let project = lod_view(&source, &camera, extent.width, extent.height).view_proj;
     let red_pixels = |image: &[u8], x: f32, height: f32| {

@@ -566,6 +566,7 @@ impl SceneModule for Scene {
                 w,
                 h,
                 c.reflection_scale,
+                reflect::samples(env),
                 needed,
                 &terrain,
                 c.shadows,

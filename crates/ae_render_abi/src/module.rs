@@ -71,6 +71,8 @@ pub const LARGE_BUFFER: u64 = 512 << 20;
 /// (`GL_KHR_shader_subgroup_quad`, `GL_EXT_shader_quad_control` and
 /// `GL_EXT_maximal_reconvergence`).
 pub const DECLARE_FRAGMENT_QUADS: u32 = 1 << 12;
+/// Colour and depth targets may have 8 samples a pixel (every device has 4).
+pub const DECLARE_SAMPLES_8: u32 = 1 << 13;
 
 /// How the output image encodes the display's light ([`DeclareInput::encoding`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
