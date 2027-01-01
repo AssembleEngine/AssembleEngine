@@ -92,8 +92,8 @@ cargo run --release --bin ae-client -- --client-module skirmish          # the c
 cargo run --release --bin ae-client -- --tileset NAME                    # the map drawn with another set of the content's tilesets/ (none: plain colours; M: the same, B: blend weights)
 cargo run --release --bin ae-client -- --units 0 --camera 4096,4096,450,0.6,0.45 # the river and its causeway: waves, glints, foam (O: water)
 cargo run --release --bin ae-client -- --units 0 --camera 3100,2684,900,0.6,0.45 # mesas casting the sun's shadows (H: shadows)
-cargo run --release --bin ae-client -- --msaa 4                         # 4x MSAA on the terrain's and the units' edges (1, 2, 4 or 8; default 1: none)
-cargo run --release --bin ae-client -- --battle --sun-lux 500 --sky-lux 500 --ev100 12.5 --bloom 0.8 # night: dim sun and sky (lux; defaults 100,000 and 10,000), manual exposure, stronger bloom (default 0.3)
+cargo run --release --bin ae-client -- --msaa 1                         # no MSAA on the terrain's and the units' edges (1, 2, 4 or 8; default 4, in a benchmark 1)
+cargo run --release --bin ae-client -- --battle --sun-lux 500 --sky-lux 500 --ev100 12.5 --bloom 0.8 # night: dim sun and sky (lux; defaults 100,000 and 10,000), manual exposure, stronger bloom (default 0.5)
 cargo run --release --bin ae-client -- --battle --sun-angle 0            # hard shadows: a point sun (default 5 degrees across; up to 30)
 cargo run --release --bin ae-client -- --battle --shadow-blend 0.5       # the units' shadows blend two levels over half of each level's step (0.01 to 1; default 0.125)
 cargo run --release --bin ae-client -- --battle                          # 10,000 a side on one bank of the river, 3.1 km apart, both bots, both armies in view

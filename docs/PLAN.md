@@ -8582,6 +8582,13 @@ model, and the levels share vertices.
   with the smallest measured deviation: it picked pruned and sloppy levels that drop whole parts
   and whose corners mostly found no wedge (38–70%), and the user saw a pale, thinned Mike at
   `--unit-lod-pixels 4`. The plain simplifier now gives every level of every content model.
+- **No level of what the simplifier cannot take away** (2027-01-01). Asked for 478 triangles of the battleship, the simplifier
+  stopped at 515: its guns and house go no further, and everything else had gone, the decks first. That level was within the window and
+  lost 41% of what is seen from above (the stern was a hole from about 1,000 m), while its deviation, 4% of the ship, said nothing of it:
+  the deck lies close over the hull. A result above its target is not kept now, nor a pruned or sloppy one in its place, and the
+  level before is the coarsest. Seven models changed: the battleship ends at 1,093 triangles (515 before), the crawler at 354 (208), the shark at
+  158 (70), the imp at 75 (32), the dragon at 1,246 (710), the rocket at 74 (48); George's last level has 39 triangles for 47 and lost
+  75% of it for 98%. Wrecks, which are loose parts, keep the old rule. What the larger levels cost a frame is not measured.
 - **Shared vertices** (`transfer`): each corner takes one of the full mesh's own wedges at its
   position (the face around it nearest a point 2% inside the level triangle, among faces within
   60° of it); corners with the same wedge and skin share a vertex. Vertices a triangle: 0.8–2.5
@@ -9926,7 +9933,8 @@ whole reconcile 0.31 → 0.05 ms.
 
 ## MSAA on the visibility buffer (2026-12-08)
 
-`ae-client --msaa N` (1, 2, 4 or 8; default 1, no MSAA) reaches the module as the option
+`ae-client --msaa N` (1, 2, 4 or 8; default 4 since 2027-01-01, no MSAA before; a benchmark has 1 unless told, as the
+baseline's records) reaches the module as the option
 `msaa=N` (`settings::msaa`). With N above 1:
 
 - **Prepass at N samples.** The depth prepass draws into `depth.ms` and `visibility.ms`
@@ -18275,8 +18283,10 @@ are, and the shots' times move its end, so the pinned digest has to be renewed a
     the sun their bloom adds about a quarter to the light of the sun's path, and the light changes from frame to frame as much without it.
 - **A ship's wake follows its bow** (2027-01-01): a ship that turns slides, and its wake lay along the slide, with the foam of one long crest beside it as a pale
   line (docs/water.md § Wakes, silt and blasts).
-- **Open**: the bloom's strength (0.3 now; 0.5 gives the light it had before), MSAA 4 by default, what the mirror's samples and the bloom's mean cost. The battleship
-  loses its stern deck in its far level of detail (from about 1,000 m).
+- **Defaults** (2027-01-01): the bloom's strength is 0.5 (`ToneParams`, the one place it is set), about the light it had before the mean, and the scene has
+  4 samples a pixel.
+- **The battleship keeps its decks from afar** (§ Unit levels of detail: a ladder to 40 triangles, "No level of what the simplifier cannot take away").
+- **Not measured**: what the mirror's samples, the bloom's mean and MSAA by default cost a frame.
 - **Checked**: `torpedoes_reach_as_far_as_their_range`, `rockets_reach_as_far_as_their_range`, `rockets_fall_past_their_range`,
   `navies_start_in_deep_water_and_fight`, `what_dives_and_the_yards_sink_as_well`, `a_wreck_in_shallow_water_is_in_the_ships_way` (one worker
   count), `the_bots_navies_leave_for_the_enemys_yard` and `depth_charges_hurt_a_submarine` (`ae_services`, the same digest at 1
@@ -18489,7 +18499,8 @@ Not built yet, or known:
   - the unit-shadow mask is read at sample 0, so an edge sample can take its neighbour's shadow;
   - `visibility.samples` is full size (about 100 MB at 1080p 4x): store only the edge samples;
   - interior pixels shade at sample 0's position, not the pixel centre;
-  - `ae-client` does not check the device's supported sample counts;
+  - `ae-client` does not check the device's supported sample counts, and 4 is the default: Vulkan promises 4 for colour and depth,
+    not for the visibility buffer's integers (the desktop drivers have them);
   - time 1x against 2x, 4x and 8x, and check units close up.
 
 - **Thread pools and serial work.** Measured above (§ Parallel sections and thread pools

@@ -23,7 +23,7 @@ eased EV (Automatic exposure below).
   `(0.45, 0.55, 0.70)`, both normalised to unit luminance so the scalars are
   the illuminances. The tints are mirrored in `shaders/photometry.glsl`.
   The client sets both scalars: `--sun-lux` and `--sky-lux` (the module reads
-  `tone.sun` and `tone.sky`); `--bloom` sets the bloom's strength (default 0.3).
+  `tone.sun` and `tone.sky`); `--bloom` sets the bloom's strength (default 0.5).
 - Camera exposure is EV100 with `exposure = 1 / (1.2 * 2^EV100)`; the default
   is EV14 (≈ 5.086e-5), which keeps the old terrain look: a fully lit
   Lambertian surface gets `100000 * exposure / pi ≈ 1.62`, the old `1.6` sun
@@ -77,7 +77,7 @@ in the same frame's bloom and tonemap.
   when zoomed out. Texels with no geometry (depth 0, reverse-Z)
   count as in sight.
 - **The glow counts**: the meter also samples the glow (the light sources
-  the bloom spreads) and adds it to each tap at the bloom's strength (0.3,
+  the bloom spreads) and adds it to each tap at the bloom's strength (0.5,
   0 with the bloom off), held to 4.0 like the finished bloom but at the
   reference exposure, so the light the bloom shows darkens the image as the
   scene's own light does. It is the unblurred glow: the meter runs before
@@ -482,8 +482,8 @@ The bloom is three quarter-size passes (`bloom.downsample`,
 `bloom.blur_x`, `bloom.blur_y`, after RA3-graphics' `bloom.comp`): a weighted
 mean of 8×8 pixels for each 4×4 block, then an 11-tap Gaussian (sigma 2
 quarter-size texels, ±5 is the 4% tail) along x and y. The result is added
-to the exposed scene in `post.tonemap`, scaled by `ToneParams::bloom` (0.3,
-RA3's `kBloomStrength`; 0 turns it off, and the client's `Z` toggles it
+to the exposed scene in `post.tonemap`, scaled by `ToneParams::bloom` (0.5;
+RA3's `kBloomStrength` is 0.3; 0 turns it off, and the client's `Z` toggles it
 without changing the graph); the output clips it with the rest. The buffer is
 `RGBA16F` like the scene; a graph without a glow (and its three bloom
 passes) binds the scene to the second tonemap sampler and switches bloom
@@ -497,11 +497,11 @@ mean overlap, and each pixel's weights add up to the same. Until 2027-01-01
 the first pass kept the brightest of four 2×2 means, and clamped those: the
 halo of a lamp a pixel or two wide rose and fell as it crossed the 4×4 grid,
 so it blinked as the camera zoomed. A mean gives small lights less bloom than
-the brightest did; a strength of 0.5 gives the shipyard about the light that
-0.3 gave it then. The default is still 0.3.
+the brightest did, so the default strength went from 0.3 to 0.5, which gives
+the shipyard about the light it had.
 
 What still changes from frame to frame is how many of a small light's pixels
-are hit at all. MSAA helps the lights on models; water glints, particles and
+are hit at all. MSAA (4 samples by default) helps the lights on models; water glints, particles and
 beams have one sample a pixel.
 
 **Water's excessive glow, and how RA3 avoids it.** RA3-graphics only sends
