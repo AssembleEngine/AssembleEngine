@@ -31,10 +31,12 @@ use std::sync::Arc;
 /// Units a side.
 const UNITS: u64 = 200;
 const MAP_CELLS: i32 = 256;
-/// Past the factories' first units (they start a minute in), until one takes the index of
-/// a removed one that no wreck took. No wreck comes in the last tick (it has the ground of the
-/// body it replaces until the next).
-const TICKS: u64 = 4500;
+/// Past the factories' first units (they start a minute in). The run goes on from here to the first tick
+/// with a unit that has the index of a removed one, and in which nothing came (a wreck has the
+/// ground of the body it replaces until the next tick): a fight that goes another way moves that tick.
+const TICKS: u64 = 3000;
+/// The most it goes on for.
+const MOST_TICKS: u64 = 6000;
 /// The bases on a 500 m square inside the map: the two discs start within
 /// weapon range of each other.
 const PARAM: u64 = 500 << 24 | UNITS << 40;
@@ -67,22 +69,12 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
         parallel_min_rows: 256,
         ..RuntimeConfig::default()
     };
-    // The plain run: no ground versions.
-    let plain_digest = {
-        let mut rt = Runtime::with_hosts(&wasm, cfg, hosts(nav.clone()))?;
-        let mut plain = rt.world_for(PARAM, 2)?;
-        for _ in 0..TICKS {
-            rt.tick(&mut plain, 2)?;
-        }
-        rt.digest(&plain)?
-    };
-
     let out = Arc::new(GroundOut::default());
-    let nav = NavPlugin {
+    let publishing = NavPlugin {
         ground: Some(out.clone()),
-        ..nav
+        ..nav.clone()
     };
-    let mut rt = Runtime::with_hosts(&wasm, cfg, hosts(nav.clone()))?;
+    let mut rt = Runtime::with_hosts(&wasm, cfg, hosts(publishing.clone()))?;
 
     let mut world = rt.world_for(PARAM, 2)?;
     let mut first: Option<Vec<u64>> = None;
@@ -112,7 +104,13 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
     let mut changed = std::collections::BTreeSet::new();
     // The deepest crater the first version dug.
     let mut default = None;
-    for _ in 0..TICKS {
+    // The entities with a `Ground` a tick ago, kept from `TICKS` on.
+    let mut before: Option<std::collections::BTreeSet<u64>> = None;
+    let recycled = loop {
+        ensure!(
+            world.tick < MOST_TICKS,
+            "no factory unit took a removed unit's index by tick {MOST_TICKS}"
+        );
         rt.tick(&mut world, 2)?;
         if let Some((version, rects)) = out.take() {
             ensure!(
@@ -167,7 +165,34 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
         if first.is_none() {
             first = Some(rt.rows(&world, "NavAgent")?.into_iter().map(|(e, _)| e).collect());
         }
-    }
+        if world.tick >= TICKS {
+            let now: std::collections::BTreeSet<u64> = rt.rows(&world, "Ground")?.into_iter().map(|(e, _)| e).collect();
+            let came = before.as_ref().is_none_or(|b| !now.is_subset(b));
+            before = Some(now);
+            // New units on the indices of removed ones (a later generation).
+            let first = first.as_deref().unwrap_or_default();
+            let recycled = rt
+                .rows(&world, "NavAgent")?
+                .into_iter()
+                .filter(|(e, _)| (*e >> 32) != 0 && first.iter().any(|s| *s as u32 == *e as u32))
+                .count();
+            if recycled > 0 && !came {
+                break recycled;
+            }
+        }
+    };
+    let ticks = world.tick;
+    println!("{recycled} units on recycled indices at tick {ticks}");
+    // The plain run, as long: no ground versions.
+    let plain_digest = {
+        let mut rt = Runtime::with_hosts(&wasm, cfg, hosts(nav.clone()))?;
+        let mut plain = rt.world_for(PARAM, 2)?;
+        for _ in 0..ticks {
+            rt.tick(&mut plain, 2)?;
+        }
+        rt.digest(&plain)?
+    };
+
     let digest = rt.digest(&world)?;
     ensure!(
         digest == plain_digest,
@@ -266,6 +291,8 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
     let (mut boxes, mut cylinders) = (0, 0);
     for (e, bytes) in rt.rows(&world, "Volume")? {
         let (shape, v) = words(&bytes);
+        // (Shots meet an aircraft that falls.)
+        let shape = shape & !ae_abi::volume::WHILE_DYING;
         let (half, r) = (&v[3..6], bodies[&e]);
         if models.contains(&e) {
             ensure!(
@@ -284,16 +311,7 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
     ensure!(boxes > 0 && cylinders > 0, "{boxes} boxes, {cylinders} cylinders");
     println!("volumes: {boxes} boxes, {cylinders} cylinders");
 
-    // New units on the indices of removed ones (a later generation).
-    let first = first.unwrap_or_default();
-    let recycled = rt
-        .rows(&world, "NavAgent")?
-        .into_iter()
-        .filter(|(e, _)| (*e >> 32) != 0 && first.iter().any(|s| *s as u32 == *e as u32))
-        .count();
-    ensure!(recycled > 0, "no factory unit took a removed unit's index");
-    println!("{recycled} units on recycled indices at tick {TICKS}");
-    let repairs_at_most = TICKS * 1000 / 30 / ae_services::nav::REPAIR_EVERY_MS + 1;
+    let repairs_at_most = ticks * 1000 / 30 / ae_services::nav::REPAIR_EVERY_MS + 1;
 
     // Versions came in the tick `ground` committed them, far more often than
     // repairs land; the last differs from the start map only in the cells
@@ -328,7 +346,7 @@ fn publishing_the_ground_leaves_the_world_unchanged() -> Result<()> {
     // The deepest crater in the first version at the default scale, and
     // with the scale at 500%.
     let default = default.unwrap_or(0);
-    let mut rt = Runtime::with_hosts(&wasm, cfg, hosts(nav))?;
+    let mut rt = Runtime::with_hosts(&wasm, cfg, hosts(publishing))?;
     let mut world = rt.world_with([PARAM, DEEP], 2)?;
     let deep = loop {
         ensure!(world.tick < TICKS, "no crater dug at 500%");
