@@ -18169,13 +18169,27 @@ are, and the shots' times move its end, so the pinned digest has to be renewed a
   as it is wide); at shots a sphere, and for an aircraft's missiles and rockets a sphere about the muzzle, as `air_acquire` measures from there
   and in the air (its bombs fall, and need no such time). `way_out` knows ellipsoids too, but no weapon can have a shape or a height of its own yet (§ Weapons, `range_up`, `range_down`, `shape`). It goes by the range and not by the distance to
   the target, which moves; one further off, as after a `retarget`, is flown to all the same. The last phase's `time` is
-  left as a fuse for what falls or sinks. In the same match none of 206 torpedoes runs out, and 6 sharks and 7 submarines are
+  left as a fuse for what falls or sinks. In the same match none of 206 torpedoes (guided then) runs out, and 6 sharks and 7 submarines are
   lost, where it was 3 and none. A submarine that meets a shark sinks it from 246 m.
   The Amphibians' rockets flew up to 480 m for a range of 240 m, so this moves the golden match: the same side wins, at tick 17,761 and not
   13,939. Of the bots' matches of 26 sizes (§ Aircraft, Balance) 13 end with it; 12 did before the navies and it.
 - **The aircraft's shots** had `fuel` too: 4 s for the jet's missile, 2.5 s for the gunship's rockets. By the range they steer 3.1 s and 3.9 s, which
   has one turn at their turn rates in it (121 m and 240 m). In fights of 6, 12 and 20 jets a side 330 of 363 missiles end at their target, with the
   set times 330 of 362; two ran out, on aircraft that fell, and hit them all the same. No rocket ran out of 180, with either.
+- **Torpedoes are not guided** (the user, 2027-01-01; they were at first). One is aimed once, ahead of a target that moves (`lead`), and swims straight at 18 m/s
+  until it meets something or is out of its range. It is fired where its way is clear, so the bed can be in the way.
+  A weapon whose shots start in the water (`WeaponDef::swims`) is aimed 1 m under the surface at most: a ship's middle is over it, and a
+  straight torpedo at that leaves the water on its way. In a match of the bots on the Straits (12,000 ticks), of those whose target was still there, by speed:
+
+  | | Guided, 18 m/s | Straight, 18 m/s | 30 m/s | 45 m/s |
+  |---|---|---|---|---|
+  | A submarine's or shark's, target standing | 39 of 39 | 34 of 34 | 48 of 53 | 39 of 40 |
+  | The same, target moving | 37 of 38 | 17 of 34 | 37 of 68 | 44 of 55 |
+  | A crawler's or crab's, standing | 19 of 19 | 14 of 19 | 16 of 18 | 14 of 15 |
+  | The same, target moving | 32 of 32 | 27 of 34 | 32 of 41 | 43 of 47 |
+
+  Both sides lose about as many ships and submarines with each. More than half are still on their way when another sinks
+  their target; a guided one took the next target within 80 m, a straight one swims on.
 - **Three rigs.** `Walker` (arms, as before), `Turret` (a `Turret` bone; more of them follow the first, and its muzzles fire by turns) and
   `Hull` (the whole body aims: a shark its nose, the galleon its nearer side). `Helm` says how fast a unit turns and what
   it turns to its target.
@@ -18212,6 +18226,14 @@ are, and the shots' times move its end, so the pinned digest has to be renewed a
 - **Models**: four from Quaternius (CC0) and two under CC BY 3.0 (`content/models/naval.LICENSE.md`), painted and
   given bones by `tools/blender/naval.py`; the yards are our own (`tools/blender/yards.py`). A dead yard goes down and leaves its
   own wreck on the bed. Icons have a shape for ships and one for submarines.
+- **The render settings have no size of their own.** With 24 looks a side, each in its own and in the enemy's look, the text the client gives the scene
+  module passed the 8 KB set aside for it, so a match played as one side began on no map ("8793 bytes of render settings"); one watched
+  (`--observer all`, `--battle`) has half of it and did. The module makes room for as much as it is told now (render contract 14;
+  `long_settings_reach_the_module`).
+- **In the start menu** the Straits stand beside the Mesas with their picture, to play, to watch or as a battle (`the_start_menu_begins_a_match_and_says_why_it_did_not` picks both maps). The river battle is the Mesas' alone.
+- **The Straits' battle** (`--battle` there, `STRAITS_BASES`): the bases are 3.3 km apart on facing coasts, at the two ends of the south-western
+  bar; at the map's own points they are 4.4 km apart. The armies meet on the bar and the fleets beside it. With 50 a side the bots' armies lose their first units
+  63 s in and have lost 248 and 239 after ten minutes, the navies 61 and 52; with 6 a side the ships begin at 79 s and the armies at 139 s.
 - **The Straits** (`tools/maps/straits.py`, package `skirmish-straits`, 768 cells): two coasts, a strait 20 m deep with a harbour by each base, islands,
   and two bars to wade over. The script checks that every movement class gets from its side to the other.
 - **Spray, wakes and bubbles know the hull's length** (`units::Hull`, from the model's bounds). The spray began 0.7 of the body
@@ -18229,6 +18251,20 @@ are, and the shots' times move its end, so the pinned digest has to be renewed a
   submarine and a crawler shaded the surface over them, to their sunward side, and a ship's own shading showed as a second
   ship on the water behind it. The sun mask now marks both and the surface leaves them out (`docs/water.md` § Surface). What it costs the
   `sun mask` pass is not measured.
+- **No flicker at the yards as the camera zooms.** From 880 m a pixel is half a metre: the shipyard's lamps were about one pixel high and hit
+  or missed the pixels' centres, and their bloom went up and down with them. The lamps and the wharf's fires are larger and as much dimmer now
+  (`light` in `yards.py` works the emission out from their area; the wrecks are made anew). The bloom's first step keeps the brightest of four 2x2 means,
+  so the glow of one small lamp depends on where it lies in its 4x4 block also when it is several pixels wide. The water showed the yards' and the ships' mirror images as
+  specks (docs/water.md § The mirror from afar). Measured on 60 frames of a zoom with 6 a side, the bloom's light around the yard from one frame to the next, and
+  the pixels near the yard that stand out of their surroundings:
+
+  | | glow, mean step (worst) before | after | specks a frame before | after |
+  |---|---|---|---|---|
+  | shipyard, 882 to 800 m | 10.5% (41%) | 3.0% (12%) | 314 | 132 |
+  | shipyard, 1,100 to 1,000 m | 11.5% (49%) | 4.0% (18%) | 249 | 121 |
+  | wharf, 882 to 800 m | 9.6% (39%) | 3.9% (17%) | 466 | 355 |
+
+  With no mirror at all 125 are left at the shipyard (882 m): the yard's own edges. The wharf's are mostly its ribs and planks. What `mirror mips` costs a frame is not measured.
 - **Checked**: `torpedoes_reach_as_far_as_their_range`, `rockets_reach_as_far_as_their_range`, `rockets_fall_past_their_range`,
   `navies_start_in_deep_water_and_fight`, `what_dives_and_the_yards_sink_as_well`, `a_wreck_in_shallow_water_is_in_the_ships_way` (one worker
   count), `the_bots_navies_leave_for_the_enemys_yard` and `depth_charges_hurt_a_submarine` (`ae_services`, the same digest at 1

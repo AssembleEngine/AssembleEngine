@@ -164,7 +164,7 @@ barriers are inferred):
 | Static displacement + blur | `water.blur` | `water_waves` | `water.waves` (height + normal) |
 | Adaptive mesh | `water.lod` | `water_waves` | `water.mesh.*` (indirect list) |
 | - | `water.shore` | data | `water.shore` (R16F travel time), `water.caustics` |
-| Reflection | `terrain.cull_reflect`, `units.reset_reflect`, `terrain.reflect`, `units.reflect`; `units.cull` also writes the reflection's unit lists (or a module declares `units.cull_reflect`) | `water_reflect` | `water.reflection` (scene format, scale 0.5) + depth |
+| Reflection | `terrain.cull_reflect`, `units.reset_reflect`, `terrain.reflect`, `units.reflect`; `units.cull` also writes the reflection's unit lists (or a module declares `units.cull_reflect`) | `water_reflect` | `water.reflection` (scene format, scale 0.5) + depth, `water.reflection.mips` (`mirror mips`) |
 | Underwater pass | `water.underwater` | `water_refract` | `water.refraction` (scene format, full size) |
 | Bubbles | `particles.underwater` (the split's below-water run) | `water_refract` | `water.refraction` (load) |
 | Water surface | `water.draw` (RICH adds the underside) | tier-specific variants | `scene`, `glow`, depth read |
@@ -695,6 +695,16 @@ A capture of the overview camera with both settings differs on 3,779 of
 camera differs on 3,599 (0.13%), mean 0.004, at most 18. Half resolution stays:
 the full target costs up to 6.5% of the frame for a change that is invisible at
 these distances.
+
+### The mirror from afar
+
+`mirror mips` copies the mirrored scene into an image with eight levels, each the mean of 2x2 texels of the one
+before (`mirror_mips.comp`), and the surface samples that one with the level its look-up's spread asks for. The waves move
+the look-up by tens of texels, and from afar the ripples are finer than a pixel: with one level each pixel took a
+texel of its own from somewhere in the mirrored hull, and a yard or a ship seen from 800 m stood in coloured specks that changed with
+every frame of a zoom (a full-size mirror had as many). Neighbours that read far apart now each get the mean of
+what lies between. Close up, where a ripple covers many pixels, the picture stays nearly as it was.
+`coast_planar_reflection_is_clipped_and_observer_safe` looks at the image the surface samples.
 
 ### Which units the reflection draws
 

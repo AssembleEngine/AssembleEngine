@@ -127,6 +127,7 @@ What is sunk floods, goes down to the bed in a trail of bubbles, and lies there 
 A side is beaten when both its factory and its yard are gone. A bot's navy leaves at the start, for the enemy's yard and then its base.
 
 `ae-client --battle` starts 10,000 a side on one bank of the Mesas' river, 3.1 km apart;
+with `--map skirmish-straits` at the two ends of a bar over the strait, 3.3 km apart;
 `ae-client --battle2` starts them on either side of its causeway (80 m wide; two fords are 2 km to
 either side). Headless on this
 map, the 3,000 ticks in which 10,000 a side meet took 12.6 to 12.8 ms at the median and 25 to 26 ms at
