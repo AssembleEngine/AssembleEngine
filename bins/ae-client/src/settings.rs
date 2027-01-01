@@ -946,6 +946,8 @@ const TABLE: &[Def] = &[
 /// The options no menu sees, and whether each takes a value.
 const TOOLS: &[(&str, bool)] = &[
     ("--menu", false),
+    // (`--map` and `--battle` in one, each a setting.)
+    ("--battle3", false),
     // (The window's title bar does it, too.)
     ("--maximized", false),
     ("--load", true),
