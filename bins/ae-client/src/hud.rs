@@ -1852,7 +1852,7 @@ pub(crate) mod tests {
                  (func (export "ae_ui_init") (result i64) i64.const {})
                  (func (export "ae_ui_update") (result i64) i64.const {})
                  (func (export "ae_render_version") (result i32) i32.const {})
-                 (func (export "ae_render_declare_input") (result i32) i32.const 4096)
+                 (func (export "ae_render_declare_input") (param i32) (result i32) i32.const 4096)
                  (func (export "ae_render_input") (result i32) i32.const 8192)
                  (func (export "ae_render_declare") (result i32) i32.const 0)
                  (func (export "ae_render_frame") (result i32) i32.const 0))"#,

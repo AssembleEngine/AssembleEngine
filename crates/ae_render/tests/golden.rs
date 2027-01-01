@@ -73,6 +73,8 @@ struct Case {
     msaa: u32,
     /// The device lets fragment shaders write storage buffers.
     stores: bool,
+    /// Lines the module does not know ahead of the settings.
+    unknown: usize,
 }
 
 impl Case {
@@ -85,6 +87,7 @@ impl Case {
             encoding,
             msaa: 1,
             stores: false,
+            unknown: 0,
         }
     }
 
@@ -97,6 +100,7 @@ impl Case {
             encoding: OutputEncoding::Sdr,
             msaa: 1,
             stores: false,
+            unknown: 0,
         }
     }
 
@@ -155,7 +159,7 @@ impl Case {
         if self.msaa > 1 {
             inputs.options += &format!("msaa={}\n", self.msaa);
         }
-        let settings = inputs.settings();
+        let settings = "unknown=1\n".repeat(self.unknown) + &inputs.settings();
         dot(&Describe {
             wasm: module(),
             target,
@@ -271,6 +275,27 @@ fn baked_plans_match_the_golden_dot_files() {
         .filter_map(|(name, case)| check(name, &case.dot()))
         .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The module takes settings of any length: a game with many models has more
+/// than any size picked ahead (Skirmish's two sides, each in its own and in
+/// the enemy's look, passed 8 KB).
+#[test]
+fn long_settings_reach_the_module() {
+    let case = Case {
+        msaa: 4,
+        ..Case::land(Output::Present, OutputEncoding::Sdr)
+    };
+    let short = case.dot();
+    assert_ne!(short, Case { msaa: 1, ..case }.dot(), "the last setting is read");
+    assert_eq!(
+        short,
+        Case {
+            unknown: 20_000,
+            ..case
+        }
+        .dot()
+    );
 }
 
 /// Each water tier adds to the one before it: the passes of a lower tier
