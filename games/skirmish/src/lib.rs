@@ -1792,7 +1792,7 @@ fn acquire(run: &Run) {
                 bone_world(ids[i], l.model, aim_from, tick, &at, &b, o, &grounds[i]).pos
             };
             let dips = w.collide & w.line() & collide::WATER != 0;
-            let chest = aim_point(run, &mut cache, &p, tick, || dips.then(|| from()[1]));
+            let chest = aim_point(run, &mut cache, &p, tick, w.swims(), || dips.then(|| from()[1]));
             a.set_object(s, p.entity, chest);
             if new {
                 a.arc[s] = arc::LOW;
@@ -1882,7 +1882,7 @@ fn clear_lines(
         .iter()
         .map(|p| Ray {
             from: eye,
-            to: aim_point(run, cache, p, tick, || dips.then_some(eye[1])),
+            to: aim_point(run, cache, p, tick, w.swims(), || dips.then_some(eye[1])),
             skip: who,
             flags: w.collide & w.line() & (!collide::UNITS | w.avoid | collide::NEUTRAL),
             ally,
@@ -2065,9 +2065,17 @@ impl Paths {
 /// for a target in water: the shooter's height, for a weapon whose shots
 /// the water stops) at a target
 /// whose chest is under the surface but whose volume reaches out of it, half
-/// way up what is out. The water is the map's as it starts ([`site`]). At an
-/// aircraft, its middle.
-fn aim_point(run: &Run, cache: &mut NameCache, p: &Pick, tick: u64, above: impl Fn() -> Option<f32>) -> [f32; 3] {
+/// way up what is out. A shot that `swims` all the way is aimed at what is in
+/// the water: no higher than just under the surface. The water is the map's as
+/// it starts ([`site`]). At an aircraft, its middle.
+fn aim_point(
+    run: &Run,
+    cache: &mut NameCache,
+    p: &Pick,
+    tick: u64,
+    swims: bool,
+    above: impl Fn() -> Option<f32>,
+) -> [f32; 3] {
     let ground = run.get_of::<Ground>(p.entity).unwrap_or_default();
     let base = [p.x, ground.y, p.y];
     if air::flies(run, p.entity) {
@@ -2099,6 +2107,9 @@ fn aim_point(run: &Run, cache: &mut NameCache, p: &Pick, tick: u64, above: impl 
             && above().is_some_and(|from| from > surface)
         {
             height = ((surface + top) * 0.5 - base[1]) / up[1];
+        }
+        if swims && up[1] > 0.0 {
+            height = height.min((surface - data::OFF_SURFACE - base[1]) / up[1]);
         }
     }
     [

@@ -378,9 +378,6 @@
         {
           "medium": "water",
           "speed": 18.0,
-          "accel": 22.0,
-          "turn_rate": 1.4,
-          "height": 4.0,
           "fuse": 2.0
         }
       ],
@@ -388,7 +385,6 @@
         "surface",
         "underwater"
       ],
-      "retarget": 80.0,
       "range": 280.0,
       "damage": 190,
       "reload": 4.0,
@@ -438,9 +434,6 @@
         {
           "medium": "water",
           "speed": 18.0,
-          "accel": 22.0,
-          "turn_rate": 1.8,
-          "height": 4.0,
           "fuse": 2.0
         }
       ],

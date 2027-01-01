@@ -69,9 +69,9 @@
 //! `range` may ask of it (its `gravity` takes it only after that); `height`: while it steers it flies this high above the
 //! ground ahead of it and comes down on its target at the end, or, in water,
 //! swims this deep (0: straight at it); `fuse`: it goes off this near a unit
-//! it may hit, metres (at most its explosion's `radius`); one that steers in
-//! the water at `surface` targets needs more than 1, as it keeps that far
-//! under them. A weapon whose
+//! it may hit, metres (at most its explosion's `radius`); one that steers
+//! or flies straight in the water at `surface` targets needs more than 1, as it
+//! keeps that far under them. A weapon whose
 //! first phase steers with a `height` leaves upwards and needs no clear line
 //! to its target. `throw`, metres: the first phase is aimed this far along
 //! the way to the target, not at it (a torpedo into the water before its
@@ -152,7 +152,8 @@ pub const MAX_SPEED: f32 = 2000.0;
 /// Most metres a shot sent the high way may climb: well inside what a ray
 /// may reach (`RAY_LIMIT`).
 const MAX_CLIMB: f32 = 32_768.0;
-/// Metres under the water's surface a shot that steers in it keeps.
+/// Metres under the water's surface a shot that steers in it keeps, and one
+/// that starts in it is aimed at most.
 pub const OFF_SURFACE: f32 = 1.0;
 pub const WEAPONS: &str = "data/weapons.json";
 pub const EFFECTS: &str = "data/effects.json";
@@ -293,6 +294,11 @@ impl WeaponDef {
     /// Its shots go on under the water's surface.
     pub fn dives(&self) -> bool {
         self.phases.iter().any(|p| p.medium == Medium::Water)
+    }
+
+    /// Its shots start in the water.
+    pub fn swims(&self) -> bool {
+        self.phases.first().is_some_and(|p| p.medium == Medium::Water)
     }
 
     /// What of its `collide` stops it on the way to its target as it is
@@ -762,10 +768,12 @@ fn parse(weapons: &[u8], effects: &[u8]) -> Result<Tables, String> {
                 }
             }
         };
-        // One that steers in the water keeps under its surface.
-        let wet = |p: &Phase| p.medium == Medium::Water && p.turn_rate > 0.0;
+        // One that steers or swims straight in the water keeps under its surface.
+        let wet = |p: &Phase| p.medium == Medium::Water && (p.turn_rate > 0.0 || p.gravity == 0.0);
         if targets & domain::SURFACE != 0 && phases.iter().any(|p| wet(p) && p.fuse <= OFF_SURFACE) {
-            return bad("a phase that steers in the water passes under `surface` targets: a `fuse` above 1 m");
+            return bad(
+                "a phase that steers or flies straight in the water passes under `surface` targets: a `fuse` above 1 m",
+            );
         }
         if let Some(v) = &w.salvo
             && !((2..=64).contains(&v.count) && v.gap >= 0.0 && v.gap <= w.reload && w.family != Family::Beam)

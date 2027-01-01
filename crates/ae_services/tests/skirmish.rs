@@ -7261,7 +7261,8 @@ fn the_bots_navies_leave_for_the_enemys_yard() -> Result<()> {
 }
 
 /// Torpedoes get as far as their range says: those of a submarine and of a crawler
-/// on the bed hurt a shark near the end of it, each of them.
+/// on the bed hurt a shark near the end of it, each of them. They are not guided:
+/// each keeps the way it was fired.
 #[test]
 fn torpedoes_reach_as_far_as_their_range() -> Result<()> {
     let _turn = turn();
@@ -7311,8 +7312,17 @@ fn torpedoes_reach_as_far_as_their_range() -> Result<()> {
         tell(&mut rt, &mut world, vec![go])?;
         // Those in the water, those that were, and what they did.
         let (mut wet, mut over, mut hurt, mut was) = (BTreeSet::new(), 0, 0, 700u32);
+        let mut ways = BTreeMap::new();
         for _ in 0..1000 {
             rt.tick(&mut world, 1)?;
+            for (e, b) in rt.rows(&world, "ShotMotion")? {
+                let vel = decode::<[[f32; 3]; 2]>(&b)[1];
+                let first = *ways.entry(e).or_insert(vel);
+                ensure!(
+                    vel == first,
+                    "{name}: a torpedo fired along {first:?} turned to {vel:?}"
+                );
+            }
             let now: BTreeSet<u64> = rt.rows(&world, "Shot")?.into_iter().map(|r| r.0).collect();
             over += wet.difference(&now).count();
             wet = now;
