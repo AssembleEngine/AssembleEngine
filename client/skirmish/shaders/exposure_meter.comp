@@ -18,7 +18,7 @@
 // it were in sight.
 //
 // The bloom is light the player sees: with the glow bound, each tap adds the
-// glow at the bloom's strength (clamped like bloom.downsample, at the
+// glow at the bloom's strength (limited like the finished bloom, at the
 // reference exposure), as post.tonemap adds the blurred bloom. The blur
 // spreads it only about 20 pixels at 1280x720, so the unblurred glow meters
 // nearly the same light. (Metering the blurred bloom itself would put the
@@ -56,8 +56,8 @@ layout(std430, set = AE_BINDLESS_SET, binding = AE_BUFFERS) readonly buffer Visi
 #define depthTex AE_S2D(1, 0)
 #define glowTex AE_S2D(2, 0)
 
-// bloom.downsample's clamp (src/bloom.rs BLOOM_CLAMP).
-const float BLOOM_CLAMP = 4.0;
+// bloom_blur_y.frag's.
+const float BLOOM_MOST = 4.0;
 
 // A block's count at weight 1.
 const float COUNT_SCALE = 4.0;
@@ -143,7 +143,8 @@ void main() {
                 vec3 t = texelFetch(scene, q, 0).rgb;
                 t = undim ? t / dimmedBy(q, size) : t;
                 if (glow) {
-                    t += min(texelFetch(glowTex, q, 0).rgb, vec3(BLOOM_CLAMP)) * e.meter.x;
+                    vec3 g = texelFetch(glowTex, q, 0).rgb;
+                    t += g * (BLOOM_MOST / max(max(g.x, max(g.y, g.z)), BLOOM_MOST)) * e.meter.x;
                 }
                 c += t;
                 n += 1.0;

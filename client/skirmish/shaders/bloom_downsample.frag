@@ -1,16 +1,19 @@
 #version 460
 // bloom.downsample: the glow target to one texel per 4x4 of the scene, at
-// a quarter of the size (RA3-graphics' first bloom pass). Pass 0 keeps the
-// brightest of four 2x2 means: their mean would thin a one- or two-pixel
-// glint to nothing by the time it is blurred, and the single brightest
-// texel would flicker with the water's glints.
+// a quarter of the size (RA3-graphics' first bloom pass): the mean over 8x8
+// pixels, the nearer ones weighing more. The windows overlap and the weights of
+// each pixel add up to the same wherever it is on the grid, so a light gives the
+// bloom as much however it lies there: any other mean (the brightest, a root
+// mean square) has a light's glow rise and fall as it crosses the grid.
 //
 // The glow holds only light sources (a glowing decal, a water glint, an
 // emissive model or particle), stored at the camera's reference exposure.
-// Auto-exposure's display scale joins here, before the clamp, so the clamp
-// is exposure-relative: 4.0 of display-referred light whatever the EV does
-// (as RA3 clamps): a sun glint many times the display's white would
-// otherwise bloom into a large blob.
+// Auto-exposure's display scale joins here, before the limit, so that is
+// exposure-relative, whatever the EV does: a sun glint many times the display's
+// white would otherwise bloom into a large blob. It is a limit of each pixel's
+// own, of its strongest channel (the colour stays). What is left of a large
+// bright area is limited after the blur (bloom_blur_y.frag), not here: a limit
+// of a mean would depend on the grid again.
 layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 color;
 #define AE_DECLARE_PUSH 0
@@ -24,22 +27,26 @@ layout(std140, set = AE_BINDLESS_SET, binding = AE_UNIFORM_BLOCKS) uniform Bloom
 #define glow AE_PROGRAM_IMAGE(0)
 #define exposureTex AE_PROGRAM_IMAGE(1)
 
-const float BLOOM_CLAMP = 4.0;
+// The most of one pixel, in the display's white.
+const float PIXEL_MOST = 16.0;
 
 void main() {
-    ivec2 p = ivec2(gl_FragCoord.xy);
-    vec2 inv = 1.0 / vec2(textureSize(glow, 0));
+    ivec2 corner = 4 * ivec2(gl_FragCoord.xy) - 2;
+    ivec2 last = textureSize(glow, 0) - 1;
     float scale = 1.0;
     if (b.params.y > 0.5) {
         float ev = texelFetch(exposureTex, ivec2(0), 0).x;
         scale = clamp(exp2(b.params.x - ev), 1.0 / 256.0, 256.0);
     }
     vec3 acc = vec3(0.0);
-    for (int j = 0; j < 2; ++j) {
-        for (int i = 0; i < 2; ++i) {
-            vec3 g = textureLod(glow, (vec2(p * 4) + vec2(1 + 2 * i, 1 + 2 * j)) * inv, 0.0).rgb * scale;
-            acc = max(acc, min(g, vec3(BLOOM_CLAMP)));
+    for (int j = 0; j < 8; ++j) {
+        for (int i = 0; i < 8; ++i) {
+            vec3 g = texelFetch(glow, clamp(corner + ivec2(i, j), ivec2(0), last), 0).rgb * scale;
+            g *= PIXEL_MOST / max(max(g.x, max(g.y, g.z)), PIXEL_MOST);
+            vec2 w = 4.0 - abs(vec2(i, j) - 3.5);
+            acc += w.x * w.y * g;
         }
     }
-    color = vec4(acc, 1.0);
+    // (0.5, 1.5, 2.5, 3.5 and back: 16 either way.)
+    color = vec4(acc / 256.0, 1.0);
 }

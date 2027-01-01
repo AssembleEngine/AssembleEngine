@@ -13280,7 +13280,8 @@ fn decals_carry_their_roughness_and_metallic() {
 /// source does not change (the glow holds only light sources, not lit
 /// surfaces). The bloom is compared on and off with the same scene, and
 /// the view's off switch (the `Z` hotkey) draws exactly the tone-mapped
-/// zero.
+/// zero. What glows of a thin line does not hang on where it falls among the
+/// pixels.
 #[test]
 #[ignore = "needs a Vulkan GPU"]
 fn bloom_spreads_a_glow_but_not_lit_ground() {
@@ -13331,7 +13332,7 @@ fn bloom_spreads_a_glow_but_not_lit_ground() {
         ..Decal::permanent([128.0, 128.0], [4.0, 4.0], 0.0, 0)
     };
 
-    let render = |bloom: f32, view_bloom: bool| -> Vec<u8> {
+    let shows = |decal: Decal, camera: Camera, bloom: f32, view_bloom: bool| -> Vec<u8> {
         let feed = Arc::new(DecalFeed::default());
         feed.place_all(&[decal]);
         let mut app = App::new(source.clone())
@@ -13366,6 +13367,7 @@ fn bloom_spreads_a_glow_but_not_lit_ground() {
         ae_render::thread::RenderApp::destroy(&mut app, &gpu);
         pixels
     };
+    let render = |bloom: f32, view_bloom: bool| shows(decal, camera, bloom, view_bloom);
     let off = render(0.0, true);
     let on = render(ae_render::scene::game::BLOOM_STRENGTH, true);
     let hotkey_off = render(ae_render::scene::game::BLOOM_STRENGTH, false);
@@ -13394,6 +13396,33 @@ fn bloom_spreads_a_glow_but_not_lit_ground() {
     println!("bloom: ring spread {spread:.1} luma; sunlit ground 80 px away changes {far:.1}");
     assert!(spread > 3.0, "the glow does not bloom: {spread:.1}");
     assert!(far.abs() < 1.01, "lit ground blooms: {far:.1}");
+
+    // A light glows as much wherever on the bloom's grid of 4x4 pixels it falls: a
+    // thin line that lies level, and a spot. They move by whole pixels, down and
+    // across at once, so that they cover as many at each.
+    let across = 2.0 * camera.distance * (0.5 * camera.fov_y).tan() / extent.height as f32;
+    let down = across / camera.pitch.sin();
+    for size in [[14.0, 1.6], [1.6, 1.6], [3.0, 3.0]] {
+        let light = Decal {
+            glow: 1.0,
+            glow_life: 100.0,
+            ..Decal::permanent([128.0, 128.0], size, 0.0, 0)
+        };
+        let glows: Vec<f32> = (0..4)
+            .map(|k| {
+                let target = Vec2::new(128.0 + across * k as f32, 128.0 + down * k as f32);
+                let camera = Camera { target, ..camera };
+                let [on, off] =
+                    [ae_render::scene::game::BLOOM_STRENGTH, 0.0].map(|bloom| shows(light, camera, bloom, true));
+                on.iter().zip(&off).map(|(a, b)| *a as f32 - *b as f32).sum()
+            })
+            .collect();
+        let (least, most) = glows
+            .iter()
+            .fold((f32::MAX, 0.0f32), |(a, b), g| (a.min(*g), b.max(*g)));
+        println!("the glow of a light of {size:?} m by where it falls: {glows:.0?}");
+        assert!(least > 0.93 * most, "it blinks as it moves: {glows:.0?}");
+    }
     assert_clean(&gpu);
 }
 
